@@ -393,7 +393,7 @@ void analyzer_session_extensions(const Directory &directory) {
     rejects<c::UnsupportedAnalysisPath>([&] { (void)plain->execute_plan(show_catalogs)->analyzed(); });
     const auto catalog_query = catalog_session->execute_plan(show_catalogs);
     const auto analyzed_catalogs = catalog_query->analyzed();
-    const auto unexecuted_catalogs = make<e::command::ExecutedCommandExec>(analyzed_catalogs, catalog_session);
+    const auto unexecuted_catalogs = make<e::command::ExecutedCommandExec>(access.cast<const c::Command>(analyzed_catalogs), catalog_session);
     const auto forged_catalogs = make<c::CommandResult>(analyzed_catalogs->output(), analyzed_catalogs, unexecuted_catalogs,
         e::CollectedPlanResult::empty(analyzed_catalogs->output()));
     rejects<c::UnsupportedOptimizerPath>([&] { catalog_session->check_for_batch(forged_catalogs); });
@@ -529,12 +529,15 @@ void analyzer_session_extensions(const Directory &directory) {
         "view host identity survives Session option storage and registers the view resolution rule");
     const auto query_body = make<c::OneRowRelation>();
     const auto view_target = make<c::ResolvedIdentifier>(make<Plugin>(), c::Identifier::of({"db"}, "v"));
-    const auto create_view = [&](const LP &body) {
-        return make<c::CreateView>(view_target, c::CreateView::UserSpecifiedColumns{}, std::nullopt, std::nullopt,
+    const auto create_view = [&](const LP &body, std::optional<std::string> collation = {}) {
+        return make<c::CreateView>(view_target, c::CreateView::UserSpecifiedColumns{}, std::nullopt, std::move(collation),
             c::CreateView::Properties{}, std::optional<std::string>{"SELECT 1"}, body, false, false, c::ViewSchemaMode::Binding);
     };
     const auto declaration = create_view(query_body);
     rejects<c::UnsupportedAnalysisPath>([&] { (void)plain->execute_plan(declaration)->analyzed(); });
+    rejects<c::UnsupportedAnalysisPath>([&] {
+        (void)view_session->execute_plan(create_view(query_body, "UTF8_LCASE"))->analyzed();
+    });
     const auto view_execution = view_session->execute_plan(declaration);
     const auto analyzed_view = access.cast<const e::command::CreateViewCommand>(view_execution->analyzed());
     check(analyzed_view && analyzed_view->is_analyzed() && analyzed_view->plan()->resolved() &&
@@ -606,6 +609,17 @@ void analyzer_session_extensions(const Directory &directory) {
     check(analyzed_alter && analyzed_alter->is_analyzed() &&
         analyzed_alter->name() == c::TableIdentifier("v", "db", "spark_catalog"),
         "ALTER VIEW AS is analyzed through the supplied persistent metadata lookup");
+    alter_options.persistent_view_lookup = NativeReadSessionOptions::ViewLookup::make(access, std::tuple<>{},
+        [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::TableIdentifier &name) -> std::optional<c::CatalogTable> {
+            return c::CatalogTable(name, c::CatalogTableType::VIEW, c::CatalogStorageFormat{}, c::PlanSchema{},
+                {}, {}, {}, "", 0, 0, "", {}, {}, {}, {}, std::string{"UTF8_LCASE"}, {}, false, true, {}, {});
+        });
+    const auto collated_alter_session = NativeReadSession::create(access, owner.connection, view_catalog, owner.hints,
+        owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics,
+        NativeReadCachePolicy::DisabledRegistration, alter_options);
+    rejects<c::UnsupportedAnalysisPath>([&] {
+        (void)collated_alter_session->execute_plan(alter_declaration)->analyzed();
+    });
     auto trace = make<AnalyzerExtensionTrace>();
     auto options = analyzer_extension_options(trace);
     auto restored = NativeReadSessionOptions::read(access, options.store(access));
@@ -700,10 +714,13 @@ void adaptive_session_dependencies(const Directory &directory) {
     auto row = make<c::OneRowRelation>();
     check(optimizer->execute(row)->fast_equals(*row) && rule->calls > 0,
         "native Session runtime extension runs through the actual default AQEOptimizer");
-    bool unsupported_key = false;
-    try { inputs.default_literals(make<c::Literal>(d::Value::INTEGER(1))); }
-    catch (const e::UnsupportedQueryExecutionPath &) { unsupported_key = true; }
-    check(unsupported_key, "AQE does not invent a NULL-safe key default outside the current native planner domain");
+    const auto sentinel = inputs.default_literals(make<c::Literal>(d::Value::INTEGER(1)));
+    check(sentinel && sentinel->value() == d::Value::INTEGER(0),
+        "AQE uses the Planner's typed zero sentinel for a native INTEGER key");
+    rejects<std::invalid_argument>([&] {
+        (void)inputs.default_literals(make<c::Literal>(d::Value::LIST(
+            d::LogicalType::INTEGER, {d::Value::INTEGER(1)})));
+    });
     check(owner.trace->compilations == 0, "constructing AQE dependencies does not compile or execute a Task");
 }
 void actual_query_execution(const Directory &directory) {
@@ -775,7 +792,7 @@ void cbo_physical_preparation(const Directory &directory) {
         const auto medium = relation("cbo_medium", 100, true);
         const auto small = relation("cbo_small", 1, rows_known);
         const c::LogicalPlan::Attributes keys{large->output()[0], medium->output()[0], small->output()[0]};
-        CatalystExpressionCompiler compiler(*session->connection(), c::AttributeSeq(keys));
+        CatalystExpressionCompiler compiler(*owner.connection.get(), c::AttributeSeq(keys));
         const auto first = compiler.bind_equality(make<c::EqualTo>(keys[0], keys[1]));
         const auto second = compiler.bind_equality(make<c::EqualTo>(keys[1], keys[2]));
         const auto inner = make<c::Join>(large, medium, make<c::Inner>(), first);

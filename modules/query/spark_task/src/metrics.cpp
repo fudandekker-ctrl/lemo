@@ -5,6 +5,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/aggregate_state_binding.hpp"
+#include "lemo/native_planning/state.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
@@ -53,20 +54,37 @@ d::unique_ptr<d::Expression> positional(d::unique_ptr<d::Expression> expression,
     });
     return expression;
 }
-NativeTaskSource source_for(const e::SparkPlan::Attributes &attributes, const std::string &identity, uint32_t port) {
+Schema metric_storage_schema(const d::vector<d::LogicalType> &types) {
+    d::vector<d::LogicalType> storage;
+    storage.reserve(types.size());
+    for (const auto &type : types) storage.push_back(native_boundary_storage_type(type));
+    return native_intermediate_schema(storage);
+}
+NativeTaskSource source_for(const e::SparkPlan::Attributes &attributes, const std::string &identity, uint32_t port,
+        bool state_source = false) {
     d::vector<d::LogicalType> types; for (auto attribute : attributes) types.push_back(attribute->data_type());
-    auto schema = native_intermediate_schema(types);
+    auto schema = metric_storage_schema(types);
     // Intermediate layout conservatively allows NULLs; the source attributes
     // passed to compile_native_boundary_input must carry that same contract.
-    for (size_t i = 0; i < schema.size(); ++i) schema[i].nullable = attributes[i]->nullable();
+    for (size_t i = 0; i < schema.size(); ++i) {
+        if (state_source) schema[i].name = attributes[i]->name();
+        schema[i].nullable = attributes[i]->nullable();
+    }
     return {port, identity, std::move(schema)};
 }
 std::string freeze(d::Connection &connection, d::unique_ptr<d::LogicalOperator> root,
-        const NativeTaskSource &source, const std::vector<std::string> &names) {
+        const NativeTaskSource &source, const std::vector<std::string> &state_names = {}) {
     NativeLogicalPlan plan; plan.root = std::move(root); plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
-    for (const auto &name : names) plan.names.emplace_back(name);
+    auto schema = metric_storage_schema(plan.types);
+    if (!state_names.empty()) {
+        require(schema.size() == state_names.size(), "metric state width differs from its frozen program");
+        for (size_t i = 0; i < schema.size(); ++i) schema[i].name = state_names[i];
+    }
+    // Metric results are positional. Their private schema cannot inherit
+    // repeated display aliases from the enclosing Spark plan.
+    for (const auto &field : schema) plan.names.emplace_back(field.name);
     auto fragment = serialize_native_fragment(connection, plan);
-    auto checked = finalize_native_task_fragment(fragment, {source}, native_intermediate_schema(plan.types));
+    auto checked = finalize_native_task_fragment(fragment, {source}, std::move(schema));
     return encode_native_task_fragment(checked->fragment());
 }
 }
@@ -129,7 +147,7 @@ MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning
     std::vector<std::string> state_names; for (auto state : states) state_names.push_back(state->name());
     MetricsAggregationDefinition definition;
     definition.update = freeze(connection, std::move(update), source, state_names);
-    const auto state_source = source_for(states, "collect-metrics-state", 2);
+    const auto state_source = source_for(states, "collect-metrics-state", 2, true);
     auto merge_child = compile_native_boundary_input(connection, states, state_source, *binder);
     merge_child->ResolveOperatorTypes(); const auto state_bindings = merge_child->GetColumnBindings();
     d::vector<d::unique_ptr<d::Expression>> combines;
@@ -157,8 +175,7 @@ MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning
     }
     auto result = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(output));
     result->children.push_back(std::move(result_child));
-    std::vector<std::string> names; for (auto metric : metrics) names.push_back(metric->name());
-    definition.result = freeze(connection, std::move(result), state_source, names);
+    definition.result = freeze(connection, std::move(result), state_source);
     definition.input_columns = uint32_t(input.size());
     definition.identity = metrics_aggregation_identity(definition);
     validate_metrics_aggregation_definition(definition); return definition;

@@ -1,3 +1,4 @@
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with

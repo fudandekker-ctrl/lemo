@@ -1,3 +1,4 @@
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/input.hpp"
@@ -289,6 +290,7 @@ void native_rows(size_t n) {
 }
 int main(){
     try{
+        lemo::test::initialize_planner_conf();
         e::PlanningHeapHost heap;
         heap.invoke([&](e::PlanningOwnerAccess &) {
             auto root=util::ThreadContext::bind_root();one_row_limits();for(size_t n:{size_t(0),size_t(1),size_t(17)})native_rows(n);

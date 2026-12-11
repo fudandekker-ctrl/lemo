@@ -170,8 +170,9 @@ auto aggregate_qualification(duckdb::Connection &connection) {
         auto output = make<Alias>(function->to_aggregate_expression(),"result");
         auto aggregate = make<Aggregate>(Expression::Children{},Aggregate::AggregateList{output},sorted_input);
         auto actual = as<Aggregate>(rule->apply(aggregate));
-        check(actual->child() == (function == count || function == count_star ? input : LP(sorted_input)),
-            "only proven native family removes aggregate input sorting");
+        const bool removable = function == count || function == count_star || function == max || function == sum;
+        check(actual->child() == (removable ? input : LP(sorted_input)),
+            (std::string("unexpected input sorting for aggregate ") + function->definition()->name()).c_str());
         check(actual->aggregate_expressions() == aggregate->aggregate_expressions(),"aggregate output expressions remain exact objects");
     }
     auto group_only = make<Aggregate>(Expression::Children{f.a},Aggregate::AggregateList{f.a},inner);

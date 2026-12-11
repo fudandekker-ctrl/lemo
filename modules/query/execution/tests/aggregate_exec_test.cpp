@@ -1,3 +1,4 @@
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/python/python_sql_metrics.hpp"
 #include "lemo/execution/python/window_in_pandas_exec.hpp"
@@ -25,6 +26,10 @@ private:
 }
 namespace lemo::catalyst {
 template<> struct NativeQualification<object_aggregate_definition_test::ContextLease> {
+    static object_aggregate_definition_test::ContextLease prepare(object_aggregate_definition_test::ContextLease value) {
+        validate(value);
+        return value;
+    }
     static void validate(const object_aggregate_definition_test::ContextLease &value) {
         if (!NativeSparkContext::is_native_safe(value.get())) throw std::invalid_argument("invalid native fixture context");
     }
@@ -339,7 +344,7 @@ void aggregate_in_pandas_definition() {
         "eager fields preserve ordered duplicates, first marker by presence (even false), semantic filter and typed PythonUDAF cast");
     auto output = plan->output();
     check(output.size() == 2 && output[0] == plan->output()[0] && output[0]->expr_id() == result->expr_id() && output[1]->expr_id() == result->expr_id() &&
-        plan->produced_attributes() == c::AttributeSet(output) && plan->references() == c::AttributeSet(key).added(value) &&
+        plan->produced_attributes() == c::AttributeSet::from_expressions({output.begin(), output.end()}) && plan->references() == c::AttributeSet(key).added(value) &&
         plan->output_partitioning() == input->output_partitioning() && plan->output_ordering().empty(),
         "output is eager resultExpression attributes including duplicates; partitioning forwards but ordering uses SparkPlan empty default");
     auto ordering = plan->required_child_ordering()[0];
@@ -655,7 +660,8 @@ void updating_sessions_definition() {
     check(rewritten && rewritten->session_expression()->name() == "same_id_other_name" && rewritten->required_child_ordering()[0].size() == 3,
         "Attribute-only expression fields retain their type and semantic filtering is recomputed");
     rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-        if (expr->fast_equals(*key)) return alias(key, "wrong_field_kind"); return {};
+        if (expr->fast_equals(*key)) return alias(payload, "wrong_field_kind");
+        return {};
     }); }, "incompatible type");
     auto missing_stream_count = make<Update>(true, std::nullopt, Attrs{key, window}, window, child);
     auto stateful = make<Update>(true, std::optional<int32_t>(4), Attrs{key, window}, window, child);
@@ -769,5 +775,7 @@ void run() {
     rejects([&] { local->execute(); }, "SparkPlan native RDD backend unavailable");
 }
 }
-int main() { try { lemo::test::physical::owner_run(run); std::cout << "Aggregate planning contracts passed\n"; return 0; }
+int main() { try {
+        lemo::test::initialize_planner_conf();
+         lemo::test::physical::owner_run(run); std::cout << "Aggregate planning contracts passed\n"; return 0; }
 catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

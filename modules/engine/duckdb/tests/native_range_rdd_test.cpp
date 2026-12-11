@@ -1,5 +1,6 @@
 #include "native_rdd_fixture.hpp"
-#include "../../../query/rdd/tests/context_fixture.hpp"
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
@@ -7,6 +8,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -31,14 +33,12 @@ namespace d=duckdb;
 void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &text) {
     try { action(); } catch(const std::exception &error) {
-        check(std::string(error.what()).find(text)!=std::string::npos,"unexpected Range rejection");return;
+        if (std::string(error.what()).find(text) == std::string::npos)
+            throw std::runtime_error("expected Range rejection '" + text + "', got: " + error.what());
+        return;
     }
     throw std::runtime_error("missing Range rejection: "+text);
 }
-class Host final : public test::RDDProvenanceContext {
-public: int32_t new_rdd_id() override { return next_++; }
-private: std::atomic<int32_t> next_{0};
-};
 class Compile final : public NativeRDDCompileSession {
 public:
     Compile() : database_(nullptr),connection_(database_) {}
@@ -68,8 +68,12 @@ public:
     mutable int executors=0,leases=0,compilations=0;
     mutable std::thread::id compilation_thread;
 private:
-    explicit Services(std::filesystem::path root) : root_(std::move(root)),context_(std::make_shared<Host>()) {}
-    const std::filesystem::path root_;const std::shared_ptr<Host> context_;
+    explicit Services(std::filesystem::path root)
+        : root_(std::move(root)), context_(NativeSparkContext::create_native_safe(
+            [] { return util::CallSite{"native Range test", "Range fixture"}; },
+            NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}))) {}
+    const std::filesystem::path root_;
+    const std::shared_ptr<NativeSparkContext> context_;
     std::weak_ptr<Services> owner_;
 };
 } // namespace
@@ -160,7 +164,9 @@ void run_partitions(e::PlanningHeapHost &heap,const std::shared_ptr<Services> &s
             const auto fragment=compiled.computation->fragment();
             rejects([&]{restore_native_task(session->connection(),fragment,{});},"missing or foreign Partition");
             rejects([&]{restore_native_task(session->connection(),fragment,{},{},{},{},uint32_t(expected.size()));},"missing or foreign Partition");
-            auto forged=fragment;++forged.range_input->start;
+            auto forged = fragment;
+            // Preserve direction and nonempty bounds so the payload check is reached.
+            forged.range_input->step += step > 0 ? (step == 1 ? 1 : -1) : (step == -1 ? -1 : 1);
             rejects([&]{restore_native_task_plan(session->connection(),forged);},"native parameters");
         }
         core=test::native_rdd::export_core<NativeRangeRDD>(rdd);
@@ -270,6 +276,7 @@ int main() {
     auto pattern=(std::filesystem::temp_directory_path()/"lemo-native-range-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
     try {
+        lemo::test::initialize_planner_conf();
         auto services=Services::create(pattern);
         e::PlanningHeapHost heap;
         run_region_recipe(heap,services);
@@ -321,13 +328,23 @@ int main() {
                 "unmet physical requirements");
             auto hash=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
                 test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{multi->region()->output()[0]},3),multi->region());
-            rejects([&]{backend->shuffle_exchange(hash,multi);},"requires SinglePartition");
+            const auto shuffled = test::native_rdd::cast<NativeShuffledPlanningRDD>(
+                backend->shuffle_exchange(hash, multi));
+            check(shuffled && shuffled->parent() == multi && shuffled->hash_binding() &&
+                  shuffled->get_num_partitions() == 3,
+                "Hash Shuffle retains the complete Range parent and declared bucket count");
+            const auto other = make_range(services, 1, 11, 1, 3);
+            hash->bind_rdd_backend(backend);
+            rejects([&]{backend->shuffle_exchange(hash, other);}, "foreign RDD or changed output");
             auto single=make_range(services,0,10,1,1);
             auto global=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(
                 test::native_rdd::make<e::GlobalLimitExec>(4,single->region(),1),single));
-            auto filtered=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(
-                test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::GreaterThan>(global->region()->output()[0],
-                    test::native_rdd::make<c::Literal>(d::Value::BIGINT(1))),global->region()),global));
+            auto binding_session = services->open_compile_session();
+            CatalystExpressionCompiler compiler(binding_session->connection(), c::AttributeSeq(global->region()->output()));
+            const auto predicate = compiler.bind_comparison(test::native_rdd::make<c::GreaterThan>(
+                global->region()->output()[0], test::native_rdd::make<c::Literal>(d::Value::BIGINT(1))));
+            auto filtered = test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(
+                test::native_rdd::make<e::FilterExec>(predicate, global->region()), global));
             check(*filtered->partitions()==*single->partitions(),"Single GlobalLimit/Filter changed actual narrow partitions");
             check(compile_native_rdd_region(*filtered).computation->fragment().sources.empty(),"Single GlobalLimit fabricated a Task boundary");
             global_core=test::native_rdd::export_core<NativeBatchRDD>(filtered);
@@ -344,8 +361,18 @@ int main() {
             auto thread_root=util::ThreadContext::bind_root();auto backend=test::native_rdd::backend(services);
             for(bool empty:{false,true}) {
                 auto source=make_range(services,5,empty?5:9,1,3);
-                rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(2,c::SortOrder::Ordering{},
-                    e::TakeOrderedAndProjectExec::NamedList{source->region()->output()[0]},source->region()),source);},"requires ordering keys");
+                const auto unordered = test::native_rdd::make<e::TakeOrderedAndProjectExec>(
+                    2, c::SortOrder::Ordering{},
+                    e::TakeOrderedAndProjectExec::NamedList{source->region()->output()[0]}, source->region());
+                const auto unordered_result = backend->take_ordered(unordered, source);
+                if (empty) {
+                    check(bool(test::native_rdd::cast<NativeEmptyPlanningRDD>(unordered_result)),
+                        "unordered TakeOrdered over empty Range keeps the empty result path");
+                } else {
+                    const auto final = test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(unordered_result);
+                    check(final && final->get_num_partitions() == 1 && final->region()->output_ordering().empty(),
+                        "unordered TakeOrdered preserves a single output partition without promising ordering");
+                }
                 auto expression=test::native_rdd::make<c::Add>(source->region()->output()[0],test::native_rdd::make<c::Literal>(d::Value::BIGINT(1)));
                 auto unsupported=test::native_rdd::make<c::SortOrder>(expression,c::SortDirection::ascending());
                 rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(2,c::SortOrder::Ordering{unsupported},
@@ -391,7 +418,13 @@ int main() {
             auto missing=compile_native_rdd_region(*input).computation->fragment();missing.format_version=81;
             rejects([&]{restore_native_task_plan(verify->connection(),missing);},"missing its explicit local Order");
             auto forged=restore_native_task_plan(verify->connection(),fragment);
-            forged.root->Cast<d::LogicalOrder>().orders[0].expression=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));
+            auto *order_node = forged.root.get();
+            while (order_node->type != d::LogicalOrder::TYPE && order_node->children.size() == 1)
+                order_node = order_node->children.front().get();
+            check(order_node->type == d::LogicalOrder::TYPE,
+                "Range local Sort fragment must retain its explicit Order node");
+            order_node->Cast<d::LogicalOrder>().orders.at(0).expression =
+                d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));
             rejects([&]{serialize_native_range_input_fragment(verify->connection(),forged,*fragment.range_input,false,false,false,true);},
                 "direct input ordering slot");
             for(int32_t slices:{1,3}) {

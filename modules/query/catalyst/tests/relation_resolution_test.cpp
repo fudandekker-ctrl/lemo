@@ -159,9 +159,16 @@ int main() {
             f.tables->fail(true);
             rejects<std::domain_error>([&] { resolution->resolve_relation(unresolved("failure")); }, "load error propagates");
             f.tables->fail(false);
-            f.tables->data()->columns({make_column("x", AnnotatedType(duckdb::LogicalType::INTEGER), true, std::nullopt, std::string("{}"))});
+            f.tables->data()->columns({make_column("x", AnnotatedType(duckdb::LogicalType::INTEGER), true,
+                std::nullopt, std::string(R"({"owner":"catalog"})"))});
+            const auto metadata = *resolution->resolve_relation(unresolved("metadata"));
+            check(leaf(metadata)->output()[0]->metadata() == MetadataBuilder().put("owner", std::string("catalog")).build(),
+                "valid column JSON is carried into the resolved relation");
+            f.tables->data()->columns({make_column("x", AnnotatedType(duckdb::LogicalType::INTEGER), true,
+                std::nullopt, std::string("{"))});
             const auto before_bad_schema = cache->size();
-            rejects<UnsupportedAnalysisPath>([&] { resolution->resolve_relation(unresolved("metadata")); }, "unsupported factory metadata propagates");
+            rejects<std::invalid_argument>([&] { resolution->resolve_relation(unresolved("bad_metadata")); },
+                "malformed column metadata propagates");
             check(cache->size() == before_bad_schema, "failed relation creation never caches");
         });
         AnalysisContext::with_new_analysis_context([&] {
@@ -200,9 +207,10 @@ int main() {
                     attempt();
                     throw std::runtime_error("time travel on a temporary view should fail");
                 } catch (const AnalysisException &error) {
-                    check(error.condition == "UNSUPPORTED_FEATURE.TIME_TRAVEL" && error.sql_state == "0A000" &&
-                        error.parameters.at("relationId") == "`temp_present`",
-                        "time travel reports that the temporary view cannot be read at a snapshot");
+                    check(error.condition == "UNSUPPORTED_FEATURE.TIME_TRAVEL", "time travel rejection condition");
+                    check(error.sql_state == "0A000", "time travel rejection SQLSTATE");
+                    check(error.parameters.at("relationId") == "`prod`.`Ns`.`temp_present`",
+                        "time travel rejection names the fully qualified temporary view");
                 }
             };
             reject_time_travel_on_temp([&] {

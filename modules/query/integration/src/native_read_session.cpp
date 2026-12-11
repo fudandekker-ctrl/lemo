@@ -216,6 +216,16 @@ bool session_control_command(const c::LogicalPlan::Ptr &plan, bool catalog_comma
         (refresh_resource && e::CurrentAccess::get().cast<const e::datasources::RefreshResource>(plan));
 }
 
+bool describe_function_identifier(const c::LogicalPlan::Ptr &plan) {
+    auto access = e::CurrentAccess::get();
+    const auto describe = access.cast<const c::DescribeFunction>(plan);
+    if (!describe) return false;
+    const auto target = describe->child();
+    return access.cast<const c::UnresolvedFunctionName>(target) ||
+        access.cast<const c::ResolvedNonPersistentFunc>(target) ||
+        access.cast<const c::ResolvedPersistentFunc>(target);
+}
+
 bool session_control_plan(const c::LogicalPlan::Ptr &plan, e::QueryExecutionSession::Ptr session,
         bool catalog_commands, bool refresh_resource) {
     if (!catalog_commands && !refresh_resource) return false;
@@ -283,12 +293,8 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
             const auto &validate = std::get<0>(captured);
             if (session_control_command(plan, std::get<2>(captured), std::get<3>(captured))) return;
             if (std::get<2>(captured)) {
-                if (const auto describe = owner.cast<const c::DescribeFunction>(plan)) {
-                    const auto target = describe->child();
-                    if (owner.cast<const c::UnresolvedFunctionName>(target) ||
-                            owner.cast<const c::ResolvedNonPersistentFunc>(target) ||
-                            owner.cast<const c::ResolvedPersistentFunc>(target))
-                        return;
+                if (owner.cast<const c::DescribeFunction>(plan)) {
+                    if (describe_function_identifier(plan)) return;
                     throw c::UnsupportedAnalysisPath("DESCRIBE FUNCTION requires a function identifier");
                 }
             }
@@ -317,6 +323,34 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
                 validate(plan);
             }
         });
+    {
+        using MetadataCommand = c::ApplyDefaultCollationToStringType::MetadataCommand;
+        using CommandOptions = std::tuple<bool, bool, bool>;
+        auto command = MetadataCommand::make(access, CommandOptions{catalog_commands, refresh_resource, view_commands},
+            [](e::PlanningOwnerAccess &owner, const CommandOptions &options,
+                    const c::LogicalPlan::Ptr &plan) -> std::optional<c::LogicalPlan::Ptr> {
+                const auto [catalog, refresh, views] = options;
+                if (session_control_command(plan, catalog, refresh) || (catalog && describe_function_identifier(plan)))
+                    return c::LogicalPlan::Ptr{};
+                if (!views) return std::nullopt;
+                if (const auto create = owner.cast<const c::CreateView>(plan); create && !create->collation())
+                    return create->query();
+                if (const auto create = owner.cast<const e::command::CreateViewCommand>(plan); create && !create->collation())
+                    return create->plan();
+                if (const auto alter = owner.cast<const c::AlterViewAs>(plan)) {
+                    const auto persistent = owner.cast<const c::ResolvedPersistentView>(alter->child());
+                    const auto temporary = owner.cast<const c::ResolvedTempView>(alter->child());
+                    if ((!persistent || !persistent->metadata().collation) && (!temporary || !temporary->metadata().collation))
+                        return alter->query();
+                }
+                if (const auto alter = owner.cast<const e::command::AlterViewAsCommand>(plan))
+                    return alter->query();
+                return std::nullopt;
+            });
+        services.default_collation = c::NodeFactory<c::ApplyDefaultCollationToStringType>::make(access, std::move(command));
+        services.collation = c::NodeFactory<c::CollationRulesRunner>::make(
+            access, services.default_collation, services.collation_type_casts);
+    }
     settings.resolution_services = c::NodeFactory<c::AnalyzerResolutionServices>::make(access, std::move(services));
     return settings;
 }

@@ -245,8 +245,7 @@ void node_contracts() {
             bool(cast<c::SinglePartition>(node->output_partitioning())) &&
             bool(cast<c::UnspecifiedDistribution>(node->required_child_distribution()[0])), "special node retains multi-partition child and declares Single output without requiring full-input Gather");
         check(make<e::exchange::EnsureRequirements>()->apply(node) == node, "EnsureRequirements does not gather the entire special-node child");
-        rejects([&] { node->execute(); }, cast<e::CollectTailExec>(node) ?
-            "requires distributed native" : "native RDD backend unavailable");
+        rejects([&] { node->execute(); }, "native RDD backend unavailable");
         int input_builds = 0;
         lemo::NativeTaskRegionOptions region; region.allocate_index = [] { return d::TableIndex(1000); };
         lemo::NativeTaskInputBinding binding{source, [&](d::Connection &, const lemo::NativeTaskIndexAllocator &) -> d::unique_ptr<d::LogicalOperator> {

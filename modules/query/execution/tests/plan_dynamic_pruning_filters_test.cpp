@@ -174,10 +174,13 @@ void planning_branches() {
             "DPP reuses either legal broadcast build side with original key indices and ExprId");
     }
     session->configuration()->set_conf_string("spark.sql.exchange.reuse", "false");
+    const auto planning_calls = session->planning()->strategy()->calls;
     auto no_reuse = cast<e::FilterExec>(rule->apply(filter(true, input.probe)));
     auto no_reuse_marker = cast<c::DynamicPruningExpression>(no_reuse->condition());
-    check(cast<c::Literal>(no_reuse_marker->child())->value().GetValue<bool>(),
-        "disabled Exchange reuse keeps the source broadcast-only fallback");
+    check(cast<c::Literal>(no_reuse_marker->child())->value().GetValue<bool>() &&
+        session->planning()->strategy()->calls == planning_calls,
+        "disabled Exchange reuse keeps the broadcast-only fallback without planning the build side");
+    session->configuration()->set_conf_string("spark.sql.exchange.reuse", "true");
     session->planning()->strategy()->fail = true;
     bool failed = false;
     try { (void)rule->apply(filter(true, input.probe)); }

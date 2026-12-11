@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/unpivot.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -76,4 +77,6 @@ void run() {
 
 }
 }
-int main() { try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();});host.close(); std::cout << "Unpivot description contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try {
+        lemo::test::initialize_planner_conf();
+         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();});host.close(); std::cout << "Unpivot description contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

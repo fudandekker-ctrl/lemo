@@ -5,6 +5,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "../../catalyst/tests/project_schema_description_fixture.hpp"
 #include "../../catalyst/tests/cache_description_fixture.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
@@ -470,6 +471,10 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     validate_native_analyzer_read_plan(connection, flat_schema);
     validate_native_optimizer_read_plan(connection, flat_schema, c::OptimizerReadPhase::Before);
     validate_native_optimizer_read_plan(connection, flat_schema, c::OptimizerReadPhase::After);
+    class SchemaMatchConf final : public lemo::sql::internal::SQLConf {
+    public:
+        std::string session_local_time_zone() const override { return "UTC"; }
+    };
     const auto schema_ast = c::NodeFactory<lemo::test::ProjectSchemaDescription>::make(access);
     // This fixture constructs an unbound AST. Supply its zone explicitly so
     // admission tests the cast boundary independently of the default-zone host.
@@ -551,7 +556,7 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto unset = c::NodeFactory<c::UnsetTableProperties>::make(access, input, std::vector<std::string>{}, false);
     const std::vector<std::string> names{"namespace", "object"};
     const auto table = c::NodeFactory<c::UnresolvedTable>::make(access, names, "ALTER TABLE");
-    const auto view = c::NodeFactory<c::UnresolvedView>::make(access, names, "ALTER VIEW", false);
+    const auto unresolved_view = c::NodeFactory<c::UnresolvedView>::make(access, names, "ALTER VIEW", false);
     const auto either = c::NodeFactory<c::UnresolvedTableOrView>::make(access, names, "DESCRIBE", true);
     const auto procedure = c::NodeFactory<c::UnresolvedProcedure>::make(access, names);
     const std::map<std::string, std::string> properties;
@@ -596,8 +601,14 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto unresolved_identifier = c::NodeFactory<IdentifierNode>::make(access,
         c::NodeFactory<c::Literal>::make(access, d::Value("table")), identifier_builder);
     validate_native_analyzer_read_plan(connection, unresolved_identifier);
-    rejects([&] { validate_native_optimizer_read_plan(connection, unresolved_identifier, c::OptimizerReadPhase::Before); }, "logical node family");
-    rejects([&] { validate_native_optimizer_read_plan(connection, unresolved_identifier, c::OptimizerReadPhase::After); }, "logical node family");
+    rejects([&] { validate_native_optimizer_read_plan(connection, unresolved_identifier, c::OptimizerReadPhase::Before); },
+        "logical node family");
+    rejects([&] { validate_native_optimizer_read_plan(connection, unresolved_identifier, c::OptimizerReadPhase::After); },
+        "logical node family");
+    const auto non_string_identifier = c::NodeFactory<IdentifierNode>::make(access,
+        c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(1)), identifier_builder);
+    rejects([&] { validate_native_analyzer_read_plan(connection, non_string_identifier); },
+        "native IDENTIFIER requires resolved children and a constant string");
     const auto describe_function = c::NodeFactory<c::DescribeFunction>::make(access, input, false);
     const auto create_function = c::NodeFactory<c::CreateFunction>::make(access, input, "not.loaded",
         std::vector<c::FunctionResource>{}, false, false);
@@ -606,14 +617,14 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
         std::optional<std::string>{}, std::optional<bool>{}, std::optional<bool>{}, c::RoutineLanguage::SQL,
         false, false, false);
     const auto set_variable = c::NodeFactory<c::SetVariable>::make(access, c::LogicalPlan::Expressions{}, input);
-    const c::CatalogTable view_metadata(c::TableIdentifier("view", "db"), c::CatalogTableType::VIEW,
+    const c::CatalogTable catalog_view_metadata(c::TableIdentifier("view", "db"), c::CatalogTableType::VIEW,
         c::CatalogStorageFormat{}, c::PlanSchema{}, {}, {}, {}, "owner", 123, 456, "4.0.1", {}, {}, {}, {}, {}, {}, false, true, {}, {});
-    const auto catalog_relation = c::NodeFactory<c::UnresolvedCatalogRelation>::make(access, view_metadata);
-    const auto temporary_relation = c::NodeFactory<c::TemporaryViewRelation>::make(access, view_metadata);
+    const auto catalog_relation = c::NodeFactory<c::UnresolvedCatalogRelation>::make(access, catalog_view_metadata);
+    const auto temporary_relation = c::NodeFactory<c::TemporaryViewRelation>::make(access, catalog_view_metadata);
     const auto view_identifier = c::Identifier::of({"db"}, "view");
     const auto persistent_view = c::NodeFactory<c::ResolvedPersistentView>::make(access,
-        c::FakeSystemCatalog::instance(), view_identifier, view_metadata);
-    const auto temporary_view = c::NodeFactory<c::ResolvedTempView>::make(access, view_identifier, view_metadata);
+        c::FakeSystemCatalog::instance(), view_identifier, catalog_view_metadata);
+    const auto temporary_view = c::NodeFactory<c::ResolvedTempView>::make(access, view_identifier, catalog_view_metadata);
     const auto create_view = c::NodeFactory<c::CreateView>::make(access, input, c::CreateView::UserSpecifiedColumns{},
         std::optional<std::string>{}, std::optional<std::string>{}, c::CreateView::Properties{},
         std::optional<std::string>{}, input, false, false, c::ViewSchemaMode::Compensation);
@@ -773,9 +784,9 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, relation, c::OptimizerReadPhase::After); }, "logical node family");
     }
     const auto insertable_command = c::NodeFactory<execution::datasources::InsertIntoDataSourceCommand>::make(access, insertable_relation, input, true);
-    const auto datasource_ctas = c::NodeFactory<command::CreateDataSourceTableAsSelectCommand>::make(access, view_metadata, lemo::sql::SaveMode::Ignore, input, std::vector<std::string>{});
+    const auto datasource_ctas = c::NodeFactory<command::CreateDataSourceTableAsSelectCommand>::make(access, catalog_view_metadata, lemo::sql::SaveMode::Ignore, input, std::vector<std::string>{});
 
-    auto raw_table = view_metadata;
+    auto raw_table = catalog_view_metadata;
     raw_table.identifier = c::TableIdentifier("raw");
     raw_table.provider = "parquet";
     const auto raw_create = c::NodeFactory<lemo::execution::datasources::CreateTable>::make(access, raw_table, lemo::sql::SaveMode::Ignore, std::optional<c::LogicalPlan::Ptr>{});
@@ -785,8 +796,8 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::After); }, "logical node family");
     }
-    const auto legacy_create_table = c::NodeFactory<command::CreateTableCommand>::make(access, view_metadata, true);
-    const auto datasource_create_table = c::NodeFactory<command::CreateDataSourceTableCommand>::make(access, view_metadata, false);
+    const auto legacy_create_table = c::NodeFactory<command::CreateTableCommand>::make(access, catalog_view_metadata, true);
+    const auto datasource_create_table = c::NodeFactory<command::CreateDataSourceTableCommand>::make(access, catalog_view_metadata, false);
     const auto legacy_add_columns = c::NodeFactory<command::AlterTableAddColumnsCommand>::make(access, legacy_table_id, std::vector<c::StructField>{});
     const auto legacy_change_column = c::NodeFactory<command::AlterTableChangeColumnCommand>::make(access, legacy_table_id, "old", c::StructField{"new", d::LogicalType::INTEGER, false, {}, {}});
     const auto resolved_column_name = c::NodeFactory<c::ResolvedFieldName>::make(access, std::vector<std::string>{}, c::StructField{"column", d::LogicalType::INTEGER, false, {}, {}});
@@ -816,7 +827,7 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(drop), c::LogicalPlan::Ptr(insert),
             c::LogicalPlan::Ptr(transpose), c::LogicalPlan::Ptr(multiple), c::LogicalPlan::Ptr(comment),
             c::LogicalPlan::Ptr(collation), c::LogicalPlan::Ptr(location), c::LogicalPlan::Ptr(set), c::LogicalPlan::Ptr(unset),
-            c::LogicalPlan::Ptr(table), c::LogicalPlan::Ptr(view), c::LogicalPlan::Ptr(either), c::LogicalPlan::Ptr(procedure),
+            c::LogicalPlan::Ptr(table), c::LogicalPlan::Ptr(unresolved_view), c::LogicalPlan::Ptr(either), c::LogicalPlan::Ptr(procedure),
             c::LogicalPlan::Ptr(create_namespace), c::LogicalPlan::Ptr(drop_namespace), c::LogicalPlan::Ptr(namespace_properties),
             c::LogicalPlan::Ptr(namespace_location), c::LogicalPlan::Ptr(namespace_comment), c::LogicalPlan::Ptr(use),
             c::LogicalPlan::Ptr(refresh_table), c::LogicalPlan::Ptr(refresh_function), c::LogicalPlan::Ptr(drop_table), c::LogicalPlan::Ptr(rename), c::LogicalPlan::Ptr(recover), c::LogicalPlan::Ptr(load),
@@ -1174,6 +1185,14 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     validate_native_analyzer_read_plan(connection, rebalanced);
     validate_native_optimizer_read_plan(connection, rebalanced, c::OptimizerReadPhase::Before);
     validate_native_optimizer_read_plan(connection, rebalanced, c::OptimizerReadPhase::After);
+    const auto invalid_rebalance = c::NodeFactory<c::RebalancePartitions>::make(access,
+        c::LogicalPlan::Expressions{bound_order}, range);
+    rejects([&] { validate_native_analyzer_read_plan(connection, invalid_rebalance); },
+        "Rebalance requires resolved deterministic value keys");
+    for (const auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
+        rejects([&] { validate_native_optimizer_read_plan(connection, invalid_rebalance, phase); },
+            "Rebalance requires resolved deterministic value keys");
+    }
     const auto deduplicated = c::NodeFactory<c::Deduplicate>::make(access, c::LogicalPlan::Attributes{key}, range);
     const auto metric = c::NodeFactory<c::Alias>::make(access, c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(1)), "count");
     const auto observed = c::NodeFactory<c::CollectMetrics>::make(access, "event", c::CollectMetrics::Metrics{metric}, range, 17);
@@ -1206,7 +1225,15 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     validate_native_optimizer_read_plan(connection, filter, c::OptimizerReadPhase::Before);
     validate_native_optimizer_read_plan(connection, filter, c::OptimizerReadPhase::After);
     const auto invalid_filter = c::NodeFactory<c::Filter>::make(access, c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(1)), range);
-    rejects([&] { validate_native_analyzer_read_plan(connection, invalid_filter); }, "BOOLEAN condition");
+    bool invalid_filter_rejected = false;
+    try {
+        validate_native_analyzer_read_plan(connection, invalid_filter);
+    } catch (const c::AnalysisException &error) {
+        if (error.condition != "DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN" || error.sql_state != "42K09")
+            throw;
+        invalid_filter_rejected = true;
+    }
+    if (!invalid_filter_rejected) throw std::runtime_error("Analyzer accepted a non-Boolean Filter");
     rejects([&] { validate_native_optimizer_read_plan(connection, invalid_filter, c::OptimizerReadPhase::Before); }, "BOOLEAN condition");
     rejects([&] { validate_native_optimizer_read_plan(connection, invalid_filter, c::OptimizerReadPhase::After); }, "BOOLEAN condition");
     const auto alias = c::NodeFactory<c::SubqueryAlias>::make(access, "alias", range);

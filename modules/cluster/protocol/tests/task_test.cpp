@@ -29,10 +29,10 @@ void check_fragment_size(const NativeTaskFragment &fragment) {
         size.backslashes == uint64_t(std::count(wire.begin(), wire.end(), '\\')),
         "native wire sizing differs from actual bytes/escaping");
 }
-template<class F> void rejects(F action) {
+template<class F> void rejects(F action, int line = __builtin_LINE()) {
     bool rejected = false;
     try { action(); } catch (const std::exception &) { rejected = true; }
-    require(rejected, "unsupported task accepted");
+    if (!rejected) throw std::runtime_error("unsupported task accepted at line " + std::to_string(line));
 }
 void failure_roundtrip() {
     RemoteStatus status{"failed",1,TaskFailure{TaskFailureCategory::Execution,"original message",{},
@@ -970,12 +970,18 @@ int main() {
                     }
                     rejects([&]{encode_task_spec(writing);});
                     selected.computation_base=make_task_computation_base(region);selected.native_fragment.reset();sparse_roundtrip(selected);
-                    auto with_state = ordered;
-                    with_state.state_codec = true;
-                    if (ordered.format_version == 72 || ordered.format_version == ordered_left_join_lineage_format)
-                        validate_native_task_fragment(with_state);
-                    else
-                        rejects([&]{validate_native_task_fragment(with_state);});
+                    auto with_codec = ordered;
+                    with_codec.state_codec = true;
+                    if (ordered.format_version == 72 || ordered.format_version == ordered_left_join_lineage_format) {
+                        validate_native_task_fragment(with_codec);
+                        check_fragment_size(with_codec);
+                        const auto decoded = decode_native_task_fragment(encode_native_task_fragment(with_codec));
+                        require(decoded.state_codec && decoded.format_version == ordered.format_version &&
+                            native_task_protocol(decoded) == required,
+                            "ordered left Join lost its codec or protocol capability");
+                    } else {
+                        rejects([&] { validate_native_task_fragment(with_codec); });
+                    }
             }
             }
             // Protocol metadata only; native restore independently proves the

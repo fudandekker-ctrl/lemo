@@ -366,10 +366,33 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
                  ((child->kind==E::Null || child->kind==E::DecimalLiteral) && child->type==value->type));
         };
         if(a->type==b->type && fixed_numeric_value(a) && fixed_numeric_value(b))return true;
+        const auto typed_text_value = [](const lemo::Expression &value) {
+            using E = lemo::ExpressionKind;
+            using T = lemo::TypeKind;
+            const auto type = value->type.kind;
+            if (type != T::Date && type != T::Uuid && type != T::Blob &&
+                    type != T::Timestamp && type != T::Time && type != T::TimestampTz) return false;
+            if (value->kind == E::Null) return value->children.empty();
+            if (value->kind != E::Cast || value->children.size() != 1) return false;
+            const auto &child = value->children.front();
+            return child && child->kind == E::TextLiteral && child->type == lemo::DataType{T::Varchar} &&
+                child->children.empty();
+        };
+        if (a->type == b->type && typed_text_value(a) && typed_text_value(b)) return true;
         if(a->type!=b->type || a->children.size()!=b->children.size() || a->relation_id!=b->relation_id || a->column_id!=b->column_id || a->qualifier!=b->qualifier)return false;
         const auto literal=[](lemo::ExpressionKind k){using E=lemo::ExpressionKind;return k==E::Null || k==E::Integer || k==E::BooleanLiteral || k==E::TextLiteral || k==E::DecimalLiteral || k==E::DoubleLiteral;};
         if(literal(a->kind) && literal(b->kind))return a->children.empty() && b->children.empty();
         if(a->kind!=b->kind || a->name!=b->name || a->integer!=b->integer)return false;
+        if (a->kind == lemo::ExpressionKind::Scalar && (a->name == "like" || a->name == "not_like") &&
+                a->children.size() == 3) {
+            const auto &expected_escape = a->children[2];
+            const auto &actual_escape = b->children[2];
+            // A known escape is part of the prepared LIKE semantics. A typed
+            // NULL placeholder can still receive the current Portal's value.
+            if (expected_escape && expected_escape->kind == lemo::ExpressionKind::TextLiteral &&
+                    (!actual_escape || actual_escape->kind != expected_escape->kind ||
+                     actual_escape->name != expected_escape->name)) return false;
+        }
         for(size_t j=0;j<a->children.size();++j)if(!range_signature(a->children[j],b->children[j]))return false;return true;
     };
     std::function<bool(const lemo::CalendarOffset &,const lemo::CalendarOffset &)> calendar_signature;
@@ -382,6 +405,12 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
     lemo::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
         lemo::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.ordinary_cte==b.ordinary_cte && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        lemo::require(a.projections.size() == b.projections.size(), "parameter binding changed native projection count");
+        for (size_t j = 0; j < a.projections.size(); ++j) {
+            lemo::require(a.projections[j].name == b.projections[j].name &&
+                range_signature(a.projections[j].expression, b.projections[j].expression),
+                "parameter binding changed native projection signature");
+        }
         lemo::require(a.recursive==b.recursive,"parameter binding changed native recursive UNION signature");
         lemo::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
         lemo::require(range_signature(a.limit_expression,b.limit_expression) && range_signature(a.offset_expression,b.offset_expression),"parameter binding changed native slice expression signature");

@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/eliminate_view.hpp"
 #include "lemo/catalyst/analysis/get_column_by_ordinal.hpp"
 #include "lemo/catalyst/analysis/add_metadata_columns.hpp"
@@ -114,9 +115,24 @@ void metadata_contracts() {
         check(rejected,"invalid bucket rejected");
     }
     check(BucketSpec(16,{"x"},{},16).num_buckets == 16, "configured bucket maximum accepted");
-    rejects<std::logic_error>([&] { col.to_plan_stat("x",d::LogicalType::INTEGER); }, "native catalog text binding explicitly unsupported");
+    const auto bound = col.to_plan_stat("x", d::LogicalType::INTEGER);
+    check(bound.min == d::Value::INTEGER(-1) && bound.max == d::Value::INTEGER(10) &&
+        bound.distinct_count == col.distinct_count && bound.null_count == col.null_count &&
+        bound.avg_len == col.avg_len && bound.max_len == col.max_len &&
+        bound.histogram == col.histogram && bound.version == col.version,
+        "catalog statistics bind integer bounds and preserve column metadata");
+    auto legacy = col;
+    legacy.version = 1;
+    legacy.min = "2020-01-01";
+    legacy.max = "2020-01-02";
+    rejects<std::logic_error>([&] { legacy.to_plan_stat("x", d::LogicalType::DATE); },
+        "legacy date statistics require a conversion provider");
     rejects<std::logic_error>([&] { col.to_map("x"); }, "catalog column stats encoding explicitly unsupported");
-    rejects<std::logic_error>([&] { table.stats->to_plan_stats({},true); }, "catalog attribute stats binding explicitly unsupported");
+    const auto output = make<AttributeReference>("x", d::LogicalType::INTEGER, false);
+    const auto plan_stats = table.stats->to_plan_stats({output}, true);
+    check(plan_stats.row_count == table.stats->row_count &&
+        plan_stats.attribute_stats.size() == 1 && plan_stats.attribute_stats.get(*output) == bound,
+        "plan statistics attach the bound column statistics to the output identity");
 }
 void view_and_canonical_contracts() {
     auto x = make<AttributeReference>("x",d::LogicalType::INTEGER,false);
@@ -396,7 +412,9 @@ auto consumer_contracts() {
 }
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();complete_view_description_contracts();view_canonical_type_contracts();effective_view_configuration_contracts();legacy_view_projection_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
+    try {
+        lemo::test::initialize_planner_conf();
+        lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();complete_view_description_contracts();view_canonical_type_contracts();effective_view_configuration_contracts();legacy_view_projection_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
     catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

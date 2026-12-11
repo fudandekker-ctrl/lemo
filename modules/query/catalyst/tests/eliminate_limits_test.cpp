@@ -27,7 +27,9 @@ template<class T> auto as(const LP &plan) {
     auto result = cast<const T>(plan); check(bool(result), "unexpected plan"); return result;
 }
 template<class F> void rejects(F action, const char *part) {
-    try { action(); } catch (const std::exception &e) { check(std::string(e.what()).find(part) != std::string::npos, "wrong rejection"); return; }
+    try { action(); } catch (const std::exception &e) { if (std::string(e.what()).find(part) == std::string::npos)
+            throw std::runtime_error(std::string("expected rejection containing ") + part + ": " + e.what());
+        return; }
     throw std::runtime_error("expected rejection");
 }
 auto literal(int n) { return make<Literal>(duckdb::Value::INTEGER(n)); }
@@ -210,7 +212,7 @@ void failures() {
             check(make<ExclusionFixture>(settings)->execute(merge)==merge,"actual optional exclusion retains original legal limit plan without invoking unavailable services");
         });
     }
-    rejects([&]{make<FullDefaultFixture>()->execute(merge);},"Operator Optimization");
+    rejects([&]{make<FullDefaultFixture>()->execute(merge);},"default batches require query-owned OptimizerServices");
 
 }
 }

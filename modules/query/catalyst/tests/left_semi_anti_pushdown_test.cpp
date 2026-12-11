@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
 #include "lemo/catalyst/optimizer/combine_filters.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
@@ -258,7 +259,9 @@ void combined_batch() {
 }
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
+    try {
+        lemo::test::initialize_planner_conf();
+        lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
         project_and_union(); aggregates(connection); window_and_unary(); join_directions(); combined_batch();
         });std::cout << "Left semi/anti pushdown contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

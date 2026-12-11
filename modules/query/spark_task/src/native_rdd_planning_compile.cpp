@@ -162,7 +162,13 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         auto checked=finalize_native_task_fragment(serialize_native_fragment(connection,plan),{},std::move(output));
         return {std::move(checked),0,{},std::move(layout)};
     }
-    const auto partition_input=selection.root?find_native_partition_input(*selection.root):NativeBatchPlanningRDD::Ptr{};
+    const auto range_value_input = selection.root ? native_range_value_input(*selection.root) :
+        e::PlanningBorrow<const NativeRangePlanningRDD>{};
+    const bool range_value_boundary = range_value_input && selection.inputs.size() == 1 &&
+        selection.inputs[0].owner == range_value_input && selection.inputs[0].role == NativeRDDRegionInputRole::Boundary &&
+        selection.inputs[0].storage_schema && *selection.inputs[0].storage_schema == native_rdd_task_output_schema(*range_value_input);
+    const auto partition_input = selection.root && !range_value_boundary ?
+        find_native_partition_input(*selection.root) : NativeBatchPlanningRDD::Ptr{};
     const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(partition_input);
     const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input);
     auto leaf=selection.root->region();
@@ -397,7 +403,10 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                 "Cartesian cutoff changed its complete map output schema");
             const bool candidate_parent=candidate && candidate->parent()==input.owner &&
                 rdd.region()->children()[0]==input.boundary;
-            require(computed_join_input || candidate_parent || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(input.owner) ||
+            const bool computed_coalesce_input = coalesced_scope && input.owner == coalesced_scope->self() &&
+                selection.inputs.size() == 1 && input.role == NativeRDDRegionInputRole::Boundary &&
+                input.storage_schema && *input.storage_schema == native_rdd_task_output_schema(*coalesced_scope);
+            require(computed_join_input || computed_coalesce_input || range_value_boundary || candidate_parent || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(input.owner) ||
                 cartesian_input || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
@@ -486,7 +495,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             const auto root_limit = e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region());
             const bool ordered_limit = root_limit && !root_limit->child()->output_ordering().empty() &&
                 rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
-            const auto shuffled=computed_join_input_owner(allowed,input.boundary,input.owner);
+            size_t join_side = 0;
+            const auto shuffled = computed_join_input_owner(allowed, input.boundary, input.owner, &join_side);
             const bool ordered_join=shuffled && bool(e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(shuffled->region()));
             if(ordered_local || ordered_limit || ordered_join) {
                 // Task proxies do not inherit an input stream's ordering. Like
@@ -500,10 +510,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                     // An upstream Inner SMJ can advertise an equivalent key
                     // from either side. The isolated task binds the consuming
                     // Join's exact key occurrence at this boundary.
-                    const auto children = shuffled->region()->children();
-                    const auto side = children[0] == input.boundary ? 0u : 1u;
-                    require(children[side] == input.boundary,"ordered Join input lost its actual child");
-                    const auto required = shuffled->region()->required_child_ordering()[side];
+                    const auto required = shuffled->region()->required_child_ordering()[join_side];
                     require(c::SortOrder::ordering_satisfies(ordering,required),
                         "ordered Join computed input does not satisfy its required order");
                     ordering = required;

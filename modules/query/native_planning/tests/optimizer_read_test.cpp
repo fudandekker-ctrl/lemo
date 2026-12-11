@@ -354,12 +354,18 @@ void hash_window_profile(Fixture &f) {
         const auto optimized=optimizer->execute(upper);
         validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
         check(f.splits->value()==0,"Hash Window optimizer proof discovered source partitions");
-        for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
-            auto wrong=partitions;wrong[0]=input->output()[1];
-            rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
-                make(partitions,node<c::RepartitionByExpression>(wrong,input,4)),phase);});
-            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
-                make({node<c::Literal>(d::Value::BIGINT(1))},input),phase);});
+        const auto prepared_input = optimizer->execute(input);
+        for (const auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
+            const auto phase_input = phase == c::OptimizerReadPhase::Before ? input : prepared_input;
+            const c::Expression::Children different_distribution{phase_input->output()[1]};
+            // The logical child can have its own distribution. Physical
+            // preparation is responsible for satisfying the Window keys.
+            validate_native_optimizer_read_plan(*f.connection,
+                make(partitions, node<c::RepartitionByExpression>(different_distribution, phase_input, 4)), phase);
+            rejects<c::UnsupportedOptimizerPath>([&] {
+                validate_native_optimizer_read_plan(*f.connection,
+                    make({node<c::Literal>(d::Value::BIGINT(1))}, phase_input), phase);
+            });
         }
     }
 }
@@ -376,25 +382,35 @@ void window_profile(Fixture &f) {
         "real Window optimizer/FinishAnalysis changed the root or discovered source partitions");
     const auto alias=cast_node<const c::Alias>(window->window_expressions().front());
     const auto expression=cast_node<const c::WindowExpression>(alias->child());
-    const auto group_limit=node<c::WindowGroupLimit>(c::Expression::Children{},window->order_spec(),expression->window_function(),2,input);
     for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
-        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,group_limit,phase);});
         // After proof consumes the actual FinishAnalysis child; the raw
         // fixture scan still contains its original SubqueryAlias qualifier.
         const auto phase_input=phase==c::OptimizerReadPhase::Before?input:actual->children()[0];
+        const auto group_limit = node<c::WindowGroupLimit>(c::Expression::Children{}, window->order_spec(),
+            expression->window_function(), 2, phase_input);
+        validate_native_optimizer_read_plan(*f.connection, group_limit, phase);
+        const auto invalid_group_limit = node<c::WindowGroupLimit>(c::Expression::Children{}, window->order_spec(),
+            node<c::Literal>(d::Value::INTEGER(1)), 2, phase_input);
+        rejects<std::invalid_argument>([&] {
+            validate_native_optimizer_read_plan(*f.connection, invalid_group_limit, phase);
+        });
         validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,phase_input,true),phase);
         if(phase==c::OptimizerReadPhase::After)
             rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
                 ranking_window(*f.connection,input,true),phase);});
-        rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,input,false,false,true),phase);});
+        rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,phase_input,false,false,true),phase);});
         const auto phase_window=phase==c::OptimizerReadPhase::Before?window:
             cast_node<const c::Window>(actual);
-        for(const LP &outside:std::vector<LP>{
-                node<c::Project>(c::Project::ProjectList{node<c::Alias>(c::Rand::from_seed(1),"random")},phase_window),
+        const auto random = node<c::Project>(
+            c::Project::ProjectList{node<c::Alias>(c::Rand::from_seed(1), "random")}, phase_window);
+        rejects<c::UnsupportedOptimizerPath>([&] {
+            validate_native_optimizer_read_plan(*f.connection, random, phase);
+        });
+        for(const LP &consumer:std::vector<LP>{
                 node<c::Sort>(phase_window->order_spec(),false,phase_window),
                 node<c::Repartition>(1,true,phase_window),
                 c::Limit::apply(node<c::Literal>(d::Value::INTEGER(2)),phase_window)})
-            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outside,phase);});
+            validate_native_optimizer_read_plan(*f.connection, consumer, phase);
         const auto hidden=ranking_window(*f.connection,phase_window->child(),true);
         validate_native_optimizer_read_plan(*f.connection,
             node<c::Project>(c::Project::ProjectList{hidden->output().back()},hidden),phase);
@@ -541,9 +557,12 @@ void mixed_aggregate_filter_profile(Fixture &f) {
     check(!maximum->order_dependent(),"mixed FALSE MAX requires actual order-independent native definition");
     const auto floating_sum=bind_native_sum(*f.connection,node<c::Literal>(d::Value::DOUBLE(1.0)));
     check(floating_sum->order_dependent(),"floating SUM must retain its native order-dependent qualification");
-    const auto rejected_sum=node<c::Aggregate>(c::LogicalPlan::Expressions{},
-        c::Aggregate::AggregateList{node<c::Alias>(floating_sum->to_aggregate_expression(false,c::Literal::false_literal()),"unqualified_sum")},input);
-    rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,rejected_sum,c::OptimizerReadPhase::Before);});
+    const auto filtered_sum=node<c::Aggregate>(c::LogicalPlan::Expressions{},
+        c::Aggregate::AggregateList{node<c::Alias>(floating_sum->to_aggregate_expression(false,c::Literal::false_literal()),"filtered_sum")},input);
+    validate_native_optimizer_read_plan(*f.connection, filtered_sum, c::OptimizerReadPhase::Before);
+    const auto empty_sum = f.settings().services->values().empty_aggregate(*floating_sum);
+    check(empty_sum.type() == d::LogicalType::DOUBLE && empty_sum.IsNull(),
+        "native empty floating SUM returns a typed NULL before any ordered accumulation");
     const auto ordinary=bind_native_count_star(*f.connection)->to_aggregate_expression();
     const auto false_count=count->to_aggregate_expression(false,c::Literal::false_literal());
     const auto false_max=maximum->to_aggregate_expression(false,c::Literal::false_literal());
@@ -586,14 +605,25 @@ void mixed_aggregate_filter_profile(Fixture &f) {
         validate_native_optimizer_read_plan(*f.connection,optimizer->execute(plan),c::OptimizerReadPhase::After);
         f.conf->set_conf_string("spark.sql.optimizer.excludedRules",*prior);
     }
-    // Removing the last function needs a separate group-only lowering contract.
-    // Do not widen the current mandatory After proof while installing a service.
+    // A global constant Aggregate still represents the single empty-group result.
     for(const c::Aggregate::AggregateList &results:std::vector<c::Aggregate::AggregateList>{
             {node<c::Alias>(false_count,"only_false")},
             {node<c::Alias>(false_count,"false_count"),node<c::Alias>(false_max,"false_max")}}) {
         const auto plan=node<c::Aggregate>(c::LogicalPlan::Expressions{},results,input);
-        validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::Before);
-        rejects<c::UnsupportedOptimizerPath>([&]{optimizer->execute(plan);});
+        validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+        const auto optimized = optimizer->execute(plan);
+        validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+        const auto aggregate = cast_node<const c::Aggregate>(optimized);
+        check(aggregate && same_output(plan, optimized),
+            "all-FALSE global aggregate preserves its result row and output identity");
+        for (size_t i = 0; i < results.size(); ++i) {
+            const auto alias = cast_node<const c::Alias>(aggregate->aggregate_expressions()[i]);
+            const auto literal = alias ? cast_node<const c::Literal>(alias->child()) : nullptr;
+            const auto expected = i == 0 ? d::Value::BIGINT(0) : d::Value(d::LogicalType::BIGINT);
+            check(literal && literal->value().type() == expected.type() &&
+                d::Value::NotDistinctFrom(literal->value(), expected),
+                "all-FALSE aggregate retains native COUNT and MAX empty results");
+        }
     }
     const auto settings=f.settings();
     check(bool(settings.services->values().empty_aggregate),"default native optimizer lacks empty aggregate service");
@@ -687,9 +717,12 @@ void expand_profile(Fixture &f) {
         for (const LP &input : std::vector<LP>{expanded, limited,
                 node<c::Sort>(c::SortOrder::Ordering{order}, false, limited)}) {
             const auto sum = bind_native_sum(*f.connection, key)->to_aggregate_expression();
-            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection,
-                node<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
-                    node<c::Alias>(sum, "sum")}, input), c::OptimizerReadPhase::Before); });
+            const auto aggregate = node<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
+                node<c::Alias>(sum, "sum")}, input);
+            validate_native_optimizer_read_plan(*f.connection, aggregate, c::OptimizerReadPhase::Before);
+            const auto optimized = optimizer->execute(aggregate);
+            validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+            check(same_output(aggregate, optimized), "Aggregate over Expand preserves its output contract");
         }
     }
     check(f.splits->value() == 0, "Expand qualification must not read or split its seed");
@@ -774,9 +807,17 @@ void union_profile(Fixture &f) {
 void json_pruning_profile(Fixture &f) {
     const auto input = f.scan({TypeKind::Varchar});
     const auto schema = d::LogicalType::STRUCT({{"a", d::LogicalType::INTEGER}, {"b", d::LogicalType::VARCHAR}});
+    const auto project_field = [&](const c::Expression::Ptr &parser) {
+        const auto field = node<c::GetStructField>(parser, 0, "a");
+        // Publish the fixture's output metadata explicitly while leaving the
+        // parser in the native pruning domain with no schema annotations.
+        const auto alias = node<c::Alias>(field, "result", c::ExprId::new_expr_id(),
+            std::vector<std::string>{}, std::optional<c::Metadata>(c::Metadata{}));
+        return node<c::Project>(c::Project::ProjectList{alias}, input);
+    };
     const auto parser = cast_node<const c::JsonToStructs>(bind_native_format_expression(*f.connection,
         node<c::JsonToStructs>(c::AnnotatedType(schema), c::FormatOptions{}, input->output()[0])));
-    const auto plan = project(node<c::GetStructField>(parser, 0, "a"), input);
+    const auto plan = project_field(parser);
     validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
     const auto disabled = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
     const auto parser_width = [&](const LP &candidate) {
@@ -799,9 +840,10 @@ void json_pruning_profile(Fixture &f) {
     const auto optimized = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
     f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior);
     validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
-    check(parser_width(optimized) == 1 && same_output(plan, optimized), "default native optimizer must accept its pruned JSON output");
-    const auto forged = project(node<c::GetStructField>(node<c::JsonToStructs>(c::AnnotatedType(schema),
-        c::FormatOptions{}, input->output()[0]), 0, "a"), input);
+    check(parser_width(optimized) == 1, "default native optimizer must prune the JSON parser schema");
+    check(same_output(plan, optimized), "JSON pruning must preserve the output contract");
+    const auto forged = project_field(node<c::JsonToStructs>(c::AnnotatedType(schema),
+        c::FormatOptions{}, input->output()[0]));
     rejects<std::invalid_argument>([&] { validate_native_optimizer_read_plan(*f.connection, forged, c::OptimizerReadPhase::Before); });
 }
 void decimal_sum_profile(Fixture &f) {
@@ -836,7 +878,7 @@ void decimal_sum_profile(Fixture &f) {
             "excluding DecimalAggregates must retain the legal original native SUM");
         // An unbound permanent primitive cannot borrow the optimizer's admission.
         const auto forged = node<c::Aggregate>(c::LogicalPlan::Expressions{},
-            c::Aggregate::AggregateList{node<c::Alias>(node<c::MakeDecimal>(sum, 38, 2, false), "total")}, input);
+            c::Aggregate::AggregateList{node<c::Alias>(node<c::MakeDecimal>(sum, 38, 2, false), "total")}, aggregate->child());
         rejects<std::invalid_argument>([&] {
             validate_native_optimizer_read_plan(*f.connection, forged, c::OptimizerReadPhase::After);
         });
@@ -987,16 +1029,28 @@ void original_default_chain(Fixture &f) {
         "Finish Analysis", "Rewrite With expression", "Eliminate Distinct", "Inline CTE", "Union", "LocalRelation early",
         "Pullup Correlated Expressions", "Subquery", "Replace Operators", "Aggregate",
         "Operator Optimization before Inferring Filters", "Infer Filters", "Operator Optimization after Inferring Filters",
-        "Push extra predicate through join", "Clean Up Temporary CTE Info", "Early Filter and Projection Push-Down",
-        "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Decimal Optimizations", "Distinct Aggregate Rewrite", "LocalRelation",
+        "Push extra predicate through join", "Clean Up Temporary CTE Info", "Pre CBO Rules", "Early Filter and Projection Push-Down",
+        "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Decimal Optimizations", "Distinct Aggregate Rewrite",
+        "Object Expressions Optimization", "LocalRelation",
         "Optimize One Row Plan", "Check Cartesian Products", "RewriteSubquery", "NormalizeFloatingNumbers",
-        "ReplaceUpdateFieldsExpression", "MergeScalarSubqueries", "Pushdown Filters from PartitionPruning",
+        "ReplaceUpdateFieldsExpression", "Optimize Metadata Only Query", "PartitionPruning",
+        "InjectRuntimeFilter", "MergeScalarSubqueries", "Pushdown Filters from PartitionPruning",
         "Cleanup filters that cannot be pushed down", "Extract Python UDFs", "Infer window group limit", "Replace CTE with Repartition"};
     check(actual == expected, "original nonempty default groups retain complete source order");
     const auto scan_batch = std::find(actual.begin(), actual.end(), "Early Filter and Projection Push-Down") - actual.begin();
+    const std::vector<std::string> expected_scan_rules{
+        "org.apache.spark.sql.execution.datasources.SchemaPruning",
+        "org.apache.spark.sql.execution.datasources.v2.GroupBasedRowLevelOperationScanPlanning",
+        "org.apache.spark.sql.execution.datasources.V1Writes",
+        "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown",
+        "org.apache.spark.sql.execution.datasources.v2.V2ScanPartitioningAndOrdering",
+        "org.apache.spark.sql.execution.datasources.v2.V2Writes",
+        "org.apache.spark.sql.execution.datasources.PruneFileSourcePartitions",
+        "org.apache.spark.sql.execution.datasources.PushVariantIntoScan"};
+    std::vector<std::string> scan_rules;
+    for (const auto &rule : batches[scan_batch].rules) scan_rules.push_back(rule->rule_name());
     check(batches[scan_batch].strategy.kind == e::SparkOptimizer::Strategy::Kind::Once &&
-        batches[scan_batch].rules.size() == 1 && batches[scan_batch].rules[0]->rule_name() ==
-        "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown", "real Scan rule remains in original Once position");
+        scan_rules == expected_scan_rules, "complete scan rule group retains its original Once position");
     check(batches[10].strategy.kind == e::SparkOptimizer::Strategy::Kind::FixedPoint &&
         batches[10].rules == batches[12].rules, "two original Operator fixed-point rounds share concrete rules");
     auto source = f.scan();
@@ -1089,12 +1143,22 @@ void count_one_shuffle_profile(Fixture &f) {
         hash_partitioning->expressions()[1]->semantic_equals(*fields[0]) &&
         hash_partitioning->expressions()[2]->semantic_equals(*fields[2]) && same_output(hash_physical, hash_optimized),
         "default Optimizer/Planner lost Hash key order, duplicate occurrence, count or child output");
-    for (const auto &outside : std::vector<LP>{
-            node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, projected, std::nullopt),
-            node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, projected, 4097),
-            node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{c::Literal::true_literal()}, projected, 4)})
-        for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
-            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, outside, phase); });
+    const auto prepared_projected = optimizer->execute(projected);
+    for (const auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
+        const auto child = phase == c::OptimizerReadPhase::Before ? projected : prepared_projected;
+        const auto key = child->output()[0];
+        for (const auto &outside : std::vector<LP>{
+                node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key}, child, std::nullopt),
+                node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key}, child, 4097),
+                node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{c::Rand::from_seed(1)}, child, 4)}) {
+            rejects<c::UnsupportedOptimizerPath>([&] {
+                validate_native_optimizer_read_plan(*f.connection, outside, phase);
+            });
+        }
+        const auto constant_key = node<c::RepartitionByExpression>(
+            c::LogicalPlan::Expressions{c::Literal::true_literal()}, child, 4);
+        validate_native_optimizer_read_plan(*f.connection, constant_key, phase);
+    }
     check(f.splits->value() == 0, "profile/optimizer/Planner must not invoke partition planning or source reading");
 }
 void inner_join_profile(Fixture &f) {
@@ -1211,7 +1275,11 @@ void closure_and_guards(Fixture &f) {
         rejects<c::UnsupportedOptimizerPath>([&] { optimizer->execute(plan); });
         if (prior) f.conf->set_conf_string(change.first, *prior); else f.conf->unset_conf(change.first);
     }
-    rejects<c::UnsupportedOptimizerPath>([&] { optimizer->execute(node<c::Distinct>(plan)); });
+    const auto distinct = node<c::Distinct>(plan);
+    const auto lowered_distinct = optimizer->execute(distinct);
+    validate_native_optimizer_read_plan(*f.connection, lowered_distinct, c::OptimizerReadPhase::After);
+    check(cast_node<const c::Aggregate>(lowered_distinct) && same_output(distinct, lowered_distinct),
+        "Replace Operators lowers DISTINCT to a qualified Aggregate without changing output identity");
     auto escaped = project(node<c::AttributeReference>("foreign", d::LogicalType::BOOLEAN), source);
     rejects<std::invalid_argument>([&] { optimizer->execute(escaped); });
     auto stale = *equality->native_binding(); stale.can_throw = !stale.can_throw;
@@ -1508,8 +1576,12 @@ void case_conversion_default_profile(Fixture &f) {
             const auto original = project(bind(outer_kind, bind(inner_kind, attribute)), local);
             const auto optimized = optimize(original, enabled);
             const auto evaluator = f.settings().services->values().local_relations;
-            const auto before = evaluator->project(*cast_node<const c::Project>(original), *local);
-            const auto after = evaluator->project(*cast_node<const c::Project>(optimized), *local);
+            const auto before_project = cast_node<const c::Project>(original);
+            const auto after_project = cast_node<const c::Project>(optimized);
+            check(before_project && after_project,
+                "case composition projection fixture must stay evaluable as a Project");
+            const auto before = evaluator->project(*before_project, *local);
+            const auto after = evaluator->project(*after_project, *local);
             check(native_local_relation_data(*before)->equals(*native_local_relation_data(*after)),
                 "default case composition preserves native collation, Unicode, duplicate, empty-string and NULL results");
         }
@@ -1715,8 +1787,10 @@ void like_simplification_default_profile(Fixture &f) {
         // Supplementary prefix/suffix thresholds cannot reuse JVM UTF-16
         // length with DuckDB character Length. The original LIKE stays legal.
         const auto supplementary = project(like(attribute, std::string("😀%x")), local);
-        if (enabled) rejects<c::UnsupportedLikeSimplificationPath>([&] { optimize(supplementary, enabled); });
-        else compare(supplementary, optimize(supplementary, enabled));
+        const auto result = optimize(supplementary, enabled);
+        check(bool(cast_node<const c::Like>(result_expression(result))),
+            "supplementary prefix/suffix remains a native LIKE with either optimizer setting");
+        compare(supplementary, result);
     }
     f.conf->unset_conf("spark.sql.optimizer.excludedRules");
     f.conf->set_conf(saved);
@@ -1728,16 +1802,25 @@ void local_materialization_profile(Fixture &f) {
     const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{key}, native_data(f.lease,
         "SELECT * FROM (VALUES (NULL::BIGINT),(2),(2),(1),(7))t(value)"));
     const auto settings = f.settings();
-    check(!settings.services->values().materialize_nonempty_zero_column_relations,
-        "native optimizer must freeze its supported materialized LocalRelation family");
+    check(settings.services->values().materialize_nonempty_zero_column_relations,
+        "native optimizer settings support materialized zero-column rows");
     auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings);
     const auto empty_projection = node<c::Project>(c::Project::ProjectList{}, input);
-    const auto retained = optimizer->execute(empty_projection);
+    const auto materialized = cast_node<const c::LocalRelation>(optimizer->execute(empty_projection));
+    check(materialized && materialized->output().empty() && materialized->data() &&
+        materialized->data()->row_count() == 5, "materialized zero-column projection preserves row multiplicity");
+    validate_native_optimizer_read_plan(*f.connection, materialized, c::OptimizerReadPhase::After);
+    auto conservative_settings = settings;
+    auto conservative_services = settings.services->values();
+    conservative_services.materialize_nonempty_zero_column_relations = false;
+    conservative_settings.services = node<c::OptimizerServices>(std::move(conservative_services));
+    const auto conservative = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, conservative_settings);
+    const auto retained = conservative->execute(empty_projection);
     const auto project = cast_node<const c::Project>(retained);
     const auto original = project ? cast_node<const c::LocalRelation>(project->child()) : PlanningBorrow<const c::LocalRelation>{};
     check(project && project->output().empty() && original && original->data() == input->data() &&
         original->data()->row_count() == 5 && original->output().size() == 1,
-        "default native conversion must retain Project({}) over its supported original local source");
+        "disabled zero-column conversion retains the projection and its original local source");
     validate_native_optimizer_read_plan(*f.connection, retained, c::OptimizerReadPhase::After);
     const auto normal = node<c::Project>(c::Project::ProjectList{
         node<c::Alias>(node<c::Literal>(d::Value::BIGINT(7)), "value")}, input);
@@ -1747,12 +1830,18 @@ void local_materialization_profile(Fixture &f) {
 }
 void json_round_trip_profile(Fixture &f) {
     const auto type = d::LogicalType::STRUCT({{"n", d::LogicalType::INTEGER}, {"s", d::LogicalType::VARCHAR}});
-    const auto value = node<c::AttributeReference>("v", type, true);
+    // The native inverse proof applies to unannotated schemas.
+    const auto value = node<c::AttributeReference>("v", type, true, c::Metadata{},
+        c::ExprId::new_expr_id(), std::vector<std::string>{},
+        std::optional<c::TypeAnnotationsPtr>(c::TypeAnnotationsPtr{}));
     const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{value}, native_data(f.lease,
         "SELECT v FROM (VALUES (NULL::STRUCT(n INTEGER, s VARCHAR)), (struct_pack(n := 7, s := '雪'))) t(v)"));
     const auto writer = bind_native_format_expression(*f.connection, node<c::StructsToJson>(c::FormatOptions{}, value));
     const auto parser = bind_native_format_expression(*f.connection,
         node<c::JsonToStructs>(c::AnnotatedType(type), c::FormatOptions{}, writer));
+    check(parser->function()->can_eliminate_round_trip(*writer->function()),
+        "JSON fixture must bind a qualified native reader/writer pair");
+    check(parser->nullable() == value->nullable(), "JSON fixture must preserve input nullability");
     const auto plan = project(parser, input);
     validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
     const auto prior = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
@@ -1778,8 +1867,9 @@ void json_round_trip_profile(Fixture &f) {
     f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior);
     validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
     const auto attribute = cast_node<const c::AttributeReference>(expression(optimized));
-    check(attribute && attribute->expr_id() == value->expr_id() && same_output(plan, optimized),
-        "default JSON round-trip elimination must retain native input and declared output identity");
+    check(attribute && attribute->expr_id() == value->expr_id(),
+        "default JSON round-trip elimination must retain the native input attribute");
+    check(same_output(plan, optimized), "JSON round-trip elimination must preserve declared output identity");
 }
 void real_local_relation(Fixture &f) {
     auto attribute = node<c::AttributeReference>("k", d::LogicalType::BIGINT, false);

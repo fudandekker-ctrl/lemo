@@ -24,7 +24,10 @@ using LP = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *fragment) {
     try { action(); } catch (const std::exception &error) {
-        check(std::string(error.what()).find(fragment) != std::string::npos,"unexpected rejection"); return;
+        if (std::string(error.what()).find(fragment) == std::string::npos) {
+            throw std::runtime_error(std::string("unexpected rejection: ") + error.what());
+        }
+        return;
     }
     throw std::runtime_error("expected explicit rejection");
 }
@@ -195,7 +198,7 @@ void contexts_and_failures() {
         });
     }
     auto full=make<Unassembled>();
-    rejects([&]{full->execute(f.join(target));},"Operator Optimization");
+    rejects([&]{full->execute(f.join(target));},"default batches require query-owned OptimizerServices");
 
 }
 void condition_lifetime_and_native_sql() {

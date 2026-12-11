@@ -57,7 +57,6 @@ private:mutable PlanningFields<int> fields_;
 };
 void contracts(lemo::NativePlanningConnection owner) {
     auto connection=owner.get();auto access=CurrentAccess::get();
-    auto setup=connection->Query("SET TimeZone='UTC'"); check(!setup->HasError(),"native timezone available");
     auto oracle=connection->Query("SELECT TIMESTAMPTZ '2020-03-08 00:30:00.123456+00', "
         "timezone('Asia/Kathmandu', TIMESTAMPTZ '2020-03-08 00:30:00.123456+00'), "
         "CAST(timezone('America/Los_Angeles', TIMESTAMPTZ '2020-03-08 00:30:00.123456+00') AS DATE)");
@@ -134,6 +133,9 @@ void contracts(lemo::NativePlanningConnection owner) {
 }
 }
 int main() {
-    try {d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){contracts(owner);});}
+    try {d::DuckDB database(nullptr);
+        auto connection = std::make_unique<d::Connection>(database);
+        check(!connection->Query("SET TimeZone='UTC'")->HasError(), "native timezone available");
+        auto owner = lemo::NativePlanningConnection::create(std::move(connection));lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){contracts(owner);});}
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } return 0;
 }

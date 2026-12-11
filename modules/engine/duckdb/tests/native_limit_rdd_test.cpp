@@ -1,3 +1,4 @@
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -207,6 +208,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
 }
 }
 int main(){try{
+        lemo::test::initialize_planner_conf();
     auto root=util::ThreadContext::bind_root();std::string pattern=(fs::temp_directory_path()/"lemo-base-limit-XXXXXX").string();
     if(!mkdtemp(pattern.data()))throw std::runtime_error("Limit fixture directory");const fs::path directory=pattern;
     DuckDBExecutor writer((directory/"writer").string());auto first=directory/"a.parquet",second=directory/"b.parquet";

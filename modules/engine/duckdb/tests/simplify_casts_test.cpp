@@ -331,7 +331,7 @@ void unwrap_complete_rule(Fixture &f) {
         for (size_t j = i; j < integers.size(); ++j) pairs.emplace_back(integers[i], integers[j]);
         pairs.emplace_back(d::LogicalType::BOOLEAN, integers[i]);
     }
-    for (auto target : {d::LogicalType::FLOAT, d::LogicalType::DOUBLE, d::LogicalType::DECIMAL(4, 2), d::LogicalType::DECIMAL(2, 2)})
+    for (auto target : std::initializer_list<d::LogicalType>{d::LogicalType::FLOAT, d::LogicalType::DOUBLE, d::LogicalType::DECIMAL(4, 2), d::LogicalType::DECIMAL(2, 2)})
         pairs.emplace_back(d::LogicalType::BOOLEAN, target);
     pairs.emplace_back(d::LogicalType::FLOAT, d::LogicalType::FLOAT);
     pairs.emplace_back(d::LogicalType::FLOAT, d::LogicalType::DOUBLE);
@@ -442,7 +442,7 @@ void unwrap_complete_rule(Fixture &f) {
         check(!custom.compiler.can_unwrap_numeric_cast(custom_cast) && forbidden_bind_calls == 0,
             "complete numeric qualification rejects unused inverse overrides before invoking binder");
     }
-    for (const auto &target : {d::LogicalType::FLOAT, d::LogicalType::DOUBLE, d::LogicalType::DECIMAL(4, 2)}) {
+    for (const auto &target : std::initializer_list<d::LogicalType>{d::LogicalType::FLOAT, d::LogicalType::DOUBLE, d::LogicalType::DECIMAL(4, 2)}) {
         Fixture custom;
         const auto column = attr("boolean_inverse", true, d::LogicalType::BOOLEAN);
         const auto conversion = cast(custom, column, target);

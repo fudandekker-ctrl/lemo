@@ -12,7 +12,6 @@
 
 namespace lemo {
 namespace {
-thread_local std::string active_parent;
 thread_local std::vector<RpcTaskTraceLink> active_links;
 std::string identifier() {
     // Re-seed per process: PG backends fork before creating the gRPC runtime.
@@ -40,25 +39,10 @@ const std::string &process_identity() {
 }
 
 }
-bool valid_rpc_trace_parent(const std::string &value) noexcept {
-    if (value.size() != 55 || value.compare(0,3,"00-") || value[35]!='-' || value[52]!='-' ||
-        value.compare(53,2,"01")) return false;
-    for (size_t i=3;i<52;++i) if (i!=35 && !((value[i]>='0' && value[i]<='9') || (value[i]>='a' && value[i]<='f'))) return false;
-    return value.find_first_not_of('0',3)<35 && value.find_first_not_of('0',36)<52;
-}
 std::string new_rpc_trace_parent(const std::string &parent) {
     if (!lemo_query_trace_enabled()) return {};
     return "00-" + (valid_rpc_trace_parent(parent) ? parent.substr(3,32) : identifier()+identifier()) + "-" + identifier() + "-01";
 }
-std::string current_rpc_trace_parent() noexcept {
-    if(!lemo_query_trace_enabled())return {};
-    try{return active_parent;}catch(...){return {};}
-}
-RpcTraceContext::RpcTraceContext(std::string parent) noexcept
-    : previous_(std::move(active_parent)), previous_decision_(lemo_query_trace_exchange(valid_rpc_trace_parent(parent) ? 1 : 0)) {
-    active_parent = valid_rpc_trace_parent(parent) ? std::move(parent) : std::string{};
-}
-RpcTraceContext::~RpcTraceContext() noexcept { active_parent=std::move(previous_); lemo_query_trace_exchange(previous_decision_); }
 RpcTaskTraceLinks::RpcTaskTraceLinks(std::vector<RpcTaskTraceLink> links) noexcept : previous_(std::move(active_links)) { active_links=std::move(links); }
 RpcTaskTraceLinks::~RpcTaskTraceLinks() noexcept { active_links=std::move(previous_); }
 void rpc_task_trace_link(const std::string &submission,const std::string &query,

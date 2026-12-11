@@ -129,6 +129,7 @@
 
 namespace {
 namespace c = lemo::catalyst;
+struct ConfScope final : c::SQLConfHelper { using SQLConfHelper::with_sql_conf; };
 namespace d = duckdb;
 using Ptr = c::LogicalPlan::Ptr;
 using Exprs = c::LogicalPlan::Expressions;
@@ -3453,7 +3454,6 @@ void create_temp_view_using_contracts() {
     check(display.find("hidden endpoint") == std::string::npos && display.find("URL inside value") == std::string::npos && display.find("hidden credential") == std::string::npos &&
         display.find("kept") != std::string::npos && display.find("*********(redacted)") != std::string::npos && plan->options() == options,
         "temp-view short diagnostic applies actual SQLConf URL then secret redaction to keys/values without modifying original options");
-    struct ConfScope final : c::SQLConfHelper { using SQLConfHelper::with_sql_conf; };
     ConfScope{}.with_sql_conf({{"spark.sql.redaction.options.regex", ""}}, [&] {
         check(plan->arg_string(25).find("kept") == std::string::npos, "explicit empty redaction pattern redacts every value");
     });
@@ -3787,7 +3787,6 @@ void merge_rows_description_contracts() {
     check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code(), "MergeRows full Product clone preserves diagnostic content");
     const auto moved_groups = make<Merge>(truth, falsehood, Merge::Instructions{keep, discard}, Merge::Instructions{}, Merge::Instructions{split}, true, output, child);
     check(!moved_groups->fast_equals(*plan) && moved_groups->as_code() != plan->as_code(), "instruction group boundaries enter identity and full diagnostics");
-    struct ConfScope final : c::SQLConfHelper { using SQLConfHelper::with_sql_conf; };
     const auto sensitive = ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "true"}}, [&] {
         return make<Merge>(truth, falsehood, Merge::Instructions{}, Merge::Instructions{}, Merge::Instructions{}, true, c::LogicalPlan::Attributes{}, child);
     });
@@ -4723,12 +4722,12 @@ void logical_relation_source_contracts() {
     for (const auto &key : keys) previous.emplace_back(conf->contains(key), conf->get_conf_string(key, std::nullopt));
     conf->set_conf_string(keys[3], "false");
     c::PlanSchema schema;
-    for (int i = 0; i < 27; ++i) schema.fields.emplace_back("relation_col_" + std::to_string(i), d::LogicalType::INTEGER, i != 0);
+    for (int i = 0; i < 27; ++i) schema.fields.push_back({"relation_col_" + std::to_string(i), d::LogicalType::INTEGER, i != 0, {}, {}});
     const auto nested_type = d::LogicalType::STRUCT({{"nested", d::LogicalType::INTEGER}});
-    const auto nested_facts = c::TypeAnnotations::struct_type(nested_type, {c::StructField("nested", d::LogicalType::INTEGER, false)});
-    schema.fields[0] = c::StructField("relation_col_0", nested_type, false, {}, nested_facts);
+    const auto nested_facts = c::TypeAnnotations::struct_type(nested_type, {c::StructField{"nested", d::LogicalType::INTEGER, false, {}, {}}});
+    schema.fields[0] = c::StructField{"relation_col_0", nested_type, false, {}, nested_facts};
     const auto raw = c::MetadataBuilder{}.put("__CHAR_VARCHAR_TYPE_STRING", std::string("varchar(12)")).build();
-    schema.fields.back() = c::StructField("relation_col_26", d::LogicalType::VARCHAR, true, raw);
+    schema.fields.back() = c::StructField{"relation_col_26", d::LogicalType::VARCHAR, true, raw, {}};
     const auto provider = make<LogicalRelationSourceProbe>(schema, 321);
     const auto plain = ds::LogicalRelation::from_relation(access, provider);
     check(provider->schema_calls == 1 && plain->output().size() == 27 && !plain->catalog_table() && !plain->is_streaming() && !plain->get_stream() &&
@@ -4820,7 +4819,7 @@ void logical_relation_source_contracts() {
     const auto session = make<DescriptionRDDSession>(99);
     const auto index = make<LogicalRelationIndexProbe>();
     const auto format = make<LogicalRelationMetadataFormat>();
-    c::PlanSchema file_schema; file_schema.fields.emplace_back("_METADATA", d::LogicalType::INTEGER, false);
+    c::PlanSchema file_schema; file_schema.fields.push_back({"_METADATA", d::LogicalType::INTEGER, false, {}, {}});
     const auto fs = make<ds::HadoopFsRelation>(index, c::PlanSchema{}, file_schema, std::nullopt, format, ds::WriteOptions{}, session);
     const auto session_reads = session->conf_reads;
     const auto user = make<c::AttributeReference>("_METADATA", d::LogicalType::INTEGER, false);
@@ -5209,7 +5208,6 @@ void shape_description_contracts() {
     const auto upper_type = d::LogicalType::STRUCT({{"Inner", d::LogicalType::INTEGER}}), lower_type = d::LogicalType::STRUCT({{"inner", d::LogicalType::INTEGER}});
     const auto upper = make<c::AttributeReference>("upper", upper_type), lower = make<c::AttributeReference>("lower", lower_type);
     const auto nested = make<c::Unpivot>(std::optional<c::Unpivot::NamedList>(c::Unpivot::NamedList{}), std::optional<c::Unpivot::Values>(c::Unpivot::Values{{upper}, {lower}}), std::optional<c::Unpivot::Aliases>{}, "v", std::vector<std::string>{"x"}, child);
-    struct ConfScope final : c::SQLConfHelper { using SQLConfHelper::with_sql_conf; };
     check(ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "false"}}, [&] { return nested->values_type_coercioned(); }) &&
         !ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "true"}}, [&] { return nested->values_type_coercioned(); }), "Unpivot sameType follows current SQLConf for nested field names");
     const auto transpose = make<c::Transpose>(Attrs{key, aggregate});
@@ -5238,7 +5236,6 @@ void source_set_description_contracts() {
     const auto b = make<c::AttributeReference>("right", lower_type, true);
     const auto renamed = make<c::AttributeReference>("renamed", renamed_type, true);
     const auto left = make<c::LocalRelation>(Attrs{a}), right = make<c::LocalRelation>(Attrs{b}), other = make<c::LocalRelation>(Attrs{renamed});
-    struct ConfScope final : c::SQLConfHelper { using SQLConfHelper::with_sql_conf; };
     check(ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "false"}}, [&] { return make<c::Intersect>(left, right, false)->resolved() && make<c::Except>(left, right, true)->resolved(); }),
         "SetOperation sameType ignores nested name case when SQLConf is insensitive");
     check(ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "true"}}, [&] { return !make<c::Intersect>(left, right, false)->resolved() && !make<c::Except>(left, right, false)->resolved(); }),
@@ -6202,7 +6199,7 @@ public:
         throw std::logic_error("metadata helper must not read operation command");
     }
     int command_reads() const { return fields_.get<4>(); }
-    c::PlanningBorrow<const c::connector::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override { throw std::logic_error("no row scan provider"); }
+    c::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override { throw std::logic_error("no row scan provider"); }
     c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override { throw std::logic_error("no row write provider"); }
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
 private:
@@ -6650,7 +6647,7 @@ public:
     bool represent_update_as_delete_and_insert() const override { ++fields_.get<4>(); return fields_.get<2>(); }
     int split_reads() const { return fields_.get<4>(); }
     int id_reads() const { return fields_.get<5>(); }
-    c::PlanningBorrow<const c::connector::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override { throw std::logic_error("no delta scan provider"); }
+    c::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override { throw std::logic_error("no delta scan provider"); }
     c::connector::DeltaWriteBuilder::Ptr new_delta_write_builder(c::connector::LogicalWriteInfo::Ptr) const override { throw std::logic_error("no delta write provider"); }
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
 private:

@@ -300,6 +300,9 @@ void ordered_filter_native_contracts() {
 
 void optimize_rand_source_contracts() {
     auto access = CurrentAccess::get();
+    duckdb::DuckDB database(nullptr);
+    duckdb::Connection connection(database);
+    const lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
     const auto source_range = OptimizeRand::Qualification::make(access, std::tuple<>{},
         [](PlanningOwnerAccess &, const std::tuple<> &, const Rand &) { return true; });
     const auto optimize = make<OptimizeRand>(source_range);
@@ -327,8 +330,9 @@ void optimize_rand_source_contracts() {
     };
     for (const auto &item : cases) for (int op = 0; op < 4; ++op) for (bool reversed : {false, true}) {
         const auto constant = make<Literal>(duckdb::Value::DOUBLE(item.value));
-        const auto before = comparison(op, reversed ? Expression::Ptr(constant) : Expression::Ptr(random),
-            reversed ? Expression::Ptr(random) : Expression::Ptr(constant));
+        const auto before = compiler.bind_comparison(comparison(op,
+            reversed ? Expression::Ptr(constant) : Expression::Ptr(random),
+            reversed ? Expression::Ptr(random) : Expression::Ptr(constant)));
         const auto original = make<Project>(Project::ProjectList{make<Alias>(before, "flag")}, leaf);
         const auto result = optimize->apply(original);
         const auto after = cast<const Alias>(cast<const Project>(result)->project_list()[0])->child();
@@ -595,7 +599,10 @@ void native_batch_assembly() {
     catch (const CartesianProductError &) { rejected = true; }
     check(rejected, "query crossJoinEnabled setting reaches actual Cartesian checker");
     bool incomplete = false;
-    try { probe->execute(row()); } catch (const UnsupportedOptimizerPath &) { incomplete = true; }
+    try { probe->execute(row()); }
+    catch (const std::invalid_argument &error) {
+        incomplete = std::string(error.what()) == "EliminateOuterJoin requires native constant evaluation";
+    }
     check(incomplete, "available native services cannot turn incomplete default into partial optimizer");
 }
 void explicit_native_assembly_exclusions() {

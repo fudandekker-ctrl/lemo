@@ -119,11 +119,15 @@ void complete_description_contracts() {
     const auto left = make<Source>(Attrs{a}), right = make<Source>(Attrs{b});
     const auto exists = attribute("exists");
     const auto existence = make<c::Join>(left, right, make<c::ExistenceJoin>(exists));
-    const auto nullable_existence = make<c::Join>(left, right, make<c::ExistenceJoin>(exists->with_nullability(true)));
+    const auto nullable_exists = exists->with_nullability(true);
+    const auto nullable_existence = make<c::Join>(left, right, make<c::ExistenceJoin>(nullable_exists));
     check(existence->as_code().find(exists->as_code()) != std::string::npos &&
-        existence->to_json().find(exists->to_json()) != std::string::npos &&
-        existence->as_code() != nullable_existence->as_code() && existence->to_json() != nullable_existence->to_json(),
-        "Join Product diagnostics retain full ExistenceJoin attribute including nullability");
+        nullable_existence->as_code().find(nullable_exists->as_code()) != std::string::npos,
+        "Join code rendering includes the ExistenceJoin attribute");
+    check(existence->to_json().find(exists->to_json()) != std::string::npos &&
+        nullable_existence->to_json().find(nullable_exists->to_json()) != std::string::npos &&
+        existence->to_json() != nullable_existence->to_json() && !existence->fast_equals(*nullable_existence),
+        "Join JSON and structural identity distinguish ExistenceJoin nullability");
     const auto mark_attribute = exists->with_nullability(true);
     const auto mark = make<c::Join>(left, right, make<c::NullableMarkJoin>(mark_attribute));
     check(mark->as_code().find(mark_attribute->as_code()) != std::string::npos &&

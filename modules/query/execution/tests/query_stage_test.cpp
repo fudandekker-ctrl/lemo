@@ -1520,6 +1520,7 @@ void adaptive_replanning_core() {
     // The fallback can leave the source plan unchanged. Use the actual
     // LogicalQueryStage to test that the failed attempt closed its link scope.
     rejects([&]{input->set_logical_link(replaced);});
+    check(input->logical_link() == lp, "failed reoptimization leaves the original physical back-link");
     strategy->candidate({},2);bool real=false;try{controller->adopt();}catch(const Error &error){real=std::string(error.what())=="fixture real planner error";}
     check(real && controller->pending().size()==1,"real planner errors propagate instead of safe fallback");
     // A containing physical node is chosen first for a partial logical subtree.
@@ -1734,7 +1735,7 @@ void adaptive_final_plan_action() {
                 return aq::MaterializationFuture(std::get<0>(captures));
             });
     };
-    auto cache_scan = make<LoadedCacheScan>(k);
+    auto cache_scan = make<LoadedCacheScan>(k, false);
     cache_scan->set_logical_link(lp);
     auto cache_controller = make<ReplanController>(cache_scan,context,optimizer,
         make<ReplanPlanner>(make<ReplanStrategy>()),make<aq::SimpleCostEvaluator>(false),make<ReplanTrace>());

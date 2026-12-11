@@ -56,9 +56,9 @@ template<class Left, class Right> bool same_output(const c::PlanningBorrow<Left>
         if (!a[i] || !b[i] || !a[i]->fast_equals(*b[i])) return false;
     return true;
 }
-template<class Error, class F> void rejects(F action) {
+template<class Error, class F> void rejects(F action, int line = __builtin_LINE()) {
     try { action(); } catch (const Error &) { return; }
-    throw std::runtime_error("required native read analysis error was not preserved");
+    throw std::runtime_error("expected native read analysis rejection at line " + std::to_string(line));
 }
 LP read_query(d::Connection &connection) {
     Schema schema{{7, "key", {TypeKind::BigInt}, false}, {31, "value", {TypeKind::Varchar}, true}};
@@ -122,12 +122,19 @@ void hash_window_profile(d::Connection &connection) {
         validate_native_analyzer_read_plan(connection,typed);validate_native_analyzer_read_plan(connection,upper);
         check(!typed->analyzed() && !upper->analyzed(),"Hash Window proof impersonated Analyzer authority");
         auto wrong=partitions;wrong[0]=input->output()[1];
-        rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
-            make(partitions,planning_node<c::RepartitionByExpression>(wrong,input,4)));});
+        const auto differently_partitioned = make(partitions,
+            planning_node<c::RepartitionByExpression>(wrong, input, 4));
+        validate_native_analyzer_read_plan(connection, differently_partitioned);
+        check(same_output(differently_partitioned->child(), input) &&
+              differently_partitioned->partition_spec() == partitions &&
+              !differently_partitioned->analyzed(),
+            "Window admission leaves its distribution requirement to physical preparation");
         rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,
             make({planning_node<c::Literal>(d::Value::BIGINT(1))},input));});
-        rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,
-            make(partitions,planning_node<c::Repartition>(1,true,input)));});
+        const auto single_bucket = make(partitions, planning_node<c::Repartition>(1, true, input));
+        validate_native_analyzer_read_plan(connection, single_bucket);
+        check(single_bucket->partition_spec() == partitions && !single_bucket->analyzed(),
+            "Window admission preserves the partition specification over a single-bucket child");
     }
 }
 void window_profile(d::Connection &connection) {
@@ -163,7 +170,14 @@ void window_profile(d::Connection &connection) {
     rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,input,false,false,true));});
     const auto group_limit=planning_node<c::WindowGroupLimit>(c::Expression::Children{},window->order_spec(),
         analyzed->window_function(),2,input);
-    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,group_limit);});
+    validate_native_analyzer_read_plan(connection, group_limit);
+    check(same_output(group_limit, input) && !group_limit->analyzed(),
+        "WindowGroupLimit proof preserves input output and analysis state");
+    const auto computed_order = CatalystExpressionCompiler(connection, c::AttributeSeq(input->output())).bind_order(
+        planning_node<c::SortOrder>(c::Literal::true_literal(), c::SortDirection::ascending()));
+    const auto computed_limit = planning_node<c::WindowGroupLimit>(
+        c::Expression::Children{}, c::SortOrder::Ordering{computed_order}, analyzed->window_function(), 2, input);
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection, computed_limit);});
     const auto duplicate=planning_node<c::Project>(c::Project::ProjectList{input->output().back(),input->output().back()},input);
     rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,duplicate));});
     const auto upper=planning_node<c::Project>(c::Project::ProjectList{
@@ -182,12 +196,17 @@ void window_profile(d::Connection &connection) {
     // Raw default-frame root coverage remains above. Upper typed ingress must
     // export actual AttributeReferences, which requires its canonical frame;
     // Alias::to_attribute does not fabricate identities for unresolved children.
-    for(const LP &outside:std::vector<LP>{
-            planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(c::Rand::from_seed(1),"random")},window),
-            planning_node<c::Sort>(window->order_spec(),false,window),
-            planning_node<c::Repartition>(1,true,window),
-            c::Limit::apply(planning_node<c::Literal>(d::Value::INTEGER(2)),window)})
-        rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,outside);});
+    const auto random_projection = planning_node<c::Project>(c::Project::ProjectList{
+        planning_node<c::Alias>(c::Rand::from_seed(1), "random")}, window);
+    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection, random_projection);});
+    for (const LP &consumer : std::vector<LP>{
+            planning_node<c::Sort>(window->order_spec(), false, window),
+            planning_node<c::Repartition>(1, true, window),
+            c::Limit::apply(planning_node<c::Literal>(d::Value::INTEGER(2)), window)}) {
+        validate_native_analyzer_read_plan(connection, consumer);
+        check(same_output(consumer, window) && !consumer->analyzed() && !window->analyzed(),
+            "Window consumer proof preserves output and analysis state");
+    }
     rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
         planning_node<c::Project>(c::Project::ProjectList{fake->output().back()},fake));});
     const auto foreign=planning_node<c::AttributeReference>("foreign",d::LogicalType::BIGINT,false);
@@ -218,8 +237,14 @@ void native_domain(d::Connection &connection) {
     for (const auto &outside : std::vector<LP>{
             planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, plan, std::nullopt),
             planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, plan, 4097),
-            planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{c::Literal::true_literal()}, plan, 4)})
+            planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{
+                planning_node<c::SortOrder>(fields[0], c::SortDirection::ascending())}, plan, 4)})
         rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, outside); });
+    const auto constant_hash = planning_node<c::RepartitionByExpression>(
+        c::LogicalPlan::Expressions{c::Literal::true_literal()}, plan, 4);
+    validate_native_analyzer_read_plan(connection, constant_hash);
+    check(same_output(constant_hash, plan) && !constant_hash->analyzed(),
+        "constant Hash key preserves output and analysis state");
     auto foreign_key = planning_node<c::AttributeReference>("key", d::LogicalType::BIGINT, false);
     rejects<std::invalid_argument>([&] { validate_native_analyzer_read_plan(connection,
         planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{foreign_key}, plan, 4)); });
@@ -231,8 +256,10 @@ void native_domain(d::Connection &connection) {
     rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
         planning_node<c::Sort>(c::SortOrder::Ordering{planning_node<c::SortOrder>(plan->output()[0],c::SortDirection::ascending())},false,plan));});
     const auto constant_order=ordering.bind_order(planning_node<c::SortOrder>(c::Literal::true_literal(),c::SortDirection::ascending()));
-    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,
-        planning_node<c::Sort>(c::SortOrder::Ordering{constant_order},false,plan));});
+    const auto constant_sort = planning_node<c::Sort>(c::SortOrder::Ordering{constant_order}, false, plan);
+    validate_native_analyzer_read_plan(connection, constant_sort);
+    check(same_output(constant_sort, plan) && !constant_sort->analyzed(),
+        "constant Sort key preserves output and analysis state");
     auto project = planning_cast<const c::Project>(plan);
     auto input = project->child();
     auto foreign = planning_node<c::AttributeReference>("key", d::LogicalType::BIGINT, false);
@@ -249,12 +276,18 @@ void native_domain(d::Connection &connection) {
     auto stale = *comparison->native_binding(); stale.can_throw = !stale.can_throw;
     auto corrupted = planning_node<c::Filter>(comparison->with_native_binding(stale), filter->child());
     rejects<std::invalid_argument>([&] { validate_native_analyzer_read_plan(connection, corrupted); });
-    rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, planning_node<c::Distinct>(plan)); });
+    const auto distinct = planning_node<c::Distinct>(plan);
+    validate_native_analyzer_read_plan(connection, distinct);
+    check(same_output(distinct, plan) && !distinct->analyzed(),
+        "Distinct proof preserves output and analysis state");
     auto same_type_cast = CatalystExpressionCompiler(connection, c::AttributeSeq(input->output())).bind_cast(
         planning_node<c::Cast>(input->output()[0], input->output()[0]->data_type()));
-    auto unsupported_cast = planning_node<c::Project>(c::Project::ProjectList{
+    const auto cast_project = planning_node<c::Project>(c::Project::ProjectList{
         planning_node<c::Alias>(same_type_cast, "cast")}, input);
-    rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, unsupported_cast); });
+    validate_native_analyzer_read_plan(connection, cast_project);
+    check(cast_project->output().size() == 1 &&
+          cast_project->output()[0]->data_type() == input->output()[0]->data_type() &&
+          !cast_project->analyzed(), "bound identity Cast preserves type and analysis state");
     auto leaf = planning_node<c::OneRowRelation>();
     validate_native_analyzer_read_plan(connection, leaf);
     check(!leaf->analyzed(), "OneRow leaf declarations are not compiled as empty-scope references");
@@ -331,9 +364,12 @@ void expand_profile(d::Connection &connection) {
         for (const LP &input : std::vector<LP>{expanded, limited,
                 planning_node<c::Sort>(c::SortOrder::Ordering{order}, false, limited)}) {
             const auto sum = bind_native_sum(connection, key)->to_aggregate_expression();
-            rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection,
-                planning_node<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
-                    planning_node<c::Alias>(sum, "sum")}, input)); });
+            const auto aggregate = planning_node<c::Aggregate>(
+                c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{planning_node<c::Alias>(sum, "sum")}, input);
+            validate_native_analyzer_read_plan(connection, aggregate);
+            check(aggregate->output().size() == 1 &&
+                  aggregate->output()[0]->data_type() == sum->data_type() && !aggregate->analyzed(),
+                "Aggregate over Expand preserves the bound result type and analysis state");
         }
     }
 }
@@ -411,7 +447,7 @@ class LateUnsupported final : public c::Rule<c::LogicalPlan> {
     static GCArgs prepare(c::PlanningOwnerAccess &) {return {"NativeReadPostHocProbe"};}
 public:
     LateUnsupported(c::PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(std::get<0>(args)),true) {}
-    Ptr apply(const Ptr &plan) const override { return planning_node<c::Distinct>(plan); }
+    Ptr apply(const Ptr &plan) const override { return planning_node<c::Repartition>(2, true, plan); }
 };
 class AnalyzerHost final : public c::Analyzer {
     using Rules=std::vector<c::PlanningBorrow<const c::Rule<c::LogicalPlan>>>;
@@ -491,14 +527,21 @@ void original_analyzer(d::DuckDB &,const NativePlanningConnection &owner) {
             check(references != resolution->rules.end() && std::next(references) != resolution->rules.end() &&
                 (*std::next(references))->rule_name() == "org.apache.spark.sql.catalyst.analysis.ResolveLateralColumnAliasReference",
                 "source ResolveReferences/LCA adjacency preserved");
-            check(std::none_of(batches.begin(), batches.end(), [](const auto &batch) { return batch.name == "UDF" || batch.name == "DML rewrite"; }),
-                "empty inapplicable groups filtered without fake rules");
+            check(std::none_of(batches.begin(), batches.end(), [](const auto &batch) { return batch.name == "UDF"; }),
+                "empty UDF batch is filtered");
+            const auto dml = std::find_if(batches.begin(), batches.end(), [](const auto &batch) {
+                return batch.name == "DML rewrite";
+            });
+            check(dml != batches.end() && dml->rules.size() == 2 &&
+                dml->rules[0]->rule_name() == "org.apache.spark.sql.catalyst.analysis.RewriteUpdateTable" &&
+                dml->rules[1]->rule_name() == "org.apache.spark.sql.catalyst.analysis.RewriteMergeIntoTable",
+                "DML rewrite retains the registered Update and Merge rules");
             auto plan = read_query(connection); auto tracker=planning_node<c::QueryPlanningTracker>();
             check(!plan->analyzed(), "adapter does not pre-mark analyzed");
             auto analyzed = analyzer->execute_and_check(plan, *tracker);
             check(analyzed->analyzed() && checks->value() == 2, "real default Analyzer and CheckAnalysis complete after unconditional pre/post proof");
             check(analyzer->execute_and_check(analyzed, *tracker) == analyzed && checks->value() == 3, "analyzed fast path retains original object without re-executing batches but still proves native capability");
-            auto invalid = planning_node<c::Distinct>(read_query(connection));
+            auto invalid = planning_node<c::Repartition>(2, true, read_query(connection));
             rejects<c::UnsupportedAnalysisPath>([&] { analyzer->execute_and_check(invalid, *tracker); });
             check(checks->value() == 4 && !invalid->analyzed(), "pre-proof refuses outside-domain input before any successful analysis");
             auto corrupted=planning_node<AnalyzerHost>(manager, settings); corrupted->set_after({planning_node<LateUnsupported>()});
@@ -507,7 +550,7 @@ void original_analyzer(d::DuckDB &,const NativePlanningConnection &owner) {
             check(checks->value() == 6 && !original->analyzed(), "post-proof catches unsupported extension output before CheckAnalysis can mark success");
             // These deliberately forged markers are negative fixtures: the
             // native proof must reject them instead of using a marker as authority.
-            auto marked_outside = planning_node<c::Distinct>(read_query(connection));
+            auto marked_outside = planning_node<c::Repartition>(2, true, read_query(connection));
             marked_outside->set_analyzed();
             rejects<c::UnsupportedAnalysisPath>([&] { analyzer->execute_and_check(marked_outside, *tracker); });
             auto fresh_project = planning_cast<const c::Project>(read_query(connection));
@@ -545,7 +588,7 @@ void original_analyzer(d::DuckDB &,const NativePlanningConnection &owner) {
             const auto rejected_builder = IdentifierPlan::PlanBuilder::make(access, std::tuple<>{},
                 [](c::PlanningOwnerAccess &access, const std::tuple<> &, const std::vector<std::string> &,
                         const c::LogicalPlan::Children &children) -> LP {
-                    return c::NodeFactory<c::Distinct>::make(access, children.at(0));
+                    return c::NodeFactory<c::Repartition>::make(access, 2, true, children.at(0));
                 });
             rejects<c::UnsupportedAnalysisPath>([&] {
                 analyzer->execute(planning_node<IdentifierPlan>(identifier_text,
@@ -677,7 +720,10 @@ void union_compatibility_lifetime(lemo::execution::PlanningHeapHost &heap,d::Duc
 
 } // namespace
 int main(int argc, char **argv) {
-    try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;
+    try {
+        lemo::test::initialize_planner_conf();
+        d::DuckDB database(nullptr);
+        lemo::execution::PlanningHeapHost heap;
         if (argc == 2 && std::string(argv[1]) == "--intersect-distinct") {
             heap.invoke([&](c::PlanningOwnerAccess &) {
                 intersect_distinct_compatibility(NativePlanningConnection::create(std::make_unique<d::Connection>(database)));

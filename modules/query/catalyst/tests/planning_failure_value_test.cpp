@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/planning_failure_value.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -115,6 +116,7 @@ void reject_unknown_types() {
 } // namespace
 int main() {
     try {
+        lemo::test::initialize_planner_conf();
         lemo::execution::PlanningHeapHost host;
         host.invoke([](lemo::execution::PlanningOwnerAccess &access) {
             structured_fields_and_detachment(access);

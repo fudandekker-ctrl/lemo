@@ -135,7 +135,10 @@ auto original_batch() {
         });
     }
     bool rejected = false;
-    try { make<UnassembledOptimizer>(settings)->default_batches(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
+    try { make<UnassembledOptimizer>(settings)->default_batches(); }
+    catch (const std::invalid_argument &error) {
+        rejected = std::string(error.what()) == "EliminateOuterJoin requires native constant evaluation";
+    }
     check(rejected,"one complete source batch does not open incomplete full default optimizer");
     return original;
 }

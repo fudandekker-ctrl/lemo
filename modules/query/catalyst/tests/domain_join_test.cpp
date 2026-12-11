@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -116,7 +117,9 @@ void deduplicate_contract(const DomainJoinRewriteOptions &options){
     check(identity.first==inner && identity.second[0]==condition,"no collision returns original plan/conditions");
 }
 }
-int main(){try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+int main(){try{
+ lemo::test::initialize_planner_conf();
+ duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
  lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
  using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
  DomainJoinRewriteOptions options;options.bind_comparison=closure<CorrelationComparisonBinder>(Captures{qualify_native(lease)},[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).bind_comparison(e);});

@@ -1096,7 +1096,7 @@ void metrics_completion(const Directory &directory) {
         auto thread = util::ThreadContext::bind_root(); test::initialize_planner_conf();
         auto session = make<Session>(directory.path / "metrics-services");
         auto input = session->read(fixed);
-        auto connection = NativePlanningConnection::create();
+        auto connection = session->connection_owner();
         auto count = bind_native_count_star(*connection.get())->to_aggregate_expression();
         auto sum = bind_native_sum(*connection.get(), input->output()[0])->to_aggregate_expression();
         auto avg = bind_native_catalyst_aggregate(*connection.get(), "avg", {input->output()[0]})->to_aggregate_expression();
@@ -1244,7 +1244,7 @@ void generate_output_rows_metrics(const Directory &directory,bool positional=fal
             original=generated->metrics().at("numOutputRows");
             auto copied=cast<e::GenerateExec>(generated->make_copy({child}));
             check(copied->metrics().at("numOutputRows")->id()!=original->id(),"ordinary Generate copy shared a runtime metric");
-            auto child_view=child->make_copy(child->children());
+            auto child_view=child->make_copy(child->children().to_vector());
             check(generated->with_native_input(child_view)->metrics().at("numOutputRows")==original,
                 "native Generate input alignment replaced its original metric");
             // Filter reads the element, not PosExplode's position. Ordinary

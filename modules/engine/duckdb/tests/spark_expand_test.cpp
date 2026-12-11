@@ -1,3 +1,4 @@
+#include <duckdb/parser/statement/select_statement.hpp>
 #include "lemo/catalyst/expressions/monotonically_increasing_id.hpp"
 #include "lemo/native_planning/offset.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -45,6 +46,14 @@ namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
 using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection");}
+std::vector<lemo::NativeFragmentInput> fragment_input(
+    d::Connection &connection, const lemo::NativeFragmentSource &source, const std::string &sql) {
+    auto statements = connection.ExtractStatements(sql);
+    check(statements.size() == 1, "expected one fragment input query");
+    std::vector<lemo::NativeFragmentInput> inputs;
+    inputs.push_back({source, std::move(statements.front()->Cast<d::SelectStatement>().node), {}});
+    return inputs;
+}
 class Input final:public e::LeafExecNode{
     using Output=c::FieldCodec<Attributes>::Stored;using Order=c::FieldCodec<c::SortOrder::Ordering>::Stored;
     struct GCArgs{GCBase base;std::tuple<Output,cppgc::Member<const c::Partitioning>,Order> fields;};friend struct c::NodeFactory<Input>;
@@ -135,7 +144,7 @@ void replicate_rows_contract() {
         };
         auto plan = build();
         const auto fragment = lemo::serialize_native_replicate_rows_fragment(sender, plan);
-        const auto task_source = lemo::NativeTaskSource{1,source.identity,lemo::native_intermediate_schema(source.types)};
+        const auto task_source = lemo::NativeTaskSource{1,source.identity,lemo::native_intermediate_schema(d::vector<d::LogicalType>(source.types.begin(), source.types.end()))};
         const auto task = lemo::native_task_fragment(fragment, {task_source}, lemo::native_intermediate_schema(plan.types));
         check(task.format_version == 94 && lemo::native_task_protocol(task) == 105 && task.generators &&
             task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
@@ -145,7 +154,7 @@ void replicate_rows_contract() {
             ",10::INTEGER),(2,NULL),(0,30),(-1,40),(1,10))t(n,v)";
         d::DuckDB database2(nullptr); d::Connection receiver(database2);
         lemo::register_native_fragment_source(receiver, source);
-        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source,rows}}));
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, fragment_input(receiver, source, rows)));
         check(result->RowCount() == 6, "ReplicateRows changed positive/zero/negative multiplier cardinality");
         size_t nulls = 0;
         for (size_t i = 0; i < result->RowCount(); ++i) {
@@ -154,14 +163,14 @@ void replicate_rows_contract() {
         }
         check(nulls == 2, "ReplicateRows lost NULL payload duplicates");
         auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source,std::string("SELECT NULL::") + type + " n,NULL::INTEGER v WHERE false"}}));
+            fragment_input(receiver, source, std::string("SELECT NULL::") + type + " n,NULL::INTEGER v WHERE false")));
         check(empty->RowCount() == 0, "ReplicateRows manufactured rows for empty input");
         auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source,std::string("SELECT 5000::") + type + " n,NULL::INTEGER v"}}));
+            fragment_input(receiver, source, std::string("SELECT 5000::") + type + " n,NULL::INTEGER v")));
         check(batched->RowCount() == 5000, "ReplicateRows lost native multi-batch output");
         if (wide) rejects([&] {
             execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-                {{source,"SELECT 9223372036854775808::HUGEINT n,10::INTEGER v"}}));
+                fragment_input(receiver, source, "SELECT 9223372036854775808::HUGEINT n,10::INTEGER v")));
         }, "out of range");
         auto changed = build();
         auto &seed = *changed.root->children[0]->children[0]->children[0];
@@ -201,14 +210,14 @@ void array_generate_contract() {
         check(fragment.seeded_generator && fragment.generators && !fragment.expand && !fragment.replicate_rows &&
             fragment.partitioning && fragment.partitioning->scope == lemo::NativePartitionScope::RowLocal,
             "array Generate must reuse the existing exact streaming-series capability");
-        const lemo::NativeTaskSource task_source{1, source.identity, lemo::native_intermediate_schema(source.types)};
+        const lemo::NativeTaskSource task_source{1, source.identity, lemo::native_intermediate_schema(d::vector<d::LogicalType>(source.types.begin(), source.types.end()))};
         const auto task = lemo::native_task_fragment(fragment, {task_source}, lemo::native_intermediate_schema(plan.types));
         check(task.format_version == 42 && task.state_codec, "array Generate lost the existing typed nested-input Generator format");
         d::DuckDB independent(nullptr); d::Connection receiver(independent);
         lemo::register_native_fragment_source(receiver, source);
         const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,[10,NULL,10]::INTEGER[]),"
             "(2,[]::INTEGER[]),(3,NULL::INTEGER[]),(4,[99]::INTEGER[]))t(id,items)";
-        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, rows}}));
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, fragment_input(receiver, source, rows)));
         check(result->RowCount() == (outer ? 6 : 4), "array Generate changed NULL/empty/duplicate cardinality");
         size_t null_elements = 0, outer_rows = 0;
         for (size_t i = 0; i < result->RowCount(); ++i) {
@@ -233,10 +242,10 @@ void array_generate_contract() {
         check(outer_rows == (outer ? 2 : 0) && null_elements == (outer ? 3 : 1),
             "array Generate confused a NULL element with a NULL/empty array");
         auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source, "SELECT NULL::INTEGER id,NULL::INTEGER[] items WHERE false"}}));
+            fragment_input(receiver, source, "SELECT NULL::INTEGER id,NULL::INTEGER[] items WHERE false")));
         check(empty->RowCount() == 0, "outer Generate manufactured rows for an empty input relation");
         auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source, "SELECT 1::INTEGER id,range(0,5000)::INTEGER[] items"}}));
+            fragment_input(receiver, source, "SELECT 1::INTEGER id,range(0,5000)::INTEGER[] items")));
         check(batched->RowCount() == 5000, "array Generate lost rows across native vector batches");
     }
     for (bool null_array : {false, true}) {
@@ -310,7 +319,7 @@ void map_generate_contract() {
         const auto storage_schema = [](const auto &types) {
             d::vector<d::LogicalType> storage;
             for (const auto &type : types) storage.push_back(lemo::native_boundary_storage_type(type));
-            return lemo::native_intermediate_schema(storage);
+            return lemo::native_intermediate_schema(d::vector<d::LogicalType>(storage.begin(), storage.end()));
         };
         const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
         const auto task = lemo::native_task_fragment(fragment, {task_source}, storage_schema(plan.types));
@@ -322,7 +331,7 @@ void map_generate_contract() {
         const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,map(['z','a','q'],[7,NULL,7])),"
             "(2,map([]::VARCHAR[],[]::INTEGER[])),(3,NULL::MAP(VARCHAR,INTEGER)),"
             "(4,map(['first'],[9])))t(id,items)";
-        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, rows}}));
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, fragment_input(receiver, source, rows)));
         check(result->RowCount() == (outer ? 6 : 4), "Map Generate changed empty/NULL cardinality");
         size_t outer_rows = 0, null_values = 0;
         for (size_t i = 0; i < result->RowCount(); ++i) {
@@ -351,10 +360,10 @@ void map_generate_contract() {
         }
         check(outer_rows == (outer ? 2 : 0) && null_values == (outer ? 3 : 1), "Map Generate confused NULL values and missing entries");
         auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source, "SELECT NULL::INTEGER id,NULL::MAP(VARCHAR,INTEGER) items WHERE false"}}));
+            fragment_input(receiver, source, "SELECT NULL::INTEGER id,NULL::MAP(VARCHAR,INTEGER) items WHERE false")));
         check(empty->RowCount() == 0, "Map outer manufactured a row without an input occurrence");
         auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source, "SELECT 1::INTEGER id,map(range(0,5000)::VARCHAR[],range(0,5000)::INTEGER[]) items"}}));
+            fragment_input(receiver, source, "SELECT 1::INTEGER id,map(range(0,5000)::VARCHAR[],range(0,5000)::INTEGER[]) items")));
         check(batched->RowCount() == 5000, "Map Generate lost entries across native vector batches");
     }
     d::DuckDB database(nullptr); d::Connection connection(database);
@@ -412,7 +421,7 @@ void inline_generate_contract() {
         const auto storage_schema = [](const auto &types) {
             d::vector<d::LogicalType> storage;
             for (const auto &type : types) storage.push_back(lemo::native_boundary_storage_type(type));
-            return lemo::native_intermediate_schema(storage);
+            return lemo::native_intermediate_schema(d::vector<d::LogicalType>(storage.begin(), storage.end()));
         };
         const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
         const auto task = lemo::native_task_fragment(fragment, {task_source}, storage_schema(plan.types));
@@ -423,7 +432,7 @@ void inline_generate_contract() {
             "NULL::STRUCT(second INTEGER,first INTEGER[]),struct_pack(second:=7,first:=[]::INTEGER[])]),"
             "(2,[]::STRUCT(second INTEGER,first INTEGER[])[]),(3,NULL::STRUCT(second INTEGER,first INTEGER[])[]),"
             "(4,[struct_pack(second:=NULL::INTEGER,first:=NULL::INTEGER[])]))t(id,items)";
-        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, rows}}));
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, fragment_input(receiver, source, rows)));
         check(result->RowCount() == (outer ? 6 : 4), "Inline lost NULL struct elements or outer cardinality");
         size_t null_records = 0, populated = 0, empty_lists = 0;
         for (size_t i = 0; i < result->RowCount(); ++i) {
@@ -441,10 +450,10 @@ void inline_generate_contract() {
         check(null_records == (outer ? 4 : 2) && populated == 1 && empty_lists == 1,
             "Inline confused NULL fields/struct elements with NULL or empty arrays");
         auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source, "SELECT NULL::INTEGER id,NULL::STRUCT(second INTEGER,first INTEGER[])[] items WHERE false"}}));
+            fragment_input(receiver, source, "SELECT NULL::INTEGER id,NULL::STRUCT(second INTEGER,first INTEGER[])[] items WHERE false")));
         check(empty->RowCount() == 0, "Inline outer manufactured an input row");
         auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            {{source, "SELECT 1::INTEGER id,list_transform(range(0,5000),x->struct_pack(second:=x::INTEGER,first:=[x::INTEGER])) items"}}));
+            fragment_input(receiver, source, "SELECT 1::INTEGER id,list_transform(range(0,5000),x->struct_pack(second:=x::INTEGER,first:=[x::INTEGER])) items")));
         check(batched->RowCount() == 5000, "Inline lost rows across native vector batches");
         auto invalid_fields = fields;
         invalid_fields[0] = fields[0]->with_nullability(false);
@@ -511,7 +520,7 @@ void stack_generate_contract() {
         };
         auto plan = build(node);
         const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender,plan);
-        const lemo::NativeTaskSource task_source{1,source.identity,lemo::native_intermediate_schema(source.types)};
+        const lemo::NativeTaskSource task_source{1,source.identity,lemo::native_intermediate_schema(d::vector<d::LogicalType>(source.types.begin(), source.types.end()))};
         const auto task = lemo::native_task_fragment(fragment,{task_source},lemo::native_intermediate_schema(plan.types));
         check(task.format_version == 41 && task.generators && task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
             "scalar Stack must reuse the existing streaming Generator format");
@@ -519,7 +528,7 @@ void stack_generate_contract() {
         lemo::register_native_fragment_source(receiver,source);
         const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,10::INTEGER,20::INTEGER,'x'::VARCHAR),"
             "(1,10,20,'x'),(2,NULL,20,'z'),(3,10,NULL,NULL))t(id,a,b,s)";
-        auto result = execute(receiver,lemo::restore_native_fragment(receiver,fragment,{{source,rows}}));
+        auto result = execute(receiver,lemo::restore_native_fragment(receiver,fragment,fragment_input(receiver, source, rows)));
         check(result->RowCount() == 8,"Stack changed N rows per actual input occurrence");
         size_t counts[3] = {};
         for (size_t i = 0; i < result->RowCount(); ++i) {
@@ -535,7 +544,7 @@ void stack_generate_contract() {
         }
         check(counts[0] == 4 && counts[1] == 2 && counts[2] == 2,"Stack lost duplicate input occurrences");
         auto empty = execute(receiver,lemo::restore_native_fragment(receiver,fragment,
-            {{source,"SELECT NULL::INTEGER id,NULL::INTEGER a,NULL::INTEGER b,NULL::VARCHAR s WHERE false"}}));
+            fragment_input(receiver, source, "SELECT NULL::INTEGER id,NULL::INTEGER a,NULL::INTEGER b,NULL::VARCHAR s WHERE false")));
         check(empty->RowCount() == 0,"Stack outer manufactured an input row");
         const auto large_count = planning_node<c::Literal>(d::Value::INTEGER(5000));
         const auto large = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{large_count,a}));
@@ -544,7 +553,7 @@ void stack_generate_contract() {
         auto large_plan = build(large_node);
         auto large_fragment = lemo::serialize_native_seeded_generator_fragment(sender,large_plan);
         auto batched = execute(receiver,lemo::restore_native_fragment(receiver,large_fragment,
-            {{source,"SELECT 1::INTEGER id,10::INTEGER a,20::INTEGER b,'x'::VARCHAR s"}}));
+            fragment_input(receiver, source, "SELECT 1::INTEGER id,10::INTEGER a,20::INTEGER b,'x'::VARCHAR s")));
         check(batched->RowCount() == 5000,"Stack imported the JVM codegen 50-row limit or lost vector batches");
         size_t nonnull = 0;
         for (size_t i = 0; i < batched->RowCount(); ++i) if (!batched->Collection().GetValue(1,i).IsNull()) ++nonnull;
@@ -576,7 +585,7 @@ void stack_generate_contract() {
         auto coerced_plan = build(planning_node<e::GenerateExec>(coerced,e::SparkPlan::Attributes{},false,coerced_fields,leaf));
         auto coerced_fragment = lemo::serialize_native_seeded_generator_fragment(sender,coerced_plan);
         auto null_rows = execute(receiver,lemo::restore_native_fragment(receiver,coerced_fragment,
-            {{source,"SELECT 1::INTEGER id,10::INTEGER a,20::INTEGER b,'x'::VARCHAR s"}}));
+            fragment_input(receiver, source, "SELECT 1::INTEGER id,10::INTEGER a,20::INTEGER b,'x'::VARCHAR s")));
         check(null_rows->RowCount() == 2 && null_rows->Collection().GetValue(0,0).IsNull() &&
             null_rows->Collection().GetValue(0,1) == d::Value::INTEGER(10),"Stack changed a coerced NULL argument");
         for (const auto &value : d::vector<d::Value>{d::Value::INTEGER(0),d::Value::INTEGER(-1),d::Value(d::LogicalType::INTEGER)}) {
@@ -636,7 +645,7 @@ void merge_target_id_codec_contract() {
     lemo::register_native_fragment_source(receiver, source);
     for (const uint32_t partition : {0u, 1u}) {
         auto restored = lemo::restore_native_fragment(receiver, fragment,
-            {{source, "SELECT * FROM (VALUES (7::INTEGER), (8)) t(value)"}});
+            fragment_input(receiver, source, "SELECT * FROM (VALUES (7::INTEGER), (8)) t(value)"));
         lemo::bind_native_task_partition(*restored, partition);
         auto rows = execute(receiver, std::move(restored));
         const auto base = static_cast<int64_t>(partition) << 33;
@@ -687,14 +696,14 @@ void merge_rows_codec_contract() {
     lemo::register_native_fragment_source(receiver, source);
     const std::string one = "SELECT 1::BIGINT __row_id, 7::INTEGER value";
     const auto fragment = build({split, keep}, false);
-    auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, one}}));
+    auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, fragment_input(receiver, source, one)));
     check(result->RowCount() == 2 && result->Collection().GetValue(0, 0).GetValue<int32_t>() == 7 &&
         result->Collection().GetValue(0, 1).GetValue<int32_t>() == 10, "MERGE Split emits both rows before later actions");
     const auto checked = build({discard, keep}, true);
-    auto discarded = execute(receiver, lemo::restore_native_fragment(receiver, checked, {{source, one}}));
+    auto discarded = execute(receiver, lemo::restore_native_fragment(receiver, checked, fragment_input(receiver, source, one)));
     check(discarded->RowCount() == 0, "MERGE Discard stops later matching actions");
     const std::string duplicate = "SELECT * FROM (VALUES (1::BIGINT,7::INTEGER),(1,8)) t(__row_id,value)";
-    rejects([&] { execute(receiver, lemo::restore_native_fragment(receiver, checked, {{source, duplicate}})); },
+    rejects([&] { execute(receiver, lemo::restore_native_fragment(receiver, checked, fragment_input(receiver, source, duplicate))); },
         "MERGE_CARDINALITY_VIOLATION");
 }
 void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Ptr &expand) {
@@ -724,7 +733,7 @@ void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Pt
     d::DuckDB independent(nullptr);d::Connection receiver(independent);
     lemo::register_native_fragment_source(receiver,source);
     const std::string rows="SELECT * FROM (VALUES (1::INTEGER,10::INTEGER),(2,20),(NULL,30))t(a,b)";
-    auto restored=execute(receiver,lemo::restore_native_fragment(receiver,fragment,{{source,rows}}));
+    auto restored=execute(receiver,lemo::restore_native_fragment(receiver,fragment,fragment_input(receiver, source, rows)));
     check(restored->RowCount()==6,"Expand codec changed native generated row cardinality across engines");
     int inactive_a=0,inactive_b=0;
     for(size_t i=0;i<restored->RowCount();++i) {
@@ -734,10 +743,10 @@ void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Pt
     }
     check(inactive_a==3 && inactive_b==3,"Expand codec lost a projection domain");
     auto empty=execute(receiver,lemo::restore_native_fragment(receiver,fragment,
-        {{source,"SELECT NULL::INTEGER a,NULL::INTEGER b WHERE false"}}));
+        fragment_input(receiver, source, "SELECT NULL::INTEGER a,NULL::INTEGER b WHERE false")));
     check(empty->RowCount()==0,"Expand manufactured rows for an empty native input");
     auto downgraded=fragment;downgraded.expand=false;
-    rejects([&]{lemo::restore_native_fragment(receiver,downgraded,{{source,rows}});},"UNNEST requires");
+    rejects([&]{lemo::restore_native_fragment(receiver,downgraded,fragment_input(receiver, source, rows));},"UNNEST requires");
     auto malformed=build();
     malformed.root->expressions[0]=d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1));
     rejects([&]{lemo::serialize_native_expand_fragment(sender,malformed);},"sealed output");
@@ -784,13 +793,13 @@ void expand_row_witness_contract(const e::SparkPlan::Ptr &leaf) {
     d::DuckDB independent(nullptr);d::Connection receiver(independent);
     lemo::register_native_fragment_source(receiver,source);
     auto rows=execute(receiver,lemo::restore_native_fragment(receiver,fragment,
-        {{source,"SELECT * FROM (VALUES (NULL::INTEGER,NULL::INTEGER),(1,2),(1,2))t(a,b)"}}));
+        fragment_input(receiver, source, "SELECT * FROM (VALUES (NULL::INTEGER,NULL::INTEGER),(1,2),(1,2))t(a,b)")));
     check(rows->RowCount()==9 && rows->ColumnCount()==1,
         "row witness must preserve N times G including all-NULL inputs and duplicates");
     for(size_t row=0;row<rows->RowCount();++row)
         check(rows->Collection().GetValue(0,row)==d::Value::BIGINT(1),"row witness changed its private marker");
     auto empty=execute(receiver,lemo::restore_native_fragment(receiver,fragment,
-        {{source,"SELECT NULL::INTEGER a,NULL::INTEGER b WHERE false"}}));
+        fragment_input(receiver, source, "SELECT NULL::INTEGER a,NULL::INTEGER b WHERE false")));
     check(empty->RowCount()==0,"row witness cannot manufacture rows for empty input");
     auto business=planning_node<e::ExpandExec>(e::ExpandExec::Projections{{leaf->output()[0]}},
         e::SparkPlan::Attributes{leaf->output()[0]},leaf);

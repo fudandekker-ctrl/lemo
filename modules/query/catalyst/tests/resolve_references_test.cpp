@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolve_references.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/unresolved_function.hpp"
@@ -59,6 +60,7 @@ auto unresolved(const std::string &name) { return make_node<UnresolvedAttribute>
 }
 int main() {
     try {
+        lemo::test::initialize_planner_conf();
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
         using namespace lemo::catalyst;
         auto manager = make_node<CatalogManager>(make_node<Plugin>(), make_node<Session>());
@@ -140,7 +142,20 @@ int main() {
         const auto resolved_sort = CurrentAccess::get().cast<const Sort>(rule->apply(sort));
         check(resolved_sort && resolved_sort->order()[0]->child()->fast_equals(*a), "Sort delegates source reference resolution");
         auto empty_star = make_node<ResolvedStar>(ResolvedStar::Expressions{});
-        rejects<UnsupportedAnalysisPath>([&] { rule->apply(make_node<Project>(Project::ProjectList{empty_star}, data)); }, "unported shrinking-star trailing-comma check explicit");
+        const auto empty_projection = CurrentAccess::get().cast<const Project>(
+            rule->apply(make_node<Project>(Project::ProjectList{empty_star}, data)));
+        check(empty_projection && empty_projection->project_list().empty() && empty_projection->child() == data,
+            "empty star shrinks the projection without changing its child");
+        const auto trailing_from = make_node<Alias>(unresolved("FROM"), "FROM");
+        const auto trailing_project = make_node<Project>(Project::ProjectList{empty_star, trailing_from},
+            make_node<OneRowRelation>());
+        try {
+            rule->apply(trailing_project);
+            throw std::runtime_error("expected shrinking-star trailing comma diagnostic");
+        } catch (const AnalysisException &error) {
+            check(error.condition == "TRAILING_COMMA_IN_SELECT" && error.sql_state == "42601",
+                "shrinking star preserves the exact trailing comma diagnostic");
+        }
         auto failure = make_node<CollationFailure>();
         auto collation = make_node<CollationRulesRunner>(failure, failure);
         auto enabled=make_node<ResolveReferences>(manager,settings,collation);

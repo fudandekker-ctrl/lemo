@@ -1281,7 +1281,9 @@ Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；s
 
 
 全图迁移隔离分支的catalyst_rules夹具显式PRIVATE链接既有lemo_catalyst_expressions：夹具with_sql_conf静态配置拒绝路径实际构造并捕获AnalysisException，其运行实现已归expressions owner。基础lemo_catalyst及SQL配置/RDD不增加反向依赖；此为原测试实际错误消费者的直接链接补齐，未移动错误实现或新增权威。collector 5706834fb集中构建发现缺符号，本修正尚未重验。
-`common/query_trace.cpp` 保存无业务状态的线程采样决定，通过 C ABI 供 PG GUC 和 C++ RPC 作用域使用；主工程 common 与独立 metadata foundations 各自以所属工具链编译此源文件，不互相链接 C++ 对象。RPC 父关联的所有权和生命周期仍归 transport。
+`common/query_trace.cpp` 保存无业务状态的线程采样决定，通过 C ABI 供 PG GUC 和 C++ RPC 作用域使用；主工程 common 与独立 metadata foundations 各自以所属工具链编译此源文件，不互相链接 C++ 对象。`common/rpc_trace_context.cpp` 持有线程局部的 RPC 父关联及作用域恢复，主工程和独立 metadata 同样各自编译。RPC 拦截器、上下文传播和 Span 记录归 transport。
+
+`lemo_catalyst_duckdb` 中的 `native_query_expression.cpp` 提供原生查询表达式转换及 BERNOULLI 常量绑定，供 Catalyst ingress 和 native query analysis 复用。默认采样种子仍由构造实际计划的调用方生成。
 
 `NativeBroadcastBuild` / `NativeBroadcastJoinRDD` 及其 owner-local planning view 归 `lemo_spark_task`，只关联既有原生 RDD/Schema，不存 managed plan 于 native value。`SparkPlanRDDBackend` 的进程内广播入口归 execution，具体 provider 在 spark_task；execution 不反向依赖 Task/Worker。entry 的 `NativeJobBroadcastCapture` 将实际 build 与 EP Broadcast Exchange 映射成纯元数据附件，master 在原 DAG 回调复用 scheduler 的 ResultStage/ActiveJob 表达 collection Job；没有新 wire 字段、Stage 推进或输出权威。当前源码接通、未编译/测试，合同与差异归 [BHJ](spark-plan.md#native-broadcast-join-rdd)及[collection Job](spark-scheduler.md#native-broadcast-collection-job)。 普通 Inner/LeftOuter/LeftSemi/LeftAnti BuildRight BNLJ 沿同一库/接口复用广播对象、Identity 模式与 collection Job，EP 使用既有 PartitionedNestedLoopJoin；未新增链接边或 wire，源码/未验证边界见[BNLJ owner](spark-plan.md#native-broadcast-nested-loop-rdd)。
 

@@ -136,7 +136,10 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const auto source_topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.root);
         const auto topk_input=source_topk?find_native_partition_input(*source_topk->parent()):NativeBatchPlanningRDD::Ptr{};
         const auto local_table=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(topk_input?topk_input:region.boundary);
-        const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(topk_input?topk_input:region.boundary);
+        const auto range_value = native_range_value_input(*region.root);
+        const bool range_value_body = range_value && range_value == region.boundary;
+        const auto range = range_value_body ? e::PlanningBorrow<const NativeRangePlanningRDD>{} :
+            e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(topk_input ? topk_input : region.boundary);
         const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(region.boundary);
         const auto cartesian=e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(region.boundary);
         const bool cartesian_body=cartesian && region.root==cartesian;
@@ -213,7 +216,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         require(!final_aggregate || aggregate_shuffle || local_final_aggregate,
             "native Final lost its actual Shuffle or certified Single Partial domain");
         const bool complete_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Complete;
-        const bool local_after_cutoff=(collect && !collect_body) || (tail && !tail_body) || (candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || sample_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=range_value_body || (collect && !collect_body) || (tail && !tail_body) || (candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || sample_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
             native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));

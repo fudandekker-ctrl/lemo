@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/planning/query_planner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -240,6 +241,7 @@ void planner_lifetime() {
 }
 }
 int main() {try {
+        lemo::test::initialize_planner_conf();
     iterators();lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &){Observations scope;candidate_order_and_pruning();placeholder_consumption();});
     host.close();planner_lifetime();std::cout<<"GenericStrategy/QueryPlanner iterator and placeholder contracts passed\n";return 0;

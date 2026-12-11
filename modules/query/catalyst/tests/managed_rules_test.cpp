@@ -96,7 +96,6 @@ public:
 };
 void sql_conf_producer_contracts() {
     using SQLConf=lemo::sql::internal::SQLConf;
-    SQLConf::set_runtime(std::make_shared<ProducerRuntime>());
     lemo::execution::PlanningHeapHost host;
     lemo::execution::PlanningRoot<ManagedExecutor> root;
     std::weak_ptr<SQLConf> weak;
@@ -137,6 +136,7 @@ void sql_conf_producer_contracts() {
 }
 int main() {
     try {
+        lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ProducerRuntime>());
         lemo::execution::PlanningHeapHost host;
         auto root=host.export_root([](PlanningOwnerAccess &access) {
             auto rule=access.make_local<Decrement>(std::string("Decrement"));

@@ -1,5 +1,6 @@
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -468,7 +469,7 @@ bool supported_internal_node(const SparkPlan &node) {
         dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
         dynamic_cast<const TakeOrderedAndProjectExec *>(&node) || dynamic_cast<const UnionExec *>(&node) ||
         dynamic_cast<const CoalesceExec *>(&node) || dynamic_cast<const ExpandExec *>(&node) ||
-        dynamic_cast<const GenerateExec *>(&node) ||
+        dynamic_cast<const GenerateExec *>(&node) || dynamic_cast<const SampleExec *>(&node) ||
         dynamic_cast<const ReplicateRowsExec *>(&node) ||
         dynamic_cast<const aggregate::HashAggregateExec *>(&node) ||
         dynamic_cast<const aggregate::SortAggregateExec *>(&node) ||
@@ -547,6 +548,8 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
             if (const auto sort = access.cast<const aggregate::SortAggregateExec>(node);
                     sort && sort->is_streaming())
                 throw UnsupportedNativePreparation("streaming aggregate is outside the batch preparation domain");
+            if (const auto sample = access.cast<const SampleExec>(node))
+                sample->validate_native_parameters(0);
             if (!access.cast<const LeafExecNode>(node) && !supported_internal_node(*node))
                 throw UnsupportedNativePreparation("physical node " + node->node_name() + " has no installed preparation contract");
             if (access.cast<const LeafExecNode>(node) && !node->output_partitioning())

@@ -227,8 +227,14 @@ void native_type_boundaries() {
                          {9,"payload",{TypeKind::Blob},true}};
     const auto decoded = decode_duckdb_schema(encoded);
     check(encode_duckdb_schema(decoded) == encoded, "schema encoding lost field identity or nullability");
+    const auto list_type = duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT);
+    const p::Columns list_columns{{p::ValueId(1), "native_list", list_type, true, p::ValueRole::Business, {}}};
+    const auto list_wire = p::physical_wire_schema(list_columns);
+    check(list_wire.size() == 1 && list_wire.front().type.kind == TypeKind::InternalList &&
+          decode_duckdb_schema(list_wire).front().type.EqualsIncludingCollation(list_type) &&
+          list_wire.front().nullable, "materialized LIST lost its exact nested type or nullability");
     for (const auto &type : {duckdb::LogicalType(duckdb::LogicalType::HUGEINT),
-                             duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT)}) {
+                             duckdb::LogicalType::LIST(duckdb::LogicalType::HUGEINT)}) {
         // Complete native types can live in an owned physical plan, even when
         // the existing materialized/wire format cannot represent them.
         p::Columns fields{{p::ValueId(1),"native",type,true,p::ValueRole::Business,{}}};
@@ -554,10 +560,28 @@ void repeated_branch_contract() {
         check(tasks[i].input_ports.size()==1 && tasks[i].input_ports[0].read_group==std::optional<uint32_t>(i<2?3:8),
             "repeated Union branch lost occurrence coverage group");
         check(tasks[i].inputs.size()==1 && tasks[i].inputs[0].producer,"repeated Union branch lost its producer");
-        const auto &ref = *tasks[i].inputs[0].producer;
-        const auto parent = std::find_if(proof.stages.begin(),proof.stages.end(),[&](const auto &stage){return stage.id==ref.stage_id;});
-        const auto part = std::find_if(parent->tasks.begin(),parent->tasks.end(),[&](const auto &task){return task.id==ref.task_id;});
-        check(part->partition_id.value_or(part->id)==(i%2?9u:7u),"repeated Union branch changed logical producer partition");
+        auto ref = *tasks[i].inputs[0].producer;
+        bool found_source = false;
+        // Validation expansion can insert a per-occurrence projection before
+        // Union. Its task ID is local to the adapter, so follow the actual
+        // producer edges back to the source split.
+        for (size_t depth = 0; depth < proof.stages.size(); ++depth) {
+            const auto parent = std::find_if(proof.stages.begin(), proof.stages.end(),
+                [&](const auto &stage) { return stage.id == ref.stage_id; });
+            check(parent != proof.stages.end(), "repeated Union branch refers to a missing producer stage");
+            const auto part = std::find_if(parent->tasks.begin(), parent->tasks.end(),
+                [&](const auto &task) { return task.id == ref.task_id; });
+            check(part != parent->tasks.end(), "repeated Union branch refers to a missing producer task");
+            check(part->inputs.size() == 1, "repeated Union branch producer chain must have exactly one input");
+            if (!part->inputs[0].producer) {
+                check(part->partition_id.value_or(part->id) == (i % 2 ? 9u : 7u),
+                    "repeated Union branch changed logical producer partition");
+                found_source = true;
+                break;
+            }
+            ref = *part->inputs[0].producer;
+        }
+        check(found_source, "repeated Union branch did not reach its source split");
     }
 }
 void narrow_contract() {
@@ -889,7 +913,12 @@ void aggregate_retained_hash_contract() {
     auto subset=tuple_spec;std::reverse(subset.groups.begin(),subset.groups.end());
     subset.hash=hash;subset.routing_keys=spec.groups;
     p::CompleteAggregateNode subset_complete(tuple_description,subset);
-    p::PartialAggregateNode subset_partial(tuple_description,subset);
+    rejects([&] { p::PartialAggregateNode wrong_order(tuple_description, subset); },
+        "local grouping accepted an output order different from its grouping keys");
+    auto subset_partial_description = tuple_description;
+    auto &partial_columns = subset_partial_description.outputs.front().columns;
+    std::swap(partial_columns[0], partial_columns[1]);
+    p::PartialAggregateNode subset_partial(subset_partial_description, subset);
     check(subset_complete.required_inputs()[0].distribution.keys.size()==1 && subset_complete.parameters().groups[0].ordinal==1,
         "aggregate confused full ordered groups and a non-prefix actual route");
     check(subset_complete.derive_output_properties({{0,input}}).at(0).partitioning.keys.size()==1 &&

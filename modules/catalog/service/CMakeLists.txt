@@ -41,6 +41,7 @@ add_test(NAME iceberg_store COMMAND iceberg_store_test)
 include(../../../cmake/Grpc.cmake)
 add_library(metadata_foundations
   ../../foundation/common/src/query_trace.cpp
+  ../../foundation/common/src/rpc_trace_context.cpp
   ../../foundation/common/src/async_log.cpp
   ../../foundation/common/src/schema.cpp
   ../model/src/metadata_model.cpp ../metastore/src/metadata_rpc_client.cpp ../metastore/src/metadata_wire.cpp

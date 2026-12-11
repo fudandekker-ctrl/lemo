@@ -487,6 +487,8 @@ struct NativeRDDCompiledRegion {
     NativeRDDOutputLayout::Ptr output_layout;
 };
 Schema native_rdd_task_output_schema(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
+// Keep lossless payload projections out of the scalar partition recipe.
+execution::PlanningBorrow<const NativeRangePlanningRDD> native_range_value_input(const NativeBatchPlanningRDD &);
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &,

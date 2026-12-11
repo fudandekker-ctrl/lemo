@@ -1,3 +1,4 @@
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "../../rdd/tests/context_fixture.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/exchange/exchange.hpp"

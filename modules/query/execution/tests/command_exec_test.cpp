@@ -1,3 +1,4 @@
+#include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
@@ -114,6 +115,20 @@ template<class T> using Borrow=e::PlanningBorrow<const T>;
 template<class T,class...Args> Borrow<T> make(Args&&...args) {
     auto access=e::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
+template<class T, class U> Borrow<T> cast(const e::PlanningBorrow<U> &value) {
+    return e::CurrentAccess::get().cast<const T>(value);
+}
+class CatalogAnalyzer final : public c::Analyzer {
+    friend struct c::NodeFactory<CatalogAnalyzer>;
+    using GCArgs = BaseGCArgs;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<c::CatalogManager> manager) {
+        return prepare_base(access, manager);
+    }
+public:
+    CatalogAnalyzer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Analyzer(access, std::move(args)) {}
+    bool is_view(const std::vector<std::string> &) const override { return false; }
+};
 void check(bool ok,const char *message) {if(!ok)throw std::runtime_error(message);}
 template<class Error,class F> void rejects(F action) {
     try {action();} catch(const Error &) {return;}throw std::runtime_error("command accepted invalid operation");
@@ -403,8 +418,10 @@ void shared_entry_points(e::SparkPlan::Ptr plan,Borrow<State> state,Borrow<e::Sp
         plan->execute_take(-1)->row_count()==0&&plan->execute_tail(-1)->row_count()==0&&count_iterator(plan->execute_to_iterator())==3&&state->calls==2,
         "collect/take/tail/iterator share one real completed command result");
     plan->bind_rdd_backend(backend);
-    auto rdd=e::export_execution_rdd(plan->execute());check(rdd->get_num_partitions()==1&&state->calls==2,"command RDD reuses completed result in exactly one partition");
-    auto context=std::make_shared<lemo::TaskContextImpl>(1,0,0,1,0,1,{},std::make_shared<lemo::LocalProperties>(),{}, {},1);
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    auto rdd = e::export_execution_rdd(make<e::SQLPlanningRDD>(plan->execute(), *conf));
+    check(rdd->get_num_partitions()==1&&state->calls==2,"command RDD reuses completed result in exactly one partition");
+    auto context=std::make_shared<lemo::TaskContextImpl>(1,0,0,1,0,1,nullptr,std::make_shared<lemo::LocalProperties>(),nullptr,nullptr,1);
     uint64_t count=0;auto iterator=rdd->iterator(*rdd->partitions()->at(0),*context);
     while(iterator->has_next())count+=iterator->next()->size();context->mark_task_completed();
     check(count==3&&state->calls==2,"single-partition native RDD consumes exact command rows without rerunning side effects");
@@ -1966,7 +1983,7 @@ public:
 };
 void catalog_control_command_execution(Borrow<Session> original) {
     const auto manager = make<DefinitionCatalogManager>();
-    const auto analyzer = make<c::Analyzer>(manager);
+    const auto analyzer = make<CatalogAnalyzer>(manager);
     const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{}, analyzer);
     const auto active = session->activate_query();
     const auto logical = make<cmd::SetCatalogCommand>("named_catalog");
@@ -1997,7 +2014,7 @@ void catalog_control_command_execution(Borrow<Session> original) {
 }
 void show_catalogs_command_execution(Borrow<Session> original, const lemo::NativePlanningConnection &connection) {
     const auto manager = make<DefinitionCatalogManager>();
-    const auto analyzer = make<c::Analyzer>(manager);
+    const auto analyzer = make<CatalogAnalyzer>(manager);
     const auto text = make<lemo::NativeCommandStringResultRuntime>(connection);
     const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{}, analyzer, text);
     const auto active = session->activate_query();
@@ -2018,7 +2035,7 @@ void show_catalogs_command_execution(Borrow<Session> original, const lemo::Nativ
 }
 void show_current_namespace_command_execution(Borrow<Session> original, const lemo::NativePlanningConnection &connection) {
     const auto manager = make<DefinitionCatalogManager>();
-    const auto analyzer = make<c::Analyzer>(manager);
+    const auto analyzer = make<CatalogAnalyzer>(manager);
     const auto text = make<lemo::NativeCommandStringResultRuntime>(connection);
     const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{}, analyzer, text);
     const auto active = session->activate_query();
@@ -3916,7 +3933,7 @@ void debug_exec_definition(Borrow<Session> session) {
     rejects<std::runtime_error>([&] { plan->do_execute_columnar(); });
     rejects<std::runtime_error>([&] { plan->do_execute_broadcast(); });
     check(input->columnar_calls() == 1 && input->broadcast_calls() == 1, "public columnar/broadcast methods delegate to actual child entries and propagate failures");
-    auto no_codegen = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attrs{}));
+    auto no_codegen = make<ColumnarPolicyProbe>(0);
     Borrow<Debug> invalid;
     { auto active = session->activate_query(); invalid = make<Debug>(no_codegen); }
     rejects<std::bad_cast>([&] { invalid->input_rdds(); });
@@ -5000,7 +5017,7 @@ void contracts(){
     rejects<std::invalid_argument>([&]{cmd::DataWritingCommand::logical_plan_output_with_names({}, {});});
     const auto cte_write = e::CurrentAccess::get().cast<const Write>(write->with_cte_defs({}));
     const auto cte_query = e::CurrentAccess::get().cast<const c::WithCTE>(cte_write->query());
-    check(cte_query && cte_query->child() == build && cte_write->child() == cte_query &&
+    check(cte_query && cte_query->plan() == build && cte_write->child() == cte_query &&
         cte_write->output_column_names() == write->output_column_names(),
         "CTEInChildren wraps the sole query without replacing the command's name field");
     const auto metric_attempts = session->spark_context_calls;

@@ -176,8 +176,11 @@ void plan_consumers_and_rejection() {
         auto changed = planning_cast<const Filter>(filter->transform_expressions_up(rewrite));
         check(changed && changed->condition()->references().contains(*replacement) &&
               !changed->condition()->references().contains(*input), "plan expression traversal updates ExprId references");
-        rejects([&] { compiler.compile(filter->condition()); }, "Unsupported Catalyst expression in native compiler");
-        rejects([&] { compiler.compile(project->project_list()[0]); }, "Unsupported Catalyst expression in native compiler");
+        const auto missing_provider = planning_cast<const Like>(expression)
+            ? "Like requires a valid native definition provider"
+            : "MultiLike requires native binding";
+        rejects([&] { compiler.compile(filter->condition()); }, missing_provider);
+        rejects([&] { compiler.compile(project->project_list()[0]); }, missing_provider);
     }
     check(!family[1]->semantic_equals(*family[2]) && !family[3]->semantic_equals(*family[4]) &&
           !family[1]->semantic_equals(*family[3]), "quantifier and per-pattern negation have distinct node identity");

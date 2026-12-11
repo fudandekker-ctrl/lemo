@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolve_unpivot.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -116,4 +117,6 @@ void run() {
     check(struct_expand && same_type_annotations(output_facts,facts) && structured->type_annotations()!=facts && output_facts!=facts && output_facts==struct_expand->output()[1]->type_annotations() && struct_expand->output()[1]->metadata().empty() && struct_expand->output()[1]->nullable(), "first value recursive dataType facts survive while root metadata resets and outer NULL merges");
 }
 }
-int main() { try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();}); std::cout << "ResolveUnpivot contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try {
+        lemo::test::initialize_planner_conf();
+         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();}); std::cout << "ResolveUnpivot contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

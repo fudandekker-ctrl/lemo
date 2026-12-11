@@ -28,7 +28,7 @@ void ApplyDefaultCollationToStringType::check_native_read_domain(const Ptr &plan
         // metadata roles not represented by this read-query adapter. Refuse
         // commands as a domain boundary rather than guessing from node names.
         if (dynamic_cast<const Command *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
-            throw UnsupportedAnalysisPath("ApplyDefaultCollationToStringType DDL/command metadata adaptation");
+            throw UnsupportedAnalysisPath("ApplyDefaultCollationToStringType DDL/command metadata adaptation: " + node->node_name());
         if (dynamic_cast<const View *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             throw UnsupportedAnalysisPath("ApplyDefaultCollationToStringType View default-collation adaptation");
         for (const auto &expression : node->expressions()) expression->foreach([](const Expression::Ptr &value) {
@@ -41,7 +41,11 @@ LogicalPlan::Ptr ApplyDefaultCollationToStringType::apply(const Ptr &plan) const
     if (!plan) throw std::invalid_argument("null ApplyDefaultCollationToStringType plan");
     // pruneRedundantAlterColumnTypes is identity in this represented domain.
     // Keep its missing DDL branch explicit instead of claiming ALTER support.
-    check_native_read_domain(plan);
+    auto access = CurrentAccess::get();
+    const auto command = FieldRead<StoredCommand>::read(access, fields_.get<0>());
+    const auto read_query = command ? command(plan) : std::optional<Ptr>{};
+    if (!read_query) check_native_read_domain(plan);
+    else if (*read_query) check_native_read_domain(*read_query);
     // Source fetchDefaultCollation's context fallback is meaningful for normal
     // SELECT roots inside view analysis too. Never silently use the None path
     // when that scope specifies a collation, including explicit binary names.

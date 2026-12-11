@@ -227,7 +227,7 @@ auto original_rewrite_batch(duckdb::DuckDB &database){
     check(rewritten->exists([](const LP &node){return dynamic_cast<const Join*>(node.operator->())!=nullptr;}),"real seven-rule batch consumes EXISTS and creates Join");
     check(!rewritten->exists([](const LP &node){for(const auto &e:node->expressions())if(e->exists([](const Expr&p){return dynamic_cast<const Exists*>(p.operator->())!=nullptr;}))return true;return false;}),
         "actual subquery rewrite leaves no Exists marker in ordinary plan");
-    rejects([&]{make<Unassembled>(settings)->execute(p);},"Operator Optimization");
+    rejects([&]{make<Unassembled>(settings)->execute(p);}, "EliminateOuterJoin requires native constant evaluation");
     return optimizer;
 }
 }

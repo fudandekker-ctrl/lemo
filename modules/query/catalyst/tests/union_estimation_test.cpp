@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include <utility>
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/stats_estimation/union_estimation.hpp"
@@ -124,4 +125,6 @@ void bigints_empty_and_errors(){
     rejects([&]{make_node<c::Union>(missing,repeated)->stats(cbo());},"child stats failed");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){source_positions_and_independence();native_type_domain();native_floating_order();bigints_empty_and_errors();});std::cout<<"UnionEstimation source phases and native bound ordering passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{
+        lemo::test::initialize_planner_conf();
+        lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){source_positions_and_independence();native_type_domain();native_floating_order();bigints_empty_and_errors();});std::cout<<"UnionEstimation source phases and native bound ordering passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

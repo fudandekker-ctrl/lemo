@@ -31,7 +31,7 @@ macro(lemo_register_foundation_tests_part_005)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(sql_conf_scope_test modules/foundation/configuration/tests/sql_conf_scope_test.cpp)
-  target_link_libraries(sql_conf_scope_test PRIVATE lemo_sql_configuration lemo_catalyst)
+  target_link_libraries(sql_conf_scope_test PRIVATE lemo_sql_configuration lemo_catalyst lemo_catalyst_analysis)
   add_test(NAME sql_conf_scope COMMAND sql_conf_scope_test)
   set_tests_properties(sql_conf_scope PROPERTIES TIMEOUT 30)
   add_executable(sql_conf_test modules/foundation/configuration/tests/sql_conf_test.cpp)

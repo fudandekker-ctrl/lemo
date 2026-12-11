@@ -16,12 +16,14 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_relations.hpp"
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
 #include "lemo/catalyst/analysis/resolve_references.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 #include "lemo/catalyst/analysis/resolver/resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
@@ -64,8 +66,8 @@ public:
             {}, {}, {}, "owner", 0, 0, "",
             {{"view.catalogAndNamespace.numParts", "2"}, {"view.catalogAndNamespace.part.0", "prod"},
                 {"view.catalogAndNamespace.part.1", "saved"}, {"view.schemaMode", "TYPE EVOLUTION"},
-                {"view.query.out.numCols", "1"}, {"view.query.out.col.0", "id"}}, {}, {},
-            "SELECT * FROM dependency", {}, {}, false, true, {}, {});
+                {"view.query.out.numCols", "1"}, {"view.query.out.col.0", "id"}}, {},
+            "SELECT * FROM dependency", {}, {}, {}, false, true, {}, "SELECT * FROM dependency");
     }
 };
 class Data final : public Table {
@@ -114,6 +116,7 @@ auto input(std::string name) {
 }
 int main() {
     try {
+        lemo::test::initialize_planner_conf();
         using namespace lemo::catalyst;
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){AnalysisContext::with_new_analysis_context([&] {
             auto tables = make_node<Tables>();
@@ -146,8 +149,8 @@ int main() {
             auto single_pass=make_node<Resolver>(manager);
             bool rejected = false;
             try { single_pass->lookup_metadata_and_resolve(unresolved, bridge); }
-            catch (const AnalysisException &error) {
-                rejected = error.condition == "UNSUPPORTED_SINGLE_PASS_ANALYZER_FEATURE";
+            catch (const ExplicitlyUnsupportedResolverFeature &error) {
+                rejected = std::string(error.what()).find("unsupported operator: org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation") != std::string::npos;
             }
             check(rejected && tables->loads() == 1, "bridge avoids metadata reload but must not invent single-pass DSv2 support");
             const auto before = bridge->relations_with_resolved_metadata().size();

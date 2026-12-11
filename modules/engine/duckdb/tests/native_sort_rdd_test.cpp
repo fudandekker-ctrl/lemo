@@ -1,3 +1,4 @@
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
@@ -171,7 +172,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         }
         auto global=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},true,scan);
         const auto before=services->compilations;
-        rejects([&]{backend->sort(global,source);},"single input domain");
+        rejects([&]{backend->sort(global,source);},"already prepared OrderedDistribution");
         check(services->compilations==before,"unsupported global Sort opened native compiler");
         auto forced=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},false,scan,1);
         auto forced_rdd=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(forced,source));
@@ -240,6 +241,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
 int main() {
     fs::path directory;
     try {
+        lemo::test::initialize_planner_conf();
         auto binding = lemo::util::ThreadContext::bind_root();
         auto pattern = (fs::temp_directory_path()/"lemo-native-sort-rdd-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("fixture directory"); directory = pattern;

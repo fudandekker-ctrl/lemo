@@ -65,6 +65,10 @@ protected:
         if (!expressions.empty()) throw std::invalid_argument("completed fixture has no expression arguments");
         return copy_with_children({});
     }
+    bool same_parameters(const e::SparkPlan &other) const override {
+        return rows() == static_cast<const Input &>(other).rows();
+    }
+    size_t parameter_hash() const override { return 0; }
     e::PlanningRDD::Ptr do_execute() const override {
         ++executions;
         return c::CurrentAccess::get().local(fields_.get<1>())->completed_result_rdd(local_self<e::SparkPlan>(), rows(), 1);

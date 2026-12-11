@@ -83,7 +83,7 @@ function context(handler){
     $:id=>elements[id]??=( {value:id==='sql'?'SELECT 1':id==='partitions'?'4':'shuffle',focus(){}} ),
     busy:status=>status==='running',notify:message=>c.notices.push(message)};
   for(const name of ['setTab','setView','updateNavigation','renderDetail','renderSchema','renderMetrics','renderWorkers',
-                    'renderHistory','renderExecutions','renderRoles','renderTables','renderExecution'])c[name]=()=>{};
+                    'renderHistory','renderExecutions','renderRoles','renderMonitoring','renderTables','renderExecution'])c[name]=()=>{};
   vm.createContext(c);vm.runInContext(submit+poll,c);return c;
 }
 function snapshot(queries){return {session:'same',queries,catalogs:[]};}

@@ -115,6 +115,12 @@ std::string ordinal(size_t index) {
     return std::to_string(index + 1) + "th";
 }
 }
+void CheckAnalysis::fail_non_boolean_filter(const Filter &filter) {
+    const auto condition = filter.condition();
+    fail("DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09",
+        {{"sqlExpr", expressions_sql(filter.expressions())}, {"filter", sql_expr(*condition)},
+         {"type", sql_type(condition->data_type())}}, filter.origin());
+}
 void CheckAnalysis::check_trailing_comma_in_select(const Plan &p, bool star_removed) {
     std::vector<PlanningBorrow<const NamedExpression>> values;
     if (const auto *proj = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) values = proj->project_list().to_vector();
@@ -281,7 +287,7 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
         }
         // First operator match: the source cases are mutually exclusive.
         if (const auto *f = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); f && f->condition()->data_type() != duckdb::LogicalType::BOOLEAN)
-            fail("DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09", {{"sqlExpr", expressions_sql(p->expressions())}, {"filter", sql_expr(*f->condition())}, {"type", sql_type(f->condition()->data_type())}}, p->origin());
+            fail_non_boolean_filter(*f);
         else if (const auto *j = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && j->condition() && (*j->condition())->data_type() != duckdb::LogicalType::BOOLEAN)
             fail("JOIN_CONDITION_IS_NOT_BOOLEAN_TYPE", "42K0E", {{"joinCondition", sql_expr(**j->condition())}, {"conditionType", sql_type((*j->condition())->data_type())}}, p->origin());
         else if (const auto *j = dynamic_cast<const AsOfJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && j->condition() && (*j->condition())->data_type() != duckdb::LogicalType::BOOLEAN)

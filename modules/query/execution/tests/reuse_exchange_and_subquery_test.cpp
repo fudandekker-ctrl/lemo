@@ -673,7 +673,7 @@ void subquery_tree_rendering() {
     }
     check(callback_failure, "ordinary subquery rendering preserves callback exceptions");
     check(source->children().size() == 1 && reused->children().empty() &&
-          source->to_json().find("SubqueryExec") != std::string::npos,
+          source->to_json().find("\"class\":\"Subquery\",\"num-children\":1") != std::string::npos,
         "render suppression does not change tree arity or JSON identity");
 }
 void switches() {

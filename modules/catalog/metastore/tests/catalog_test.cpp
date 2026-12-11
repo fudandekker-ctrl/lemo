@@ -5,8 +5,11 @@
 #include <functional>
 #include <iostream>
 #include <thread>
+#include <system_error>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char **environ;
 using namespace lemo;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -58,7 +61,26 @@ void publication_receipt_contract(const fs::path &path) {
     conflict([&]{reopened.record_published_file(request.request_id, {"s3://receipt/late",30});});
     conflict([&]{reopened.record_published_file("wrong-owner", old[0]);});
 }
-int main() {
+static CatalogCommit initial_commit() {
+    return {"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
+        {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
+}
+int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "--reopen-catalog") {
+        try {
+            CatalogStore reopened(argv[2]);
+            auto request = initial_commit();
+            request.request_id = "after-restart";
+            request.expected_revision = 2;
+            request.metadata_uri = "s3://warehouse/table/metadata/3.json";
+            request.schema.push_back({99, "description", {TypeKind::Varchar}, true});
+            reopened.commit(request);
+            return 0;
+        } catch (const std::exception &error) {
+            std::cerr << "Fresh catalog process: " << error.what() << '\n';
+            return 1;
+        }
+    }
     const auto root = fs::temp_directory_path() / ("lemo-catalog-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
@@ -89,8 +111,7 @@ int main() {
             const auto name=type_sql({kind});CatalogCommit integer{"create-"+name,"table-"+name,name,0,"s3://warehouse/integer/1.json",{{1,"value",{kind},true}}};
             check(store.commit(integer).schema==integer.schema && CatalogStore(path).load(name).schema==integer.schema,"integer Catalog persistence lost type");
         }
-        CatalogCommit first{"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
-            {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
+        const auto first = initial_commit();
         CatalogCommit hdfs{"hdfs-create", "hdfs-table", "hdfs_orders", 0,
             "hdfs://warehouse/metadata/1.json", raw_schema()};
         check(store.commit(hdfs).metadata_uri == hdfs.metadata_uri, "HDFS Catalog identity lost");
@@ -138,18 +159,19 @@ int main() {
         conflict([&] { store.commit(changed); });
         // A fresh process reads durable state and advances it, then the parent
         // verifies both the new pointer and the original immutable revision.
-        const pid_t child = fork();
-        check(child >= 0, "fork failed");
-        if (child == 0) {
-            try {
-                CatalogStore reopened(path);
-                auto request = first; request.request_id = "after-restart"; request.expected_revision = 2;
-                request.metadata_uri = "s3://warehouse/table/metadata/3.json";
-                request.schema.push_back({99, "description", {TypeKind::Varchar}, true});
-                reopened.commit(request); _exit(0);
-            } catch (...) { _exit(1); }
-        }
-        int status = 0; check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0, "fresh process failed");
+        auto program = fs::absolute(argv[0]).string();
+        std::string mode = "--reopen-catalog";
+        auto database_path = path.string();
+        char *args[] = {program.data(), mode.data(), database_path.data(), nullptr};
+        pid_t child = 0;
+        const auto spawn_error = posix_spawn(&child, program.c_str(), nullptr, nullptr, args, environ);
+        if (spawn_error != 0)
+            throw std::system_error(spawn_error, std::generic_category(), "starting fresh catalog process");
+        int status = 0;
+        check(waitpid(child, &status, 0) == child, "waiting for fresh catalog process failed");
+        if (WIFSIGNALED(status))
+            throw std::runtime_error("fresh catalog process terminated by signal " + std::to_string(WTERMSIG(status)));
+        check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fresh process failed");
         check(store.load(first.name).schema.size() == 3, "new schema not visible");
         check(store.load(first.name, 1).schema == first.schema, "historical schema overwritten");
         check(store.committed("after-restart")->revision == 3, "commit recovery lookup failed");

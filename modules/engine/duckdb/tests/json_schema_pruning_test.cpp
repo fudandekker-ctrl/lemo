@@ -1,3 +1,4 @@
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -149,7 +150,7 @@ void arrays_and_refusals(Fixture &f) {
     const auto descriptor = d::Value(c::AnyTreeNode::quote_json(type.ToString())).ToSQLString();
     f.compare(field, {"null", "[]", "{}", "[null,{},1,{\"a\":2},{\"a\":\"bad\",\"b\":{}}]"},
         "list_transform(json_transform(v," + descriptor + "), x -> x.a)");
-    for (const auto &unsafe : {d::LogicalType::DECIMAL(8, 2), d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER),
+    for (const auto &unsafe : std::initializer_list<d::LogicalType>{d::LogicalType::DECIMAL(8, 2), d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER),
             d::LogicalType::LIST(d::LogicalType::DECIMAL(8, 2)), d::LogicalType::DATE}) {
         const auto original = f.parser(d::LogicalType::STRUCT({{"a", d::LogicalType::VARCHAR}, {"discarded", unsafe}}));
         check(!original->function()->can_prune_schema(), "removed unsafe schema member must prevent pruning");
@@ -235,7 +236,7 @@ void compare_round_trip(Fixture &f, const d::LogicalType &type, const std::strin
 void round_trips(Fixture &f) {
     // Fixed writer CreateJSONValue/STRUCT/LIST and reader TransformNumerical/
     // TransformObject/TransformArrayToList preserve these exact native values.
-    for (const auto &scalar : {d::LogicalType::BOOLEAN, d::LogicalType::TINYINT, d::LogicalType::SMALLINT,
+    for (const auto &scalar : std::initializer_list<d::LogicalType>{d::LogicalType::BOOLEAN, d::LogicalType::TINYINT, d::LogicalType::SMALLINT,
             d::LogicalType::INTEGER, d::LogicalType::BIGINT, d::LogicalType::UTINYINT, d::LogicalType::USMALLINT,
             d::LogicalType::UINTEGER, d::LogicalType::UBIGINT, d::LogicalType::HUGEINT, d::LogicalType::UHUGEINT}) {
         const auto type = d::LogicalType::STRUCT({{"n", scalar}});
@@ -257,7 +258,7 @@ void round_trips(Fixture &f) {
     compare_round_trip(f, nested, "SELECT CAST(v AS " + nested.ToString() + ") AS v FROM (VALUES (NULL::" + nested.ToString() +
         "),(struct_pack(child := NULL::" + element.ToString() + ", items := ['x', NULL])),"
         "(struct_pack(child := struct_pack(n := 9::BIGINT, s := '雪'), items := []::VARCHAR[]))) t(v)");
-    for (const auto &scalar : {d::LogicalType::DOUBLE, d::LogicalType::FLOAT, d::LogicalType::DECIMAL(8, 2),
+    for (const auto &scalar : std::initializer_list<d::LogicalType>{d::LogicalType::DOUBLE, d::LogicalType::FLOAT, d::LogicalType::DECIMAL(8, 2),
             d::LogicalType::DATE, d::LogicalType::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER)}) {
         const auto type = d::LogicalType::STRUCT({{"n", scalar}});
         const auto value = planning_node<c::AttributeReference>("v", type, true);

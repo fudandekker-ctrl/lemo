@@ -1,5 +1,5 @@
 #pragma once
-#include "duckdb/native_rdd_fixture.hpp"
+#include "../modules/engine/duckdb/tests/native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/fixed_input.hpp"

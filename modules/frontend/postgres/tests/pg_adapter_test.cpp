@@ -681,7 +681,15 @@ int main(){
         Handle invalid_ties(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);check(!invalid_ties,"invalid block WITH TIES marker accepted");
         ordered_block.with_ties=0;
         const auto saved_outputs=ordered_block.outputs;ordered_block.outputs=0;
-        Handle missing_outputs(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);check(!missing_outputs,"empty root block outputs accepted");ordered_block.outputs=saved_outputs;
+        Handle zero_outputs(lemo_pg_adapt_native_query(&ordered, &error), lemo_pg_plan_free);
+        check(bool(zero_outputs), error.message);
+        const auto zero_value = decode_native_query(lemo_pg_plan_wire(zero_outputs.get()));
+        const auto &zero_terminal = zero_value.native_blocks[0];
+        check(zero_terminal.output_schema.empty() && zero_terminal.projections.empty() &&
+            zero_terminal.order.size() == 1 && zero_terminal.limit == 7 && zero_terminal.offset == 2 &&
+            !lemo_pg_native_signature(ordered_wire.c_str(), zero_outputs.get(), &error),
+            "zero-column root retains hidden ordering and cannot change a cached one-column signature");
+        ordered_block.outputs = saved_outputs;
         ordered_block.has_limit=0;ordered_block.limit=ordered_block.offset=0;
         Handle unlimited(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);check(bool(unlimited) && lemo_pg_native_signature(ordered_wire.c_str(),unlimited.get(),&error),"NULL limit changed cached signature");
         orders[0].descending=0;Handle direction(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);
@@ -763,7 +771,9 @@ int main(){
             const std::string wire=lemo_pg_plan_wire(handle.get());auto decoded=decode_native_query(wire);
             check(decoded.native_blocks[0].project_set->generator.end->kind==ExpressionKind::Column,"row ProjectSet ABI retains source identity");
             one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
-            generator.end=&right;Handle escaped(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!escaped,"row generator accepted an unavailable input");
+            set.generator.end = &right;
+            Handle escaped(lemo_pg_adapt_native_query(&query, &error), lemo_pg_plan_free);
+            check(!escaped, "row generator accepted an unavailable input");
         }
         {
             LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr};

@@ -37,6 +37,7 @@ public:
 private:
     using StoredAuthorize = catalyst::FieldCodec<Authorize>::Stored;
     using Fields = catalyst::PlanningFields<std::string, uint16_t, StoredAuthorize>;
+    using GCArgs = Fields;
     friend struct catalyst::NodeFactory<MetadataViewCommandHost>;
     static Fields prepare(execution::PlanningOwnerAccess &, Endpoint, Authorize);
 

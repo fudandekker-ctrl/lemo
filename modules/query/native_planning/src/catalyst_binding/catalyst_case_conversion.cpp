@@ -89,13 +89,16 @@ execution::PlanningBorrow<const c::CaseConversionExpression> bind_native_case_co
     return c::NodeFactory<c::Lower>::make(access, child,definition);
 }
 d::unique_ptr<d::Expression> restore_native_case_conversion(d::Connection &connection,const c::CaseConversionExpression &expression){
-    const auto *definition=dynamic_cast<const Definition *>(expression.function().operator->());
-    if(!definition||!expression.binding_matches_input())throw std::invalid_argument("Case conversion requires a valid native definition provider");
+    const auto function = expression.function();
+    const auto definition = function ? dynamic_cast<const Definition *>(&*function) : nullptr;
+    if (!definition || !expression.binding_matches_input())
+        throw std::invalid_argument("Case conversion requires a valid native definition provider");
     return definition->restore(connection);
 }
 bool can_collapse_native_case_conversion(const c::CaseConversionExpression &outer,const c::CaseConversionExpression &inner){
+    if (!outer.binding_matches_input() || !inner.binding_matches_input()) return false;
     const auto *a=dynamic_cast<const Definition *>(outer.function().operator->()),*b=dynamic_cast<const Definition *>(inner.function().operator->());
-    if(!outer.binding_matches_input()||!inner.binding_matches_input()||!a||!b||!a->fixed()||!b->fixed()||!(a->argument()==a->result_type())||!(b->argument()==b->result_type()))return false;
+    if(!a||!b||!a->fixed()||!b->fixed()||!(a->argument()==a->result_type())||!(b->argument()==b->result_type()))return false;
     if(outer.kind()==inner.kind())return true;
     const auto *literal=dynamic_cast<const c::Literal *>(inner.child().operator->());
     if(!literal)return false;

@@ -6,6 +6,7 @@
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "native_rdd_fixture.hpp"
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
@@ -38,10 +39,10 @@ namespace e = execution;
 namespace d = duckdb;
 namespace fs = std::filesystem;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F action, const std::string &text) {
+template<class F> void rejects(F action, const std::string &text, int line = __builtin_LINE()) {
     try { action(); } catch (const std::exception &error) {
         if (std::string(error.what()).find(text) != std::string::npos) return;
-        throw;
+        throw std::runtime_error("line " + std::to_string(line) + ": expected Join rejection '" + text + "', got: " + error.what());
     }
     throw std::runtime_error("expected rejection: " + text);
 }
@@ -187,7 +188,8 @@ void exercise(const TableDefinition &fixed) {
         check(services->compilations==prior,"foreign metadata cutoff opened a compile session");
         NativeRDDRegionSelection bad_shuffle{join,{{leaves[0].boundary,left,join_schema},{leaves[1].boundary,right,{}}}};
         rejects([&]{compile_native_rdd_region(bad_shuffle);},"sealed schema");
-        rejects([&]{backend->shuffled_hash_join(plan,right,left);},"physical children");
+        plan->bind_rdd_backend(backend);
+        rejects([&]{backend->shuffled_hash_join(plan,right,left);},"foreign RDD or changed output");
         auto outer=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::LeftOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
         auto outer_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(outer,left,right));
@@ -234,7 +236,7 @@ void exercise(const TableDefinition &fixed) {
                 fragment.computation->fragment().output_schema.size()==left_plan->output().size(),"existence Join leaked right output");
             auto invalid=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
                 type,c::BuildLeft,std::nullopt,left_plan,right_plan);
-            rejects([&]{backend->shuffled_hash_join(invalid,left,right);},"ordinary supported Join");
+            rejects([&]{backend->shuffled_hash_join(invalid,left,right);},"native Join type/build side is outside its original qualified domain");
         }
         auto full=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::FullOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
@@ -315,9 +317,14 @@ void exercise(const TableDefinition &fixed) {
                 std::nullopt,window_left->region(),window_right->region());
             else physical=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),type,c::BuildRight,
                 std::nullopt,window_left->region(),window_right->region());
-            const auto actual=test::native_rdd::cast<NativeJoinPlanningRDD>(merge?
-                backend->sort_merge_join(test::native_rdd::cast<e::joins::SortMergeJoinExec>(physical),window_left,window_right):
-                backend->shuffled_hash_join(test::native_rdd::cast<e::joins::ShuffledHashJoinExec>(physical),window_left,window_right));
+            if (!merge) {
+                const auto hash_join = test::native_rdd::cast<e::joins::ShuffledHashJoinExec>(physical);
+                rejects([&]{backend->shuffled_hash_join(hash_join, window_left, window_right);},
+                    "native Join requires actual Hash Shuffle lineage");
+                continue;
+            }
+            const auto actual = test::native_rdd::cast<NativeJoinPlanningRDD>(
+                backend->sort_merge_join(test::native_rdd::cast<e::joins::SortMergeJoinExec>(physical), window_left, window_right));
             const auto inputs=actual->task_inputs();
             check(inputs.size()==2 && inputs[0].owner==window_left && inputs[1].owner==window_right &&
                 actual->computed_input(false) && actual->computed_input(true) && !actual->single_input_domain(),
@@ -328,8 +335,12 @@ void exercise(const TableDefinition &fixed) {
             auto projected=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
                 test::native_rdd::make<c::Alias>(physical->output()[0],"k"),test::native_rdd::make<c::Alias>(physical->output()[2],"rn")},physical);
             const auto local=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(projected,actual));
-            check(compile_native_rdd_region(*local).computation->fragment().output_schema.size()==2,
-                "whole P/F above Window Join must use the same actual child cutoffs");
+            try {
+                check(compile_native_rdd_region(*local).computation->fragment().output_schema.size()==2,
+                    "whole P/F above Window Join must use the same actual child cutoffs");
+            } catch (const std::exception &error) {
+                throw std::runtime_error(std::string("compile Project above Window SMJ: ") + error.what());
+            }
             NativeRDDRegionSelection invalid{actual,{{window_left->region(),window_left,native_rdd_task_output_schema(*window_left)},
                 {inputs[1].boundary,window_right,native_rdd_task_output_schema(*window_right)}}};
             rejects([&]{compile_native_rdd_region(invalid);},"actual owner/physical child");
@@ -360,7 +371,7 @@ void exercise(const TableDefinition &fixed) {
         auto foreign_exchange=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(distribution->mode(),foreign_scan);
         foreign_exchange->bind_rdd_backend(backend);
         rejects([&]{backend->broadcast_hash_join(bhj,broadcast->stream(),foreign_exchange->execute_broadcast_value());},
-            "ownership or schema");
+            "native broadcast declaration changed its actual build");
         auto right_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::RightOuter>(),c::BuildLeft,std::nullopt,probe_scan,build_scan);
         const auto right_requirements=right_hash->required_child_distribution();
@@ -389,7 +400,7 @@ void exercise(const TableDefinition &fixed) {
         right_invalid->bind_rdd_backend(backend);
         rejects([&]{right_invalid->execute();},"RightOuter BuildLeft");
         rejects([&]{backend->broadcast_hash_join(right_hash,right_broadcast->stream(),exchange->execute_broadcast_value());},
-            "ownership or schema");
+            "native broadcast declaration changed its actual build");
         auto inner_left=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             bhj->join_type(),c::BuildLeft,std::nullopt,left_exchange,build_scan);
         inner_left->bind_rdd_backend(backend);
@@ -404,8 +415,8 @@ void exercise(const TableDefinition &fixed) {
         const auto inner_left_fragment=compile_native_rdd_region(*inner_left_rdd).computation->fragment();
         check(inner_left_fragment.partitioning.scope==NativePartitionScope::BroadcastJoin && inner_left_fragment.partitioning.broadcast &&
             *inner_left_fragment.partitioning.broadcast==NativeBroadcastJoin{1,2},"Inner BuildLeft BHJ lost left build/right probe ports");
-        rejects([&]{backend->broadcast_hash_join(inner_left,inner_left_rdd->stream(),exchange->execute_broadcast_value());},"ownership or schema");
-        rejects([&]{backend->broadcast_hash_join(inner_left,inner_left_rdd->build(),left_exchange->execute_broadcast_value());},"Join/mode/children");
+        rejects([&]{backend->broadcast_hash_join(inner_left,inner_left_rdd->stream(),exchange->execute_broadcast_value());},"native broadcast declaration changed its actual build");
+        rejects([&]{backend->broadcast_hash_join(inner_left,inner_left_rdd->build(),left_exchange->execute_broadcast_value());},"native broadcast stream has a foreign RDD or changed output");
         auto broadcast_outer=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::LeftOuter>(),c::BuildRight,std::nullopt,probe_scan,exchange);
         broadcast_outer->bind_rdd_backend(backend);
@@ -447,11 +458,17 @@ void exercise(const TableDefinition &fixed) {
         }
         auto null_aware=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::LeftAnti>(),c::BuildRight,std::nullopt,probe_scan,exchange,true);
-        null_aware->bind_rdd_backend(backend);rejects([&]{null_aware->execute();},"BuildRight");
+        null_aware->bind_rdd_backend(backend);rejects([&]{null_aware->execute();},"native broadcast differs from its supported Join/mode/children");
         auto identity=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(test::native_rdd::make<c::IdentityBroadcastMode>(),build_scan);
         identity->bind_rdd_backend(backend);
         check(identity->execute_broadcast_value().type()==typeid(NativeBroadcastBuild),"identity mode did not retain the native build declaration");
-        const auto condition=test::native_rdd::make<c::LessThan>(probe_scan->output()[0],build_scan->output()[0]);
+        auto predicate_inputs = probe_scan->output();
+        const auto build_inputs = build_scan->output();
+        predicate_inputs.insert(predicate_inputs.end(), build_inputs.begin(), build_inputs.end());
+        auto predicate_session = services->open_compile_session();
+        CatalystExpressionCompiler predicate_compiler(predicate_session->connection(), c::AttributeSeq(predicate_inputs));
+        const auto condition = predicate_compiler.bind_comparison(
+            test::native_rdd::make<c::LessThan>(probe_scan->output()[0], build_inputs[0]));
         auto bnlj=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,
             test::native_rdd::make<c::Inner>(),condition);
         bnlj->bind_rdd_backend(backend);
@@ -461,12 +478,12 @@ void exercise(const TableDefinition &fixed) {
             *loop->partitions()==*loop->stream()->partitions() && loop->declaration().parent()==loop->build()->native_core(),
             "BNLJ lost streamed narrow domain or complete broadcast declaration");
         const auto encoded=compile_native_rdd_region(*loop).computation->fragment();
-        check(encoded.format_version==20 && encoded.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
+        check(encoded.format_version==34 && encoded.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
             encoded.partitioning.keys.empty() && encoded.partitioning.broadcast &&
             encoded.partitioning.broadcast->build_port==2 && encoded.partitioning.broadcast->probe_port==1,
-            "BNLJ fabricated Hash keys or changed broadcast roles");
+            ("BNLJ fabricated Hash keys or changed broadcast roles, format=" + std::to_string(encoded.format_version)).c_str());
         rejects([&]{backend->broadcast_nested_loop_join(bnlj,loop->stream(),std::any(std::string("fake")));},"closed build declaration");
-        rejects([&]{backend->broadcast_nested_loop_join(bnlj,loop->stream(),foreign_exchange->execute_broadcast_value());},"ownership or schema");
+        rejects([&]{backend->broadcast_nested_loop_join(bnlj,loop->stream(),foreign_exchange->execute_broadcast_value());},"native broadcast declaration changed its actual build");
         auto wrong_mode=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,exchange,c::BuildRight,
             test::native_rdd::make<c::Inner>(),condition);
         wrong_mode->bind_rdd_backend(backend);rejects([&]{wrong_mode->execute();},"Join/mode/children");
@@ -527,7 +544,7 @@ void exercise(const TableDefinition &fixed) {
         auto wrong_right_mode=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(left_exchange,build_scan,c::BuildLeft,
             test::native_rdd::make<c::RightOuter>(),condition);
         wrong_right_mode->bind_rdd_backend(backend);rejects([&]{wrong_right_mode->execute();},"Join/mode/children");
-        rejects([&]{backend->broadcast_nested_loop_join(right_loop,right_loop_rdd->stream(),identity->execute_broadcast_value());},"ownership or schema");
+        rejects([&]{backend->broadcast_nested_loop_join(right_loop,right_loop_rdd->stream(),identity->execute_broadcast_value());},"native broadcast declaration changed its actual build");
         auto outer_build_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,
             test::native_rdd::make<c::LeftOuter>(),condition);
         outer_build_left->bind_rdd_backend(backend);rejects([&]{outer_build_left->execute();},"BuildRight");
@@ -554,7 +571,7 @@ void exercise(const TableDefinition &fixed) {
         auto inner_wrong_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             bhj->join_type(),c::BuildLeft,std::nullopt,right_identity,build_scan);
         inner_wrong_hash->bind_rdd_backend(backend);rejects([&]{inner_wrong_hash->execute();},"Join/mode/children");
-        rejects([&]{backend->broadcast_nested_loop_join(inner_loop_left,inner_loop_rdd->stream(),identity->execute_broadcast_value());},"ownership or schema");
+        rejects([&]{backend->broadcast_nested_loop_join(inner_loop_left,inner_loop_rdd->stream(),identity->execute_broadcast_value());},"native broadcast declaration changed its actual build");
         auto full_loop_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(right_identity,build_scan,c::BuildLeft,
             test::native_rdd::make<c::FullOuter>(),condition);
         for(const auto full:{e::SparkPlan::Ptr(full_loop_left),e::SparkPlan::Ptr(
@@ -590,6 +607,7 @@ int main() {
     fs::path directory;
     try {
         auto binding = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
         auto pattern = (fs::temp_directory_path()/"lemo-native-join-rdd-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("fixture directory"); directory = pattern;
         DuckDBExecutor writer((directory/"writer").string());

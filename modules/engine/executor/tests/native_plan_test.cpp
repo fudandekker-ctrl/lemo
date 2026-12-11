@@ -194,9 +194,19 @@ void ordered_scan_slice_contract(const std::filesystem::path &directory) {
     };
     executor.query("SET SESSION preserve_insertion_order=false");
     observer.query("SET SESSION preserve_insertion_order=false");
-    duckdb::Connection *active=nullptr;
+    duckdb::Connection *active = nullptr;
+    const auto bind_scan = [&](duckdb::Connection &connection, const std::string &suffix) {
+        active = &connection;
+        auto statements = connection.ExtractStatements("SELECT k FROM read_parquet(" + paths + ")" + suffix);
+        duckdb::unique_ptr<duckdb::LogicalOperator> root;
+        connection.context->RunFunctionInTransaction([&] {
+            auto binder = duckdb::Binder::CreateBinder(*connection.context);
+            root = binder->Bind(*statements.front()).plan;
+        });
+        return root;
+    };
     lemo::DuckDBPlan declared_order{[&](duckdb::Connection &connection) {
-        active=&connection;return connection.ExtractPlan("SELECT k FROM read_parquet("+paths+")");
+        return bind_scan(connection, "");
     }};
     declared_order.preserve_input_order=true;
     size_t declared_rows=0;
@@ -212,7 +222,7 @@ void ordered_scan_slice_contract(const std::filesystem::path &directory) {
     // Cross a physical file boundary and several row groups. The independent
     // expected sequence comes from the fixture's explicit COPY ordering.
     lemo::DuckDBPlan sliced{[&](duckdb::Connection &connection) {
-        active=&connection;return connection.ExtractPlan("SELECT k FROM read_parquet("+paths+") LIMIT 3000 OFFSET 11000");
+        return bind_scan(connection, " LIMIT 3000 OFFSET 11000");
     }};
     std::vector<int64_t> actual;
     executor.query(sliced,[&](duckdb_data_chunk chunk) {

@@ -1,3 +1,4 @@
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/remove_redundant_window_group_limits.hpp"
@@ -212,6 +213,8 @@ void physical_requirements() {
 }
 } // namespace
 int main() {
-    try { lemo::test::physical::owner_run([] { logical_and_planner(); physical_requirements(); }); std::cout << "Window planning contracts passed\n"; return 0; }
+    try {
+        lemo::test::initialize_planner_conf();
+         lemo::test::physical::owner_run([] { logical_and_planner(); physical_requirements(); }); std::cout << "Window planning contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

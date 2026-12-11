@@ -493,8 +493,12 @@ inline NativeQuery union_native_bridge_query(const TableDefinition &source,unsig
     } else if(profile==5) {
         query.native_blocks[2].parent=4;
         NativeQueryBlock outer;outer.inputs={{0,3,"united",operation.output_schema}};
+        outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
         const auto group=bind_column(1,"united",operation.output_schema,"g"),value=bind_column(1,"united",operation.output_schema,"w");
-        outer.filter=comparison_expression(">",value,integer_expression(10));
+        // The PG descriptor declares the public NUMERIC slot. Give the
+        // native binder the actual operands before any fixture-side coercion.
+        outer.filter=std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Compare,{TypeKind::Boolean},true,0,0,{},">",0,{value,integer_expression(10)}});
         outer.projections={{"w",value},{"g",group},{"again",value}};
         outer.output_schema={{1,"w",sum.type,true},{2,"g",{TypeKind::BigInt},true},{3,"again",sum.type,true}};
         query.native_blocks.push_back(outer);query.native_root=4;
@@ -515,7 +519,8 @@ inline NativeQuery union_aggregate_consumer_query(const TableDefinition &source,
     const auto child=query.native_root;
     const auto schema=query.native_blocks[child-1].output_schema;
     query.native_blocks[child-1].parent=uint32_t(query.native_blocks.size()+1);
-    NativeQueryBlock outer;outer.inputs={{0,child,"united",schema}};outer.aggregation=true;
+    NativeQueryBlock outer;outer.inputs={{0,child,"united",schema}};
+    outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;outer.aggregation=true;
     const auto g=bind_column(1,"united",schema,"g"),w=bind_column(1,"united",schema,"w");
     if(profile!=1 && profile!=6)outer.groups={g};
     const DataType wide{TypeKind::Decimal,38,0},bigint{TypeKind::BigInt};
@@ -528,7 +533,8 @@ inline NativeQuery union_aggregate_consumer_query(const TableDefinition &source,
     outer.having=profile==6?comparison_expression("=",rows,integer_expression(0)):
         profile==7 || profile==10?comparison_expression(">",rows,integer_expression(0)):
         profile==8?comparison_expression(">",rows,integer_expression(100000)):
-        comparison_expression(">",maximum,integer_expression(1));
+        std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Compare,{TypeKind::Boolean},true,0,0,{},">",0,{maximum,integer_expression(1)}});
     for(const auto &projection:outer.projections)outer.output_schema.push_back({uint32_t(outer.output_schema.size()+1),
         projection.name,projection.expression->type,projection.expression->nullable});
     query.native_blocks.push_back(std::move(outer));query.native_root=uint32_t(query.native_blocks.size());
@@ -549,6 +555,7 @@ inline NativeQuery union_window_consumer_query(const TableDefinition &source,uns
     const auto schema=query.native_blocks[child-1].output_schema;
     query.native_blocks[child-1].parent=uint32_t(query.native_blocks.size()+1);
     NativeQueryBlock outer;outer.inputs={{0,child,"united",schema}};
+    outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
     const auto g=bind_column(1,"united",schema,"g"),w=bind_column(1,"united",schema,"w");
     outer.projections={{"g",g}};
     if(profile!=11)outer.projections.push_back({"w",w});
@@ -671,6 +678,7 @@ inline NativeQuery union_join_consumer_query(const TableDefinition &source,unsig
     if(profile==10) {
         const auto child=left.native_root;auto schema=left.native_blocks[child-1].output_schema;
         NativeQueryBlock projected;projected.inputs={{0,child,"reordered",schema}};
+        projected.joins={{1,0,0,NativeJoinKind::Inner,{}}};projected.join_root=1;
         for(const auto &name:{"w","k","g"}) {
             const auto value=bind_column(1,"reordered",schema,name);
             projected.projections.push_back({std::string(name)=="g"?"route":name,value});
@@ -691,7 +699,13 @@ inline NativeQuery union_join_consumer_query(const TableDefinition &source,unsig
     left.native_blocks.insert(left.native_blocks.end(),right.native_blocks.begin(),right.native_blocks.end());
     NativeQueryBlock outer;outer.inputs={{0,left.native_root,"l",left_schema},{0,right_root,"r",right_schema}};
     const auto column=[&](uint32_t side,const std::string &name) {
-        return bind_column(side,side==1?"l":"r",outer.inputs[side-1].schema,name);
+        auto value = bind_column(side, side == 1 ? "l" : "r", outer.inputs[side - 1].schema, name);
+        const bool extended = kind == NativeJoinKind::Full ||
+            (side == 1 ? kind == NativeJoinKind::Right : kind == NativeJoinKind::Left);
+        if (!extended || value->nullable) return value;
+        auto copy = *value;
+        copy.nullable = true;
+        return std::make_shared<const BoundExpression>(std::move(copy));
     };
     auto condition=comparison_expression("=",column(1,profile==10?"route":"g"),column(2,"g"));
     if(profile==9 || profile==10)condition=boolean_expression(ExpressionKind::And,
@@ -700,11 +714,9 @@ inline NativeQuery union_join_consumer_query(const TableDefinition &source,unsig
         {condition,comparison_expression("<",column(1,"w"),column(2,"w"))});
     outer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,kind,condition}};outer.join_root=3;
     for(uint32_t side:{1u,2u})for(const auto &field:outer.inputs[side-1].schema) {
-        auto value=column(side,field.name);
-        const bool nullable=value->nullable || kind==NativeJoinKind::Full || (side==1?kind==NativeJoinKind::Right:kind==NativeJoinKind::Left);
-        if(nullable!=value->nullable) {auto copy=*value;copy.nullable=nullable;value=std::make_shared<const BoundExpression>(std::move(copy));}
+        const auto value = column(side, field.name);
         outer.projections.push_back({std::string(side==1?"l_":"r_")+field.name,value});
-        outer.output_schema.push_back({uint32_t(outer.output_schema.size()+1),outer.projections.back().name,field.type,nullable});
+        outer.output_schema.push_back({uint32_t(outer.output_schema.size()+1),outer.projections.back().name,field.type,value->nullable});
     }
     const auto root=uint32_t(left.native_blocks.size()+1);
     left.native_blocks[left.native_root-1].parent=root;left.native_blocks[right_root-1].parent=root;

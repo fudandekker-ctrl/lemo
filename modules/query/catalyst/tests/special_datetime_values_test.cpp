@@ -43,7 +43,6 @@ d::Value sql_value(d::Connection &connection,const std::string &sql,const std::s
 }
 void contracts(lemo::NativePlanningConnection owner) {
     auto connection=owner.get();
-    check(!connection->Query("SET TimeZone='UTC'")->HasError(),"native UTC setting");
     auto converter=make<lemo::NativeSpecialDatetimeConverter>(owner);auto rule=make<SpecialDatetimeValues>(converter);
     lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
     struct Target { d::LogicalType type; std::string sql; };
@@ -87,6 +86,9 @@ void contracts(lemo::NativePlanningConnection owner) {
 }
 }
 int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){d::DuckDB database(nullptr);contracts(lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database)));}); }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){d::DuckDB database(nullptr);
+        auto connection = std::make_unique<d::Connection>(database);
+        check(!connection->Query("SET TimeZone='UTC'")->HasError(), "native UTC setting");
+        contracts(lemo::NativePlanningConnection::create(std::move(connection)));}); }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }return 0;
 }

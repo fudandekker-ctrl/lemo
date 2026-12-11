@@ -1,5 +1,6 @@
 #include "native_rdd_fixture.hpp"
-#include "../../../query/rdd/tests/context_fixture.hpp"
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/rdd/metrics_source.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -31,13 +32,17 @@ using namespace lemo;
 namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::filesystem;
 void check(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text){
-    try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}
+    try { action(); } catch (const std::exception &error) {
+        if (std::string(error.what()).find(text) != std::string::npos) return;
+        throw std::runtime_error("expected LocalTableScan refusal '" + text + "', got: " + error.what());
+    }
     throw std::runtime_error("missing LocalTableScan refusal: "+text);
 }
-class Host final : public test::RDDProvenanceContext {
-public:int32_t new_rdd_id() override{return next_++;}
-private:std::atomic<int32_t> next_{0};
-};
+std::shared_ptr<NativeSparkContext> make_host() {
+    return NativeSparkContext::create_native_safe(
+        [] { return util::CallSite{"native LocalTableScan test", "LocalTableScan fixture"}; },
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+}
 class Context : public TaskContextImpl {
 public:
     explicit Context(int32_t partition=0) : TaskContextImpl(1,0,partition,700,0,1,{},std::make_shared<LocalProperties>(),{},{},1){}
@@ -59,7 +64,7 @@ public:
     }
     std::shared_ptr<SparkContext> spark_context() const override{return host_;}
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override{return std::make_unique<Compile>();}
-private: Planning()=default;std::weak_ptr<Planning> owner_;const std::shared_ptr<Host> host_=std::make_shared<Host>();
+private: Planning()=default;std::weak_ptr<Planning> owner_;const std::shared_ptr<NativeSparkContext> host_ = make_host();
 };
 class Services final : public NativeRDDTaskServices {
 public:
@@ -84,7 +89,7 @@ public:
     mutable int executors=0,leases=0,compilations=0;
     bool fail_compile=false,fail_executor=false;
 private: explicit Services(fs::path root):root_(std::move(root)){}
-    std::weak_ptr<Services> owner_;const fs::path root_;const std::shared_ptr<Host> host_=std::make_shared<Host>();
+    std::weak_ptr<Services> owner_;const fs::path root_;const std::shared_ptr<NativeSparkContext> host_ = make_host();
 };
 } // namespace
 namespace lemo::catalyst {
@@ -214,14 +219,22 @@ void exercise(const fs::path &root){
             rejects([&]{serialize_native_collection_fragment(verify->connection(),plan,fragment.collection_partitions,pipeline,limits);},
                 "input column order differs");
             scan.SetColumnIds({0});
-            rejects([&]{serialize_native_collection_fragment(verify->connection(),plan,fragment.collection_partitions,pipeline,limits);},
+            rejects([&]{native_collection_partition_scan(scan, fragment.collection_partitions);},
                 "scan every input column");
         };
         rejects([&]{backend->limit(test::native_rdd::make<e::GlobalLimitExec>(2,multi->region()),multi);},
             "unmet physical requirements");
-        rejects([&]{backend->shuffle_exchange(test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
-            test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{multi->region()->output()[0]},3),multi->region()),multi);},
-            "requires SinglePartition");
+        const auto hash_exchange = test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
+            test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{multi->region()->output()[0]}, 3),
+            multi->region());
+        const auto shuffled = test::native_rdd::cast<NativeShuffledPlanningRDD>(
+            backend->shuffle_exchange(hash_exchange, multi));
+        check(shuffled && shuffled->parent() == multi && shuffled->hash_binding() &&
+              shuffled->get_num_partitions() == 3,
+            "Hash Shuffle retains the complete local table parent and bucket count");
+        const auto unsupported_exchange = test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
+            test::native_rdd::make<c::RoundRobinPartitioning>(1), multi->region());
+        rejects([&]{backend->shuffle_exchange(unsupported_exchange, multi);}, "native Shuffle requires Single");
         const auto compiled=compile_native_rdd_region(*multi);
         check_collection_domain(compiled.computation->fragment());
         check(compiled.computation->fragment().collection_partitions==3 &&
@@ -298,8 +311,14 @@ void exercise(const fs::path &root){
             "collection Collect candidate lost its partition evaluator");
         auto empty_topk_input=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->local_table_scan(make_scan(
             snapshot(owner,"SELECT 1::INTEGER k,'x'::VARCHAR v WHERE FALSE"),3)));
-        rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(2,c::SortOrder::Ordering{},
-            e::TakeOrderedAndProjectExec::NamedList{empty_topk_input->region()->output()[0]},empty_topk_input->region()),empty_topk_input);},"requires ordering keys");
+        const auto unordered = test::native_rdd::make<e::TakeOrderedAndProjectExec>(
+            2, c::SortOrder::Ordering{}, e::TakeOrderedAndProjectExec::NamedList{empty_topk_input->region()->output()[0]},
+            empty_topk_input->region());
+        const auto unordered_result = test::native_rdd::cast<NativeBatchPlanningRDD>(
+            backend->take_ordered(unordered, empty_topk_input));
+        check(unordered_result && unordered_result->get_num_partitions() == 1 &&
+              unordered_result->region()->output_ordering().empty(),
+            "unordered TakeOrdered over an empty local table retains the single unordered output");
         auto descending=test::native_rdd::make<c::SortOrder>(multi->region()->output()[0],c::SortDirection::descending());
         auto topk=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
             test::native_rdd::make<e::TakeOrderedAndProjectExec>(3,c::SortOrder::Ordering{descending},
@@ -442,6 +461,6 @@ void exercise(const fs::path &root){
 int main(){
     std::string pattern=(fs::temp_directory_path()/"lemo-native-local-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
-    try{exercise(pattern);fs::remove_all(pattern);std::cout<<"Native Spark-partitioned LocalTableScan contracts passed\n";return 0;}
+    try{lemo::test::initialize_planner_conf();exercise(pattern);fs::remove_all(pattern);std::cout<<"Native Spark-partitioned LocalTableScan contracts passed\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<"\nfixture retained: "<<pattern<<'\n';return 1;}
 }

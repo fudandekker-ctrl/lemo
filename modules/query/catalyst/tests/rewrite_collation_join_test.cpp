@@ -193,34 +193,36 @@ void aliased_container_contracts(std::shared_ptr<d::Connection> con,const Planni
         rejects([&]{backend->is_binary_stable(AnnotatedType(other));},"nested/list/array alias callback domains explicitly require adaptation");
 }
 void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const lemo::NativeCollationJoinBackend> &backend) {
-    command(*con,"SET default_collation='nocase'");
-    check(!backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR)) && backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR_COLLATION("binary"))),"native default collation, not name emptiness, determines binary stability");
-    Pair p(d::LogicalType::VARCHAR);auto result=rewrite(p,backend);
-    equal_values(compiled(*con,*result->condition(),p.input(),"SELECT 'A'::VARCHAR l,'a'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"unannotated input honors current native default collation");
-    command(*con,"SET default_collation=''");
+    d::DuckDB default_database(nullptr);
+    auto owner = std::make_unique<d::Connection>(default_database);
+    command(*owner, "SET SESSION default_collation='nocase'");
+    auto default_lease = lemo::NativePlanningConnection::create(std::move(owner));
+    auto default_connection = default_lease.get();
+    auto default_backend = make<lemo::NativeCollationJoinBackend>(default_lease);
+    check(!default_backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR)) && default_backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR_COLLATION("binary"))),"native default collation, not name emptiness, determines binary stability");
+    Pair p(d::LogicalType::VARCHAR);auto result=rewrite(p,default_backend);
+    equal_values(compiled(*default_connection,*result->condition(),p.input(),"SELECT 'A'::VARCHAR l,'a'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"unannotated input honors current native default collation");
     for(const auto &name:std::vector<std::string>{"no_such_csp_collation","rtrim"})
         rejects([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION(name)));},"unknown native collation is not mapped or ignored");
     // Old producer engine and connection must be gone before restore.
     PlanningBorrow<const CollationKey> key;
     PlanningBorrow<const AttributeReference> a;
     {
-        d::DuckDB db(nullptr);auto owner=std::make_unique<d::Connection>(db);command(*owner,"SET default_collation='nocase'");
+        d::DuckDB db(nullptr);auto owner=std::make_unique<d::Connection>(db);command(*owner,"SET SESSION default_collation='nocase'");
         a=make<AttributeReference>("a",d::LogicalType::VARCHAR);
         key=lemo::bind_native_collation_key(*owner,make<CollationKey>(a));
     }
-    d::DuckDB db(nullptr);d::Connection consumer(db);command(consumer,"SET default_collation='nocase'");
+    d::DuckDB db(nullptr);d::Connection consumer(db);command(consumer,"SET SESSION default_collation='nocase'");
     equal_values(compiled(consumer,key,{a},"SELECT 'AA'::VARCHAR"),sql_values(consumer,"SELECT encode('aa')"),"key definition restores after producer destruction in matching native environment");
-    command(consumer,"SET default_collation=''");
+    command(consumer,"SET SESSION default_collation=''");
     rejects([&]{lemo::CatalystExpressionCompiler(consumer,AttributeSeq({a})).compile(key);},"changed native default collation rejects stale key definition");
-    command(*con,"SET default_collation='nocase'");
     Pair ambient(d::LogicalType::VARCHAR);
-    auto default_join=rewrite(ambient,backend);
+    auto default_join=rewrite(ambient,default_backend);
     check(bool(cast<const CollationKey>(cast<const EqualTo>(*default_join->condition())->left())),"empty type collation consults query default rather than assuming binary");
-    equal_values(compiled(*con,*default_join->condition(),ambient.input(),"SELECT 'AA'::VARCHAR l,'aa'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"default nocase key comparison matches native equality");
+    equal_values(compiled(*default_connection,*default_join->condition(),ambient.input(),"SELECT 'AA'::VARCHAR l,'aa'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"default nocase key comparison matches native equality");
     Pair explicit_binary(d::LogicalType::VARCHAR_COLLATION("binary"));
-    auto binary_join=bound_join(explicit_binary,backend);
-    check(make<RewriteCollationJoin>(backend)->apply(binary_join)==binary_join,"explicit binary overrides non-binary session default");
-    command(*con,"SET default_collation=''");
+    auto binary_join=bound_join(explicit_binary,default_backend);
+    check(make<RewriteCollationJoin>(default_backend)->apply(binary_join)==binary_join,"explicit binary overrides non-binary session default");
     for(const auto &name:std::vector<std::string>{"missing_lemo_collation","rtrim","UTF8_LCASE"})
         rejects([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION(name)));},"unknown or unmapped Spark collation name must not silently fall back");
     bool icu=false;

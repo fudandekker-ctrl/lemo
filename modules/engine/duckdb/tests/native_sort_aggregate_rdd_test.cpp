@@ -78,11 +78,13 @@ void restore_lineage(const std::shared_ptr<const NativeRDDPlanningServices> &ser
 }
 void lineage_codec(execution::PlanningBorrow<const NativeAggregatePlanningRDD> rdd) {
     const auto schema=native_rdd_task_output_schema(*rdd);
-    const auto ordinary=compile_native_aggregate_output_sort(*rdd,schema).computation->fragment();
-    auto session=rdd->services()->open_compile_session();
-    auto plan=restore_native_task_plan(session->connection(),ordinary);
-    const auto native=serialize_native_local_sort_lineage_fragment(session->connection(),plan);
-    const auto fragment=native_task_fragment(native,ordinary.sources,schema);
+    const auto selected = compile_native_aggregate_output_sort(*rdd, schema).computation->fragment();
+    auto session = rdd->services()->open_compile_session();
+    auto plan = restore_native_task_plan(session->connection(), selected);
+    const auto ordinary = native_task_fragment(
+        serialize_native_local_pipeline_fragment(session->connection(), plan), selected.sources, schema);
+    const auto native = serialize_native_local_sort_lineage_fragment(session->connection(), plan);
+    const auto fragment = native_task_fragment(native, selected.sources, schema);
     f::check(fragment.format_version==66 && native_task_protocol(fragment)==82 &&
         fragment.state_codec==ordinary.state_codec && fragment.partitioning.scope==NativePartitionScope::RowLocal &&
         !fragment.output_lineage.empty(),"local Sort lineage requires its distinct format/capability and native state identity");
@@ -190,9 +192,14 @@ void exercise(const TableDefinition &fixed,bool complete) {
         f::check(core.computation && order.computation && core.output_layout && order.output_layout,
             "actual SortAggregate did not produce both independent native computations");
         const auto &sort=order.computation->fragment();
-        f::check((sort.format_version==39 || sort.format_version==40) && sort.output_schema==schema &&
-            sort.partitioning.scope==NativePartitionScope::RowLocal,
-            "output ordering did not use existing local Sort format and exact sealed layout");
+        const auto expected_sort_format = binding.phase() == catalyst::AggregateMode::Final ? 66 :
+            binding.phase() == catalyst::AggregateMode::Partial ? 40 : 39;
+        if (sort.format_version != expected_sort_format)
+            throw std::runtime_error("unexpected SortAggregate output Sort format " + std::to_string(sort.format_version));
+        f::check(sort.output_schema == schema && sort.partitioning.scope == NativePartitionScope::RowLocal,
+            "output ordering changed the exact sealed layout or local partition scope");
+        if (expected_sort_format == 66)
+            f::check(!sort.output_lineage.empty(), "Final output Sort lost its Hash key lineage");
         f::check(core.computation->fragment().output_schema==schema &&
             core.output_layout->business_to_storage()==order.output_layout->business_to_storage(),
             "core/local Sort changed business ordinals or native state storage slots");
@@ -271,29 +278,41 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
         f::check(lowered.query.stages.size()==2 && validate_plan(lowered.query).size()==2,
             "Final lineage through actual local Sort changed the two original execution Stages");
         size_t sort_proofs=0,final_proofs=0;
-        const auto inspect=[&](const auto &self,const NativeTaskFragment &fragment)->void {
+        std::string observed_formats;
+        const auto inspect=[&](const auto &self,const NativeTaskFragment &fragment, bool result_stage)->void {
             if(is_native_region(fragment)) {
                 const auto region=decode_native_region(fragment);
-                for(const auto &node:region.nodes)self(self,node.fragment);
+                for(const auto &node:region.nodes)self(self,node.fragment,result_stage);
                 return;
             }
+            observed_formats += " " + std::to_string(fragment.format_version) + "/" +
+                std::to_string(static_cast<int>(fragment.partitioning.scope));
             if(fragment.format_version==66) {
                 f::check(!fragment.output_lineage.empty() && native_task_protocol(fragment)==82,
                     "selected local Sort lost explicit lineage or its required capability");
                 ++sort_proofs;
             }
-            if(fragment.format_version==54 || fragment.format_version==56) {
-                f::check(!fragment.output_lineage.empty() && !fragment.partitioning.keys.empty(),
-                    "Final core invented an inherited grouping domain without direct key lineage");
-                ++final_proofs;
+            if (fragment.format_version == 54 && fragment.partitioning.scope == NativePartitionScope::HashAggregate) {
+                f::check(!fragment.output_lineage.empty() && fragment.partitioning.keys.size() == 1 &&
+                    std::all_of(fragment.output_lineage.begin(), fragment.output_lineage.end(), [&](const auto &lineage) {
+                        return lineage.source == fragment.partitioning.keys.front();
+                    }), "Final core lost the direct input lineage of its Hash key");
+                if (result_stage) ++final_proofs;
+            }
+            if (fragment.format_version == 56) {
+                f::check(fragment.partitioning.scope == NativePartitionScope::PartialAggregate &&
+                    fragment.partitioning.keys.empty() && fragment.state_codec && !fragment.output_lineage.empty(),
+                    "State-bearing core must retain direct key lineage without declaring a complete Hash domain");
+                if (result_stage) ++final_proofs;
             }
         };
         for(const auto &stage:lowered.query.stages) {
-            inspect(inspect,*stage.native_fragment);
-            for(const auto &variant:stage.native_variants)inspect(inspect,variant);
+            const bool result_stage = stage.id == lowered.query.result_stage;
+            inspect(inspect, *stage.native_fragment, result_stage);
+            for (const auto &variant : stage.native_variants) inspect(inspect, variant, result_stage);
         }
-        f::check(sort_proofs>0 && final_proofs>0,
-            "enabled/disabled Final did not retain actual local Sort and aggregate lineage computations");
+        if (sort_proofs == 0 || final_proofs == 0)
+            throw std::runtime_error("missing local Sort or Final aggregate lineage in format/scope:" + observed_formats);
         for(const auto &aggregate:fixture.aggregates) {
             const auto sorted=test::native_rdd::cast<NativeNarrowPlanningRDD>(aggregate->parent());
             if(sorted) {
@@ -366,7 +385,7 @@ void sampled_partial_cutoff(const TableDefinition &fixed) {
             const auto wire = encode_native_task_fragment(compiled.computation->fragment());
             f::check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
                 "Sample Partial wire changed the sampler/state/ordering contract");
-            aggregate->seal_for_execution();
+            execution::seal_native_rdd_compute(aggregate);
         }
         f::check(fixture.splits.value() == 1,"Sample aggregate metadata resplit its fixed source");
     }
@@ -405,23 +424,38 @@ void sampled_complete_domain(const TableDefinition &fixed) {
                 const auto &binding = *aggregate->phase_binding();
                 f::check(aggregate->get_num_partitions() == 1 && binding.is_sort_aggregate() == enabled,
                     "Sample Complete lost its Single domain or disabled Hash fallback");
+                NativeRDDCompiledRegion compiled;
                 if (enabled) {
                     f::check(binding.phase() == c::AggregateMode::Complete,
                         "Sample fusion did not produce an actual Complete phase");
                     const auto request = binding.request();
                     f::check(request.aggregate_expressions.size() == 2 && request.aggregate_expressions[0]->filter() &&
-                        request.aggregate_expressions[0]->filter()->semantic_equals(*make<c::IsNull>(request.grouping_expressions[0])) &&
+                        (*request.aggregate_expressions[0]->filter())->semantic_equals(*make<c::IsNull>(request.grouping_expressions[0])) &&
                         !request.aggregate_expressions[1]->filter(), "Complete did not restore the Partial FILTER on original rows");
-                    const auto core = compile_native_aggregate_core(*aggregate);
+                    compiled = compile_native_aggregate_core(*aggregate);
                     const auto order = compile_native_aggregate_output_sort(*aggregate);
-                    f::check(core.computation->fragment().output_schema == order.computation->fragment().output_schema &&
+                    const auto order_wire = encode_native_task_fragment(order.computation->fragment());
+                    f::check(order.computation->required_protocol() != 109 &&
+                        same_native_task_fragment(decode_native_task_fragment(order_wire), order.computation->fragment()),
+                        "Complete output Sort recompiled Sample or changed its wire layout");
+                    f::check(compiled.computation->fragment().output_schema == order.computation->fragment().output_schema &&
                         order.computation->fragment().partitioning.scope == NativePartitionScope::RowLocal,
                         "Complete core and output Sort disagree on their actual layout");
                 } else {
                     f::check(binding.phase() == (aggregate == fixture.aggregates.front() ? c::AggregateMode::Final : c::AggregateMode::Partial),
                         "disabled fusion did not retain the real Partial/Final pair");
                 }
-                const auto compiled = compile_native_rdd_region(*aggregate);
+                if (!enabled) {
+                    try {
+                        const auto parent = aggregate->parent();
+                        compiled = compile_native_rdd_region(NativeRDDRegionSelection{aggregate, {{
+                            aggregate->region()->children()[0], parent, native_rdd_task_output_schema(*parent)}}});
+                    } catch (const std::exception &error) {
+                        throw std::runtime_error("compile Hash reducer phase " + std::to_string(static_cast<int>(binding.phase())) +
+                            ", cleanup=" + std::to_string(cleanup) + ", empty=" + std::to_string(empty) +
+                            ", fraction=" + std::to_string(fraction) + ": " + error.what());
+                    }
+                }
                 f::check(compiled.computation->required_protocol() != 109,
                     "Complete or local Partial/Final recompiled Sample in the reducer");
                 const auto wire = encode_native_task_fragment(compiled.computation->fragment());
@@ -566,8 +600,16 @@ int main() {
             exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);grouped_hash_lineage(fixed);
             one_partition_is_not_single(single);
             generate_partial_cutoff();
-            sampled_partial_cutoff(fixed);
-            sampled_complete_domain(fixed);
+            try {
+                sampled_partial_cutoff(fixed);
+            } catch (const std::exception &error) {
+                throw std::runtime_error(std::string("sampled Partial: ") + error.what());
+            }
+            try {
+                sampled_complete_domain(fixed);
+            } catch (const std::exception &error) {
+                throw std::runtime_error(std::string("sampled Complete: ") + error.what());
+            }
         });
         heap.collect();heap.close();directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";

@@ -26,7 +26,8 @@ namespace c=catalyst; namespace e=execution; namespace d=duckdb; namespace a=e::
 namespace fs=std::filesystem;
 void check(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text){
-    try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}
+    try{action();}catch(const std::exception &error){if (std::string(error.what()).find(text) != std::string::npos) return;
+        throw std::runtime_error("expected aggregate refusal '" + text + "', got: " + error.what());}
     throw std::runtime_error("expected aggregate refusal: "+text);
 }
 class Compile final : public NativeRDDCompileSession {
@@ -152,7 +153,7 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
             "Sample aggregate changed the complete state slot layout");
         for (size_t i = 0; i < producer.states().size(); ++i)
             check(producer.states()[i]->equals(*consumer.states()[i]), "Sample Final changed native state identity");
-        partial->seal_for_execution();
+        execution::seal_native_rdd_compute(partial);
         check(splits.value() == 1, "Sample Partial sealing replanned the fixed input splits");
     });
     heap.collect(); heap.close();
@@ -278,7 +279,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
                     native_rdd_task_output_schema(*final->parent())); },"DISTINCT Final input does not belong");
             }
         }
-        local_keys->seal_for_execution(); check(splits.value() == 1,"Sample LocalKeys sealing resplit the fixed source");
+        execution::seal_native_rdd_compute(local_keys); check(splits.value() == 1,"Sample LocalKeys sealing resplit the fixed source");
     });
     heap.collect(); heap.close();
 }
@@ -343,25 +344,26 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         rejects([&]{backend->hash_aggregate(node(bad,actual_physical->native_support()),shuffle);},"buffer");
         bad=request(*test::native_rdd::cast<a::HashAggregateExec>(partial->region()));
         bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::PartialMerge,false);
-        rejects([&]{backend->hash_aggregate(node(bad,test::native_rdd::cast<a::HashAggregateExec>(partial->region())->native_support()),source);},"Partial or Final");
+        rejects([&]{backend->hash_aggregate(node(bad,test::native_rdd::cast<a::HashAggregateExec>(partial->region())->native_support()),source);}, grouped ? "DISTINCT global keys require their actual local key producer" :
+            "native state PartialMerge requires its actual complete key producer");
         bad=request(*actual_physical);
         auto star=bind_native_count_star(metadata->connection());
         bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(star,c::AggregateMode::Final,false);
         auto wrong_state_support=qualify_native_hash_aggregate(metadata->connection(),bad);
         rejects([&]{backend->hash_aggregate(node(bad,wrong_state_support),shuffle);},"buffer");
         bad=request(*actual_physical);bad.is_streaming=true;
-        rejects([&]{backend->hash_aggregate(node(bad,actual_physical->native_support()),shuffle);},"ordinary batch");
+        rejects([&]{backend->hash_aggregate(node(bad,actual_physical->native_support()),shuffle);},"native aggregate RDD requires batch input");
         auto foreign_services=Services::create(context);auto foreign=test::native_rdd::backend(foreign_services);
         rejects([&]{foreign->hash_aggregate(actual_physical,shuffle);},"same-query");
         auto partial_node=test::native_rdd::cast<a::HashAggregateExec>(partial->region());
         bad=request(*partial_node);bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::Partial,true);
-        rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"uniform ordinary");
+        rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"DISTINCT COUNT lost its complete deduplicated key input");
         bad=request(*partial_node);
         bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::Complete,false);
-        rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"Partial or Final");
+        rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"native aggregate RDD requires certified phase functions");
         bad=request(*partial_node);bad.aggregate_expressions.clear();bad.aggregate_attributes.clear();
         auto no_functions=qualify_native_hash_aggregate(metadata->connection(),bad);
-        rejects([&]{backend->hash_aggregate(node(bad,no_functions),source);},"nonempty ordinary batch");
+        rejects([&]{backend->hash_aggregate(node(bad,no_functions),source);},"native grouping Partial must preserve its complete key tuple");
         if(grouped) {
             bad=request(*partial_node);
             const auto key=test::native_rdd::cast<c::AttributeReference>(bad.grouping_expressions[0]);
@@ -377,10 +379,11 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         rejects([&]{fb.validate(*actual_physical,changed_input,native_rdd_task_output_schema(*shuffle));},"frozen actual request/input");
         bad=request(*partial_node);
         auto ordered=bind_native_first(metadata->connection(),scan->output()[1],false);
-        check(ordered->order_dependent(),"First fixture must expose actual native order dependence");
+        check(ordered->order_dependent() && native_source_combinable_aggregate(metadata->connection(), *ordered),
+            "First fixture must have certified merging despite its order dependence");
         bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(ordered,c::AggregateMode::Partial,false);
         auto ordered_support=qualify_native_hash_aggregate(metadata->connection(),bad);
-        rejects([&]{backend->hash_aggregate(node(bad,ordered_support),source);},"order-independent");
+        rejects([&]{backend->hash_aggregate(node(bad,ordered_support),source);},"native Partial output does not preserve its exact input buffer occurrence");
         // Explicit selected aggregate cutoffs must name a real parent or actual
         // P/F-over-aggregate occurrence; an arbitrary computed node is not reusable.
         auto selected=compile_native_rdd_region(NativeRDDRegionSelection{partial,{{partial->region()->children()[0],source,{}}}});

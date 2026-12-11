@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/planning_failure.hpp"
 #include "lemo/catalyst/analysis/planning_native_error.hpp"
 #include "lemo/catalyst/analysis/planning_stage_state.hpp"
@@ -401,7 +402,9 @@ void system_error_requires_stock_category_provenance() {
 
 }
 int main() {
-    try { retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); external_native_witness_preserves_original_object(); external_native_witness_rejects_unknown_graph_and_nested_payloads(); system_error_requires_stock_category_provenance(); }
+    try {
+        lemo::test::initialize_planner_conf();
+        retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); external_native_witness_preserves_original_object(); external_native_witness_rejects_unknown_graph_and_nested_payloads(); system_error_requires_stock_category_provenance(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "planning failure record tests passed\n";
 }

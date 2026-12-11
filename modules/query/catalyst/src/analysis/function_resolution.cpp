@@ -38,7 +38,13 @@ FunctionRegistry::Info FunctionResolution::describe_builtin_or_temp(const std::s
 }
 bool FunctionResolution::has_current_function_catalog() const {
     auto access = CurrentAccess::get();
-    return bool(access.cast<const FunctionCatalog>(catalog_manager()->current_catalog()));
+    try {
+        return bool(access.cast<const FunctionCatalog>(catalog_manager()->current_catalog()));
+    } catch (const UnsupportedMetadataOperation &) {
+        // A bound read catalog can provide built-in descriptions without
+        // installing a current catalog for persistent function lookup.
+        return false;
+    }
 }
 bool FunctionResolution::has_lambda_and_resolved_arguments(const Expression::Children &expressions) {
     bool lambda = false;

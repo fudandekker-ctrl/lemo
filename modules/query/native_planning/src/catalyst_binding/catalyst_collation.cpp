@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -210,6 +211,9 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
             dynamic_cast<const c::UnboundedPreceding *>(expression.operator->()) ||
             dynamic_cast<const c::CurrentRow *>(expression.operator->()) ||
             dynamic_cast<const c::UnboundedFollowing *>(expression.operator->())) return expression;
+        // StackCoercion binds the row count and coerces NULL columns later
+        // in the same rule sequence. The read verifier checks the binding.
+        if (access.cast<const c::Stack>(expression)) return expression;
         if (const auto function=access.cast<const c::NativeAggregateFunction>(expression)) {
             // Source CollationTypeCoercion's case other retains aggregate
             // wrappers; the native definition must still match this context.

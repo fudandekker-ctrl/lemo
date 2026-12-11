@@ -82,8 +82,8 @@ using LP = c::LogicalPlan::Ptr;
 using Expr = c::Expression::Ptr;
 using Attributes = c::LogicalPlan::Attributes;
 template<class T, class Node> bool exact(const Node &node) { return typeid(node) == typeid(T); }
-[[noreturn]] void unsupported(const char *feature, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
-    lemo::diagnose_compilation("capability.refused",file,line,[&] { return std::string(feature); },[&] { throw c::UnsupportedAnalysisPath(feature); });
+[[noreturn]] void unsupported(const std::string &feature, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    lemo::diagnose_compilation("capability.refused",file,line,[&] { return feature; },[&] { throw c::UnsupportedAnalysisPath(feature); });
 }
 void require(bool value, const char *message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
     if (value) return;
@@ -506,7 +506,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         require(rebound->native_binding() && comparison->native_binding() &&
             *rebound->native_binding() == *comparison->native_binding(),
             "native analysis comparison binding differs from the actual backend");
-    } else unsupported("native read analysis expression family is not yet supported");
+    } else unsupported("native read analysis expression family is not yet supported: " + expression->node_name());
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
     for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression),subqueries,lambda_scope,nonnull_scope);
@@ -944,7 +944,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         if (c::CurrentAccess::get().cast<const c::Command>(node))
             unsupported("native read logical node family Command requires a qualified command physical consumer");
         if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::RebalancePartitions>(*node) || exact<c::Join>(*node)))
-            unsupported("native read analysis logical node family is not yet supported");
+            unsupported("native read analysis logical node family is not yet supported: " + node->node_name());
         if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {
             if (!repartition->shuffle()) check_coalesce(*repartition);
             else if (repartition->num_partitions() != 1)
@@ -1012,9 +1012,9 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             require(!aggregate->grouping_expressions().empty() || functions || independent,
                 "native global Aggregate result escapes its aggregate scope");
         }
-        if (const auto filter=c::CurrentAccess::get().cast<const c::Filter>(node))
-            require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,
-                "native read Filter requires a BOOLEAN condition");
+        if (const auto filter = c::CurrentAccess::get().cast<const c::Filter>(node);
+                filter && filter->condition()->data_type() != duckdb::LogicalType::BOOLEAN)
+            c::CheckAnalysis::fail_non_boolean_filter(*filter);
         for (const auto &expression : node->expressions()) {
             const bool slice=exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node);
             if(slice && expression->data_type()==duckdb::LogicalType::BIGINT) {

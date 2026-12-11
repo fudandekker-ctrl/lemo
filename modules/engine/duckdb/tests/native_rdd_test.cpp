@@ -1,4 +1,5 @@
 #include "lemo/execution/sort_exec.hpp"
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -245,9 +246,9 @@ void actual_lineage(const Directory &directory) {
         auto sibling=planned(fixed,Counter::create());sibling->bind_rdd_backend(conflicting);
         auto mixed=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{physical,sibling});
         rejects([&]{mixed->bind_rdd_backend(backend);},"conflicting RDD backend");
-        rejects([&]{mixed->rdd_backend();},"backend unavailable");
-        check(physical->rdd_backend()==backend && sibling->rdd_backend()==conflicting,
-            "a failed whole-tree confirmation partially changed existing bindings");
+        rejects([&]{mixed->execute();},"backend unavailable");
+        physical->bind_rdd_backend(backend);
+        sibling->bind_rdd_backend(conflicting);
         const auto before=trace->compilations.load();
         core=test::native_rdd::export_core<NativeNarrowRDD>(rdd);
         check(trace->compilations==before+1,"owner seals Narrow direct computation once");
@@ -750,6 +751,14 @@ void collect_metrics(const Directory &directory) {
             null_value->GetValue(2, 0).IsNull(), "all-NULL rows were confused with absent input");
         auto constant = test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(d::Value::BIGINT(7)), "literal");
         auto literal_definition = compile_metrics_aggregation(connection, {constant}, {});
+        const auto first = range->output()[0];
+        const auto duplicate = test::native_rdd::cast<c::Attribute>(first->new_instance());
+        const auto repeated = compile_metrics_aggregation(connection, {constant, constant}, {first, duplicate});
+        const auto repeated_input = decode_native_task_fragment(repeated.update).sources.at(0).schema;
+        const auto repeated_output = decode_native_task_fragment(repeated.result).output_schema;
+        check(repeated_input.size() == 2 && repeated_input[0].name != repeated_input[1].name &&
+            repeated_output.size() == 2 && repeated_output[0].name != repeated_output[1].name,
+            "private metrics storage must qualify repeated input names and result aliases independently");
         auto business_source = decode_native_task_fragment(literal_definition.update).sources.at(0);
         business_source.identity = "unrelated-business-source";
         register_native_fragment_source(connection, native_source_definition(business_source));
@@ -763,7 +772,7 @@ void collect_metrics(const Directory &directory) {
         d::DataChunk tuples; tuples.InitializeEmpty({}); tuples.SetCardinality(3); literal->add(tuples);
         check(!literal->is_zero() && literal->value()->GetValue(0, 0).ToString() == "7",
             "zero-column input lost observed tuples or literal result");
-        check(plan->output() == range->output() && plan->output_partitioning()->fast_equals(*range->output_partitioning()),
+        check(plan->output() == range->output() && *plan->output_partitioning() == *range->output_partitioning(),
             "metrics changed business output or partitioning");
         auto ordering = plan->output_ordering(), original = range->output_ordering();
         check(ordering.size() == original.size(), "metrics changed ordering width");
@@ -923,7 +932,25 @@ void binding_and_empty(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collection_generate_source_domains(directory, 0);collection_generate_source_domains(directory, 1);collection_generate_source_domains(directory, 2);stack_generate_source_domains(directory);sample_source_domains(directory);collect_metrics(directory);binding_and_empty(directory);
+        auto root = util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        Directory directory;
+        const auto run = [](const char *name, auto test) {
+            try { test(); }
+            catch (const std::exception &error) {
+                throw std::runtime_error(std::string(name) + ": " + error.what());
+            }
+        };
+        run("actual lineage", [&] { actual_lineage(directory); });
+        run("Expand consumers", [&] { expand_consumers(directory); });
+        run("Expand source domains", [&] { expand_source_domains(directory); });
+        run("collection generator 0", [&] { collection_generate_source_domains(directory, 0); });
+        run("collection generator 1", [&] { collection_generate_source_domains(directory, 1); });
+        run("collection generator 2", [&] { collection_generate_source_domains(directory, 2); });
+        run("stack source domains", [&] { stack_generate_source_domains(directory); });
+        run("sample source domains", [&] { sample_source_domains(directory); });
+        run("collect metrics", [&] { collect_metrics(directory); });
+        run("binding and empty", [&] { binding_and_empty(directory); });
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

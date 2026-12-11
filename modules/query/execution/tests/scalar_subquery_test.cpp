@@ -110,13 +110,18 @@ void scalar_contract() {
     for (const std::string sql : {"SELECT NULL::INTEGER value", "SELECT 'native text'::VARCHAR value", "SELECT 'X' COLLATE NOCASE value", "SELECT [1,2,NULL]::INTEGER[] value", "SELECT {'a':1::INTEGER,'b':'x'::VARCHAR} value"}) {
         auto rows = collect(lease, sql);
         auto value = make<e::ScalarSubquery>(source(rows), c::ExprId::new_expr_id(), runtime);
-        value->update_result();
+        try {
+            value->update_result();
+        } catch (const std::exception &error) {
+            throw std::runtime_error(sql + ": " + error.what());
+        }
         d::Value expected;
         lemo::native_subquery_result_data(*rows)->for_each_chunk([&](const d::DataChunk &batch) {
-            if (batch.size()) expected = batch.GetValue(0, 0);
+            if (batch.size()) expected = batch.GetValue(0, 0).WithType(batch.data[0].GetType());
         });
         const auto actual = compiler.evaluate_constant(value->to_literal());
-        check(actual.type().EqualsIncludingCollation(expected.type()) &&
+        check(value->to_literal()->data_type().EqualsIncludingCollation(rows->types()[0]) &&
+            actual.type().EqualsIncludingCollation(expected.type()) &&
             d::Value::NotDistinctFrom(actual, expected) &&
             c::same_type_annotations(value->type_annotations(), value->to_literal()->type_annotations()),
             "native NULL/string/collation/list/struct scalar and annotations are preserved without casting");

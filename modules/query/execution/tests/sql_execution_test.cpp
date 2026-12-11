@@ -41,7 +41,7 @@
 namespace lemo::sql_execution_test {
 class FaultBus final : public scheduler::LiveListenerBus {
 public:
-    FaultBus() : LiveListenerBus(std::make_shared<SparkConf>()) {}
+    FaultBus() : LiveListenerBus(std::make_shared<SparkConf>(false)) {}
     bool fail_end = false;
     void post(scheduler::SparkListenerEvent::Ptr event) override {
         if (fail_end && std::dynamic_pointer_cast<const execution::ui::SparkListenerSQLExecutionEnd>(event)) {
@@ -55,6 +55,7 @@ class Context final : public SparkContext {
 public:
     Context() : bus_(std::make_shared<FaultBus>()) {}
     int32_t new_rdd_id() override { return next_++; }
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override { return {}; }
     std::shared_ptr<LocalProperties> get_local_properties() const override {
         if (property_accesses_until_failure > 0 && --property_accesses_until_failure == 0)
             throw std::runtime_error("property-cleanup-error");
@@ -83,6 +84,10 @@ private:
 }
 namespace lemo::catalyst {
 template<> struct NativeQualification<sql_execution_test::ContextLease> {
+    static sql_execution_test::ContextLease prepare(sql_execution_test::ContextLease value) {
+        validate(value);
+        return value;
+    }
     static void validate(const sql_execution_test::ContextLease &value) {
         if (!value.get()) throw std::invalid_argument("missing SQLExecution fixture Context");
     }
@@ -121,7 +126,10 @@ class Strategy final : public e::SparkStrategy {
 public:
     Strategy(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
     Candidates apply(const LP &logical) const override {
-        if (dynamic_cast<const c::OneRowRelation *>(&*logical)) return {make<e::EmptyRelationExec>(logical)};
+        const auto answer = e::CurrentAccess::get().cast<const c::ReturnAnswer>(logical);
+        const auto input = answer ? answer->child() : logical;
+        if (dynamic_cast<const c::OneRowRelation *>(&*input)) return {make<e::EmptyRelationExec>(input)};
+        if (answer) return {plan_later(input)};
         return {};
     }
 };
@@ -458,10 +466,15 @@ void eager_command_integration() {
         check(all->analyzed() == command && state->calls == 0,
             "ALL analysis alone does not execute command side effects");
         const auto result = access.cast<const c::CommandResult>(all->command_executed());
-        check(result && state->calls == 1 && state->last_execution_id >= 0 && result->output() == command->output() &&
-            result->command_logical_plan() == command && result->rows() == rows &&
-            lemo::native_plan_result_data(*result->rows()) == data,
-            "ALL publishes exact command output, source logical provenance and actual DuckDB rows");
+        check(bool(result), "ALL publishes a CommandResult");
+        check(state->calls == 1, "ALL executes the command once");
+        check(state->last_execution_id >= 0, "ALL runs the command under a registered SQL execution ID");
+        check(result->output() == command->output(), "ALL preserves command output identities");
+        check(result->command_logical_plan() == command, "ALL preserves command logical provenance");
+        check(result->rows() == rows, "ALL preserves the completed command result identity");
+        const auto native_rows = lemo::native_plan_result_data(*result->rows());
+        check(native_rows && native_rows->shares_backing(*data) && native_rows->equals(*data),
+            "ALL publishes the command's actual DuckDB rows");
         check(bool(access.cast<const cmd::ExecutedCommandExec>(result->command_physical_plan())),
             "BasicOperators planned the actual RunnableCommand");
         check(all->command_executed() == result && state->calls == 1,

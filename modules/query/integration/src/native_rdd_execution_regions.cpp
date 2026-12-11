@@ -516,6 +516,11 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             for(size_t i=0;i<parts->size();++i)
                 require(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i)) && parts->at(i)->index()==int32_t(i),
                     "native Range EP lost its actual indexed Partition");
+            if (native_range_value_input(*current) == range) {
+                gray.erase({scope, &*range});
+                path.pop_back();
+                frame.parents = {same_scope(range)};
+            }
         } else if (const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(boundary)) {
             require((find_native_partition_input(*current)==local || local->slice_count()==0) && frame.parents.empty() &&
                 local->scan()->fast_equals(*physical) && local->dependencies()->empty(),

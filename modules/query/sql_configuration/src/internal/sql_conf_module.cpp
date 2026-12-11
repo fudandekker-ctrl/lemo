@@ -44,9 +44,8 @@ std::string root_lower(std::string value) {
     }
     return value;
 }
-std::shared_ptr<config::ConfigEntry<bool>> validation_default(config::ConfigBuilder::Ptr builder) {
+std::shared_ptr<config::ConfigEntry<bool>> validation_default(config::ConfigBuilder::Ptr builder, std::optional<bool> testing) {
     // Source createWithDefault(Utils.isTesting) captures during companion init.
-    const auto testing = SQLConf::testing_mode();
     if (testing) return builder->boolean_conf().create_with_default(*testing);
     // Keep the unknown fact unknown. A later host installation must not
     // silently recapture a different default or poison unrelated declarations.
@@ -68,7 +67,7 @@ config::ConfigBuilder::Ptr SQLConfModule::declaration(const std::string &key, co
     if (internal) builder->internal();
     return builder;
 }
-SQLConfModule::SQLConfModule()
+SQLConfModule::SQLConfModule(std::optional<bool> testing)
     : analyzer_max_iterations(declaration("spark.sql.analyzer.maxIterations", "The max number of iterations the analyzer runs.", "3.0.0", true)->int_conf().create_with_default(100)),
       optimizer_excluded_rules(declaration("spark.sql.optimizer.excludedRules", "Configures a list of rules to be disabled in the optimizer, in which the rules are specified by their rule names and separated by comma. It is not guaranteed that all the rules in this configuration will eventually be excluded, as some rules are necessary for correctness. The optimizer will log the rules that have indeed been excluded.", "2.4.0", false)->string_conf().create_optional()),
       optimizer_max_iterations(declaration("spark.sql.optimizer.maxIterations", "The max number of iterations the optimizer runs.", "2.0.0", true)->int_conf().create_with_default(100)),
@@ -86,7 +85,7 @@ SQLConfModule::SQLConfModule()
       plan_change_log_level(declaration("spark.sql.planChangeLog.level", "Configures the log level for logging the change from the original plan to the new plan after a rule or batch is applied. The value can be 'trace', 'debug', 'info', 'warn', or 'error'. The default log level is 'trace'.", "3.1.0", true)->string_conf().transform(root_upper).check_value([](const std::string &value) { return std::set<std::string>{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}.count(value) != 0; }, "Invalid value for 'spark.sql.planChangeLog.level'. Valid values are 'trace', 'debug', 'info', 'warn' and 'error'.").create_with_default("trace")),
       plan_change_log_rules(declaration("spark.sql.planChangeLog.rules", "Configures a list of rules for logging plan changes, in which the rules are specified by their rule names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
       plan_change_log_batches(declaration("spark.sql.planChangeLog.batches", "Configures a list of batches for logging plan changes, in which the batches are specified by their batch names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
-      plan_change_validation(validation_default(declaration("spark.sql.planChangeValidation", "If true, Spark will validate all the plan changes made by analyzer/optimizer and other catalyst rules, to make sure every rule returns a valid plan", "3.4.0", true))),
+      plan_change_validation(validation_default(declaration("spark.sql.planChangeValidation", "If true, Spark will validate all the plan changes made by analyzer/optimizer and other catalyst rules, to make sure every rule returns a valid plan", "3.4.0", true), testing)),
       lightweight_plan_change_validation(declaration("spark.sql.lightweightPlanChangeValidation", "Similar to spark.sql.planChangeValidation, this validates plan changes and runs after every rule, however it is enabled by default and so it should be lightweight.", "4.0.0", true)->boolean_conf().create_with_default(true)),
       case_sensitive_analysis(declaration("spark.sql.caseSensitive", "Whether the query analyzer should be case sensitive or not. Default to case insensitive. It is highly discouraged to turn on case sensitive mode.", "1.4.0", true)->boolean_conf().create_with_default(false)),
       session_local_time_zone(declaration("spark.sql.session.timeZone", "The ID of session local timezone in the format of either region-based zone IDs or zone offsets. Region IDs must have the form 'area/city', such as 'America/Los_Angeles'. Zone offsets must be in the format '(+|-)HH', '(+|-)HH:mm' or '(+|-)HH:mm:ss', e.g '-08', '+01:00' or '-13:33:33'. Also 'UTC' and 'Z' are supported as aliases of '+00:00'. Other short names are not recommended to use because they can be ambiguous.", "2.2.0", false)->string_conf().transform(qualify_timezone).create_with_default_function(default_timezone)),
@@ -127,7 +126,7 @@ SQLConfModule::SQLConfModule()
       nested_schema_pruning_enabled(declaration("spark.sql.optimizer.nestedSchemaPruning.enabled", "Prune unneeded nested fields for supporting Parquet and ORC file sources.", "2.4.1", true)->boolean_conf().create_with_default(true)),
       push_variant_into_scan(declaration("spark.sql.variant.pushVariantIntoScan", "Replace variant type in a scan schema with a struct containing requested fields.", "4.0.0", true)->boolean_conf().create_with_default(false)),
       optimizer_metadata_only(declaration("spark.sql.optimizer.metadataOnly", "Enable the deprecated source metadata-only partition query optimization.", "2.1.1", true)->boolean_conf().create_with_default(false)),
-      data_source_dont_assert_on_predicate(declaration("spark.sql.dataSource.skipAssertOnPredicatePushdown", "Skip source assertions when an expression cannot be translated to a predicate.", "", true)->boolean_conf().create_with_default(!SQLConf::testing_mode())),
+      data_source_dont_assert_on_predicate(declaration("spark.sql.dataSource.skipAssertOnPredicatePushdown", "Skip source assertions when an expression cannot be translated to a predicate.", "", true)->boolean_conf().create_with_default(!testing.value_or(false))),
       metastore_partition_pruning(declaration("spark.sql.hive.metastorePartitionPruning", "Push eligible partition predicates to the actual metastore.", "1.5.0", false)->boolean_conf().create_with_default(true)),
       filesource_partition_file_cache_size(declaration("spark.sql.hive.filesourcePartitionFileCacheSize", "Shared file-status cache capacity in bytes for managed file-source partitions.", "2.1.1", false)->long_conf().create_with_default(250LL * 1024 * 1024)),
       metadata_cache_ttl(SQLConf::build_static_conf_raw("spark.sql.metadataCacheTTLSeconds")->doc("Metadata cache time to live in seconds; non-positive values disable expiry.").version("3.1.0").time_conf(lemo::util::TimeUnit::SECONDS).create_with_default(-1)),
@@ -228,7 +227,7 @@ const SQLConfModule &SQLConfModule::get() {
         auto retired = SqlApiConfHelper::get_conf_getter();
         try {
             SqlApiConfHelper::set_conf_getter([] { return SQLConf::get(); });
-            return State{std::unique_ptr<SQLConfModule>(new SQLConfModule()), {}, std::move(retired)};
+            return State{std::unique_ptr<SQLConfModule>(new SQLConfModule(SQLConf::testing_mode())), {}, std::move(retired)};
         } catch (...) { return State{nullptr, std::current_exception(), std::move(retired)}; }
     }();
     auto retired = std::atomic_exchange(&state.retired_getter, std::shared_ptr<const SqlApiConfHelper::Getter>{});

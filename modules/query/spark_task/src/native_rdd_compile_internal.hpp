@@ -19,7 +19,7 @@ NativeBatchPlanningRDD::Ptr local_owner(const NativeBatchPlanningRDD &rdd);
 void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD> &rdd, const e::SparkPlan::Ptr &node,
         Correspondence &result, bool leaves_only);
 e::PlanningBorrow<const NativeJoinPlanningRDD> computed_join_input_owner(const Correspondence &,
-        e::SparkPlan::Ptr boundary,NativeBatchPlanningRDD::Ptr owner);
+        e::SparkPlan::Ptr boundary, NativeBatchPlanningRDD::Ptr owner, size_t *matched_side = nullptr);
 NativeRDDCompiledRegion compile_union_identity(const NativeUnionPlanningRDD &rdd,std::optional<size_t> branch,
         const std::optional<Schema> &storage_schema);
 const NativeCoalescedPlanningRDD *find_native_coalesced_input(const NativeBatchPlanningRDD &root);

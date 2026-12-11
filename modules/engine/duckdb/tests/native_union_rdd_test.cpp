@@ -1,4 +1,5 @@
 #include "native_rdd_fixture.hpp"
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/limit.hpp"
@@ -33,8 +34,8 @@ namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F> void rejects(F action,const std::string &message) {
     try { action(); } catch(const std::exception &error) {
-        if(message.empty() || std::string(error.what()).find(message)!=std::string::npos)return;
-        throw;
+        if (std::string(error.what()).find(message) != std::string::npos) return;
+        throw std::runtime_error("expected Union refusal '" + message + "', got: " + error.what());
     }
     throw std::runtime_error("missing Union refusal: "+message);
 }
@@ -235,7 +236,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         rejects([&]{layout->validate(*other,layout->storage_schema());},"actual RDD owner/physical schema");
         auto foreign=test::native_rdd::backend(Services::create(host));
         rejects([&]{foreign->union_all(node,{actual->parents()[0],actual->parents()[1],actual->parents()[2]});},"another query");
-        rejects([&]{backend->union_all(node,{actual->parents()[1],actual->parents()[1],actual->parents()[2]});},"physical child occurrence");
+        rejects([&]{backend->union_all(node,{actual->parents()[1],actual->parents()[1],actual->parents()[2]});},"foreign RDD or changed output");
         auto singleton=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
             test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{first}),{actual->parents()[0]}));
         check(singleton && singleton->get_num_partitions()==actual->parents()[0]->get_num_partitions(),
@@ -251,7 +252,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         auto zero=backend->project(empty,actual->parents()[0]);
         auto zero_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
             test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{empty,empty}),{zero,zero}));
-        check(zero_union && zero_union->get_num_partitions()==2*zero->get_num_partitions() &&
+        check(zero_union && zero_union->get_num_partitions()==2*zero->core()->get_num_partitions() &&
             compile_native_union_branch(*zero_union,0).output_layout->row_carrier_ordinal()==0,
             "zero-column Union lost row cardinality storage");
         const auto source_output=actual->parents()[0]->region()->output();
@@ -430,8 +431,12 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
             backend->filter(grouped_no_refinement_node,grouped));
         check(grouped_no_refinement->get_num_partitions()==1 && grouped_no_refinement->region()->output()[1]->nullable(),
             "grouped duplicate slots without NULL refinement lost their legal narrow input");
-        (void)compile_native_rdd_region(NativeRDDRegionSelection{grouped_no_refinement,{{
-            grouped_no_refinement->region()->children()[0],grouped,native_rdd_task_output_schema(*grouped)}}});
+        try {
+            (void)compile_native_rdd_region(NativeRDDRegionSelection{grouped_no_refinement,{{
+                grouped_no_refinement->region()->children()[0],grouped,native_rdd_task_output_schema(*grouped)}}});
+        } catch (const std::exception &error) {
+            throw std::runtime_error(std::string("compile Filter over Coalesce and Union: ") + error.what());
+        }
 
         // Direct repeated references bind one actual input ordinal. Their
         // equality remains provable across the ordinary position-preserving
@@ -508,7 +513,7 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         actual->parents()[0]->region());
     auto bool_parent=backend->project(bool_field,actual->parents()[0]);
     rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->parents()[0]->region(),bool_field}),
-        {actual->parents()[0],bool_parent});},"aligned native types");
+        {actual->parents()[0],bool_parent});},"Union cannot merge incompatible native types");
     auto nested=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
         test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->region(),actual->region()}),{actual,actual}));
     check(nested && nested->get_num_partitions()==2*actual->get_num_partitions(),
@@ -539,7 +544,9 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
 }
 }
 int main(){try{
-    auto binding=util::ThreadContext::bind_root();Directory directory;
+    auto binding=util::ThreadContext::bind_root();
+    lemo::test::initialize_planner_conf();
+    Directory directory;
     DuckDBExecutor writer((directory.path/"writer").string());const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,(100+i)::BIGINT v FROM range(7)t(i)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT i::BIGINT k,(200+i)::BIGINT v FROM range(4)t(i)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");

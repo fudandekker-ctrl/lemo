@@ -94,7 +94,17 @@ void value_contexts(Fixture&f){
 void joins_and_aggregates(Fixture&f){
  auto x=attr("x"),r=attr("r"),a=attr("a");auto left=relation({x}),right=relation({r}),sub=relation({a});auto in=f.in(x,sub);
  auto joined=make<Join>(left,right,make<LeftOuter>(),in);auto result=f.rewrite(joined);auto all=joins(result);
- check(result->output().size()==2&&all.size()==2&&dynamic_cast<const LeftOuter*>(all[0]->join_type().operator->())&&dynamic_cast<const ExistenceJoin*>(all[1]->join_type().operator->()),"Join ON subquery lowers on referenced input and trims marker");
+ const auto output = result->output();
+ const auto original = joined->output();
+ check(output.size() == 2 && output[0]->fast_equals(*original[0]) && output[1]->fast_equals(*original[1]),
+       "Join ON subquery keeps the original public output");
+ check(all.size() == 2 && bool(cast<const LeftOuter>(all[0]->join_type())) &&
+       bool(cast<const NullableMarkJoin>(all[1]->join_type())),
+       "Join ON subquery lowers to a nullable mark under the outer join");
+ const auto mark = cast<const NullableMarkJoin>(all[1]->join_type());
+ const auto condition = all[0]->condition();
+ check(all[0]->left() == all[1] && all[1]->left() == left && condition && (*condition)->fast_equals(*mark->exists()),
+       "outer join ON consumes the nullable marker from the left input");
  auto disabled=f.options;disabled.decorrelate_predicate_subqueries_in_join_condition=false;check(make<RewritePredicateSubquery>(disabled)->apply(joined)==joined,"Join option leaves original plan");
  disabled=f.options;disabled.optimize_uncorrelated_in_subqueries_in_join_condition=false;check(make<RewritePredicateSubquery>(disabled)->apply(joined)==joined,"uncorrelated IN option respected");
  auto both=make<Exists>(sub,Expression::Children{x,r},ExprId::new_expr_id(),Expression::Children{f.eq(x,a)});

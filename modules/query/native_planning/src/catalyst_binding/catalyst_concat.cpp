@@ -129,8 +129,11 @@ execution::PlanningBorrow<const c::Concat> bind_native_concat(d::Connection &con
         const auto target=resolve_type(connection,kind,arguments);
         CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
         for(size_t i=0;i<children.size();++i)if(!arguments[i].native_type.EqualsIncludingCollation(target)){
-            c::TypeAnnotationsPtr annotations;
             const auto &source=arguments[i].native_type;
+            // DuckDB elides a cast between otherwise equal VARCHAR types.
+            // Keep the original slot and let the function binder handle collation.
+            if (source.id() == d::LogicalTypeId::VARCHAR && source == target) continue;
+            c::TypeAnnotationsPtr annotations;
             if(source.id()==d::LogicalTypeId::ARRAY&&target.id()==d::LogicalTypeId::LIST&&d::ArrayType::GetChildType(source).EqualsIncludingCollation(d::ListType::GetChildType(target))){
                 bool original=false;connection.context->RunFunctionInTransaction([&]{original=!d::CastFunctionSet::Get(*connection.context).CanOverrideDefaultCast(source,target);});
                 if(original)annotations=result_annotations(target,{arguments[i]});

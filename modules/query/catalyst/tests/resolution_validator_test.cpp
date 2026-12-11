@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
 #include "lemo/catalyst/analysis/resolver/expression_id_assigner.hpp"
 #include "lemo/catalyst/extended_analysis_exception.hpp"
@@ -43,7 +44,7 @@ void invalid(const Plan &p,const char *message) {
         bool has_cause=false;try { std::rethrow_if_nested(e); } catch (const std::exception &) { has_cause=true; }
         check(has_cause,"validation error retains original C++ cause");check(!p->analyzed(),"failed validation leaves analyzed false");return;
     }
-    throw std::runtime_error("expected validation failure");
+    throw std::runtime_error(std::string("expected validation failure: ") + message + " for " + p->node_name());
 }
 void visibility() {
     auto a=attr(),b=attr("b");auto relation=input(a);
@@ -88,7 +89,9 @@ void unions_and_cte() {
     invalid(make<Union>(LogicalPlan::Children{input(a),input(attr("text",d::LogicalType::VARCHAR))}),"Unexpected type");
     auto left=attr("left",d::LogicalType::STRUCT({{"x",d::LogicalType::INTEGER}}));
     auto right=attr("right",d::LogicalType::STRUCT({{"y",d::LogicalType::INTEGER}}));
-    invalid(make<Union>(LogicalPlan::Children{input(left),input(right)}),"explicitly aligned native types");
+    valid(make<Union>(LogicalPlan::Children{input(left),input(right)}));
+    auto different_structure = attr("different", d::LogicalType::STRUCT({{"y", d::LogicalType::VARCHAR}}));
+    invalid(make<Union>(LogicalPlan::Children{input(left), input(different_structure)}), "Unexpected type");
     auto aligned=attr("right",left->data_type());
     valid(make<Union>(LogicalPlan::Children{input(left),input(aligned)}));
     auto definition=make<CTERelationDef>(input(a));
@@ -133,6 +136,8 @@ void mappings() {
 
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ visibility();native_types();unions_and_cte();scopes();mappings(); });std::cout<<"Resolution validation contracts passed\n";return 0; }
+    try {
+        lemo::test::initialize_planner_conf();
+        lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ visibility();native_types();unions_and_cte();scopes();mappings(); });std::cout<<"Resolution validation contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

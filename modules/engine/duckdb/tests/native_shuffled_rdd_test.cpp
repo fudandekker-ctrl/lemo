@@ -32,7 +32,7 @@ void check(bool value, const char *message) { if (!value) throw std::runtime_err
 template<class F> void rejects(F action, const std::string &text) {
     try { action(); } catch (const std::exception &error) {
         if (std::string(error.what()).find(text) != std::string::npos) return;
-        throw;
+        throw std::runtime_error("expected rejection '" + text + "', got: " + error.what());
     }
     throw std::runtime_error("expected rejection: " + text);
 }
@@ -166,10 +166,10 @@ void exercise_hash(const TableDefinition &fixed) {
         rejects([&] { backend->shuffle_exchange(foreign,source); },"actual input occurrence");
         auto literal=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(test::native_rdd::make<c::HashPartitioning>(
             c::Expression::Children{test::native_rdd::make<c::Literal>(d::Value::BIGINT(1))},4),scan);
-        rejects([&] { backend->shuffle_exchange(literal,source); },"AttributeReference");
+        rejects([&] { backend->shuffle_exchange(literal,source); },"native Shuffle requires Single, Hash, completed Range or unkeyed RoundRobin");
         auto zero=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{attrs[0]},0),scan);
-        rejects([&] { backend->shuffle_exchange(zero,source); },"bucket count");
-        rejects([] { NativeShuffledRDDPartition bad(1,std::make_shared<e::CoalescedPartitionSpec>(0,1)); },"ordinary CoalescedPartitionSpec");
+        rejects([&] { backend->shuffle_exchange(zero,source); },"native Shuffle requires Single, Hash, completed Range or unkeyed RoundRobin");
+        rejects([] { NativeShuffledRDDPartition bad(-1,std::make_shared<e::CoalescedPartitionSpec>(0,1)); },"valid index and specification");
         check(services->compilations==0 && splits.value()==1,"Hash qualification executed or resplit producer");
         auto compiled=compile_native_rdd_region(*wide);
         check(compiled.computation && services->compilations==1,"Hash boundary did not use actual closed native input compiler");
@@ -299,14 +299,15 @@ void exercise(const TableDefinition &fixed) {
     rejects([&] { e::require_single_coalesced_spec(UnknownSpec{}); },"ordinary CoalescedPartitionSpec");
     rejects([&] { e::require_single_coalesced_spec(e::CoalescedPartitionSpec(0,2)); },"ordinary CoalescedPartitionSpec");
     auto other = test::native_rdd::make<e::exchange::ShuffleExchangeExec>(test::native_rdd::make<c::RoundRobinPartitioning>(1),scan);
-    rejects([&] { backend->shuffle_exchange(other,source); },"SinglePartition");
+    rejects([&] { backend->shuffle_exchange(other,source); },"native Shuffle requires Single, Hash, completed Range or unkeyed RoundRobin");
     auto foreign = physical_scan(fixed,splits);
     auto foreign_source = backend->data_source(foreign);
     // Same schema does not identify an occurrence; use an ExprId-distinct alias child.
     auto alias = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
         test::native_rdd::make<c::Alias>(scan->output()[0],"other")},scan);
     auto wrong = test::native_rdd::make<e::exchange::ShuffleExchangeExec>(test::native_rdd::make<c::SinglePartition>(),alias);
-    rejects([&] { backend->shuffle_exchange(wrong,foreign_source); },"physical input");
+    wrong->bind_rdd_backend(backend);
+    rejects([&] { backend->shuffle_exchange(wrong,foreign_source); },"foreign RDD or changed output");
     // Execute uses the original physical callback, not a caller-constructed RDD graph.
     auto executable = wide_plan->clone(); executable->bind_rdd_backend(backend);
     check(bool(test::native_rdd::cast<NativeShuffledPlanningRDD>(executable->execute())),"ShuffleExchange doExecute did not delegate");

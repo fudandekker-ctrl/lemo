@@ -214,8 +214,12 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
         // explicit SMALLINT Cast around SIGN; never change its inner kernel type.
         const bool provisional_sign_smallint=value->kind==ExpressionKind::Scalar && value->name=="sign" &&
             declared==d::LogicalType::SMALLINT && result->data_type()==d::LogicalType::TINYINT;
-        require(wide_integer_result || provisional_numeric_decimal || provisional_sign_smallint || result->data_type().EqualsIncludingCollation(declared),
-            "Catalyst ingress scalar type disagrees with PG descriptor");
+        if (!wide_integer_result && !provisional_numeric_decimal && !provisional_sign_smallint &&
+                !result->data_type().EqualsIncludingCollation(declared)) {
+            const auto message = "Catalyst ingress scalar type disagrees with PG descriptor: " +
+                result->node_name() + " declares " + declared.ToString() + ", bound " + result->data_type().ToString();
+            require(false, message.c_str());
+        }
     }
     return result;
     });

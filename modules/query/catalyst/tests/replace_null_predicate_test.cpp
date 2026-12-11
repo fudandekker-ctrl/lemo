@@ -159,7 +159,7 @@ private:mutable PlanningFields<std::vector<std::string>>fields_;
 // Source predicate/descriptor checks only; no DML or lambda execution.
 void remaining_source_branches() {
     const auto rule=make<ReplaceNullWithFalseInPredicate>();
-    const auto nil=boolean_null(), no=Literal::false_literal();
+    const Expr nil=boolean_null(), no=Literal::false_literal();
     auto table=make<UnresolvedRelation>(std::vector<std::string>{"target"});
     auto value=make<AttributeReference>("value",d::LogicalType::BOOLEAN);
     auto assignment=make<Assignment>(value,nil);

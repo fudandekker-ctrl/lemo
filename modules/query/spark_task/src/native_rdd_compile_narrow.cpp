@@ -22,6 +22,7 @@
 #include "lemo/spark_task/region.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/state.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/rdd/dependency.hpp"
@@ -192,8 +193,36 @@ NativeRDDCompiledRegion compose_expand_output(NativeRDDCompiledRegion producer, 
 }
 } // namespace native_rdd_compile_detail
 
+e::PlanningBorrow<const NativeRangePlanningRDD> native_range_value_input(const NativeBatchPlanningRDD &rdd) {
+    auto access = e::CurrentAccess::get();
+    const auto range = access.cast<const NativeRangePlanningRDD>(find_native_partition_input(rdd));
+    if (!range || range->get_num_partitions() <= 1 || range == rdd.self()) return {};
+    auto current = rdd.self();
+    while (current != range) {
+        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current);
+        if (!narrow || (!::lemo::is_native_projection(narrow->region()) &&
+                !access.cast<const e::FilterExec>(narrow->region()))) return {};
+        current = narrow->parent();
+    }
+    for (const auto &output : rdd.region()->output()) {
+        if (native_value_codec_type(output->data_type())) return range;
+    }
+    return {};
+}
+
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &rdd, const std::optional<Schema> &storage_schema) {
     const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
+    if (const auto range = native_range_value_input(rdd)) {
+        auto cutoff = rdd.region();
+        auto owner = rdd.self();
+        while (owner != range) {
+            cutoff = cutoff->children()[0];
+            owner = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(owner)->parent();
+        }
+        auto producer = compile_native_rdd_region(*range);
+        NativeRDDRegionSelection selection{rdd.self(), {{cutoff, range, producer.output_layout->storage_schema()}}};
+        return compose_expand_output(std::move(producer), compile_native_rdd_region(selection, storage_schema));
+    }
     if (const auto sampled = native_sample_input(rdd)) {
         auto producer = compile_native_rdd_region(*narrow->parent());
         if (sampled == rdd.self())

@@ -46,7 +46,14 @@ protected:
 private:mutable c::PlanningFields<cppgc::Member<const Events>,cppgc::Member<const Observer>,bool,int> fields_;
 };
 class Session final:public c::SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,lemo::execution::PlanningBorrow<const c::FunctionRegistry> registry={},lemo::execution::PlanningBorrow<const c::FunctionRegistry> builtin={}){return {prepare_base(access,registry,builtin)};}
+    struct GCArgs { BaseGCArgs base; };
+    friend struct lemo::catalyst::NodeFactory<Session>;
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,
+            lemo::execution::PlanningBorrow<const c::FunctionRegistry> registry,
+            lemo::execution::PlanningBorrow<const c::FunctionRegistry> builtin) {
+        return {prepare_base(access, registry, builtin, make_node<c::SimpleTableFunctionRegistry>(),
+            make_node<c::SimpleTableFunctionRegistry>())};
+    }
 public:
     Session(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
     std::string get_current_database()const override{return "default";}
@@ -111,7 +118,15 @@ void post_hoc_batch_and_unsupported_lookup() {
     auto access=lemo::execution::CurrentAccess::get();auto comparator=c::RelationResolution::NameComparator::make(access,std::tuple<>{},[](lemo::execution::PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;});auto relations=make_node<c::RelationResolution>(manager,std::move(comparator));
     auto functions=make_node<c::FunctionResolution>(manager,relations,make_node<c::SimpleFunctionRegistry>());
     auto resolution=make_node<c::ResolveFunctions>(functions);auto drop=make_node<c::DropFunction>(function_name(),true);
-    rejects([&]{auto resolved=resolution->apply(drop);make_node<c::ResolveCommandsWithIfExists>()->apply(resolved);},"function command/TVF/TABLE-argument");
+    try {
+        const auto resolved = resolution->apply(drop);
+        (void)make_node<c::ResolveCommandsWithIfExists>()->apply(resolved);
+        throw std::runtime_error("IF EXISTS must not suppress a catalog capability error");
+    } catch (const c::AnalysisException &error) {
+        check(error.condition == "_LEGACY_ERROR_TEMP_1184" &&
+            error.parameters.at("plugin") == "spark_catalog" && error.parameters.at("ability") == "functions",
+            "DROP FUNCTION reports the missing catalog capability");
+    }
     auto checker=make_node<Host>(false,manager);auto required=make_node<c::DropFunction>(function_name(),false);
     try { checker->check_analysis(required);throw std::runtime_error("missing unresolved function diagnostic"); }
     catch(const c::AnalysisException &e) {

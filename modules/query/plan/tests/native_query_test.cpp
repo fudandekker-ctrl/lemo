@@ -411,7 +411,17 @@ int main(){
                     window_arg.native_blocks[0].aggregates[0].arguments={std::make_shared<const BoundExpression>(win)};rejects([&]{encode_native_query(window_arg);});
                     auto bad_filter=aggregated;bad_filter.native_blocks[0].aggregates[0].filter=integer_expression(1);rejects([&]{encode_native_query(bad_filter);});
                     auto bad_function=aggregated;bad_function.native_blocks[0].aggregates[0].function="regr_count";rejects([&]{encode_native_query(bad_function);});
-                    auto multi_count=aggregated;multi_count.native_blocks[0].aggregates[0].arguments.push_back(left);rejects([&]{encode_native_query(multi_count);});
+                    auto wrong_count_type = aggregated;
+                    auto &invalid_count = wrong_count_type.native_blocks[0].aggregates[0];
+                    invalid_count.arguments.push_back(left);
+                    check(current_layout_roundtrips(wrong_count_type));
+                    invalid_count.type = {TypeKind::Integer};
+                    try {
+                        (void)encode_native_query(wrong_count_type);
+                        throw std::runtime_error("native COUNT accepted a non-BIGINT return type");
+                    } catch (const std::invalid_argument &error) {
+                        check(std::string(error.what()) == "native query values: native aggregate count return type");
+                    }
                     auto mixed=aggregated;auto other=block;other.aggregates[0].distinct=false;mixed.native_blocks.push_back(other);
                     auto difference=set;difference.kind=NativeQueryKind::ExceptAll;difference.output_schema=block.output_schema;mixed.native_blocks.push_back(difference);mixed.native_root=3;
                     check(encode_native_query(decode_native_query(encode_native_query(mixed)))==encode_native_query(mixed));
@@ -493,9 +503,15 @@ int main(){
                     const auto wire=encode_native_query(ranged);check(wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                     auto bad=ranged;bad.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression=left;rejects([&]{encode_native_query(bad);});
-                    bad=ranged;bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Rows;rejects([&]{encode_native_query(bad);});
+                    auto rows = ranged;
+                    rows.native_blocks[0].windows[0].frame_unit = NativeWindowFrameUnit::Rows;
+                    const auto rows_wire = encode_native_query(rows);
+                    check(encode_native_query(decode_native_query(rows_wire)) == rows_wire);
                     CalendarOffset literal{1,2,3,0};w.start_expression={};w.start_calendar=literal;
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));
+                    bad = ranged;
+                    bad.native_blocks[0].windows[0].frame_unit = NativeWindowFrameUnit::Rows;
+                    rejects([&] { encode_native_query(bad); });
                     w.start_calendar->operation=5;w.start_calendar->months=0;w.start_calendar->days=0;w.start_calendar->micros=0;w.start_calendar->arguments={literal};w.start_calendar->factor=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"0.5",0,{}});
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));
                     w.start_calendar->infinity=1;rejects([&]{encode_native_query(ranged);});w.start_calendar={};

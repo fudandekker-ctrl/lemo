@@ -138,7 +138,10 @@ void failures(){
     auto chain=make<Offset>(literal(3),make<Offset>(literal(2),f.unknown));
     auto wide=make<Offset>(make<Literal>(duckdb::Value::BIGINT(2)),f.unknown);
     auto null=make<Offset>(make<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER)),f.unknown);
-    rejects([&]{rule->apply(wide);},"INTEGER");rejects([&]{rule->apply(null);},"non-NULL");
+    const auto calls_before_wide = f.counts->evaluations();
+    check(rule->apply(wide) == wide && f.counts->evaluations() == calls_before_wide,
+        "native BIGINT offset remains unchanged without evaluation by the INTEGER rule");
+    rejects([&]{rule->apply(null);},"non-NULL");
     auto missing=make<EliminateOffsets>();
     rejects([&]{missing->apply(chain);},"constant evaluation");
     check(missing->apply(f.unknown)==f.unknown,"unused service not required");

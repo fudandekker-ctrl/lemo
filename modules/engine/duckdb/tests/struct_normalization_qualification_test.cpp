@@ -1,3 +1,5 @@
+#include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/native_planning/catalyst_normalize_floating.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"

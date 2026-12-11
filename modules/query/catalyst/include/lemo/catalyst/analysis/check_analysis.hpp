@@ -116,6 +116,7 @@ template<> struct FieldRead<CheckAnalysisSettingsStored> {
     }
 };
 // CheckAnalysis.scala's ordered validation and successful-analysis lifecycle.
+class Filter;
 class CheckAnalysis {
     friend class ResolveReferences;
 public:
@@ -131,6 +132,7 @@ public:
     virtual std::vector<ExtendedCheck> extended_check_rules() const { return {}; }
     virtual void check_analysis(const LogicalPlan::Ptr &) const;
     virtual void check_analysis0(const LogicalPlan::Ptr &) const;
+    [[noreturn]] static void fail_non_boolean_filter(const Filter &);
     void check_subquery_expression(const LogicalPlan::Ptr &, const PlanningBorrow<const SubqueryExpression<LogicalPlan>> &) const;
     inline static const TreeNodeTag<bool> data_type_mismatch_error{"dataTypeMismatchError"};
     inline static const TreeNodeTag<bool> invalid_format_error{"invalidFormatError"};

@@ -147,7 +147,7 @@ void union_output() {
         facts->fields()[1].type_annotations->contains_null() == std::optional<bool>(true) &&
         facts->fields()[1].type_annotations->children()[0]->fields()[0].nullable, "struct/list nested nullability OR does not discard first field metadata");
     auto wrong_type = make<Input>(Attributes{make<c::AttributeReference>("big", d::LogicalType::BIGINT)});
-    rejects([&] { make<e::UnionExec>(e::SparkPlan::Children{a,wrong_type})->output(); }, "aligned native types");
+    rejects([&] { make<e::UnionExec>(e::SparkPlan::Children{a,wrong_type})->output(); }, "Union cannot merge incompatible native types");
     rejects([&] { make<e::UnionExec>(e::SparkPlan::Children{a,make<Input>(Attributes{left,right})})->output(); }, "arity mismatch");
     rejects([&] { make<e::UnionExec>(e::SparkPlan::Children{PP{}}); }, "nonnull children");
 }

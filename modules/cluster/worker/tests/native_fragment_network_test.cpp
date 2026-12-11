@@ -1,8 +1,7 @@
+#include <spawn.h>
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
-// Read the platform declaration before DuckDB's internal __restrict macro.
-#include <spawn.h>
 #include "lemo/protocol/worker_wire.hpp"
 #include "transport.grpc.pb.h"
 #include <grpcpp/grpcpp.h>

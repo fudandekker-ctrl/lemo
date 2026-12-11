@@ -102,14 +102,16 @@ std::string rows(const std::string &collation) {
     return "SELECT l"+suffix+" l,r"+suffix+" r FROM (VALUES ('AA','aa'),('a','b'),('same','same'),"
         "(NULL::VARCHAR,'x'),('x',NULL::VARCHAR),(NULL::VARCHAR,NULL::VARCHAR))v(l,r)";
 }
-void actual_string_collations(lemo::NativePlanningConnection lease) {
-    auto &connection=*lease.get();
+void actual_string_collations(d::DuckDB &database) {
     auto access=lemo::execution::CurrentAccess::get();
     const std::vector<std::string> operations{"=","IS NOT DISTINCT FROM","<","<=",">",">="};
-    auto provider=lemo::make_native_collation_type_coercion(access,lease);
-    auto rule=planning_node<c::CollationTypeCasts>(provider);
     for(const auto &default_collation:{"","nocase"}) {
-        command(connection,"SET default_collation='"+std::string(default_collation)+"'");
+        auto owner = std::make_unique<d::Connection>(database);
+        command(*owner, "SET SESSION default_collation='" + std::string(default_collation) + "'");
+        auto lease = lemo::NativePlanningConnection::create(std::move(owner));
+        auto &connection = *lease.get();
+        auto provider = lemo::make_native_collation_type_coercion(access, lease);
+        auto rule = planning_node<c::CollationTypeCasts>(provider);
         for(const auto &explicit_collation:{"","nocase","binary"}) {
             const std::string collation=explicit_collation;
             Inputs input(collation.empty()?d::LogicalType::VARCHAR:d::LogicalType::VARCHAR_COLLATION(collation));
@@ -127,13 +129,17 @@ void actual_string_collations(lemo::NativePlanningConnection lease) {
                     sql_values(connection,"SELECT l "+operations[operation]+" r FROM ("+rows(collation)+")v"));
                 if(operation==0) {
                     const auto values=compiled(connection,bound,input.attributes(),rows(collation));
-                    check(values[0].GetValue<bool>()==(collation=="nocase" || (collation.empty() && std::string(default_collation)=="nocase")),
-                        "case-insensitive, explicit binary and session default have distinct real results");
+                    const bool expected = collation == "nocase" ||
+                        (collation.empty() && std::string(default_collation) == "nocase");
+                    if (values[0].GetValue<bool>() != expected) {
+                        throw std::runtime_error("unexpected equality for default collation '" +
+                            std::string(default_collation) + "' and explicit collation '" + collation +
+                            "': " + values[0].ToString());
+                    }
                 }
             }
         }
     }
-    command(connection,"SET default_collation=''");
 }
 void syntax_and_rejections(lemo::NativePlanningConnection lease) {
     auto &connection=*lease.get();
@@ -318,7 +324,7 @@ int main() {
     try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost host;
         host.invoke([&](Access &) {
             auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-            actual_string_collations(lease);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);native_numeric_casts(lease);
+            actual_string_collations(database);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);native_numeric_casts(lease);
         });
         owned_binding_after_query_connection(host,database);host.close(); }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }

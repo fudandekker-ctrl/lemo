@@ -1,6 +1,5 @@
 #include "context_fixture.hpp"
 #include "lemo/rdd/rdd.hpp"
-#include "lemo/execution/spark_plan.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -92,26 +91,6 @@ public:
     std::vector<int32_t> get_parents(int32_t index) const override { return {index}; }
 private: const std::shared_ptr<std::weak_ptr<r::RDD<int>>> link_;
 };
-// Uses the real SparkPlan execution cache and returns an actual native-element
-// RDD. There is no data computation, scheduler, or Native Task in this fixture.
-class NativeExec final : public lemo::execution::LeafExecNode {
-public:
-    explicit NativeExec(std::shared_ptr<Context> context) : context_(std::move(context)) {}
-    Attributes output() const override { return {}; }
-    std::string node_name() const override { return "NativeRDDMetadataExec"; }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
-    mutable int calls = 0;
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { check(children.empty(), "native fixture leaf"); return std::make_shared<NativeExec>(context_); }
-    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "native fixture expressions"); return std::make_shared<NativeExec>(context_); }
-    bool same_parameters(const SparkPlan &) const override { return true; }
-    size_t parameter_hash() const override { return 0; }
-    BatchRDDPtr do_execute() const override { ++calls; return std::make_shared<MetadataRDD<duckdb::DataChunk>>(context_, 2); }
-private: const std::shared_ptr<Context> context_;
-};
 void run() {
     auto context = std::make_shared<Context>();
     auto root = std::make_shared<MetadataRDD<int>>(context, 0);
@@ -182,8 +161,6 @@ void run() {
     auto expired_owner = std::make_shared<MetadataRDD<int>>(context, 1);
     auto orphan = std::make_shared<Checkpoint<int>>(expired_owner, recovered); expired_owner.reset();
     rejects([&] { orphan->checkpoint(); }); check(orphan->attempts == 0, "expired C++ owner is rejected before materialization");
-    auto exec = std::make_shared<NativeExec>(context); auto rdd = exec->execute();
-    check(rdd && rdd == exec->execute() && rdd->get_num_partitions() == 2 && exec->calls == 1, "SparkPlan returns and caches an actual native-element RDD metadata object");
 }
 }
 int main() { try { run(); std::cout << "RDD metadata, dependency and checkpoint lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

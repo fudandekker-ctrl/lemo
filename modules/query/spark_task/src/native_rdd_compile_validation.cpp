@@ -69,7 +69,8 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
             std::optional<uint32_t> recipe_partitions;
             if (const auto region = checked->region())
                 for (const auto &node : region->nodes) if (node.partition_id) {
-                    require(inputless_expand, "Region recipe direct binding requires its actual Expand seed");
+                    require(inputless_expand || native_range_value_input(*this),
+                        "Region recipe direct binding requires its actual Expand or Range input");
                     recipe_partitions = uint32_t(get_num_partitions());
                 }
             capsule = NativeRDDSealedCompute::prepare(std::move(checked), NativeRDDSealedCompute::Input::None,

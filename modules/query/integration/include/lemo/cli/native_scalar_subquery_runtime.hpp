@@ -22,7 +22,17 @@ public:
             if (!batch.size()) return;
             if (value || batch.size() != 1 || batch.ColumnCount() != 1)
                 throw std::logic_error("native scalar collection differs from completed row count");
-            value = catalyst::NodeFactory<catalyst::Literal>::make(access, batch.GetValue(0, 0), annotations);
+            if (!batch.data[0].GetType().EqualsIncludingCollation(type))
+                throw std::logic_error("native scalar batch type differs from completed schema");
+            auto scalar = batch.GetValue(0, 0);
+            // DuckDB VARCHAR extraction can return a plain string Value even
+            // when the column Vector retains its exact collation.
+            if (scalar.type().id() == duckdb::LogicalTypeId::VARCHAR &&
+                    type.id() == duckdb::LogicalTypeId::VARCHAR &&
+                    duckdb::StringType::GetCollation(scalar.type()).empty() &&
+                    !duckdb::StringType::GetCollation(type).empty())
+                scalar = scalar.WithType(type);
+            value = catalyst::NodeFactory<catalyst::Literal>::make(access, std::move(scalar), annotations);
         }, 1);
         if (!value) throw std::logic_error("native scalar collection has no completed row");
         return value;

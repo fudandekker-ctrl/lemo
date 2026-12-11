@@ -463,6 +463,11 @@ void rdd_handoff() {
     execution->set_before_return(before_return);
     auto query = make<Query>(session, logical());
     auto result = query->to_rdd();
+    const auto plan = query->executed_plan();
+    const auto plan_rdd = plan->execute();
+    check(plan_rdd && plan_rdd == plan->execute() && plan_rdd->core() == parent &&
+        plan_rdd->core()->get_num_partitions() == 1 && execution->calls == 1,
+        "SparkPlan caches the planning attachment to its native RDD");
     auto wrapper = e::export_execution_rdd(result);
     check(wrapper && wrapper->sql_rdd == parent && wrapper->first_parent<duckdb::DataChunk>() == parent,
         "QueryExecution returns the permanent SQLExecutionRDD around its prepared plan RDD");

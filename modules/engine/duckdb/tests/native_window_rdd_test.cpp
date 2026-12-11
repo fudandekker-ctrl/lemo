@@ -1,5 +1,6 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/spark_task/native_window_rdd.hpp"
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -350,11 +351,18 @@ void consumers(const TableDefinition &fixed,const fs::path &directory,const std:
         "zero-column Window Project lost actual root row-domain proof or complete input");
     auto random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
         test::native_rdd::make<c::Alias>(c::Rand::from_seed(19),"random")},window->region());
-    rejects([&]{backend->project(random,window);},"deterministic Project/Filter consumers");
+    rejects([&]{backend->project(random,window);},"native Window requires deterministic consumers");
     auto limit=test::native_rdd::make<e::LocalLimitExec>(1,direct->region());
-    rejects([&]{backend->limit(limit,direct);},"Project/Filter consumers");
+    const auto limited = test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(limit, direct));
+    check(limited && *limited->partitions() == *window->partitions() &&
+          bool(compile_native_rdd_region(NativeRDDRegionSelection{limited, {{
+              limited->region()->children()[0], direct, native_rdd_task_output_schema(*direct)}}}).computation),
+        "Window LocalLimit keeps its actual computed input and partition domain");
     auto sorted=test::native_rdd::make<e::SortExec>(built.plan->order_spec(),false,window->region());
-    rejects([&]{backend->sort(sorted,window);},"Project/Filter consumers");
+    const auto sorted_result = test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(sorted, window));
+    check(sorted_result && *sorted_result->partitions() == *window->partitions() &&
+          bool(compile_native_rdd_region(window_consumer_selection(sorted_result, window)).computation),
+        "Window local Sort keeps its actual computed input and partition domain");
     auto foreign_services=Services::create(std::dynamic_pointer_cast<NativeSparkContext>(services->spark_context()));
     auto foreign_backend=test::native_rdd::backend(foreign_services);
     rejects([&]{foreign_backend->project(direct_node,window);},"same-query parent");
@@ -425,9 +433,11 @@ void hash_windows(const fs::path &directory) {
             auto compiled=compile_native_rdd_region(*window);const auto checked=compiled.computation;
             check(checked->fragment().window && !checked->fragment().window_frames && !checked->fragment().composition &&
                 checked->fragment().partitioning.scope==NativePartitionScope::HashWindow &&
-                checked->fragment().partitioning.keys.size()==ordinals.size() && checked->fragment().format_version==(composite?55:8) &&
+                checked->fragment().partitioning.keys.size()==ordinals.size() &&
                 compiled.output_layout->owner()==window && compiled.output_layout->storage_schema().size()==5,
-                "Hash Window lost original scalar/composite native codec or actual common layout");
+                "Hash Window lost its scalar/composite key domain or actual common layout");
+            if (checked->fragment().format_version != 61)
+                throw std::runtime_error("unexpected Hash Window format " + std::to_string(checked->fragment().format_version));
             // Task inputs are the actual declared typed compilation cut. Hash body
             // includes its real Sort, so HashWindow reads the original Shuffle;
             // it never asks the Task validator to trust a keyed Narrow edge.
@@ -452,7 +462,7 @@ void hash_windows(const fs::path &directory) {
             rejects([&]{foreign_backend->window(built.plan,window->parent());},"actual same-query child");
             check(foreign_services->compilations==0,"foreign Hash Window parent opened compiler");
             rejects([&]{window->window_binding()->validate(*other.plan,*window->parent());},"immutable actual plan/parent");
-            rejects([&]{NativeShuffledRDDPartition bad(0,std::make_shared<e::CoalescedPartitionSpec>(0,2));},
+            rejects([&]{e::require_single_coalesced_spec(e::CoalescedPartitionSpec(0,2));},
                 "ordinary CoalescedPartitionSpec");
             if(composite) {
                 auto reversed_partition=built.plan->partition_spec();std::reverse(reversed_partition.begin(),reversed_partition.end());
@@ -467,9 +477,23 @@ void hash_windows(const fs::path &directory) {
                 auto reversed_window=test::native_rdd::make<e::window::WindowExec>(e::window::WindowExec::NamedList{
                     test::native_rdd::make<c::Alias>(test::native_rdd::make<c::WindowExpression>(expression->window_function(),reversed_spec),"reversed")},
                     reversed_partition,built.plan->order_spec(),reversed_sort);
-                const auto before=services->compilations;
-                rejects([&]{backend->window(reversed_window,reversed_parent);},"exact Hash input occurrence");
-                check(services->compilations==before,"wrong ordered Hash tuple opened Window compiler");
+                const auto reversed = test::native_rdd::cast<NativeWindowPlanningRDD>(
+                    backend->window(reversed_window, reversed_parent));
+                check(reversed && reversed->parent() == reversed_parent &&
+                      reversed->get_num_partitions() == window->get_num_partitions() &&
+                      bool(compile_native_rdd_region(*reversed).computation),
+                    "reordered Window keys use the same complete Hash input with matching local order");
+                auto wrong_partition = reversed_partition;
+                wrong_partition[0] = shuffle->region()->output()[2];
+                auto wrong_spec = test::native_rdd::make<c::WindowSpecDefinition>(
+                    wrong_partition, built.plan->order_spec(), expression->window_spec()->frame_specification());
+                auto wrong_window = test::native_rdd::make<e::window::WindowExec>(e::window::WindowExec::NamedList{
+                    test::native_rdd::make<c::Alias>(test::native_rdd::make<c::WindowExpression>(
+                        expression->window_function(), wrong_spec), "wrong_keys")},
+                    wrong_partition, built.plan->order_spec(), reversed_sort);
+                const auto before = services->compilations;
+                rejects([&]{backend->window(wrong_window, reversed_parent);}, "complete Hash input and ordering");
+                check(services->compilations == before, "incompatible Hash Window input opened compiler");
             }
             auto restored=restore_native_task_plan(oracle,checked->fragment());native_shape(*restored.root,4);
             size_t actual_orders=0;
@@ -576,8 +600,16 @@ void aggregate_window_bindings() {
             rejects([&]{compile_native_basic_window_expression(connection,*invalid,c::AttributeSeq({value}));},"complete bound ordinary aggregate");
             const auto filtered=test::native_rdd::make<c::AggregateExpression>(function,c::AggregateMode::Complete,false,
                 std::optional<c::Expression::Ptr>{test::native_rdd::make<c::Literal>(d::Value::BOOLEAN(true))});
-            const auto invalid_filter=test::native_rdd::make<c::WindowExpression>(filtered,spec);
-            rejects([&]{compile_native_basic_window_expression(connection,*invalid_filter,c::AttributeSeq({value}));},"complete bound ordinary aggregate");
+            const auto filtered_window = test::native_rdd::make<c::WindowExpression>(filtered, spec);
+            const auto bound_filtered = compile_native_basic_window_expression(connection, *filtered_window, c::AttributeSeq({value}));
+            check(bound_filtered->Filter() && bound_filtered->Filter()->GetReturnType() == d::LogicalType::BOOLEAN &&
+                  bound_filtered->GetReturnType().EqualsIncludingCollation(function->data_type()),
+                "ordinary aggregate Window retains its BOOLEAN FILTER and result type");
+            const auto non_boolean = test::native_rdd::make<c::AggregateExpression>(function, c::AggregateMode::Complete, false,
+                std::optional<c::Expression::Ptr>{value});
+            const auto invalid_filter = test::native_rdd::make<c::WindowExpression>(non_boolean, spec);
+            rejects([&]{compile_native_basic_window_expression(connection, *invalid_filter, c::AttributeSeq({value}));},
+                "FILTER requires a BOOLEAN predicate");
         }
     });heap.collect();heap.close();
 }
@@ -728,6 +760,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
 int main() {
     fs::path directory;
     try {
+        lemo::test::initialize_planner_conf();
         auto root=util::ThreadContext::bind_root();auto text=(fs::temp_directory_path()/"lemo-native-window-rdd-XXXXXX").string();
         if (!mkdtemp(text.data())) throw std::runtime_error("Window fixture directory");directory=text;
         DuckDBExecutor writer((directory/"writer").string());const auto a=directory/"a.parquet",b=directory/"b.parquet";

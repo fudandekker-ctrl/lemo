@@ -3,6 +3,8 @@
 #include "../../rdd/tests/context_fixture.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/rdd/task_context.hpp"
+#include "lemo/rdd/live_listener_bus.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/executor.hpp"
@@ -25,7 +27,11 @@ struct Trace final {
 class SparkHost final : public RDDProvenanceContext {
 public:
     int32_t new_rdd_id() override { return next_++; }
+    std::shared_ptr<scheduler::LiveListenerBus> listener_bus() const override { return bus_; }
+    std::shared_ptr<ContextCleaner> cleaner() const override { return {}; }
 private:
+    const std::shared_ptr<scheduler::LiveListenerBus> bus_ =
+        std::make_shared<scheduler::LiveListenerBus>(std::make_shared<SparkConf>(false));
     std::atomic<int32_t> next_{0};
 };
 class CompileSession final : public NativeRDDCompileSession {

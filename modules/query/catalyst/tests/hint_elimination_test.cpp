@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/eliminate_resolved_hint.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
@@ -186,4 +187,6 @@ void retained_handler(lemo::execution::PlanningHeapHost &host){
 }
 
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){hint_nodes_and_rule();set_operations();subquery_policy();});retained_handler(host);std::cout<<"Hint elimination and set-operation contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{
+        lemo::test::initialize_planner_conf();
+        lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){hint_nodes_and_rule();set_operations();subquery_policy();});retained_handler(host);std::cout<<"Hint elimination and set-operation contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
@@ -123,6 +124,8 @@ void contracts() {
 }
 }
 int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { contracts(); }); host.close(); std::cout << "Type annotation contracts passed\n"; return 0; }
+    try {
+        lemo::test::initialize_planner_conf();
+         lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { contracts(); }); host.close(); std::cout << "Type annotation contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

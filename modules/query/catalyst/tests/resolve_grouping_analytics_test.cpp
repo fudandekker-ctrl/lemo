@@ -22,6 +22,9 @@
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/predicates.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/virtual_column.hpp"
@@ -102,6 +105,23 @@ struct Fixture {
         return make_node<Aggregate>(Expression::Children{groups},outputs,data);
     }
 };
+void check_grouping_bit(const Fixture &fixture, const Expression::Ptr &column, int32_t position) {
+    auto access = CurrentAccess::get();
+    const auto result = access.cast<const Aggregate>(fixture.rule->apply(
+        fixture.plan(fixture.cube(), {alias(make_node<Grouping>(column), "g")})));
+    check(result && result->aggregate_expressions().size() == 1, "Grouping preserves the public projection");
+    const auto output = access.cast<const Alias>(result->aggregate_expressions()[0]);
+    const auto grouping = output ? access.cast<const Alias>(output->child()) : nullptr;
+    const auto cast = grouping ? access.cast<const Cast>(grouping->child()) : nullptr;
+    const auto masked = cast ? access.cast<const BitwiseAnd>(cast->child()) : nullptr;
+    const auto shifted = masked ? access.cast<const ShiftRight>(masked->left()) : nullptr;
+    check(cast && cast->data_type() == duckdb::LogicalType::BIGINT && shifted &&
+        shifted->left() == result->grouping_expressions().back(), "Grouping extracts a bit from the actual grouping ID");
+    const auto shift = access.cast<const Literal>(shifted->right());
+    const auto mask = access.cast<const Literal>(masked->right());
+    check(shift && shift->value() == duckdb::Value::INTEGER(position) &&
+        mask && mask->value() == duckdb::Value::BIGINT(1), "Grouping uses the bit position of its requested key");
+}
 void expansion_and_identity() {
     Fixture f;
     const auto ae=aggregate(f.a); const auto sum=alias(ae,"agg");
@@ -139,7 +159,7 @@ void expansion_and_identity() {
     check(CurrentAccess::get().cast<const Expand>(zero->child())->projections().empty() && !zero->grouping_expressions()[0]->nullable(),"zero selections distinct from empty set");
     auto roll=CurrentAccess::get().cast<const Aggregate>(f.rule->apply(f.plan(make_node<Rollup>(BaseGroupingSets::Groups{}),{sum})));
     check(roll->grouping_expressions().size()==1 && CurrentAccess::get().cast<const Expand>(roll->child())->projections().size()==1,"empty rollup has gid-only key and one option");
-    unsupported([&]{f.rule->apply(f.plan(f.cube(),{alias(make_node<Grouping>(f.a),"g")}));},"ShiftRight");
+    check_grouping_bit(f, f.a, 1);
     error([&]{f.rule->apply(f.plan(f.cube(),{alias(make_node<Grouping>(make_node<Literal>(duckdb::Value::INTEGER(5))),"g")}));},"GROUPING_COLUMN_MISMATCH","42803");
     auto pending=f.plan(f.cube(),{alias(name("pending"),"x")});
     check(f.rule->apply(pending)==pending,"unresolved outputs wait");
@@ -151,7 +171,7 @@ void grouping_id_and_filters() {
     auto empty_gid=make_node<GroupingID>(Expression::Children{});
     check(bool(CurrentAccess::get().cast<const Aggregate>(f.rule->apply(f.plan(f.cube(),{alias(empty_gid,"g")})))),"empty gid args mean all");
     error([&]{f.rule->apply(f.plan(f.cube(),{alias(make_node<GroupingID>(Expression::Children{f.b,f.a}),"g")}));},"GROUPING_ID_COLUMN_MISMATCH","42803");
-    unsupported([&]{f.rule->apply(f.plan(f.cube(),{alias(make_node<Grouping>(f.a),"g")}));},"ShiftRight");
+    check_grouping_bit(f, f.b, 0);
     auto outside=make_node<AttributeReference>("outside",duckdb::LogicalType::BOOLEAN);
     error([&]{f.rule->apply(f.plan(f.cube(),{alias(make_node<Grouping>(outside),"g")}));},"GROUPING_COLUMN_MISMATCH","42803");
     auto base=f.rule->apply(f.plan(f.cube(),{f.a,f.b}));

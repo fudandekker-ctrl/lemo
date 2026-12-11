@@ -96,7 +96,17 @@ public:
     SchemaCreate(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Catalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Catalog::Trace(v);fields_.Trace(v);}
     using Catalog::create_table;int creates()const{return fields_.get<0>();}
-    TablePtr create_table(const Identifier &,const PlanSchema &schema,const Partitions &,const Properties &p)const override{check(schema.fields.empty()&&p.at("owner")=="Mixed","schema delegation arguments");++fields_.get<0>();return data();}
+    TablePtr create_table(const Identifier &, const PlanSchema &schema, const Partitions &, const Properties &properties) const override {
+        check(properties.at("owner") == "Mixed", "schema delegation preserves properties");
+        if (creates() == 0) {
+            check(schema.fields.empty(), "empty columns delegate an empty schema");
+        } else {
+            check(schema.fields == std::vector<StructField>{{"a", duckdb::LogicalType::INTEGER, true, {}, {}}},
+                "nonempty columns retain field name, type and nullability");
+        }
+        ++fields_.get<0>();
+        return data();
+    }
 private:mutable PlanningFields<int> fields_;
 };
 template<class... Args>Column::Ptr make_column(Args &&...args){auto access=CurrentAccess::get();return Column::create(access,std::forward<Args>(args)...);}
@@ -164,9 +174,12 @@ int main() {
         auto create=make_node<SchemaCreate>();
         check(create->create_table(*id, std::vector<Column::Ptr>{}, {}, {{"owner", "Mixed"}}) == create->data() && create->creates() == 1,
               "empty columns delegate legacy override");
-        rejects<UnsupportedAnalysisPath>([&] { create->create_table(*id, std::vector<Column::Ptr>{make_column("a", AnnotatedType(duckdb::LogicalType::INTEGER), true, std::nullopt, std::string("{}"))}, {}, {}); },
-              "nonempty column conversion rejects");
-        check(create->creates() == 1, "unsupported conversion must not mutate catalog");
+        const auto column = make_column("a", AnnotatedType(duckdb::LogicalType::INTEGER), true, std::nullopt, std::string("{}"));
+        check(create->create_table(*id, std::vector<Column::Ptr>{column}, {}, {{"owner", "Mixed"}}) ==
+            create->data() && create->creates() == 2, "nonempty columns delegate the converted schema");
+        rejects<std::invalid_argument>([&] { create->create_table(*id, std::vector<Column::Ptr>{Column::Ptr{}}, {}, {}); },
+            "null column rejected before delegation");
+        check(create->creates() == 2, "failed conversion must not mutate catalog");
         });
         std::cout << "table catalog contracts passed\n";
         return 0;

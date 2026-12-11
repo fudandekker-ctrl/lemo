@@ -172,6 +172,6 @@ public:
     const Entry<bool> dataframe_query_context_enabled;
 private:
     static lemo::internal::config::ConfigBuilder::Ptr declaration(const std::string &, const std::string &, const std::string &, bool);
-    SQLConfModule();
+    explicit SQLConfModule(std::optional<bool> testing);
 };
 } // namespace lemo::sql::internal

@@ -26,15 +26,25 @@ namespace lemo::catalyst {
 // identity/propagation support and fail explicitly until that provider exists.
 // This rule neither resets existing collations nor supplies an identity backend.
 class ApplyDefaultCollationToStringType final : public Rule<LogicalPlan> {
+public:
+    // A recognized root can expose the read query that still needs domain
+    // checking. An engaged empty pointer represents a metadata-only command.
+    using MetadataCommand = PlanningClosure<std::optional<Ptr>(const Ptr &)>;
 private:
-    struct GCArgs { std::string rule_name; };
+    using StoredCommand = FieldCodec<MetadataCommand>::Stored;
+    struct GCArgs { std::string rule_name; std::tuple<StoredCommand> fields; };
     friend struct NodeFactory<ApplyDefaultCollationToStringType>;
-    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.ApplyDefaultCollationToStringType"}; }
+    static GCArgs prepare(PlanningOwnerAccess &access, MetadataCommand command = {}) {
+        return {"org.apache.spark.sql.catalyst.analysis.ApplyDefaultCollationToStringType",
+            {FieldCodec<MetadataCommand>::store(access, std::move(command))}};
+    }
 public:
     ApplyDefaultCollationToStringType(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Rule(access, std::move(args.rule_name)) {}
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     static void check_native_read_domain(const Ptr &);
+    PlanningFields<StoredCommand> fields_;
 };
 } // namespace lemo::catalyst
