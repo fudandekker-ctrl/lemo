@@ -522,6 +522,7 @@ def exercise_multi_partition(query, location, log, client):
         'identity(region), identity(missing)', 'identity(region), day(event_ts),',
         'month(event_ts)', 'identity(region', 'identity()',
         'identity(region,event_ts)', 'identity(region) day(event_ts)',
+        'identity("REGION")',
     ):
         rows, errors, description, _ = client.query(
             "CREATE TABLE dates.invalid_spec (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
@@ -543,7 +544,7 @@ def exercise_multi_partition(query, location, log, client):
               "WHEN 4 THEN TIMESTAMPTZ '1970-01-01 08:00:00+08' END, i "
               "FROM generate_series(1::bigint, 5::bigint) AS input(i)")
         query("CREATE TABLE dates.three_text (left_key TEXT, right_key TEXT, suffix TEXT, v BIGINT) "
-              "WITH (lemo_partition_spec = 'identity(left_key), identity(right_key), identity(suffix)')")
+              "WITH (lemo_partition_spec = ' identity( LEFT_KEY ) , identity(\"right_key\") , identity(suffix) ')")
         first, second = TEXT_KEYS
         query(f"INSERT INTO dates.three_text SELECT '{first}'::text, "
               f"CASE WHEN i = 3 THEN '{first}' ELSE '{second}' END::text, "
