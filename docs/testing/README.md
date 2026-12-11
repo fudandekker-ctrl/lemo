@@ -753,7 +753,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 集合运算结果的 LIMIT 与 OFFSET | [基础关系用例](../../scripts/pg_resident_relations.py) | 九种写法均对合并后的结果排序，再跳过一行并最多返回两行，覆盖完整页、不足一页及偏移后无行 |
 | 集合运算结果的 FETCH WITH TIES | [基础关系用例](../../scripts/pg_resident_relations.py) | 九种写法分别在偏移零行和一行后取一行并扩展并列组，核对结果首组的 NULL 与重复次数 |
 | 集合运算分支内的 ORDER BY 与 LIMIT | [基础关系用例](../../scripts/pg_resident_relations.py) | 两个带括号的分支按各自方向排序并各取两行，再执行九种集合运算；断言完整输出、重复次数与空差集 |
-| 九种集合运算写法的 ORDER BY 绑定边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 末尾排序引用第二分支别名、越界序号或新表达式，分别返回 42703、42P10、0A000，且无结果行、列描述或完成标签 |
+| 九种集合运算写法的 ORDER BY 绑定边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 末尾排序引用第二分支别名、越界序号、新表达式、分支表限定名或重名输出列，分别返回 42703、42P10、0A000、42P01、42702，无结果行、列描述或完成标签 |
 | 九种集合运算写法的命令完成计数 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对 PostgreSQL 返回的 SELECT 行数与结果一致，包含零行；列数或类型绑定出错时不发送命令完成标签 |
 | 集合运算的列数和类型绑定错误 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 九种写法分别检查分支列数不一致返回 42601、BIGINT 与 BOOLEAN 不兼容返回 42804；核对无行、无列描述及同一连接恢复读取 |
 | NATURAL JOIN、FULL JOIN USING、USING 别名、NULL 安全连接键 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[连接专项](../../scripts/test_pg_resident.py) | 检查合并列顺序、保留侧键、空匹配补 NULL 及 NULL 键匹配 |

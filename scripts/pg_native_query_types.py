@@ -216,11 +216,20 @@ def check_basic_set_result_types(client):
                 sql, rows, errors, description,
             )
         body = (
-            f"SELECT user_id AS first_key FROM business.orders WHERE user_id=1 {operation} "
+            f"SELECT user_id AS first_key FROM business.orders AS l WHERE user_id=1 {operation} "
             "SELECT user_id AS second_key FROM business.orders WHERE user_id=1"
         )
-        for order_key, state in (("second_key", "42703"), ("2", "42P10"), ("first_key+1", "0A000")):
-            sql = f"{body} ORDER BY {order_key}"
+        ambiguous = (
+            f"SELECT user_id AS k, amount AS k FROM business.orders WHERE user_id=1 {operation} "
+            "SELECT user_id, amount FROM business.orders WHERE user_id=1"
+        )
+        for sql, state in (
+            (f"{body} ORDER BY second_key", "42703"),
+            (f"{body} ORDER BY 2", "42P10"),
+            (f"{body} ORDER BY first_key+1", "0A000"),
+            (f"{body} ORDER BY l.user_id", "42P01"),
+            (f"{ambiguous} ORDER BY k", "42702"),
+        ):
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
             assert [error["C"] for error in errors] == [state], (sql, errors)
