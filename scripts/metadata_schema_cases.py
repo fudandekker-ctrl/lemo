@@ -178,8 +178,23 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     assert head() != sql_before
     assert query('SELECT COUNT(*),COUNT(extra) FROM business.schema_orders') == [['6', '0']]
     assert len(query('EXECUTE schema_sql_explicit')) == 6
-    _, errors, _, _ = client.query('EXECUTE schema_sql_star')
-    assert errors and 'cached plan must not change result type' in errors[0]['M'], errors
+    rows, errors, description, _ = client.query('EXECUTE schema_sql_star')
+    assert [error['C'] for error in errors] == ['0A000'], errors
+    assert 'cached plan must not change result type' in errors[0]['M'], errors
+    assert rows == [] and description is None and client.tags == [], (rows, description, client.tags)
+    query('DEALLOCATE schema_sql_star')
+    query('PREPARE schema_sql_star AS SELECT * FROM business.schema_orders')
+    try:
+        rows, errors, description, _ = client.query('EXECUTE schema_sql_star')
+        assert not errors and len(rows) == 6 and all(row[-1] is None for row in rows), (rows, errors)
+        assert client.tags == ['SELECT 6'], client.tags
+        _, errors, direct_description, _ = client.query('SELECT * FROM business.schema_orders LIMIT 0')
+        assert not errors and description and description == direct_description, (
+            errors, description, direct_description
+        )
+    finally:
+        query('DEALLOCATE schema_sql_star')
+        query('DEALLOCATE schema_sql_explicit')
     sql_after = head()
     for ddl, state in (
         ('ADD COLUMN extra text', '42701'),
