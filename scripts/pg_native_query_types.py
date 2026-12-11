@@ -492,6 +492,18 @@ def run_types(*, client, db, file, literal, query):
             assert not rows and description is None and not tags, (sql, rows, description, tags)
     assert query("SELECT * FROM (VALUES (1)) AS a(k) CROSS JOIN (VALUES (2)) AS b(k)") == [["1", "2"]]
 
+    for join in ("CROSS JOIN", ","):
+        source = f"(VALUES (1)) AS a(k) {join} (VALUES (2)) AS b(k)"
+        for sql in (
+            f"SELECT k FROM {source}",
+            f"SELECT a.k AS left_key, b.k AS right_key FROM {source} ORDER BY k",
+        ):
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["42702"], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        assert query(f"SELECT a.k, b.k FROM {source} ORDER BY a.k") == [["1", "2"]], source
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
