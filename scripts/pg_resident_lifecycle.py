@@ -1781,9 +1781,24 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert sorted(query(names_sql)) == [['QuotedCursor'], ['quotedcursor']]
         rows, errors, _, _ = cursor_peer.query(names_sql)
         assert not errors and rows == [], (rows, errors)
+        for sql in (
+            'BEGIN READ ONLY',
+            'DECLARE "QuotedCursor" CURSOR FOR '
+            'SELECT user_id FROM business.orders WHERE user_id BETWEEN 3 AND 4 ORDER BY user_id',
+        ):
+            rows, errors, _, _ = cursor_peer.query(sql)
+            assert not errors and rows == [], (sql, rows, errors)
+        rows, errors, _, _ = cursor_peer.query(names_sql)
+        assert not errors and rows == [['QuotedCursor']], (rows, errors)
+        rows, errors, _, _ = cursor_peer.query('FETCH NEXT FROM "QuotedCursor"')
+        assert not errors and rows == [['3']], (rows, errors)
         assert query('FETCH NEXT FROM "QuotedCursor"') == [['1']]
         query('CLOSE "QuotedCursor"')
         assert query(names_sql) == [['quotedcursor']]
+        rows, errors, _, _ = cursor_peer.query('FETCH NEXT FROM "QuotedCursor"')
+        assert not errors and rows == [['4']], (rows, errors)
+        rows, errors, _, _ = cursor_peer.query('ROLLBACK')
+        assert not errors and rows == [], (rows, errors)
         assert query('FETCH NEXT FROM QuotedCursor') == [['2']]
         failed('FETCH NEXT FROM "QuotedCursor"', '34000')
     finally:
