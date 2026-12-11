@@ -1585,7 +1585,10 @@ def check_basic_non_numeric_aggregates(query, client):
     )
     assert query(filtered_window) == [["0"], ["1"], ["2"]]
 
-    for expression in ("COUNT(x ORDER BY x)", "SUM(x ORDER BY x)", "MIN(x ORDER BY x)"):
+    for expression in (
+        "COUNT(x ORDER BY x)", "SUM(x ORDER BY x)", "AVG(x ORDER BY x DESC)",
+        "MIN(x ORDER BY x)", "MAX(x ORDER BY x DESC NULLS LAST)",
+    ):
         sql = f"SELECT {expression} OVER () FROM (VALUES (1),(2),(3)) AS v(x)"
         tags = []
         rows, errors, description, _ = client.query(sql, command_tags=tags)
@@ -2581,6 +2584,8 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         "COUNT(user_id ORDER BY user_id)",
         "SUM(user_id ORDER BY user_id)",
         "MIN(user_id ORDER BY user_id)",
+        "AVG(user_id ORDER BY user_id DESC)",
+        "MAX(user_id ORDER BY user_id DESC NULLS LAST)",
     ):
         sql = f"SELECT {expression} FROM orders WHERE user_id<3"
         tags = []
