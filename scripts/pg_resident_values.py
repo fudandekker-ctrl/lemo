@@ -2243,6 +2243,17 @@ def check_basic_prepared_statement(query, failed):
     finally:
         query("DEALLOCATE basic_inferred_pair")
 
+    query("PREPARE basic_repeated_parameter(bigint) AS "
+          "SELECT $1 AS bound, user_id FROM orders WHERE user_id=$1")
+    try:
+        assert query("EXECUTE basic_repeated_parameter(1)") == [["1", "1"]]
+        assert query("EXECUTE basic_repeated_parameter(2)") == [["2", "2"]]
+        assert query("EXECUTE basic_repeated_parameter(NULL)") == []
+        failed("EXECUTE basic_repeated_parameter(1,2)", "42601")
+        assert query("EXECUTE basic_repeated_parameter(1)") == [["1", "1"]]
+    finally:
+        query("DEALLOCATE basic_repeated_parameter")
+
     for name, key in (("basic_release_first", 1), ("basic_release_second", 2)):
         query(f"PREPARE {name} AS SELECT amount FROM orders WHERE user_id={key}")
         assert query(f"EXECUTE {name}") == [[str(key)]], name

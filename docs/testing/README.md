@@ -674,6 +674,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | pg_prepared_statements 的语句与准备时间 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 核对 statement 保留原 PREPARE 文本、prepare_time 有值，重复 EXECUTE 后两列保持原值 |
 | DEALLOCATE 后复用同名预备语句 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 释放 BIGINT 参数语句后用同名重建为 TEXT 参数语句，核对目录签名、文本与 NULL 执行结果，并检查再次释放后目录为空 |
 | PREPARE 的多参数类型推导与编号 | [值语义专项](../../scripts/pg_resident_values.py) | 先出现的占位符为 $2，目录仍按编号列出 TEXT、INTEGER；依次复绑匹配值、不匹配值和两个位置的 NULL，再次复绑原值可读到原行 |
+| PREPARE 中重复使用同一参数编号 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 单个 BIGINT 实参同时用于投影与等值谓词，核对重绑、NULL 返回零行，以及多传实参返回 42601 后仍可执行 |
 | PREPARE 的参数推导与 EXECUTE 参数校验 | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 从 BIGINT 谓词推导参数；参数不足及过多返回 42601，非法 BIGINT 文本返回 22P02，同一预备语句随后仍可执行 |
 | LIMIT 与 OFFSET 参数重绑 | [值语义专项](../../scripts/pg_resident_values.py) | 同一预备语句重绑正常值、零、NULL 与到达末尾的偏移；负 OFFSET 返回 2201X，随后可继续使用原语句 |
 | FETCH 的表达式和 NULL 行数、OFFSET 表达式 | [基础关系用例](../../scripts/pg_resident_relations.py) | 用固定的三行有序结果逐项检查计算出的 FETCH 行数、NULL 行数保留全部行、计算出的 OFFSET 跳过前两行 |
