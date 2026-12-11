@@ -1200,6 +1200,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CREATE OR REPLACE VIEW 创建缺失视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对目录中不存在的目标执行后，检查目录出现 OID，并能通过新视图读取原查询结果 |
 | CREATE OR REPLACE VIEW 的对象标识与列名约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 兼容替换更新结果并保留视图 OID 和列注释；替换时尝试改列名返回 42P16，原结果和 OID 保留 |
 | CREATE OR REPLACE VIEW 的列类型与列数约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 修改已有列的类型或删去已有列返回 42P16，原结果和 OID 保留；在末尾追加列成功，SELECT * 按原列、新列顺序返回且 OID 保留 |
+| 替换视图追加列时的依赖视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 追加列前使用星号创建依赖视图，追加后源视图输出新列，依赖视图仍输出原先的一列，两张视图的 OID 均保持原值 |
 | SQL 标量函数的重载与命名参数写法 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 实参分别绑定同名函数的对应签名，删除 BIGINT 重载后 INTEGER 仍可调用；命名参数覆盖 => 与 := |
 | SQL 标量函数的显式 NULL 策略与 DROP FUNCTION IF EXISTS | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 分别检查 CALLED ON NULL INPUT 与 RETURNS NULL ON NULL INPUT 的 NULL 和普通参数；重复删除返回 42883，带 IF EXISTS 成功 |
 
