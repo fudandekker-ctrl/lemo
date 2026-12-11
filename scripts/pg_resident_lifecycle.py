@@ -594,7 +594,22 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     failed('EXPLAIN ANALYZE CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
     failed('CREATE MATERIALIZED VIEW public.forbidden_view AS SELECT user_id FROM business.orders','0A000')
     failed('CREATE TEMP TABLE local_data(n bigint)','0A000')
-    failed('DO $$ BEGIN PERFORM count(*) FROM business.orders; END $$','0A000')
+    query("CREATE PROCEDURE public.local_procedure_fixture() LANGUAGE plpgsql "
+          "AS $$ BEGIN RAISE EXCEPTION 'unexpected procedure execution'; END $$")
+    try:
+        starts_before_procedure = engine_stats()['portal_starts']
+        for sql in (
+            'DO $$ BEGIN PERFORM count(*) FROM business.orders; END $$',
+            "DO $$ BEGIN RAISE EXCEPTION 'unexpected block execution'; END $$",
+            'CALL public.local_procedure_fixture()',
+        ):
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+            assert engine_stats()['portal_starts'] == starts_before_procedure, sql
+    finally:
+        query('DROP PROCEDURE public.local_procedure_fixture()')
     assert query("SELECT to_regclass('public.forbidden') IS NULL")==[['t']]
     assert query("SELECT to_regclass('public.forbidden_view') IS NULL")==[['t']]
     query("CREATE FUNCTION public.local_function() RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT 1'")

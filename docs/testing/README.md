@@ -906,6 +906,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 表和派生表别名的绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 旧派生列名返回 42703，重复列别名导致引用歧义并返回 42702，使用被表别名隐藏的原表名返回 42P01，同一 FROM 作用域的重名表别名返回 42712 |
 | 映射表查询的行锁子句 | [前端边界专项](../../scripts/test_pg_resident.py) | FOR UPDATE、FOR NO KEY UPDATE、FOR SHARE、FOR KEY SHARE 及带 OF 的 NOWAIT、SKIP LOCKED 写法均返回 0A000，无结果行、列描述或完成标签，普通查询仍可执行 |
 | SELECT INTO 与 CREATE TABLE AS 的准入边界 | [前端边界专项](../../scripts/test_pg_resident.py) | 持久与临时目标、CREATE TABLE AS 的 WITH NO DATA 分别返回 0A000，无结果行、列描述或完成标签，逐项核对目录没有创建目标表 |
+| DO 与 CALL 的入口边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 读取业务表的 DO、本地 DO 和对已注册过程的 CALL 均返回 0A000，无行、列描述或完成标签，不启动业务 Portal；本地正文若执行会抛出不同错误 |
 | 派生表省略别名或 AS | [基础关系用例](../../scripts/pg_resident_relations.py) | 不指定别名时可读取内层输出名；省略 AS 并只重命名第一列时，核对带引号的新列名和保留的第二列名 |
 | CTE 的两处引用 | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 分别检查两处引用的完整结果和重复次数 |
 | CTE 中的 VALUES 与顶层 WITH … VALUES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对 VALUES 型 CTE 的列别名、显式物化和显式内联；顶层 VALUES 通过标量引用读取 CTE |
