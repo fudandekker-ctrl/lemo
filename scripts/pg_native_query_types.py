@@ -504,6 +504,22 @@ def run_types(*, client, db, file, literal, query):
             assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
         assert query(f"SELECT a.k, b.k FROM {source} ORDER BY a.k") == [["1", "2"]], source
 
+    for join in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
+        for left, right, keys, state in (
+            ("(VALUES (1)) a(m)", "(VALUES (1)) b(k)", "k", "42703"),
+            ("(VALUES (1)) a(k)", "(VALUES (1)) b(m)", "k", "42703"),
+            ("(VALUES (1)) a(k)", "(VALUES (1)) b(k)", "k,k", "42701"),
+            ("(VALUES (1,2)) a(k,k)", "(VALUES (1)) b(k)", "k", "42702"),
+            ("(VALUES (1)) a(k)", "(VALUES (1,2)) b(k,k)", "k", "42702"),
+        ):
+            sql = f"SELECT * FROM {left} {join} {right} USING ({keys})"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == [state], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        sql = f"SELECT k FROM (VALUES (1)) a(k) {join} (VALUES (1)) b(k) USING (k)"
+        assert query(sql) == [["1"]], sql
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
