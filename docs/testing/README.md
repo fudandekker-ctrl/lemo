@@ -562,6 +562,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | RANGE 的 NUMERIC 与 INTERVAL 参数重绑 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 每种参数在同一预备语句中从零偏移重绑为正偏移，逐行核对并入数值边界或跨午夜的结果 |
 | 窗口帧参数从完整前缀重绑到零 | [基础窗口用例](../../scripts/pg_resident_windows.py) | ROWS、GROUPS 及数值和时间间隔 RANGE 各绑定覆盖全部先前输入的偏移，再重绑零，逐行核对帧扩大和收缩 |
 | ROWS 与 GROUPS 的双端帧参数 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 同一预备语句把 PRECEDING 与 FOLLOWING 分别绑定到零或一，检查只扩大左端、只扩大右端和同时扩大时的逐行计数 |
+| RANGE 的双端数值与时间间隔参数 | [基础窗口用例](../../scripts/pg_resident_windows.py) | NUMERIC 与 INTERVAL 分别在同一预备语句上重绑两端，逐行核对零偏移、单边和双边扩张，覆盖恰好命中数值边界与跨午夜的时间边界 |
 | GROUPS 帧的 NULL 偏移参数 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 同一预备语句绑定 NULL 时按当前并列组计数，随后重绑零并核对相同结果 |
 | GROUPS 帧拒绝负偏移后重绑 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 绑定负数时核对非负约束的错误消息、无结果行、列描述或完成标签；同一预备语句重绑零后返回当前并列组计数 |
 | BIGINT、REAL、NUMERIC 的 RANGE 偏移 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 核对 NULL 并列组、恰好命中偏移边界及超出偏移的逐行计数，REAL 和 NUMERIC 使用小数偏移 |

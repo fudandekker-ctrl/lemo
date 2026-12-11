@@ -604,6 +604,28 @@ def check_basic_bound_window_frames(query, client):
         finally:
             query("DEALLOCATE paired_frame")
 
+    for param_type, zero, step, values in (
+        ("numeric", "0", "0.5", "(1,1::NUMERIC(8,2)),(2,1.5),(3,2.25)"),
+        ("interval", "'0 hours'", "'1 hour'",
+         "(1,TIMESTAMP '2024-02-29 23:00'),(2,TIMESTAMP '2024-03-01 00:00'),(3,TIMESTAMP '2024-03-01 02:00')"),
+    ):
+        sql = (
+            "SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN $1 PRECEDING AND $2 FOLLOWING) "
+            f"FROM (VALUES {values}) AS v(id,k) ORDER BY id"
+        )
+        query(f"PREPARE paired_range({param_type},{param_type}) AS {sql}")
+        try:
+            for lower, upper, expected in (
+                (zero, zero, [["1"], ["1"], ["1"]]),
+                (step, zero, [["1"], ["2"], ["1"]]),
+                (zero, step, [["2"], ["1"], ["1"]]),
+                (step, step, [["2"], ["2"], ["1"]]),
+            ):
+                execute = f"EXECUTE paired_range({lower},{upper})"
+                assert query(execute) == expected, (param_type, execute, expected)
+        finally:
+            query("DEALLOCATE paired_range")
+
     sql = ("SELECT COUNT(*) OVER (ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) "
            "FROM (VALUES (DATE '2024-02-28'),(DATE '2024-02-29'),(DATE '2024-03-02')) AS v(day) ORDER BY day")
     actual = query(sql)
