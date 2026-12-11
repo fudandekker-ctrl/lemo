@@ -547,6 +547,16 @@ def run_types(*, client, db, file, literal, query):
         assert [error["C"] for error in errors] == ["42P01"], (sql, errors)
         assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
 
+    for join in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
+        source = f'(VALUES (1,10)) a("Key",l) {join} (VALUES (1,20)) b("Key",r)'
+        sql = f'SELECT * FROM {source} USING ("Key")'
+        assert query(sql) == [["1", "10", "20"]], sql
+        sql = f"SELECT * FROM {source} USING (Key)"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42703"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
