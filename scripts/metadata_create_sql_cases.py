@@ -261,11 +261,19 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     insert_lifecycle = ('INSERT INTO created.lifecycle (user_id,amount) '
                         'SELECT CAST(user_id::INTEGER AS BIGINT) AS amount, '
                         'amount AS user_id FROM business.input')
-    assert query(insert_lifecycle + ' WHERE FALSE') == []
-    assert client.tags == ['INSERT 0 0'], client.tags
-    assert table('lifecycle') == [(old_id, old_head)]
-    assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
-    query(insert_lifecycle)
+    for columns in ('user_id,amount', 'USER_ID,AMOUNT', '"user_id","amount"'):
+        sql = insert_lifecycle.replace('(user_id,amount)', f'({columns})', 1) + ' WHERE FALSE'
+        assert query(sql) == [], sql
+        assert client.tags == ['INSERT 0 0'], (sql, client.tags)
+        assert table('lifecycle') == [(old_id, old_head)], sql
+        assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
+    sql = insert_lifecycle.replace('(user_id,amount)', '("USER_ID",amount)', 1)
+    result, errors, description, _ = client.query(sql)
+    assert [error['C'] for error in errors] == ['42703'], (sql, errors)
+    assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+    assert table('lifecycle') == [(old_id, old_head)], sql
+    assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
+    query(insert_lifecycle.replace('(user_id,amount)', '("user_id","amount")', 1))
     assert client.tags == ['INSERT 0 3'], client.tags
     assert query('SELECT COUNT(*) FROM created.lifecycle') == [['3']]
     assert query('SELECT user_id,amount FROM created.lifecycle ORDER BY user_id NULLS LAST,amount NULLS LAST') == (

@@ -648,6 +648,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 INSERT 的 RETURNING 与 ON CONFLICT | [内表写入专项](../../scripts/test_pg_internal.py) | RETURNING 的星号、单列及表达式，和 ON CONFLICT 的无目标跳过、指定目标跳过及更新均返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
 | 受管 INSERT 的 OVERRIDING 子句 | [内表写入专项](../../scripts/test_pg_internal.py) | OVERRIDING SYSTEM VALUE 和 OVERRIDING USER VALUE 分别返回 0A000，表版本和独立读取的数据均保持原值 |
 | INSERT SELECT 显式目标列列表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 完整且按表顺序的显式列表成功；部分列与重排返回 0A000，重复列和不存在的列分别返回 42701、42703；每次拒绝均无完成标签，表内容与元数据位置保持原值；隐式列表由内表专项检查 |
+| INSERT SELECT 目标列名的引号与大小写 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未加引号的大写列名与正确大小写的带引号列名均完成零行写入；带引号的大写列名返回 42703 且不改表，正确的带引号列名随后完成三行写入 |
 | INSERT SELECT 的投影列数与显式目标列数 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | SELECT 投影比目标列少一列或多一列均返回 42601，无结果行、列描述或完成标签；目标仍为空且元数据位置保持原值 | 同一矩阵另用 WHERE FALSE 核对零行来源不能绕过部分列、重排、重复列、缺失列及列数校验。
 | INSERT SELECT 的来源类型与目标列匹配 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INTEGER 来源直接写 BIGINT 目标返回 0A000，目标仍为空；在 SELECT 中显式转换为 BIGINT 后写入成功；交换两个来源列的别名，断言仍按投影位置写入并逐行对照来源结果 |
 | INSERT 的本地输入边界 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 单行或多行 VALUES、DEFAULT VALUES 和无业务来源的常量 SELECT 返回 0A000；逐项核对目标表内容及元数据 |
