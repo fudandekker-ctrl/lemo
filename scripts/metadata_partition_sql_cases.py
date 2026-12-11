@@ -143,33 +143,40 @@ DECIMAL_KEYS = ('-90000000000000000000000000000000.000001', '9000000000000000000
 
 
 def exercise_boolean_decimal(query, location):
-    query("CREATE TABLE dates.booleans (part_key BOOLEAN, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-    query("INSERT INTO dates.booleans SELECT false, user_id FROM business.input WHERE user_id = 1")
-    query("INSERT INTO dates.booleans SELECT CASE WHEN user_id = 1 THEN false WHEN user_id = 2 THEN true END, "
-          "user_id FROM business.input")
-    assert check_identity_files(location, 'booleans', 'part_key', 'boolean', bool) == Counter({
-        False: 2, True: 1, None: 1,
-    })
-    assert Counter(map(tuple, query('SELECT part_key, v FROM dates.booleans'))) == Counter({
-        ('f', '1'): 2, ('t', '2'): 1, (None, None): 1,
-    })
+    for table, options in (
+        ('booleans', "lemo_partition_by = 'part_key'"),
+        ('booleans_spec', "lemo_partition_spec = 'identity(part_key)'"),
+    ):
+        query(f"CREATE TABLE dates.{table} (part_key BOOLEAN, v BIGINT) WITH ({options})")
+        query(f"INSERT INTO dates.{table} SELECT false, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN false WHEN user_id = 2 THEN true END, "
+              "user_id FROM business.input")
+        assert check_identity_files(location, table, 'part_key', 'boolean', bool) == Counter({
+            False: 2, True: 1, None: 1,
+        })
+        assert Counter(map(tuple, query(f'SELECT part_key, v FROM dates.{table}'))) == Counter({
+            ('f', '1'): 2, ('t', '2'): 1, (None, None): 1,
+        })
 
     cases = [(9, 4, '-99999.9999', '99999.9999'),
              (18, 4, '-99999999999999.9999', '99999999999999.9999'),
              (38, 6, *DECIMAL_KEYS)]
     for width, scale, first, second in cases:
-        table = f'decimals{width}'
-        sql_type = f'numeric({width},{scale})'
-        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-        query(f"INSERT INTO dates.{table} SELECT '{first}'::{sql_type}, user_id FROM business.input WHERE user_id = 1")
-        query(f"INSERT INTO dates.{table} SELECT (CASE WHEN user_id = 1 THEN '{first}'::{sql_type} "
-              f"WHEN user_id = 2 THEN '{second}'::{sql_type} END)::{sql_type}, user_id FROM business.input")
-        assert check_identity_files(location, table, 'part_key', f'decimal({width}, {scale})', Decimal) == Counter({
-            Decimal(first): 2, Decimal(second): 1, None: 1,
-        })
-        assert Counter(map(tuple, query(f'SELECT part_key, v FROM dates.{table}'))) == Counter({
-            (first, '1'): 2, (second, '2'): 1, (None, None): 1,
-        })
+        for table, options in (
+            (f'decimals{width}', "lemo_partition_by = 'part_key'"),
+            (f'decimals{width}_spec', "lemo_partition_spec = 'identity(part_key)'"),
+        ):
+            sql_type = f'numeric({width},{scale})'
+            query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH ({options})")
+            query(f"INSERT INTO dates.{table} SELECT '{first}'::{sql_type}, user_id FROM business.input WHERE user_id = 1")
+            query(f"INSERT INTO dates.{table} SELECT (CASE WHEN user_id = 1 THEN '{first}'::{sql_type} "
+                  f"WHEN user_id = 2 THEN '{second}'::{sql_type} END)::{sql_type}, user_id FROM business.input")
+            assert check_identity_files(location, table, 'part_key', f'decimal({width}, {scale})', Decimal) == Counter({
+                Decimal(first): 2, Decimal(second): 1, None: 1,
+            })
+            assert Counter(map(tuple, query(f'SELECT part_key, v FROM dates.{table}'))) == Counter({
+                (first, '1'): 2, (second, '2'): 1, (None, None): 1,
+            })
 
 
 TIMESTAMP_KEYS = ("TIMESTAMP '1969-12-31 23:59:59.999999'", "TIMESTAMP '1970-01-01 00:00:00.000001'")
