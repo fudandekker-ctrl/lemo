@@ -638,6 +638,16 @@ def run_types(*, client, db, file, literal, query):
         )
         assert query(sql) == expected, (sql, expected)
 
+    order_source = "SELECT x, y FROM (VALUES (1,20), (2,10)) v(x,y) ORDER BY"
+    for position in (-1, 0, 3):
+        sql = f"{order_source} {position}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42P10"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+    assert query(f"{order_source} 1") == [["1", "20"], ["2", "10"]]
+    assert query(f"{order_source} 2") == [["2", "10"], ["1", "20"]]
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
