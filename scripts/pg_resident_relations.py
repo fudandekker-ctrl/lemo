@@ -107,6 +107,12 @@ def check_basic_relations(query):
             [["1", None], ["2", "b"]],
         ),
         (
+            "values_quoted_column_aliases",
+            'SELECT "V"."Order Key","V"."Label" FROM (VALUES (2,\'b\'),(1,NULL::TEXT)) '
+            'AS "V"("Order Key","Label") ORDER BY "V"."Order Key"',
+            [["1", None], ["2", "b"]],
+        ),
+        (
             "where_distinct_from",
             "SELECT id FROM (VALUES (1,1,1),(2,1,2),(3,NULL,1),(4,1,NULL),(5,NULL,NULL)) v(id,a,b) "
             "WHERE a IS DISTINCT FROM b ORDER BY id",
@@ -532,6 +538,10 @@ def check_basic_relations(query):
         ("cte_values_column_aliases",
          "WITH v(k,n) AS (VALUES (1,10),(2,NULL)) SELECT n,k FROM v ORDER BY k",
          [["10", "1"], [None, "2"]]),
+        ("cte_values_quoted_aliases",
+         'WITH "V"("Order Key") AS (VALUES (2,10),(1,NULL::INTEGER)) '
+         'SELECT "V"."Order Key","V".column2 FROM "V" ORDER BY "V"."Order Key"',
+         [["1", None], ["2", "10"]]),
         ("cte_values_materialized",
          "WITH v(k) AS MATERIALIZED (VALUES (1),(2)) SELECT k FROM v ORDER BY k",
          [["1"], ["2"]]),
