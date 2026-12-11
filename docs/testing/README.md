@@ -359,6 +359,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 聚合 FILTER 保留无匹配行的分组 | [值语义专项](../../scripts/pg_resident_values.py) | 逐组区分存在普通匹配值、没有匹配行、只有匹配的 NULL 值，核对 COUNT(*)、COUNT(expr) 和 SUM 的结果 |
 | 分组 COUNT DISTINCT、AVG、MIN、MAX 的 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | 对每个聚合区分通过筛选的重复值、没有通过筛选的行，以及只有 NULL 参数通过筛选；核对三组均输出及计数或 NULL 结果 |
 | 分组 BOOL_AND、BOOL_OR、EVERY 的 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | 分别核对真假混合、没有行通过筛选、只有 NULL 参数通过筛选及筛掉 FALSE 后的结果，四组均输出 |
+| 分组标准差和方差的 FILTER 样本数 | [值语义专项](../../scripts/pg_resident_values.py) | 样本和总体版本及 STDDEV、VARIANCE 别名分别核对零、一和两个有效样本；过滤不移除分组，单样本总体统计为零而样本统计为 NULL |
 | 聚合 FILTER 的三值谓词 | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 真、假和 NULL 行分别带不同数值，检查 FILTER 只接受真条件、COUNT(*) 与 COUNT(expr) 的差别，以及恒 NULL 谓词的结果 |
 | DISTINCT 聚合先按 FILTER 筛选输入 | [值语义专项](../../scripts/pg_resident_values.py) | 同值行的过滤标志不同，分别筛选真和假后，对 COUNT、SUM、AVG、MIN、MAX 检查各自去重结果，包含 NULL 标志和 NULL 参数 |
 | 统计聚合与布尔聚合的 DISTINCT / FILTER | [`check_statistical_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 每个修饰符单独对照固定 DuckDB；输入含重复元组及两侧分别为 NULL 的参数 |

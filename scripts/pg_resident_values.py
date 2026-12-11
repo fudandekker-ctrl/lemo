@@ -1109,6 +1109,28 @@ def check_basic_aggregate_modifiers(query):
         expected = [["1", mixed], ["2", None], ["3", None], ["4", "t"]]
         assert query(sql) == expected, (sql, expected)
 
+    for aggregate, single, pair in (
+        ("STDDEV", None, math.sqrt(2)),
+        ("STDDEV_SAMP", None, math.sqrt(2)),
+        ("STDDEV_POP", 0, 1),
+        ("VARIANCE", None, 2),
+        ("VAR_SAMP", None, 2),
+        ("VAR_POP", 0, 1),
+    ):
+        sql = (
+            f"SELECT g, {aggregate}(x) FILTER (WHERE keep) "
+            "FROM (VALUES (1,7,FALSE),(1,NULL,TRUE),(2,3,TRUE),(2,7,FALSE),"
+            "(3,1,TRUE),(3,3,TRUE),(3,9,NULL::BOOLEAN)) v(g,x,keep) "
+            "GROUP BY g ORDER BY g"
+        )
+        actual = query(sql)
+        assert [row[0] for row in actual] == ["1", "2", "3"], (sql, actual)
+        for (_, value), expected in zip(actual, (None, single, pair)):
+            if expected is None:
+                assert value is None, (sql, actual)
+            else:
+                assert value is not None and math.isclose(float(value), expected, rel_tol=1e-12), (sql, actual)
+
     duplicate_flags = (
         " FROM (VALUES (2,FALSE),(2,TRUE),(2,TRUE),(6,NULL::BOOLEAN),"
         "(6,TRUE),(10,FALSE),(NULL,TRUE)) AS v(x,keep)"
