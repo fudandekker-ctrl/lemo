@@ -2547,6 +2547,8 @@ def main():
                 ('DELETE FROM business.orders WHERE "USER_ID"=1', '42703'),
                 ('UPDATE business.orders AS target SET amount=0.00 WHERE orders.user_id=1', '42P01'),
                 ('DELETE FROM business.orders AS target WHERE orders.user_id=1', '42P01'),
+                ('UPDATE business.orders AS "Target" SET amount=0.00 WHERE target.user_id=999', '42P01'),
+                ('DELETE FROM business.orders AS "Target" WHERE target.user_id=999', '42P01'),
             ):
                 rows, errors, description, _ = client.query(statement)
                 assert [error['C'] for error in errors] == [state], (statement, errors)
@@ -2568,6 +2570,10 @@ def main():
                 ('UPDATE business.orders SET "amount"=0.00 WHERE "user_id"=999', 'UPDATE 0'),
                 ('DELETE FROM business.orders WHERE USER_ID=999', 'DELETE 0'),
                 ('DELETE FROM business.orders WHERE "user_id"=999', 'DELETE 0'),
+                ('UPDATE business.orders AS TARGET SET amount=0.00 WHERE target.user_id=999', 'UPDATE 0'),
+                ('DELETE FROM business.orders AS TARGET WHERE target.user_id=999', 'DELETE 0'),
+                ('UPDATE business.orders AS "Target" SET amount=0.00 WHERE "Target".user_id=999', 'UPDATE 0'),
+                ('DELETE FROM business.orders AS "Target" WHERE "Target".user_id=999', 'DELETE 0'),
             ):
                 rows, errors, description, _ = client.query(statement)
                 assert not errors and rows == [] and description is None, (statement, rows, errors, description)
