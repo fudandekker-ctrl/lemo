@@ -1029,6 +1029,13 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *(((
+            f"SELECT {qualifier}REPEAT('你😀'::TEXT, "
+            f"CASE id WHEN 0 THEN 2 WHEN 1 THEN 0 WHEN 2 THEN -1 END) "
+            f"FROM business.items WHERE id={key}"
+        ), expected, 25)
+          for qualifier in ("", "pg_catalog.")
+          for key, expected in ((0, "你😀你😀"), (1, ""), (2, ""), (3, None))),
         *((f"SELECT {function}({source}, {length}, ''::TEXT)", expected, 25)
           for function in ("LPAD", "RPAD")
           for source, length, expected in (

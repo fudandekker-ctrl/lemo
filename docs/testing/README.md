@@ -455,6 +455,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LPAD 与 RPAD 的限定名和返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个方向分别核对普通调用和 pg_catalog 限定调用的默认空格、四字节与重音字符循环填充、默认截短与 NULL 填充，逐项检查 TEXT OID |
 | 本地 SELECT 的 LPAD 与 RPAD 空填充串 | [公开类型专项](../../scripts/pg_native_query_types.py) | 填充串显式为空时，扩长和等长返回原串，截短保留指定字符，零长度和空源串返回空串；两种函数逐条核对 TEXT OID |
 | REPEAT 的空源串与补充平面字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 含四字节字符的源串重复一次原样返回、重复两次按原顺序拼接；空源串重复两次返回空串，次数为 NULL 时返回 NULL |
+| REPEAT 的逐行次数与返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用均从业务行计算正数、零、负数及 NULL 次数，逐行核对多字节重复、空串或 NULL 及 TEXT OID |
 | SUBSTRING 的空源串与 NULL 起点 | [基础文本用例](../../scripts/pg_resident_values.py) | 双参数的逗号与 FROM 写法均检查 NULL 起点；空源串的双参数和三参数调用返回空串，但起点为 NULL 时返回 NULL |
 | STRPOS 的空源串 | [基础文本用例](../../scripts/pg_resident_values.py) | 对业务列截取得到的空串，分别断言查找非空串返回 0、查找空串返回 1、查找 NULL 返回 NULL |
 | BTRIM、LTRIM、RTRIM 的 Unicode 字符集合 | [基础文本用例](../../scripts/pg_resident_values.py) | 三个双参数签名分别检查多字节字符按集合修剪、空集合保持原值、全匹配返回空串，以及只修剪指定端、保留中间同集合字符 |
