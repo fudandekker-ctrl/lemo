@@ -705,9 +705,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 failed(f'{drop_moved_view}{modifier}', '2BP01')
                 assert query('SELECT renamed_key FROM view_move_fixture.renamed_orders_view') == [['2']]
                 assert query('SELECT renamed_key FROM view_move_fixture.dependent_view') == [['2']]
-            query(f'{drop_moved_view} CASCADE')
+            sql = f'{drop_moved_view} CASCADE'
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+            assert tags == ['DROP VIEW'], (sql, tags)
             failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
             failed('SELECT renamed_key FROM view_move_fixture.dependent_view', '42P01')
+            assert query("SELECT to_regclass('view_move_fixture.renamed_orders_view'), "
+                         "to_regclass('view_move_fixture.dependent_view')") == [[None, None]]
             failed(drop_moved_view, '42P01')
             missing_view = 'view_move_fixture.renamed_orders_view'
             for action in (
@@ -722,7 +728,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 assert not errors and rows == [] and description is None, (sql, rows, errors, description)
                 assert tags == ['ALTER VIEW'], (sql, tags)
                 assert query(f"SELECT to_regclass('{missing_view}')") == [[None]], sql
-            query('DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view')
+            sql = 'DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view'
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+            assert tags == ['DROP VIEW'], (sql, tags)
             failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
             assert query('SELECT user_id FROM business.orders WHERE user_id=2') == [['2']]
         finally:
