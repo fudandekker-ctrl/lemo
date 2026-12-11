@@ -2760,6 +2760,10 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIME '00:00:00.125' END)", "0.125", 701),
         ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIMESTAMP '1970-01-01 00:00:00.125' END)",
          "0.125", 701),
+        ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIME '23:59:59.999999' END)",
+         "86399.999999", 701),
+        ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIMESTAMP '1969-12-31 23:59:59.999999' END)",
+         "-0.000001", 701),
     ):
         sql = f"SELECT {expression} AS result FROM business.items WHERE id<2 ORDER BY id"
         tags = []
