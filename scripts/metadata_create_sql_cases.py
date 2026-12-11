@@ -59,11 +59,26 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     assert query("SELECT 'created.same_name'::regclass::oid <> 'created_peer.same_name'::regclass::oid") == [['t']]
     assert query('SELECT user_id FROM created.same_name') == [['1']]
     assert query('SELECT user_id FROM created_peer.same_name') == [['2']]
-    query('DROP TABLE created.same_name')
-    assert client.tags == ['DROP TABLE'], client.tags
-    assert not table('same_name')
-    assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
-    assert query('SELECT user_id FROM created_peer.same_name') == [['2']]
+    try:
+        query('SET search_path TO created_peer,created')
+        query('INSERT INTO same_name SELECT user_id FROM business.input WHERE user_id=1')
+        assert client.tags == ['INSERT 0 1'], client.tags
+        assert query('SELECT user_id FROM created_peer.same_name ORDER BY user_id') == [['1'], ['2']]
+        assert query('SELECT user_id FROM created.same_name') == [['1']]
+        assert table('same_name') == local_table
+        peer_table = rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'")
+        query('SET search_path TO created,created_peer')
+        query('INSERT INTO same_name SELECT user_id FROM business.input WHERE user_id=2')
+        assert client.tags == ['INSERT 0 1'], client.tags
+        assert query('SELECT user_id FROM created.same_name ORDER BY user_id') == [['1'], ['2']]
+        assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
+        query('DROP TABLE same_name')
+        assert client.tags == ['DROP TABLE'], client.tags
+        assert not table('same_name')
+        assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
+        assert query('SELECT user_id FROM created_peer.same_name ORDER BY user_id') == [['1'], ['2']]
+    finally:
+        query('RESET search_path')
     query('DROP TABLE created_peer.same_name')
     query('DROP SCHEMA created_peer')
     failed('CREATE TABLE IF NOT EXISTS created.conditional_create (id bigint)', '0A000')
