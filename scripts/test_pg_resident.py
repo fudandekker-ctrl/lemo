@@ -3085,9 +3085,16 @@ print(json.dumps(result))
             ):
                 _, types = native_values_check(sql)
                 assert [oid for oid, _ in types] == oids, (sql, types, oids)
+            for sql in (
+                "SELECT v.* FROM (VALUES (1,2)) AS v(x,x)",
+                "WITH v(x,x) AS (VALUES (1,2)) SELECT v.* FROM v",
+            ):
+                assert query(sql) == [["1", "2"]], sql
             for sql, state in (
                 ("VALUES (1),(2,3)", "42601"),
                 ("SELECT * FROM (VALUES (1,2),(3)) AS v(a,b)", "42601"),
+                ("SELECT v.x FROM (VALUES (1,2)) AS v(x,x)", "42702"),
+                ("WITH v(x,x) AS (VALUES (1,2)) SELECT v.x FROM v", "42702"),
                 ("SELECT * FROM (VALUES (1,2)) AS v(a,b,c)", "42P10"),
                 ("WITH v(a,b,c) AS (VALUES (1,2)) SELECT * FROM v", "42P10"),
                 ("WITH v AS (VALUES (1,2)) SELECT * FROM v AS named(a,b,c)", "42P10"),
