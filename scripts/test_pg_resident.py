@@ -3356,6 +3356,23 @@ print(json.dumps(result))
                 rows, errors, _, _ = client.query(sql)
                 assert not rows and errors and errors[0]['C'] == state, (sql, rows, errors)
                 assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            for predicate in (
+                "label ILIKE '%你%'",
+                "label NOT ILIKE '%你%'",
+                "label ILIKE '你!_%' ESCAPE '!'",
+                "label SIMILAR TO '%你%'",
+                "label NOT SIMILAR TO '%你%'",
+                "label ~ '你'",
+                "label ~* '你'",
+                "label !~ '你'",
+                "label !~* '你'",
+            ):
+                sql = f"SELECT {predicate} FROM business.items WHERE id=1"
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+                assert not rows and description is None and tags == [], (sql, rows, description, tags)
+            assert query("SELECT label LIKE '%你%' FROM business.items WHERE id=1") == [["t"]]
             catalog_sql = "SELECT COUNT(*) FROM pg_catalog.pg_class WHERE relname='forbidden_network'"
             assert query(catalog_sql) == [["0"]]
             for sql in (
