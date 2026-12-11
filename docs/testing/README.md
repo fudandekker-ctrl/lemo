@@ -424,11 +424,11 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | REAL 与 INTEGER 输入的双参数统计聚合 | [值语义专项](../../scripts/pg_resident_values.py) | 六种聚合分别核对隐式类型转换、单侧 NULL 排除、结果值及 PostgreSQL 返回类型；REGR_COUNT 为 BIGINT，其余为 DOUBLE PRECISION |
 | NUMERIC 与 BIGINT 输入的双参数统计聚合 | [值语义专项](../../scripts/pg_resident_values.py) | 六种聚合分别核对含小数输入的隐式类型转换、单侧 NULL 排除、结果值及 PostgreSQL 返回类型；REGR_COUNT 为 BIGINT，其余为 DOUBLE PRECISION |
 | PostgreSQL 入口未开放的回归聚合与窗口 | [值语义专项](../../scripts/pg_resident_values.py) | REGR_SLOPE、REGR_INTERCEPT、REGR_R2、REGR_SXX、REGR_SYY、REGR_SXY 的普通聚合与 OVER () 窗口写法分别返回 0A000，无行、列描述和完成标签；同一连接仍可查询 |
-| 无 FROM 的单参数和双参数统计聚合 | [基础查询用例](../../scripts/pg_resident_values.py) | 十二种签名各检查隐含单样本与零样本，区分样本统计的 NULL、总体统计的零、单样本 CORR 的 NaN，以及回归输出与计数 |
+| 无 FROM 的单参数和双参数统计聚合 | [基础查询用例](../../scripts/pg_resident_values.py) | 十二种签名各检查隐含单样本与零样本，区分样本统计的 NULL、总体统计的零、单样本 CORR 的 NaN，以及回归输出与计数，并核对返回 OID 和 SELECT 1 |
 | 统计聚合的有效样本数 | [`check_basic_statistical_sample_sizes`](../../scripts/pg_resident_values.py) | 双参数统计分别检查零、一和两对有效样本，排除任意一列为 NULL 的值对；单样本区分样本聚合的 NULL、总体聚合的零与 CORR 的 NaN |
 | 单参数统计聚合的全 NULL 输入 | [基础聚合用例](../../scripts/pg_resident_values.py) | 两行输入均为 NULL，采样与总体标准差和方差及其别名均返回 NULL，同时断言 COUNT(*) 为 2 |
 | BOOL_AND、BOOL_OR、EVERY | [`check_basic_non_numeric_aggregates`](../../scripts/pg_resident_values.py) | 每个签名单独检查真值加 NULL、假值加 NULL、真假混合、全 NULL 和零行输入；所有场景均核对单行结果、BOOLEAN OID 和 SELECT 1 完成标签 |
-| 无 FROM 的 BOOL_AND、BOOL_OR、EVERY | [基础查询用例](../../scripts/pg_resident_values.py) | 三个签名分别核对隐含单行的 TRUE、FALSE、NULL，以及 WHERE FALSE 产生零行后聚合返回 NULL |
+| 无 FROM 的 BOOL_AND、BOOL_OR、EVERY | [基础查询用例](../../scripts/pg_resident_values.py) | 三个签名分别核对隐含单行的 TRUE、FALSE、NULL，以及 WHERE FALSE 产生零行后聚合返回 NULL，同时核对 BOOLEAN OID 和 SELECT 1 |
 | 无 FROM 的 AVG、MIN、MAX 与 COUNT FILTER | [基础查询用例](../../scripts/pg_resident_values.py) | AVG、MIN、MAX 分别检查隐含单行与 WHERE FALSE 后返回 NULL；COUNT FILTER 对真、假与 NULL 分别断言 1、0、0 |
 | 全局聚合的空输入与全 NULL 参数 | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 对每个已登记的聚合断言单行输出，区分 COUNT(*)、按值计数和返回 NULL 的聚合 |
 | LOWER 与 UPPER 的大小写转换 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对包含汉字与 ASCII 字母的文本逐项核对转换结果；输入为 NULL 时两个函数均返回 NULL |

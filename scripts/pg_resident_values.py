@@ -2643,10 +2643,18 @@ def check_basic_select(query, root, client):
         ("in", "SELECT user_id IN (1,2) FROM orders WHERE user_id=1", [["t"]]),
         ("not_in", "SELECT user_id NOT IN (2,3) FROM orders WHERE user_id=1", [["t"]]),
     ]
-    aggregate_oids = {"count": 20, "sum": 1700, "avg": 701, "min": 23, "max": 23}
+    aggregate_oids = {
+        "COUNT": 20, "SUM": 1700, "AVG": 701, "MIN": 23, "MAX": 23,
+        "BOOL_AND": 16, "BOOL_OR": 16, "EVERY": 16,
+        "STDDEV_SAMP": 701, "STDDEV_POP": 701, "VAR_SAMP": 701, "VAR_POP": 701,
+        "STDDEV": 701, "VARIANCE": 701, "COVAR_SAMP": 701, "COVAR_POP": 701,
+        "CORR": 701, "REGR_AVGX": 701, "REGR_AVGY": 701, "REGR_COUNT": 20,
+    }
     for name, sql, expected in cases:
-        aggregate = name.removeprefix("no_from_").split("_", 1)[0] if name.startswith("no_from_") else ""
-        if aggregate not in aggregate_oids:
+        aggregate = sql.removeprefix("SELECT ").partition("(")[0] if name.startswith("no_from_") else ""
+        if " GROUP BY " in sql or " HAVING " in sql:
+            aggregate = ""
+        if aggregate not in aggregate_oids or len(expected) != 1 or len(expected[0]) != 1:
             actual = query(sql)
         else:
             tags = []
