@@ -1034,6 +1034,11 @@ def run_types(*, client, db, file, literal, query):
               ("LENGTH", "2"), ("CHAR_LENGTH", "2"), ("OCTET_LENGTH", "6"), ("BIT_LENGTH", "48"),
           )
           for key, expected in ((1, length), (0, None))),
+        *((f"SELECT {function}({expression}) FROM business.items WHERE id=1", expected, 23)
+          for function, unicode_length in (
+              ("LENGTH", "3"), ("CHAR_LENGTH", "3"), ("OCTET_LENGTH", "10"), ("BIT_LENGTH", "80"),
+          )
+          for expression, expected in (("''::TEXT", "0"), ("label || '😀'", unicode_length))),
         *((
             f"SELECT {function}(CASE WHEN id=1 THEN {value} END) FROM business.items WHERE id={key}",
             expected, 23,
