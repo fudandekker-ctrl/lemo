@@ -744,6 +744,20 @@ def run_types(*, client, db, file, literal, query):
         sql = f"SELECT {visible}.* FROM {source}"
         assert query(sql) == expected, (sql, expected)
 
+    quoted_star_source = 'FROM (VALUES (1,2)) AS "InputRows"(a,b)'
+    for sql, state in (
+        ("SELECT *", "42601"),
+        ("SELECT 1, *", "42601"),
+        (f"SELECT InputRows.* {quoted_star_source}", "42P01"),
+    ):
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == [state], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+    assert query("SELECT 1") == [["1"]]
+    sql = f'SELECT "InputRows".* {quoted_star_source}'
+    assert query(sql) == [["1", "2"]], sql
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
