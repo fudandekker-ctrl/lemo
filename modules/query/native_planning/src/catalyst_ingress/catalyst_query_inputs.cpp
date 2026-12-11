@@ -144,6 +144,9 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
         });
         arguments.push_back(argument);
     }
+    if (std::all_of(arguments.begin(),arguments.end(),[](const auto &argument) {
+        return argument->foldable() && argument->deterministic();
+    })) return integer_series(input);
     const auto generator=bind_integer_series_generator(connection_,std::move(arguments),true,false,false,left_lateral_rhs);
     const auto value=c::NodeFactory<c::AttributeReference>::make(access,input.schema[0].name,d::LogicalType::BIGINT,false);
     const auto ordinal=c::NodeFactory<c::AttributeReference>::make(access,input.schema[1].name,d::LogicalType::BIGINT,false);

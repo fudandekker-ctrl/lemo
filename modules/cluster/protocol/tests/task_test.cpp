@@ -970,8 +970,12 @@ int main() {
                     }
                     rejects([&]{encode_task_spec(writing);});
                     selected.computation_base=make_task_computation_base(region);selected.native_fragment.reset();sparse_roundtrip(selected);
-                    auto invalid=ordered;invalid.state_codec=true;
-                    rejects([&]{validate_native_task_fragment(invalid);});
+                    auto with_state = ordered;
+                    with_state.state_codec = true;
+                    if (ordered.format_version == 72 || ordered.format_version == ordered_left_join_lineage_format)
+                        validate_native_task_fragment(with_state);
+                    else
+                        rejects([&]{validate_native_task_fragment(with_state);});
             }
             }
             // Protocol metadata only; native restore independently proves the

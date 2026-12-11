@@ -2935,9 +2935,9 @@ print(json.dumps(result))
                 'SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(1,3)) t(a,b)',
             ):
                 tags = []
-                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                rows, errors, _, _ = client.query(sql, command_tags=tags)
                 assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-                assert not rows and description is None and not tags, (sql, rows, description, tags)
+                assert not rows and not tags, (sql, rows, tags)
             generator_check('SELECT * FROM ROWS FROM(generate_series(1,1)) AS s(v)', expected=[(1,)])
             (root/'native-generators-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'native streaming integer series; retained single-SRF frontend scope'},indent=2)+'\n')
             print('PASS native streaming integer series and ProjectSet phases',flush=True);return

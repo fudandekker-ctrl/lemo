@@ -645,6 +645,11 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
                     narrow->services(), narrow->context());
                 break;
             }
+            if (access.cast<const e::GenerateExec>(narrow->region()) && is_integer_project_set_input(*narrow)) {
+                narrow->validate();
+                current = narrow->parent();
+                continue;
+            }
             const auto sort = access.cast<const e::SortExec>(narrow->region());
             const auto limit = access.cast<const e::BaseLimitExec>(narrow->region());
             if (sort || limit) {
