@@ -1029,6 +1029,17 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT POSITION({needle} IN {haystack})", expected, 23)
+          for needle, haystack, expected in (
+              ("'你'::TEXT", "'文😀你'::TEXT", "3"),
+              ("''::TEXT", "'文😀你'::TEXT", "1"),
+              ("'好'::TEXT", "'文😀你'::TEXT", "0"),
+              ("NULL::TEXT", "'文😀你'::TEXT", None),
+              (r"'\xe4bda0'::BYTEA", r"'\xe69687f09f9880e4bda0'::BYTEA", "8"),
+              (r"'\x0012'::BYTEA", r"'\x00ff0012'::BYTEA", "3"),
+              (r"'\x'::BYTEA", r"'\x00ff0012'::BYTEA", "1"),
+              (r"'\x12'::BYTEA", "NULL::BYTEA", None),
+          )),
         *((f"SELECT TRIM({arguments})", expected, 25)
           for arguments, expected in (
               ("' 你😀 '", "你😀"),
