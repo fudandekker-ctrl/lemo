@@ -749,6 +749,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 多列集合运算的公共类型与输出名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 九种写法逐列核对整数和浮点扩宽、首分支列名及列顺序，并核对结果行和完成计数，包含空差集 |
 | 集合运算的整数与定点公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | UNION、INTERSECT、EXCEPT 的默认、DISTINCT 和 ALL 写法均双向混合 BIGINT 和 NUMERIC(20,2)，核对大于 2⁵³ 的整数及相差 0.5 的小数在并集、空交集、差集中的结果和 NUMERIC OID |
 | 集合运算保留相同的 NUMERIC 精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两侧均为 NUMERIC(8,2)，九种写法核对数值、NUMERIC OID 和 typmod，包含返回零行的差集 |
+| 集合运算的混合 NUMERIC 精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | NUMERIC(8,2) 和 NUMERIC(8,3) 按两种分支顺序执行九种写法，逐项核对数值和 NUMERIC(9,3) 的结果描述，含零行差集；精度合并依据 [DuckDB v1.4.3](https://github.com/duckdb/duckdb/blob/v1.4.3/src/common/types.cpp#L1110-L1126) |
 | 集合运算按结果列序号排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式均检查 ORDER BY 1 DESC NULLS LAST，核对重复值和 NULL 的完整顺序 |
 | 集合运算按两个结果列序号排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 九种写法用 ORDER BY 1 DESC,2 DESC NULLS FIRST 逐项断言完整行序，覆盖首列并列、第二列含 NULL 及重复行 |
 | 集合运算结果的 LIMIT 与 OFFSET | [基础关系用例](../../scripts/pg_resident_relations.py) | 九种写法均对合并后的结果排序，再跳过一行并最多返回两行，覆盖完整页、不足一页及偏移后无行 |
