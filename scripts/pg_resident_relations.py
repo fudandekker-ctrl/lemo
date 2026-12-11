@@ -3,9 +3,10 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 import json
+import struct
 from pg_resident_comparison import equal_cell
 
-def check_basic_relations(query):
+def check_basic_relations(query, client):
     boolean_rows = "SELECT id FROM (VALUES (1,TRUE),(2,FALSE),(3,NULL)) v(id,keep)"
     for predicate, expected in (
         ("keep", [["1"]]),
@@ -1015,7 +1016,19 @@ def check_basic_relations(query):
         ),
     ]
     for name, sql, expected in cases:
-        actual = query(sql)
+        if "without_common_columns" in name:
+            tags = []
+            actual, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and tags == [f"SELECT {len(expected)}"], (sql, errors, tags)
+            assert description and struct.unpack_from("!H", description)[0] == 2, (sql, description)
+            offset = 2
+            for column in (b"x", b"y"):
+                end = description.index(b"\0", offset)
+                assert description[offset:end] == column, (sql, description)
+                assert struct.unpack_from("!I", description, end + 7)[0] == 23, (sql, description)
+                offset = end + 19
+        else:
+            actual = query(sql)
         assert actual == expected, (name, sql, actual, expected)
     tied_source = 'SELECT x FROM (VALUES (1),(2),(2),(3)) AS v(x) ORDER BY x'
     for clause, expected in (
@@ -1418,9 +1431,9 @@ def check_basic_grouping_sets(query):
         assert actual == expected, (sql, actual, expected)
 
 
-def run_relations(*, case, db, literal, query, root, typed):
+def run_relations(*, case, client, db, literal, query, root, typed):
     if case == "resident-relations":
-        check_basic_relations(query)
+        check_basic_relations(query, client)
         check_unordered_relations(query)
         check_basic_non_equi_joins(query)
         check_null_join_keys(query)

@@ -8482,7 +8482,7 @@ print(json.dumps(result))
             run_windows(case=args.case, client=client, db=db, failed=failed, literal=literal, pin=pin, query=query, root=root, typed=typed)
         if args.case in ('resident-relations','set-operations','outer-joins'):
             from pg_resident_relations import run_relations
-            run_relations(case=args.case, db=db, literal=literal, query=query, root=root, typed=typed)
+            run_relations(case=args.case, client=client, db=db, literal=literal, query=query, root=root, typed=typed)
         if args.case in ('resident-values',):
             from pg_resident_values import run_values
             run_values(client=client, db=db, failed=failed, literal=literal, native_baseline=native_baseline, native_oracle=native_oracle, pin=pin, query=query, root=root, typed=typed)
