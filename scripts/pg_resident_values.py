@@ -2322,6 +2322,9 @@ def check_basic_prepared_statement(query, failed):
         failed("EXECUTE basic_inferred_lookup", "42601")
         failed("EXECUTE basic_inferred_lookup(1,2)", "42601")
         failed("EXECUTE basic_inferred_lookup('invalid_bigint')", "22P02")
+        failed("EXECUTE basic_inferred_lookup(TRUE)", "42804")
+        failed("EXECUTE basic_inferred_lookup('9223372036854775808')", "22003")
+        assert query("EXECUTE basic_inferred_lookup('1')") == [["1"]]
         assert query("EXECUTE basic_inferred_lookup(1)") == [["1"]]
         assert query("EXECUTE basic_inferred_lookup(NULL)") == []
     finally:
