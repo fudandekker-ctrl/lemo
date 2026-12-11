@@ -1734,6 +1734,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             pq.PQclear(result)
         query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
+        column_privilege_sql = (
+            "SELECT has_column_privilege('lemo_reader','business.orders','user_id','SELECT'),"
+            "has_column_privilege('lemo_reader','business.orders','amount','SELECT')"
+        )
+        assert query(column_privilege_sql) == [['t', 'f']]
+        assert query(select_privilege_sql) == [['f']]
         allowed_sql = b'SELECT user_id FROM business.orders WHERE user_id=1'
         result = pq.PQexec(reader, allowed_sql)
         try:
@@ -1744,6 +1750,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         for denied_sql in (
             b'SELECT amount FROM business.orders WHERE user_id=1',
             b'SELECT user_id FROM business.orders WHERE amount=1',
+            b'SELECT * FROM business.orders WHERE user_id=1',
+            b'SELECT o.* FROM business.orders AS o WHERE o.user_id=1',
         ):
             result = pq.PQexec(reader, denied_sql)
             try:
@@ -1753,6 +1761,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             finally:
                 pq.PQclear(result)
         query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
+        assert query(column_privilege_sql) == [['f', 'f']]
         result = pq.PQexec(reader, allowed_sql)
         try:
             assert pq.PQresultStatus(result) == 7 and pq.PQresultErrorField(result, ord('C')) == b'42501'
