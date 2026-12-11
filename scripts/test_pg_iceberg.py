@@ -2464,6 +2464,9 @@ def main():
                 'DELETE FROM business.orders WHERE user_id>1',
                 'DELETE FROM business.orders WHERE user_id=1 AND amount IS NULL',
                 'DELETE FROM business.orders WHERE user_id=1 OR user_id=2',
+                'DELETE FROM business.orders WHERE user_id IN (1,2)',
+                'DELETE FROM business.orders WHERE user_id BETWEEN 1 AND 2',
+                'DELETE FROM business.orders WHERE user_id IS NOT DISTINCT FROM 1::BIGINT',
                 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
                 'ON target.user_id=source.id WHEN MATCHED THEN UPDATE SET amount=0.00',
                 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
@@ -2489,6 +2492,9 @@ def main():
                 'UPDATE business.orders SET amount=0.00 WHERE user_id>1',
                 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 AND amount IS NULL',
                 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 OR user_id=2',
+                'UPDATE business.orders SET amount=0.00 WHERE user_id IN (1,2)',
+                'UPDATE business.orders SET amount=0.00 WHERE user_id BETWEEN 1 AND 2',
+                'UPDATE business.orders SET amount=0.00 WHERE user_id IS NOT DISTINCT FROM 1::BIGINT',
                 'UPDATE business.orders SET user_id=3 WHERE user_id=1',
                 'UPDATE business.orders SET amount=amount+1 WHERE user_id=1',
                 'UPDATE business.orders SET amount=0.00,user_id=3 WHERE user_id=1',
