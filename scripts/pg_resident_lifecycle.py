@@ -1237,6 +1237,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         ('ROLLBACK AND CHAIN', 'ROLLBACK'),
         ('END AND CHAIN', 'COMMIT'),
         ('ABORT AND CHAIN', 'ROLLBACK'),
+        ('COMMIT WORK AND CHAIN', 'COMMIT'),
+        ('COMMIT TRANSACTION AND CHAIN', 'COMMIT'),
+        ('END WORK AND CHAIN', 'COMMIT'),
+        ('END TRANSACTION AND CHAIN', 'COMMIT'),
+        ('ROLLBACK WORK AND CHAIN', 'ROLLBACK'),
+        ('ROLLBACK TRANSACTION AND CHAIN', 'ROLLBACK'),
+        ('ABORT WORK AND CHAIN', 'ROLLBACK'),
+        ('ABORT TRANSACTION AND CHAIN', 'ROLLBACK'),
     ):
         query(f'SET LOCAL lemo.query_partitions={local_partitions}')
         assert query(show_partitions) == [[local_partitions]], statement
