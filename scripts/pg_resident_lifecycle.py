@@ -389,8 +389,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     ):
         show = f'SHOW {setting_name}'
         observed = query(show)
-        failed(f"SET {setting_name}='manual_value'", '55P02')
-        assert query(show) == observed, setting_name
+        for sql in (
+            f"SET {setting_name}='manual_value'",
+            f"SET {setting_name} TO DEFAULT",
+            f"RESET {setting_name}",
+        ):
+            failed(sql, '55P02')
+            assert query(show) == observed, sql
 
     write_operation_setting = 'lemo.query_write_operation_id'
     show_write_operation = f'SHOW {write_operation_setting}'
