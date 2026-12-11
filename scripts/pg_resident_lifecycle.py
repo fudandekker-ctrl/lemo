@@ -1606,7 +1606,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             result=pq.PQexec(reader,sql)
             try:assert pq.PQresultStatus(result)==7 and pq.PQresultErrorField(result,ord('C'))==b'42501'
             finally:pq.PQclear(result)
-        query('GRANT SELECT ON business.orders TO lemo_reader')
+        select_privilege_sql = "SELECT has_table_privilege('lemo_reader','business.orders','SELECT')"
+        assert query(select_privilege_sql) == [['f']]
+        tags = []
+        rows, errors, description, _ = client.query(
+            'GRANT SELECT ON business.orders TO lemo_reader', command_tags=tags
+        )
+        assert not errors and rows == [] and description is None and tags == ['GRANT'], (
+            rows, errors, description, tags
+        )
+        assert query(select_privilege_sql) == [['t']]
         result=pq.PQexec(reader,b'SELECT COUNT(*) FROM business.orders')
         try:
             assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1000'
@@ -1686,7 +1695,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(count_orders) == [['1000']]
         query('COMMIT')
         assert query('SELECT current_user') == original_role
-        query('REVOKE SELECT ON business.orders FROM lemo_reader')
+        tags = []
+        rows, errors, description, _ = client.query(
+            'REVOKE SELECT ON business.orders FROM lemo_reader', command_tags=tags
+        )
+        assert not errors and rows == [] and description is None and tags == ['REVOKE'], (
+            rows, errors, description, tags
+        )
+        assert query(select_privilege_sql) == [['f']]
         query('BEGIN READ ONLY; SET LOCAL ROLE lemo_reader')
         try:
             assert query('SELECT current_user') == [['lemo_reader']]
