@@ -740,6 +740,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | set_config 的未知设置与无效赋值 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 局部与会话模式分别检查未知设置返回 42704、分区数越界返回 22023，随后 SHOW 仍返回原会话值 |
 | set_config 的 NULL 值恢复默认设置 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 局部模式返回默认值，提交与回滚后均重新显现会话值；会话模式返回默认值，后续 SHOW 仍返回默认值 |
 | set_config 的 NULL is_local | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 第三个参数为 NULL 时按会话模式赋值，事务内立即可见，提交保留、回滚恢复原值；同时核对 SHOW 和 current_setting |
+| set_config 的 NULL 设置名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 设置名为 NULL 时，is_local 分别传入 TRUE、FALSE 与 NULL 均返回 22004；每次错误后 SHOW 仍返回原会话值 |
 | current_setting 的单参数与双参数签名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 已知设置在省略 missing_ok、传 true 和传 false 时返回相同值；未知设置仅在传 true 时返回 NULL，其余两种调用返回 42704 |
 | current_setting 的 NULL 参数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 已知和未知设置的 missing_ok 为 NULL 时均返回 NULL；设置名为 NULL 时，单参数与带 TRUE 或 FALSE 的双参数调用也返回 NULL |
 | SHOW、SET、RESET 的未知设置名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对同一个未知的非限定设置名逐项断言 42704，无数据行、列描述或完成标签，随后仍能读取已知设置 |

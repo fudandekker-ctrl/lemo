@@ -352,6 +352,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     try:
         assert query("SELECT set_config('lemo.query_partitions', '3', false)") == [['3']]
         assert query(setting) == [['3']]
+        for local in ('TRUE', 'FALSE', 'NULL'):
+            failed(f"SELECT set_config(NULL::TEXT, '4', {local})", '22004')
+            assert query(setting) == [['3']], local
         for local in ('true', 'false'):
             for arguments, sqlstate in (
                 ("'lemo_fixture_unknown_setting', '1'", '42704'),
