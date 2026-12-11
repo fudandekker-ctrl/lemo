@@ -197,6 +197,26 @@ def check_basic_set_result_types(client):
             field = description.index(b"\0", 2) + 1
             assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
 
+    for sql_type, oid in (("REAL", 700), ("DOUBLE PRECISION", 701)):
+        for left_value, right_value in (("NaN", "NaN"), ("-0", "0")):
+            for operation, count in (
+                ("UNION", 1), ("UNION DISTINCT", 1), ("UNION ALL", 2),
+                ("INTERSECT", 1), ("INTERSECT DISTINCT", 1), ("INTERSECT ALL", 1),
+                ("EXCEPT", 0), ("EXCEPT DISTINCT", 0), ("EXCEPT ALL", 0),
+            ):
+                sql = (
+                    f"SELECT '{left_value}'::{sql_type} AS n FROM business.orders WHERE user_id=1 {operation} "
+                    f"SELECT '{right_value}'::{sql_type} AS n FROM business.orders WHERE user_id=1"
+                )
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert not errors and len(rows) == count and tags == [f"SELECT {count}"], (sql, rows, errors, tags)
+                for (value,) in rows:
+                    actual = Decimal(value)
+                    assert actual.is_nan() if left_value == "NaN" else actual.is_zero(), (sql, value)
+                field = description.index(b"\0", 2) + 1
+                assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+
     date_branch = "SELECT DATE '1969-12-31' AS n FROM business.orders WHERE user_id=1"
     timestamp_branch = "SELECT TIMESTAMP '1969-12-31 00:00:00' AS n FROM business.orders WHERE user_id=1"
     utc_branch = "SELECT TIMESTAMPTZ '1969-12-31 23:59:59.999999+00' AS n FROM business.orders WHERE user_id=1"
