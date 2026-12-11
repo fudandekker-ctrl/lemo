@@ -242,12 +242,13 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('user_id,amount', 'user_id', '42601'),
         ('user_id,amount', 'user_id,amount,user_id', '42601'),
     ):
-        sql = f'INSERT INTO created.lifecycle ({columns}) SELECT {values} FROM business.input'
-        result, errors, description, _ = client.query(sql)
-        assert [error['C'] for error in errors] == [state], (sql, errors)
-        assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
-        assert table('lifecycle') == [(old_id, old_head)], sql
-        assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
+        for predicate in ('', ' WHERE FALSE'):
+            sql = f'INSERT INTO created.lifecycle ({columns}) SELECT {values} FROM business.input{predicate}'
+            result, errors, description, _ = client.query(sql)
+            assert [error['C'] for error in errors] == [state], (sql, errors)
+            assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+            assert table('lifecycle') == [(old_id, old_head)], sql
+            assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
     for sql in (
         'INSERT INTO created.lifecycle DEFAULT VALUES',
         'INSERT INTO created.lifecycle VALUES (1,2),(3,4)',
