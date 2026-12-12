@@ -1,0 +1,72 @@
+#include "lemo/catalog/catalog.hpp"
+#include <iostream>
+#include <unistd.h>
+
+namespace {
+void require(bool value, const char *message) {
+    if (!value) throw std::runtime_error(message);
+}
+template<class Action> void conflict(Action action) {
+    try { action(); } catch (const lemo::CatalogConflict &) { return; }
+    throw std::runtime_error("expected CatalogConflict");
+}
+lemo::CatalogCommit request(const std::string &id) {
+    return {id, "table-" + id, "name_" + id, 0, "s3://warehouse/" + id + "/metadata.json",
+        {{1, "id", {}, false}}};
+}
+}
+int main(int argc, char **argv) {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("lemo-write-intent-" + std::to_string(getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } cleanup{root};
+    try {
+        require(argc == 2, "expected a write intent case");
+        std::filesystem::create_directories(root);
+        const auto database = root / "catalog.sqlite";
+        lemo::CatalogStore store(database);
+        const std::string name = argv[1];
+        const auto write = request("owner");
+        if (name == "abort-restart") {
+            require(store.abort_write(write) == lemo::WriteState::Aborted, "early abort failed");
+            lemo::CatalogStore reopened(database);
+            require(reopened.begin_write(write) == lemo::WriteState::Aborted,
+                "restart lost abort-before-begin fence");
+            conflict([&] { (void)reopened.commit(write); });
+            require(!reopened.committed(write.request_id) &&
+                reopened.write_state(write.request_id) == lemo::WriteState::Aborted,
+                "rejected commit changed the aborted receipt");
+        } else if (name == "reservation-rollback") {
+            const auto foreign = request("foreign");
+            store.begin_write(write);
+            store.begin_write(foreign);
+            store.reserve_files(foreign.request_id, {"s3://warehouse/z-conflict"});
+            conflict([&] { store.reserve_files(write.request_id,
+                {"s3://warehouse/a-first", "s3://warehouse/z-conflict"}); });
+            require(store.owned_files(write.request_id).empty(),
+                "failed batch reservation leaked an earlier object");
+            store.reserve_files(foreign.request_id, {"s3://warehouse/a-first"});
+            require(store.owned_files(foreign.request_id).size() == 2,
+                "failed batch prevented another owner reserving the object");
+        } else if (name == "payload-conflict") {
+            store.begin_write(write);
+            auto changed = write;
+            changed.metadata_uri += ".other";
+            conflict([&] { store.begin_write(changed); });
+            conflict([&] { store.abort_write(changed); });
+            lemo::CatalogStore reopened(database);
+            const auto saved = reopened.write_request(write.request_id);
+            require(saved && saved->metadata_uri == write.metadata_uri &&
+                reopened.write_state(write.request_id) == lemo::WriteState::Prepared,
+                "payload conflict changed the durable intent");
+        } else {
+            throw std::runtime_error("unknown write intent case");
+        }
+        std::cout << "PASS " << name << '\n';
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

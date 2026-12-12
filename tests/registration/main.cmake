@@ -1,6 +1,16 @@
 # Module-owned registration; macros preserve the original caller scope.
 
 macro(lemo_register_integration_tests_part_001)
+  add_executable(parameter_spellings_test modules/application/tests/parameter_spellings_test.cpp)
+  target_link_libraries(parameter_spellings_test PRIVATE lemo_common)
+  add_test(NAME parameter_spellings_alias_conflict COMMAND parameter_spellings_test alias-conflict)
+  set_tests_properties(parameter_spellings_alias_conflict PROPERTIES TIMEOUT 10)
+  add_test(NAME parameter_spellings_repeatable COMMAND parameter_spellings_test repeatable)
+  set_tests_properties(parameter_spellings_repeatable PROPERTIES TIMEOUT 10)
+  add_test(NAME parameter_spellings_role_isolation COMMAND parameter_spellings_test role-isolation)
+  set_tests_properties(parameter_spellings_role_isolation PROPERTIES TIMEOUT 10)
+  add_test(NAME parameter_spellings_unknown COMMAND parameter_spellings_test unknown)
+  set_tests_properties(parameter_spellings_unknown PROPERTIES TIMEOUT 10)
   lemo_register_file_io_api_tests()
   lemo_register_read_environment_api_tests()
   lemo_register_task_contract_tests()

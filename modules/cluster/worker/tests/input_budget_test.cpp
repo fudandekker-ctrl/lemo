@@ -25,6 +25,18 @@ void cancellation_event_contracts() {
     CancellationEvent event;std::mutex mutex;
     const auto before=event.version();event.notify_all();
     {std::unique_lock<std::mutex> lock(mutex);event.wait(lock,before);require(lock.owns_lock(),"event wait lost its owner lock");}
+    for (const bool cancel_first : {true, false}) {
+        CancellationSource first, second;
+        const auto combined = CancellationContext{}.with(first.token()).with(second.token());
+        unsigned wakes = 0;
+        auto subscription = combined.subscribe([&] { ++wakes; });
+        combined();
+        (cancel_first ? first : second).cancel();
+        require(wakes == 1, "one of the combined cancellation sources did not wake the subscriber");
+        bool cancelled = false;
+        try { combined(); } catch (const Cancelled &) { cancelled = true; }
+        require(cancelled, "one of the combined cancellation sources did not cancel the context");
+    }
     CancellationSource early;early.cancel();unsigned notified=0;
     auto early_subscription=early.token().subscribe([&]{++notified;});
     early.cancel();require(notified==1,"early cancellation was lost or delivered twice");
@@ -61,7 +73,11 @@ void cancellation_event_contracts() {
 }
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 void shuffle_busy_contracts(const std::filesystem::path &,bool);
-namespace lemo::test {void artifact_lifecycle_contracts(const std::filesystem::path &);}
+namespace lemo::test {
+void artifact_lifecycle_contracts(const std::filesystem::path &);
+void resource_configuration_contracts(const std::filesystem::path &);
+void task_runtime_contracts();
+}
 void staging_wait_diagnostics() {
     using namespace lemo;
     using namespace std::chrono_literals;
@@ -123,6 +139,16 @@ int main(int argc,char **argv) {
         if(argc==2 && (std::string(argv[1])=="--busy-contract-only" || std::string(argv[1])=="--io-retry-contract-only")) {
             shuffle_busy_contracts(directory/"busy-contract",std::string(argv[1])=="--io-retry-contract-only");
             std::filesystem::remove_all(directory);return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--task-runtime-only") {
+            test::task_runtime_contracts();
+            std::filesystem::remove_all(directory);
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--resource-configuration-only") {
+            test::resource_configuration_contracts(directory/"resource-configuration");
+            std::filesystem::remove_all(directory);
+            return 0;
         }
         require(argc==1,"unexpected input budget argument");
         cancellation_event_contracts();
@@ -628,6 +654,11 @@ int main(int argc,char **argv) {
         using Clock=worker_detail::CancellationMarks::Clock;
         const auto start=Clock::time_point{};
         const auto lifetime=worker_detail::CancellationMarks::retention;
+        marks.remember("expiry-boundary",start);
+        require(marks.contains("expiry-boundary",start+lifetime-Clock::duration{1}),
+            "cancellation mark expired before its deadline");
+        require(!marks.contains("expiry-boundary",start+lifetime),
+            "contains retained a cancellation mark at its deadline");
         marks.remember("cancel-before-launch",start);
         require(marks.contains("cancel-before-launch",start+lifetime/2),"early cancellation mark disappeared");
         require(!marks.contains("another-attempt",start),"cancellation crossed Attempt identity");

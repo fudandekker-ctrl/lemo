@@ -184,6 +184,25 @@ void owner_serialization_and_reentry() {
         "user failure does not stop owner");
 }
 
+void nested_failure_preserves_admitted_transaction() {
+    PlanningOwnerExecutor executor;
+    const auto original = std::make_exception_ptr(std::logic_error("nested owner failure"));
+    executor.invoke([&] {
+        executor.close();
+        std::exception_ptr received;
+        try {
+            executor.invoke([&] { std::rethrow_exception(original); });
+        } catch (...) {
+            received = std::current_exception();
+        }
+        check(received == original, "nested failure after close changed exception identity");
+        check(executor.invoke([] { return 91; }) == 91,
+            "nested failure prevented remaining work in the admitted transaction");
+    });
+    executor.close();
+    rejects([&] { executor.invoke([] {}); });
+}
+
 void close_racing_admission() {
     PlanningOwnerExecutor executor;
     std::promise<void> entered, release;
@@ -256,8 +275,15 @@ void closed_owner_transaction_drains() {
     check(nested_completed, "external close joins admitted transaction with inline reentry");
 }
 }
-int main() {
+int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "nested-failure") {
+            nested_failure_preserves_admitted_transaction();
+            std::cout << "PASS nested-failure\n";
+            return 0;
+        }
+        check(argc == 1, "unknown planning owner case");
+        nested_failure_preserves_admitted_transaction();
         owner_serialization_and_reentry();
         close_racing_admission();
         owner_close_and_last_release();

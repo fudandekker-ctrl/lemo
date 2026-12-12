@@ -1,4 +1,5 @@
 #include "../src/task_runtime.hpp"
+#include "lemo/transport/endpoint.hpp"
 #include <stdexcept>
 #include <future>
 #include <mutex>

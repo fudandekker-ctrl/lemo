@@ -1992,9 +1992,31 @@ int main() {
                 validate_task_spec(binding);
                 validate_result_layout(binding,receipt);
                 validate_result_receipt(binding,receipt);
-                auto bad=receipt;bad.identity.attempt_id+=1;
-                rejects([&]{validate_result_receipt(binding,bad);});
-                bad=receipt;bad.outputs.clear();
+                const auto rejects_identity = [&](const TaskIdentity &identity) {
+                    auto bad = receipt;
+                    bad.identity = identity;
+                    try {
+                        validate_result_receipt(binding,bad);
+                    } catch (const std::exception &error) {
+                        require(std::string(error.what()) == "task protocol: result identity mismatch",
+                            "receipt was rejected outside the identity check");
+                        return;
+                    }
+                    throw std::runtime_error("receipt accepted a mismatched task identity");
+                };
+                auto identity = receipt.identity;
+                identity.query_id += "-other";
+                rejects_identity(identity);
+                identity = receipt.identity;
+                ++identity.stage_id;
+                rejects_identity(identity);
+                identity = receipt.identity;
+                ++identity.task_id;
+                rejects_identity(identity);
+                identity = receipt.identity;
+                ++identity.attempt_id;
+                rejects_identity(identity);
+                auto bad=receipt;bad.outputs.clear();
                 rejects([&]{validate_result_receipt(binding,bad);});
                 bad=receipt;bad.outputs.push_back(bad.outputs.front());
                 rejects([&]{validate_result_receipt(binding,bad);});

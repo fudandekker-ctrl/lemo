@@ -158,6 +158,21 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
         check(indexed->output_index(output.port,output.partition)==i);
     }
     const auto consumer1=tracker.block(ref),consumer2=tracker.block(ref);
+    const auto resolved = resolver.block(ref);
+    check(resolved && resolved->producer == consumer1->producer &&
+        resolved->source.key == consumer1->source.key);
+    const auto rejects_layout = [&](const ProducerPartition &invalid, const char *message) {
+        try {
+            (void)resolver.block(invalid);
+        } catch (const std::invalid_argument &error) {
+            check(std::string(error.what()) == message);
+            return;
+        }
+        check(false);
+    };
+    rejects_layout({stage, 99, ref.partition, ref.port}, "shuffle: unknown producing task");
+    rejects_layout({stage, ref.task_id, shuffle.exchange(1).buckets, ref.port},
+        "shuffle: bucket outside Exchange layout");
     check(consumer1->producer==consumer2->producer && consumer1->source.key==consumer2->source.key &&
         consumer1->sha256==consumer2->sha256 && consumer1->epoch==consumer2->epoch);
     check(consumer1->output.bytes==consumer1->source.bytes && consumer1->source.fallback.port==9002);

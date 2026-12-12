@@ -136,6 +136,23 @@ int main(int argc, char **argv) {
         changed = first; changed.request_id = "duplicate-id"; changed.name = "other";
         conflict([&] { store.commit(changed); });
         check(!store.committed("missing"), "unknown commit reported success");
+        CatalogCommit early_abort = first;
+        early_abort.request_id = "abort-before-begin";
+        early_abort.table_id = "aborted-table-id";
+        early_abort.name = "aborted_table";
+        early_abort.metadata_uri = "s3://warehouse/aborted/metadata/1.json";
+        check(store.abort_write(early_abort) == WriteState::Aborted &&
+            store.begin_write(early_abort) == WriteState::Aborted,
+            "abort before begin did not fence a later matching write");
+        auto mismatched_abort = early_abort;
+        mismatched_abort.metadata_uri += ".other";
+        conflict([&] { store.abort_write(mismatched_abort); });
+        check(store.write_state(early_abort.request_id) == WriteState::Aborted &&
+            store.begin_write(early_abort) == WriteState::Aborted,
+            "conflicting abort changed the recorded intent");
+        check(store.abort_write(first) == WriteState::Committed &&
+            store.load(first.name).revision == pinned.revision,
+            "matching abort changed a committed snapshot");
         std::atomic<int> ready{0}, winners{0}, conflicts{0}, errors{0};
         auto writer = [&](int n) {
             try {

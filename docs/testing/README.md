@@ -91,7 +91,127 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ### UT 覆盖盘点
 
+
+#### 项目主要类核查范围
+
+本次按八模块的生产职责核对主要类。承担独立状态、资源、规划决策、协议适配或提交责任的类进入逐类清单；同一家族的表达式、计划值和纯字段载体通过其行为所有者核对。下表为初始范围，核对生产调用链后继续补充。候选测试只用于定位，尚不能证明该类的全部契约已有 UT。此前局部测试增量不作为项目级完成证据。
+
+| 模块 | 初始主要类或生产责任 | 入选依据 | 候选测试或证据位置 | 本次状态 |
+|---|---|---|---|---|
+| foundation | CancellationSource、CancellationContext、CancellationEvent | 取消传播、订阅生命周期和等待唤醒 | worker 的 input_budget_test.cpp | 已补五个直接 UT，已通过本次选定验证 |
+| foundation | PlanningOwnerExecutor | 规划线程所有权、串行执行、异常与关闭 | planning_owner_executor_test.cpp | 已核对并补 nested_failure，已通过本次选定验证 |
+| foundation | RpcClient、NetworkServer | 通信、请求取消及传输资源生命周期 | transport/tests/rpc_test.cpp 及服务测试 | 已区分并补七个直接 UT，已通过本次选定验证 |
+| storage | LocalFileIO、DuckDBFileIO、S3FileIO、HdfsFileIO | 元数据和对象读写、路径及错误边界 | file_io_contract_fixture.cpp 与存储专项 | 选定契约已核对，补测和沿用入口见下文；已通过本次选定验证 |
+| catalog | CatalogStore | 写入意图、提交、引用和持久状态 | catalog_test.cpp、catalog_gc_test.cpp | 选定契约已核对，直接 UT 与真实交接证据见下文 |
+| catalog | InternalTransaction、InternalTransactionCleanup | 选中输出交接、提交确认和清理 | transaction/tests/internal_test.cpp | 已核对选定契约，直接 UT 与真实交接证据见下文 |
+| frontend | PG adapter 的 owned query 适配责任 | 字段身份、类型、作用域和错误边界 | pg_adapter_test.cpp | 已核对 ABI 断言并补三个边界 UT，已通过本次选定验证 |
+| frontend | PG gateway Session 与 Portal 生命周期责任 | 会话、请求取消和结果消费 | pg_gateway.cpp、PG 生命周期夹具 | 已补两个 Session 准入 UT；Portal 消费/取消沿用正式链路证据 |
+| engine | DuckDBExecutor、ParquetResultStream | 局部执行、错误传播、取消及有界结果读取 | executor_test.cpp、result_stream_test.cpp | 已核对选定契约并补三个生命周期 case，已通过本次选定验证 |
+| query | Analyzer、Optimizer、SparkOptimizer、AQEOptimizer、RuleExecutor | 分析、规则驱动、配置作用域与规划收敛 | analyzer_lifecycle、optimizer_framework、spark_optimizer、aqe_optimizer 测试 | 选定契约已核对，补测和沿用入口见下文；已通过本次选定验证 |
+| query | NetworkCoordinator、SqlExecutionDomain | 查询所有权、执行域和关闭 | master 测试及 coordinator.hpp | 已核对选定契约，直接 UT 与真实交接证据见下文 |
+| query | DAGScheduler、TaskSchedulerImpl、TaskSchedulerQuery、TaskSetManager | 依赖、派发、Attempt、结果与重试推进 | scheduler_test.cpp、scheduler_event_contracts.cpp 及聚焦 probe | 选定契约已核对，补测和沿用入口见下文；已通过本次选定验证 |
+| query | OutputTracker、ShuffleManager、ShuffleBlockResolver | 选中输出、Exchange 布局和合法块解析 | dataset_test.cpp | 已核对选中身份、失效和布局；已通过本次选定验证 |
+| cluster | ClusterRegistry | 注册、租约和容量唯一权威 | registry_test.cpp、registry_identity_test.cpp | 已区分真实交接并补三个直接 UT，已通过本次选定验证 |
+| cluster | TaskRuntime、ResourceConfiguration、MemoryAdmission | 本地准入、配置生效和执行回执 | task_runtime、resource_configuration、memory_budget 测试 | 三类分别补五/四/三个直接 UT；已通过本次选定验证 |
+| cluster | ArtifactLifecycle、ResultStore、DiskCachePartitions、ShuffleBlockStore | 普通产物、结果租约、缓存和额度释放 | artifact_lifecycle、result_store、disk_cache、memory_budget 测试 | 选定契约已核对，直接 UT 与真实交接证据见下文 |
+| application | ParameterSpellings 及角色启动关闭的组装责任 | 参数冲突与生命周期依赖接线 | cluster.cpp、test_lemo_identity.py | 已核对 CLI 证据，私有头文件提取已授权并补四例，已通过本次选定验证 |
+
+新增基础取消专项位于 [cancellation_test.cpp](../../modules/foundation/common/tests/cancellation_test.cpp)，直接调用生产 common 接口，外部依赖仅为标准库。五个具名入口分别为 `cancellation_callback_failure`、`cancellation_copied_context`、`cancellation_revoke_all`、`cancellation_check_exception`、`cancellation_expired_wait`，保护回调异常隔离、源对象退出后的上下文状态、多源订阅撤销、同步检查异常身份和到期等待恢复锁。已完成源码与注册修改，已纳入本次统一验证；现有 input_budget 中的取消/预算交接继续保留。本次新增一个测试文件、五个具名 case，涉及 CancellationSource、CancellationContext、CancellationEvent 三个生产类。
+
+LocalFileIO 的路径合同已对照生产 `local_path/canonical_uri/scan_location`。新增 [local_file_io_test.cpp](../../modules/storage/files/tests/local_file_io_test.cpp) 直接使用生产实现，五个具名 UT 为 `local_file_io_empty`、`local_file_io_embedded_nul`、`local_file_io_remote`、`local_file_io_non_normalized` 和 `local_file_io_identity`。分别检查空 URI、内嵌 NUL、远程 scheme、非规范路径以及含空格/引号的 file URI 身份；拒绝用例核对具体错误和两个公开消费者。原 file_io_contracts 保留元数据内容及 8 MiB 阈值。新增文件和注册已纳入本次统一验证。
+
+InternalTransaction 与 InternalTransactionCleanup 的现有 [internal_test.cpp](../../modules/catalog/transaction/tests/internal_test.cpp) 使用真实 Catalog RPC、仓库和 DuckDB 夹具。已核对 prepare 部分 seal 后重建、来源丢失时拒绝提交且表头不变、abort 后回收幂等、已提交输出禁止回收、后台回收失败保留 abandon 标记及重启重试。这些是现有真实交接证据；InternalTransaction 的直接准入 UT 见后文；Cleanup 的 sweep 分支仍保留直接 UT 缺口，当前不据该入口声明 UT 完整。
+
+S3FileIO 已核对 `canonical_uri/scan_location/read_metadata` 的 URI 准入调用链。新增 [s3_file_io_test.cpp](../../modules/storage/files/tests/s3_file_io_test.cpp)，具名入口为 `s3_file_io_identity`、`s3_file_io_missing_object`、`s3_file_io_unsafe_selector` 和 `s3_file_io_invalid_bucket`。合法 URI 检查身份与扫描位置原样保持；非法 URI 分别经过三个公开接口并核对具体拒绝，确保元数据读取在创建执行环境和访问存储前失败。正常网络读取、认证及返回对象大小仍需对应服务交接证据。本次新增一个文件、四个具名 UT，已纳入本次统一验证。
+
+DuckDBFileIO 是要求派生 provider 实现 `configure` 的抽象能力接口；适配分派位于 `file_io_binding.cpp`。HdfsFileIO 构造会创建已配置 backend，已读 namespace 和 stop 围栏实现，直接 UT 见后文 HdfsFileIO 三例；真实服务交接由专项承接。
+
+CatalogStore 的写入意图直接 UT 新增 [write_intent_test.cpp](../../modules/catalog/metastore/tests/write_intent_test.cpp)，仅链接生产 Catalog 与 SQLite。三个入口为 `catalog_write_abort_restart`、`catalog_write_reservation_rollback` 和 `catalog_write_payload_conflict`。分别验证 abort-before-begin 经对象重建仍禁止提交、批量预留在后项冲突时回滚已插入前项且允许另一所有者随后预留、begin/abort 的载荷冲突经重建后保持原 Prepared 意图。状态预期来自 CatalogStore 接口合同和 SQLite 事务所有权；批量反例使用排序后先成功再冲突的两个键，避免仅命中第一项拒绝。三个 case 已注册，已纳入本次统一验证。原 catalog/catalog_gc 中的引用、收据迁移和并发提交断言继续保留。
+
+ParquetResultStream 新增 [result_stream_lifecycle_test.cpp](../../modules/engine/executor/tests/result_stream_lifecycle_test.cpp)，三个具名 UT 为 `result_stream_empty_eof`、`result_stream_stop_after_eof` 和 `result_stream_schema_name`。使用模块直接依赖的真实 DuckDB 创建空 Parquet，检查即时/延迟启动的重复 EOF、EOF 后永久取消及共享实例连接隔离、空结果仍校验列名且失败不损坏独立读者。已纳入本次统一验证。DuckDBExecutor 已核对现有 executor_test.cpp 的非法资源、OOM 后可用、Prepare/Fetch 错误分类、消费者取消、计算取消、回调错误后可用和永久停止断言；其 HTTP/共享实例专项的验证范围继续按原入口记录。
+
+TaskRuntime 的准入前置围栏新增 [task_admission_test.cpp](../../modules/cluster/worker/tests/task_admission_test.cpp)。五个具名 UT 分别是 `task_admission_stopping`、`task_admission_registration_pending`、`task_admission_reconciling`、`task_admission_stale_registration` 和 `task_admission_context_failure`。直接调用生产 TaskRuntime，检查拒绝类型及原因、上下文调用次数、空回执/队列/容量账本和零执行数，随后恢复合法输入重试，确认拒绝未占用容量或污染同一身份。测试内无线程、网络、文件删除或执行算法替身。已纳入本次统一验证。
+
+MemoryAdmission 新增 [memory_admission_test.cpp](../../modules/cluster/worker/tests/memory_admission_test.cpp)，三个具名 UT 为 `memory_admission_unknown_rss_recovery`、`memory_admission_headroom_overflow`、`memory_admission_tiny_limit`。直接使用生产准入类，无真实 RSS 或进程环境依赖。检查未知 RSS 后在低水位上方一字节仍暂停、超大 prospective bytes 拒绝后合法申请仍可进入、resident 极值拒绝及恢复、一字节限额下阈值取整不导致永久暂停。现有 memory_budget 继续承接 cgroup 解析、实际 RSS 和执行/输出内存交接。本次源码和注册完成，已纳入本次统一验证。
+
+ResourceConfiguration 的现有白盒夹具已核对 drain、Master 确认、配置回滚、恢复失败拒绝准入、持久化失败和 pending 状态重建。新增 [resource_rejection_test.cpp](../../modules/cluster/worker/tests/resource_rejection_test.cpp) 四个具名 UT，入口前缀为 `resource_rejection_`，后缀为 `invalid_id`、`oversized_id`、`stale_revision` 和 `invalid_budget`。以真实临时配置文件对照更新前后字节，检查配置、目标、版本、请求身份和 state 保持一致，配置应用钩子未调用且无新请求收据。仅调用前置拒绝路径；成功更新和异步 drain 继续由已接入的 worker_resource_configuration 承接。源码与注册已修改，已纳入本次统一验证。
+
+DAGScheduler 已定位 control_test.cpp 的输出安装异常围栏、scheduler_event_contracts.cpp 的事件推进及 fetch_failure_recovery_contracts.cpp 的失效恢复交接。新增 [dag_installation_test.cpp](../../modules/query/runtime/master/tests/dag_installation_test.cpp) 的 `dag_installation_duplicate_stage` 与 `dag_installation_abort_fence`，直接调用生产 DAG 和输出所有者，不启动调度线程或 Worker。验证重复 Stage 不执行输出安装且后续合法安装可用；重复 abort 后拒绝新安装。固定原生片段仅提供合法计划，不执行源文件。源码与注册完成，已纳入本次统一验证。
+
+ClusterRegistry 新增 [registry_identity_test.cpp](../../modules/cluster/membership/tests/registry_identity_test.cpp) 三个具名 UT：`registry_identity_retry`、`registry_identity_endpoint_conflict`、`registry_identity_identity_conflict`。InventoryReader 提供受控生产 inventory；不启动 Worker 或远端服务。核对同身份 ACK 重试保留注册 token 且不重复核验、同 endpoint 的异主和同主的异 endpoint 在核验前拒绝，并保持原成员数量、位置及占用账本。Registry 自有维护线程按生产析构排空。原 registry_test.cpp 仍承接真实 RPC 关闭、迟到活动快照、维护容量和资源更新交接。新增测试已纳入本次统一验证。
+
+PlanningOwnerExecutor 已逐项核对现有 owner_serialization_and_reentry、close_racing_admission、owner_close_and_last_release、closed_owner_transaction_drains、captures_released_before_completion、lifecycle_startup_handshake_and_failure 和 lifecycle_capture_and_last_facade_order。直接断言覆盖并发序列化、owner 内联重入、关闭后拒绝外部请求、原异常身份、owner 上释放捕获、启动握手及部分启动失败的 stop/destruction 顺序。新增 `planning_owner_nested_failure`，验证已准入事务内 close 后嵌套异常仍保留原身份，捕获异常后仍可继续内联调用，事务结束后外部请求继续被拒绝。沿用原文件与生产 owner，不新增夹具；已纳入本次统一验证。
+
+RuleExecutor 已逐项核对 rules_test.cpp 中 strategy_contracts、validation_contracts、ordered_failure_and_success_contracts、once_recheck_accounting、rule_id_errors_and_laziness 和 tracking_and_logging_contracts。现有直接断言覆盖 Once/FixedPoint、迭代超限、禁用校验、空结果拒绝、错误后的 tracker 恢复和规则计量。新增 `catalyst_rules_failure_retry`：同一 executor 的规则首次抛出原始异常，检查身份与 tracker 无成功记录，再恢复规则行为并使用同一 tracker 重试，检查结果及一次成功计量。沿用受控规则输入和真实 RuleExecutor。源码及注册完成，已纳入本次统一验证。
+
+PG Adapter 已核对 pg_adapter_test.cpp 的稳定字段 ID、零列输出、函数 NULL 策略、层间 ProjectSet 依赖、类型签名及错误 SQLSTATE。新增 [pg_adapter_boundary_test.cpp](../../modules/frontend/postgres/tests/pg_adapter_boundary_test.cpp) 的 `pg_adapter_null_query`、`pg_adapter_source_count` 和 `pg_adapter_missing_block`，直接调用生产 ABI，检查拒绝句柄、0A000 与具体原因，并在同一进程随后适配合法零列 Query。Adapter 为 pg_adapter.cpp 私有生产类，按其 ABI 消费者测试。gateway Session 另拥有真实 master RPC、重试和取消，现有 PG 生命周期入口属于正式链路证据；其准入直接 UT 见后文 Session 两例。新增三例已纳入本次统一验证。
+
+规划主类的本轮逐类断言核对如下。这里只列实际读取的用例，不据此外推全部规则家族。
+
+| 生产类 | 已核对的直接断言 | 当前补测判断 | 最终验证 |
+|---|---|---|---|
+| Analyzer | analyzer_lifecycle_test.cpp 的 inherited_configuration_scope/analyzer_entry：同实例跟随内外 SQLConf、异常后恢复身份；ExprId 类型冲突在规则前拒绝；两次执行读取更新的迭代上限；失败恢复 AnalysisContext/tracker 且不标记 analyzed | 这些选定契约已有直接反例，复用原 UT；完整 Analyzer 规则家族未逐项展开 | catalyst_analyzer_lifecycle 已通过 |
+| Optimizer | optimizer_framework_test.cpp 的 iterations_and_once、配置作用域、规则过滤和验证：真实规则执行受上限控制；已装配 batch 保持原快照，新装配读取更新；未解析输出拒绝；规则排除保留必要规则 | 核对到的配置及驱动合同复用原 UT；依赖 RuleExecutor 的错误恢复由新增 failure_retry 补充 | catalyst_optimizer_framework 已通过 |
+| SparkOptimizer | spark_optimizer_test.cpp 的 experimental 和 original_pushdown_and_guards：同一实例反复启停真实规则；实验序列 clone 相互独立；原 batch 保持快照；缺少 native evaluator 时组装拒绝 | 选定契约复用原 UT，未新增平行夹具 | 本 checkout 静态归档不完整，重新归档后入口已通过 |
+| AQEOptimizer | aqe_optimizer_test.cpp：固定默认 batch 策略、动态排除后部分/整组裁剪与恢复；真实 EliminateLimits 执行；原 SQLConf 恢复；缺少 evaluator 拒绝 | 选定合同复用原 UT；动态 Join 的运行时交接仍归专项 | 本 checkout 静态归档不完整，重新归档后入口已通过 |
+
+application 的 ParameterSpellings 已核对 cluster.cpp 的角色内别名映射、不可重复参数共享 seen 集合、允许重复参数白名单和原名透传。test_lemo_identity.py 的 test_scoped_cli_spellings_and_duplicate_rejection 使用生产 CLI 验证新旧名称分别可识别、混用时拒绝重复、frontend 参数重复错误；这是入口检查。私有 ParameterSpellings 的直接 UT 已通过下文授权提取接缝补齐；CLI 入口证据单列。
+
+查询调度主要类的直接断言核对如下；测试宿主和资源池均保持原预算。
+
+| 生产类 | 实际读取的用例与断言 | 本轮判断 | 统一验证入口 |
+|---|---|---|---|
+| TaskSchedulerImpl | scheduler_event_contracts.cpp 的线程身份与异常退出、idle push、重复终态、零容量唤醒、lineage_retry_identity；新 sequence 的旧 Attempt 不得完成新 Stage round | 核对的调度线程、唤醒和身份契约已有直接白盒/受控 backend 证据，沿用原入口 | master_scheduler_events |
+| TaskSchedulerQuery | result_progress_probe.cpp 的 limits、serial_and_timer、cleanup_boundaries、shared_pool_full、cross_taskset_retirement；future 已完成但未消费时仍占额度；退休/取消/detach 清空依赖迭代器；读/确认失败不选中；旧 Attempt/round 不被唤醒；满队列不制造通知风暴 | 选定额度与结果依赖合同复用原 probe；共享池使用真实四线程/256 队列，未启动 Worker | master_result_progress |
+| TaskSetManager | batch_finalization_probe.cpp 的正常出队及提前失败收尾、发送 credit 释放、两 TaskSet 共用预算；result_progress_probe 的畸形 combined receipt 确认前拒绝、未发送定义等待期限回收 | 已读断言同时检查任务状态、work 计费、wake_at 和结果是否选中，沿用现有 UT 夹具；完整网络失败恢复仍由专项承接 | master_batch_finalization、master_result_progress |
+
+这些结论限于表列契约。NetworkCoordinator/SqlExecutionDomain 的构造和共享域关闭直接合同见后文；消费完成的真实资源交接仍归原专项，也未把真实 Worker 恢复用例计为上述直接 UT 已覆盖。三个选定入口已完成本次统一构建和选定验证。
+
+NetworkCoordinator 新增 [coordinator_admission_test.cpp](../../modules/query/runtime/master/tests/coordinator_admission_test.cpp)，两个具名 UT 为 `coordinator_admission_missing_owner` 和 `coordinator_admission_missing_hooks`。直接调用构造入口，核对缺失唯一 scheduler owner 或必要 hooks 在创建 job 父目录前拒绝。缺 hooks 用例使用真实空 TaskSchedulerImpl，不启动 Worker。SqlExecutionDomain 已定位 coordinator.cpp 的 active/closed 围栏和 shared scheduler/output 生命周期，以及 native_range_rdd_execution_test.cpp 的 PreparedJobs 与 native_gather_rdd_execution_test.cpp 的共享域交接；共享域直接关闭 UT 见后文 coordinator_shared_domain。新增两例已纳入本次统一验证。
+
+结果、普通产物与缓存类的逐项证据如下。已有文件系统错误场景保持原强度，最终选择依据实际夹具边界。
+
+| 生产类 | 已读取的具体反例 | 本轮补测判断 | 最终验证入口 |
+|---|---|---|---|
+| DiskCachePartitions | disk_cache_partitions_contracts.cpp：跨 generation ticket、错误 digest、同长错误 buffer 拒绝且零额度；失效保留活跃读者文件；旧读失败不撤销 replacement；末读者释放旧额度；retire 拒绝新读/发布且不删除 Task 源文件 | 选中身份、读租约与额度合同已有成对状态断言，沿用原测试 | worker_disk_cache_partitions |
+| ResultStore | result_store_contracts.cpp：fingerprint 与已退休 source 拒绝后 pin 为零；原源被删除后重复 hold 仍成功；游标身份/描述冲突；传输读者延迟删除；非空目录注入删除失败后保留退休责任，修复后 reap 完成；重复 archive 不撤销活跃读者 | 核对的局部租约行为已有直接断言；当前宿主还组合真实 transport，按原 IT 层报告，不宣称全部是纯 UT | worker_result_store |
+| ArtifactLifecycle | artifact_lifecycle_contracts.cpp：多 metadata/cache 读者分别释放；新读撤销和现有读排空；文件删除失败不释放暂存 quota；错误未变不重复诊断，错误变化可观察；修复后释放 quota 并允许 receipt 清理 | 真实文件与 transport 清理交接沿用原夹具；TaskRuntime 的直接准入/回执行为另外补测 | worker_input_budget |
+| ShuffleBlockStore | memory_budget_test.cpp 的 independent_output_budget：编码页不占 DuckDB 配额；并发读期间 spill 保持内容；大对象转磁盘；最后引用退出释放 disk quota；页存活不保留 DuckDBInstance | 现有内存/磁盘/内容断言覆盖读取迁移生命周期，沿用原入口；主机压力和实际 OOM 仍归该入口其余场景 | worker_memory_budget |
+
+HdfsFileIO 新增 [hdfs_file_io_test.cpp](../../modules/storage/files/tests/hdfs_file_io_test.cpp) 的 `hdfs_file_io_identity`、`hdfs_file_io_namespace`、`hdfs_file_io_stopped_location`。测试通过正式环境参数显式选择既有 WebHDFS backend；构造只校验 endpoint，不访问服务。分别检查 durable identity、错 namespace 拒绝后原 namespace 仍有效、重复 stop 后 scan_location 在网络访问前抛 Cancelled 且 canonical identity 保持。该 UT 不证明真实 HDFS 读写和 libhdfspp 互操作；这些继续归原专项。新增三例已纳入本次统一验证。
+
+RpcClient 新增 [client_admission_test.cpp](../../modules/foundation/transport/tests/client_admission_test.cpp)，五个具名 UT 为 `rpc_admission_timeout`、`rpc_admission_cancelled`、`rpc_admission_count`、`rpc_admission_size` 和 `rpc_admission_key`。直接验证构造 timeout、预取消、批量数量、累计字节及 key 校验在网络访问前拒绝，consume/completed 回调均未发生。原 rpc_test.cpp 的空闲超时、流中取消、其他流隔离、暂存清理、分派满队列及异步 RPC 额度为真实传输证据；channel_cache_test.cpp 直接验证跨域 channel 所有权和末所有者释放。NetworkServer 发布和读租约直接 UT 见后文 artifact_registry 两例。新增五例已纳入本次统一验证。
+
+NetworkServer 新增 [artifact_registry_test.cpp](../../modules/foundation/transport/tests/artifact_registry_test.cpp) 的 `artifact_registry_batch_conflict` 与 `artifact_registry_revoke_drain`。直接调用生产发布/本地读租约接口，server 不 start，不创建网络监听。检查批次与既有 key 冲突时新 key 不可见、旧 key 保持且新 key 随后可正常发布；撤销后拒绝新读、已有读租约阻止完成、排空后幂等删除注册且源文件保持 caller 所有权。网络发送者及跨进程回收继续复用 transport_rpc 专项。新增两例已纳入本次统一验证。
+
+InternalTransaction 新增 [transaction_admission_test.cpp](../../modules/catalog/transaction/tests/transaction_admission_test.cpp) 三个具名 UT：`transaction_admission_identity`、`transaction_admission_mode`、`transaction_admission_revision`。分别通过 prepare 和 prepare_for_commit 调用生产前置校验，核对具体错误，并确认 operations 目录为空，非法请求没有产生 journal 或 abandonment 标记。CatalogClient 只作为未调用的具体依赖存在；用例要求在 RPC 前失败。真实提交、部分 seal 与 InternalTransactionCleanup 重试继续归原 IT。新增三例已纳入本次统一验证。
+
+SqlExecutionDomain 新增 `coordinator_shared_domain`，沿用 coordinator_admission_test.cpp。使用真实 scheduler 与空成员 hooks 创建第一个 coordinator，核对 active 域拒绝第二个 Job；两次 finish_shared_execution 后继续拒绝新 Job，拒绝均发生在目标 job 目录创建前。测试不执行计划或派发 Worker，域生命周期经其生产 owner NetworkCoordinator 验证。新增一例已纳入本次统一验证。
+
+补充调度主链的行为所有者 SchedulingOfferBatch 与 StageOutputTracker。前者 scheduling_offers_test.cpp 的 ordering_contract 使用独立 normalized-load/cyclic-distance oracle，对照 available、ready、eligible、balance、轮转与 reserve 拒绝；后者 stage_statistics_test.cpp 的 indexed_task_contract/sql_job_materialization_contract 验证稀疏 Task ID、旧 snapshot 保持、跨 Job 复用材料重新绑定 plan digest、新 generation 以及旧 Attempt 失效不能撤销替换。二者分别补入主要类核查范围，选定合同沿用 scheduler_offers 与 stage_statistics，已通过本次选定验证。源码中的度量循环只提供孤立算法成本，本目标不据其声明性能收益。
+
+
+
+
+gateway 私有 Session 的构造准入已通过公开 ABI 补直接 UT：`pg_session_partitions`、`pg_session_principal`。沿用 pg_adapter_boundary_test.cpp 创建合法 scoped Query，再传零分区或空 principal，检查 Session 在启动线程/RPC 前拒绝；没有复制 Session 算法。取消、消费与生命周期的真实交接仍归 PG 正式入口，未由这两个前置 UT 外推。新增两例已纳入本次统一验证。
+
+DuckDBFileIO 能力边界新增 [file_io_capability_test.cpp](../../modules/storage/files/tests/file_io_capability_test.cpp) 三个具名 UT：`file_io_capability_metadata_only`、`file_io_capability_native`、`file_io_capability_failure`。真实生产 configure_file_io_engine 接受两个窄 provider 替身及真实模块依赖 DuckDBExecutor，分别观察 metadata-only 拒绝、显式 native 配置仅调用一次且使用原 executor、配置异常保留原 exception_ptr 且不重试；三个场景最后均检查 LocalFileIO 分派与 executor 可用。原 file_io_binding_api 保留头文件依赖隔离。新增三例已纳入本次统一验证。
+
+
+InternalTransactionCleanup 的生产 sweep 直接调用具体 CatalogClient 与 InternalTransaction；其正确性取决于 durable marker、Catalog 终态和文件指纹的联合判断，当前未提供独立 Catalog 状态注入接口。已逐项读取 abandonment_cleanup：启动恢复 marker；一个 operation 回收失败不阻止 peer；失败保留 marker/文件；修复后无需 wake 的周期重试；载荷冲突不遗弃原请求；未知提交无 marker 且后台扫描不回收；已提交 operation 即便出现 marker 仍保留已提交输出。这些由 internal_transaction 的真实交接夹具承担，保持 IT 归属。直接 UT 若需验证 sweep 的 Catalog 分支，需要新增窄依赖接口，当前仅测试修改范围内保留这一明确证据缺口，不把网络失败替身当作真实提交验证。
+
+
+ParameterSpellings 私有头文件提取已获用户确认。类定义原样移至 application/src/parameter_spellings.hpp，原生产消费者引用同一实现。新增 parameter_spellings_test.cpp 的四个具名 UT：`parameter_spellings_alias_conflict`、`parameter_spellings_repeatable`、`parameter_spellings_role_isolation`、`parameter_spellings_unknown`。分别检查新旧别名双向重复拒绝、允许重复的规则参数、角色与实例隔离、未知参数透传。当前待统一构建和执行。
+
+完成逐类核对时，为每项填写生产入口、关键契约、现有直接断言、确认缺口、新增具名场景、注册入口及最终报告。源码存在、测试注册和运行通过分别记录。最终统计分别给出核查生产类数、补测生产类数、新增测试文件或测试类数和新增具名场景数；复用已有场景及新接入的旧测试另列。
+
+
 本轮按风险抽查选中输出身份、Task 回执、Worker 资源准入、结果流和优化器改写。先记录能定位到生产合同和现有断言的缺口，汇总评审后再确定用例改动。本轮的收尾条件是每类关键合同都有代表性源码核对以及明确的已覆盖和待补边界。注册入口数不作为完成条件。全量入口及每种输入组合未逐项核查。
+
+
+本次统一验证构建通过，87 个入口全部通过，分层为 81 UT、5 IT、1 工程检查；本目标新增 67 个具名 case，另接入两个旧白盒入口，新增 18 个测试文件。测试实现采用普通 C++ 函数及窄 provider 夹具，新增测试文件数与生产类数分开统计。报告见 本地报告目录 runs/test-runner/20261212T163552Z-7ea9f835/report.json。文档检查已通过；独立源码快照抽查未发现已确认产品回归，覆盖限于部分新增测试、注册及夹具，未运行全仓或远端专项。
+
+最终证据分别记录：87 个主工程入口全部通过；同一报告顶层因首次文档检查失败保留 test-failure，不能改写为整轮通过。修复文档源码登记及本地生成报告链接后，独立 documentation 入口通过。正式 prepare_dev.py --phase build 已准备 lemo 与 lemo_pg。原始报告目录分别为 runs/test-runner/20261212T163552Z-7ea9f835、runs/test-runner/20261212T163936Z-2c732c80 与 runs/dev-prepare/6fdaf7e3681a-build-only。独立审查为选定源码抽查，没有重跑测试或证明所有主要类的全部方法覆盖；本次列出的契约、直接 UT 与原 IT 证据共同构成限定交付范围。
 
 #### Dataset 输出选择
 
