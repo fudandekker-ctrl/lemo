@@ -736,7 +736,8 @@ class Runner:
                 properties = {p['name']: p['value'] for p in test.get('properties', [])}
                 result = self.command(command, env=env, allow_failure=True, timeout=float(properties.get('TIMEOUT', 300)))
                 self.report['results'].append({'name': names[0], 'namespace': namespace, 'case': self.args.case,
-                                               'status': 'passed' if result.returncode == 0 else 'failed'})
+                                               'status': 'passed' if result.returncode == 0 else 'failed',
+                                               'log': self.report['commands'][-1]['log']})
                 continue
             xml = self.output / (namespace + '-results.xml')
             print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
@@ -752,13 +753,22 @@ class Runner:
         for name in selection['auxiliary']:
             python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
-                                   '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
+                                   '-p', AUXILIARY[name][1], '-v'], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
             output = Path(self.report['commands'][-1]['log']).read_text()
             count = re.search(r'Ran (\d+) tests?', output)
             skipped = re.search(r'skipped=(\d+)', output)
             status = ('failed' if result.returncode else 'not-run' if count is None or int(count[1]) == 0
                       else 'skipped' if skipped and int(skipped[1]) else 'passed')
+            case_results = [
+                {'name': label, 'status': {'ok': 'passed', 'FAIL': 'failed',
+                                          'ERROR': 'failed', 'skipped': 'skipped'}[outcome]}
+                for label, outcome in re.findall(
+                    r'^(.+? \([^\n]+\)) \.\.\. (ok|FAIL|ERROR|skipped)(?: .*)?$',
+                    output, flags=re.MULTILINE)
+            ]
             self.report['results'].append({'namespace': 'auxiliary', 'name': name,
+                                           'case_results': case_results,
+                                           'log': self.report['commands'][-1]['log'],
                                            'status': status, 'cases': int(count[1]) if count else 0,
                                            'skipped': int(skipped[1]) if skipped else 0})
         return all(r['status'] == 'passed' for r in self.report['results'])
@@ -937,6 +947,12 @@ class Runner:
                 if hasattr(environment, 'component_package_info'):
                     self.report['native_components'] = environment.component_package_info
                 self.save_report()
+                if {'ut', 'it', 'e2e'}.intersection(self.report['layers'].values()):
+                    from html_test_report import render
+                    temporary = self.output / 'report.html.tmp'
+                    temporary.write_text(render(self.report, self.output), encoding='utf-8')
+                    temporary.replace(self.output / 'report.html')
+                    print('HTML report: ' + str(self.output / 'report.html'), flush=True)
                 print('Result: ' + self.report['status'], flush=True)
         finally:
             lock.close()
