@@ -2040,7 +2040,7 @@ DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）
 
 终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。Range 空输入及自然分片另归[RDD owner](rdd-core.md#native-range-rdd)。该空域范围不包括表提交或缓存/检查点；后继[零 map Hash source 交接](spark-aqe.md#native-zero-map-shuffle)已补冻结域认证和 typed-null 完成源码，未编译/运行，不代表完整 AQE 控制器通过验收。
 
-验证入口为 `python3 scripts/run_tests.py --tests native_local_table_rdd_execution native_aggregate_rdd_execution native_limit_rdd_execution native_collect_limit_rdd task_protocol shared_shuffle native_job stage_core`，另以 `module_boundaries` 核对模块边界。场景包括真实零父域、独立 Collect 单空分区、关闭 EliminateLimits 后非空父域三个 LocalLimit(0) map 与一个 reducer、零 map 全局/分组聚合，以及结果游标、恢复和导出。运行报告与逐次修订记录归交付说明，不作为仓库长期合同的本地链接。
+验证入口为 `python3 scripts/run_tests.py --tests native_local_table_rdd_execution native_aggregate_rdd_{basic,grouping_sets,distinct,distinct_pairs,distinct_mixed_counts,distinct_arity,distinct_two_group_keys,distinct_three_group_keys,distinct_rewrite} native_limit_rdd_execution native_collect_limit_rdd task_protocol shared_shuffle native_job stage_core`，另以 `module_boundaries` 核对模块边界。场景包括真实零父域、独立 Collect 单空分区、关闭 EliminateLimits 后非空父域三个 LocalLimit(0) map 与一个 reducer、零 map 全局/分组聚合，以及结果游标、恢复和导出。运行报告与逐次修订记录归交付说明，不作为仓库长期合同的本地链接。
 
 已实际核读上述固定源，及 `Stage.scala:59–66`、`ResultStage.scala:34,64`、`ShuffleMapStage.scala:80–95`、`DAGScheduler.scala:1728–1758`、`DataFrameAggregateSuite.scala:864–876` 的空输入聚合测试；未运行 Spark JVM suites。采用零 partition 不计算、零 map 完整域 ready 和独立 reducer 语义；保留本项目空 TaskSet 事件交接，未照搬 Spark 的 JVM 行计算/serializer 或另建调度器。
 

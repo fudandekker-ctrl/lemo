@@ -1945,11 +1945,11 @@ CollectMetrics 保 name/metrics/child/dataframeId、空名/空指标 unresolved�
 TreeNode.scala:1089–1095 的完整 Product 字段原则补相同 child/options、不同 key
 的区分断言；该修正仅影响计划诊断，不增加物理分区能力。
 
-本批完成条件是七项与抽象角色的字段/复制/辅助合同及实际准入边界。合法后端绑定
-Sort、Repartition(1,true) 与显式 Hash count=2/Range 组合在三阶段应可准入；
-未绑定 Sort 应拒绝，Sample 明确报没有 qualified physical consumer；Rebalance、
-Deduplicate、CollectMetrics 均在真实入口拒绝。本批没有新增任何 PP/统计监听/采样执行，
-修正后已通过独立静态复审与聚焦实例/准入验证；准入不等于验证完整排序或 Shuffle 执行。
+最初的描述节点交付核对了字段、复制、辅助行为和当时的准入边界，并通过独立静态复审及聚焦验证。
+现行逻辑准入测试分别核对合法和未绑定的 Sort、合法和非法的 Rebalance 键，以及
+Deduplicate 的拒绝边界。Sample 的固定扫描输入及参数限制见[原生采样合同](spark-plan.md#sample-native-execution)，
+Analyzer 及优化前后的 Optimizer 校验接纳合格的 CollectMetrics，物理交接见[指标包合同](spark-aqe.md#collect-metrics-translation-design)。
+准入验证只覆盖对应的逻辑阶段。
 
 
 ### 配置与元数据 JSON 命令描述

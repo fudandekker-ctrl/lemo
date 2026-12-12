@@ -80,10 +80,11 @@ macro(lemo_register_foundation_tests_part_076)
   add_executable(transport_channel_reuse_test modules/foundation/transport/tests/channel_reuse_test.cpp)
   target_link_libraries(transport_channel_reuse_test PRIVATE lemo_transport)
   target_compile_options(transport_channel_reuse_test PRIVATE -Wall -Wextra -Wpedantic)
-  add_test(NAME transport_channel_reuse COMMAND transport_channel_reuse_test)
+  add_test(NAME transport_channel_reuse COMMAND transport_channel_reuse_test --functional)
+  add_test(NAME transport_channel_reuse_scale COMMAND transport_channel_reuse_test)
   # Three alternating cyclic working-set comparisons include cold TCP setup
   # on one server with 1000 listening ports. Per-RPC deadline stays 3000ms.
-  set_tests_properties(transport_channel_reuse PROPERTIES TIMEOUT 240)
+  set_tests_properties(transport_channel_reuse transport_channel_reuse_scale PROPERTIES TIMEOUT 240)
   add_executable(transport_channel_cache_test modules/foundation/transport/tests/channel_cache_test.cpp)
   target_link_libraries(transport_channel_cache_test PRIVATE lemo_transport)
   target_compile_options(transport_channel_cache_test PRIVATE -Wall -Wextra -Wpedantic)

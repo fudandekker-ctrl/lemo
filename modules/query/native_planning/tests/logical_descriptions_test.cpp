@@ -1178,8 +1178,8 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     rejects([&] { validate_native_optimizer_read_plan(connection, unbound_sort, c::OptimizerReadPhase::After); }, "ordering binding differs");
     const auto sampled = c::NodeFactory<c::Sample>::make(access, 0.0, 0.5, false, 17, range);
     rejects([&] { validate_native_analyzer_read_plan(connection, sampled); }, "Sample currently requires fixed scan/PF input");
-    rejects([&] { validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::Before); }, "no qualified physical consumer");
-    rejects([&] { validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::After); }, "no qualified physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::Before); }, "Sample currently requires fixed scan/PF input");
+    rejects([&] { validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::After); }, "Sample currently requires fixed scan/PF input");
     const auto rebalanced = c::NodeFactory<c::RebalancePartitions>::make(access, c::LogicalPlan::Expressions{key}, range,
         std::optional<int32_t>{3});
     validate_native_analyzer_read_plan(connection, rebalanced);
@@ -1196,10 +1196,11 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     const auto deduplicated = c::NodeFactory<c::Deduplicate>::make(access, c::LogicalPlan::Attributes{key}, range);
     const auto metric = c::NodeFactory<c::Alias>::make(access, c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(1)), "count");
     const auto observed = c::NodeFactory<c::CollectMetrics>::make(access, "event", c::CollectMetrics::Metrics{metric}, range, 17);
-    for (const c::LogicalPlan::Ptr &node : {c::LogicalPlan::Ptr(deduplicated), c::LogicalPlan::Ptr(observed)}) {
-        rejects([&] { validate_native_analyzer_read_plan(connection, node); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::Before); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::After); }, "logical node family");
+    rejects([&] { validate_native_analyzer_read_plan(connection, deduplicated); }, "logical node family");
+    validate_native_analyzer_read_plan(connection, observed);
+    for (const auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
+        rejects([&] { validate_native_optimizer_read_plan(connection, deduplicated, phase); }, "logical node family");
+        validate_native_optimizer_read_plan(connection, observed, phase);
     }
     const auto native_rank = lemo::bind_native_ranking_window(connection, c::NodeFactory<c::RowNumber>::make(access));
     const auto group_limit = c::NodeFactory<c::WindowGroupLimit>::make(access, c::LogicalPlan::Expressions{}, c::SortOrder::Ordering{bound_order}, native_rank, 2, range);

@@ -234,8 +234,12 @@ void native_domain(d::Connection &connection) {
         c::LogicalPlan::Expressions{fields[1], fields[0], fields[1]}, plan, 4);
     validate_native_analyzer_read_plan(connection, hash);
     check(same_output(hash, plan) && !hash->analyzed(), "Hash read proof changed original output/analysis state");
+    const auto default_count_hash = planning_node<c::RepartitionByExpression>(
+        c::LogicalPlan::Expressions{fields[0]}, plan, std::nullopt);
+    validate_native_analyzer_read_plan(connection, default_count_hash);
+    check(same_output(default_count_hash, plan) && !default_count_hash->analyzed(),
+        "default-count Hash preserves the child output and analysis state");
     for (const auto &outside : std::vector<LP>{
-            planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, plan, std::nullopt),
             planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{fields[0]}, plan, 4097),
             planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{
                 planning_node<c::SortOrder>(fields[0], c::SortDirection::ascending())}, plan, 4)})

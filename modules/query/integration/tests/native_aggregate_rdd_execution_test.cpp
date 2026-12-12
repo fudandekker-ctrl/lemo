@@ -1192,8 +1192,9 @@ std::string oracle_sql(const std::string &source,bool grouped,bool projected,boo
     sql+=" FROM "+source;if(empty)sql+=" WHERE value < -1000";
     if(grouped)sql+=composite?" GROUP BY key,grouping_id":" GROUP BY key";return sql;
 }
-void run(const Directory &directory) {
-    check_global_grouping_preparation();
+void run(const Directory &directory, const std::string &group) {
+    std::string case_group = "basic";
+    if (group == case_group) check_global_grouping_preparation();
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
@@ -1203,97 +1204,108 @@ void run(const Directory &directory) {
     // Three grouping values (including NULL) and four actual reducers force at
     // least one empty reducer; their row counts below are checked independently.
     check(oracle.query("SELECT key FROM "+source+" GROUP BY key").rows==3,"fixture grouping bag changed");
-    std::vector<Built> plans;
+    // Keep original case indices stable for the oracle and replay list.
+    // Only the selected group owns a compiled artifact at its indices.
+    std::vector<std::optional<Built>> plans;
+    const auto add_case = [&](auto build) {
+        plans.emplace_back();
+        if (group == case_group) plans.back().emplace(build());
+    };
     for(bool grouped:{false,true})for(bool projected:{false,true})for(bool empty:{false,true}) {
-        plans.push_back(compile(fixed,grouped,projected,empty));
-        check(plans.back().owner_closed && plans.back().runtime.expired(),
+        add_case([&] { return compile(fixed,grouped,projected,empty); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(),
             "EP retained compilation Session/runtime/source callback owners");
     }
     for(bool projected:{false,true})for(bool empty:{false,true}) {
-        plans.push_back(compile(fixed,false,projected,empty,false,true));
-        check(plans.back().owner_closed && plans.back().runtime.expired(),
+        add_case([&] { return compile(fixed,false,projected,empty,false,true); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(),
             "COUNTSTAR EP retained its planning owners");
     }
     for(bool grouped:{false,true})for(bool empty:{false,true}) {
-        plans.push_back(compile(fixed,grouped,false,empty,false,false,true));
-        check(plans.back().owner_closed && plans.back().runtime.expired(),
+        add_case([&] { return compile(fixed,grouped,false,empty,false,false,true); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(),
             "mixed FALSE EP retained planning owners");
     }
     const size_t mixed_begin=plans.size()-4;
     for (unsigned expanded : {1U,2U}) for (bool grouped : {false,true}) for (bool empty : {false,true}) {
-        plans.push_back(compile(fixed,grouped,true,empty,false,false,false,false,false,expanded));
-        check(plans.back().owner_closed && plans.back().runtime.expired(), "Expand COUNT retained planning owners");
+        add_case([&] { return compile(fixed,grouped,true,empty,false,false,false,false,false,expanded); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(), "Expand COUNT retained planning owners");
     }
-    plans.push_back(compile(fixed,false,false,false,false,true,false,false,false,1));
-    plans.push_back(compile(fixed,false,false,true,false,true,false,false,false,1));
-    rejects([&] { (void)compile(fixed,true,false,false,true,false,false,false,false,1); });
+    add_case([&] { return compile(fixed,false,false,false,false,true,false,false,false,1); });
+    add_case([&] { return compile(fixed,false,false,true,false,true,false,false,false,1); });
+    if (group == case_group) rejects([&] { (void)compile(fixed,true,false,false,true,false,false,false,false,1); });
     const size_t composite_begin = plans.size();
     for(unsigned expanded : {3U,4U}) for(bool projected : {false,true}) for(bool empty : {false,true}) {
-        plans.push_back(compile(fixed,true,projected,empty,false,false,false,false,false,expanded));
-        check(plans.back().owner_closed && plans.back().runtime.expired(), "composite Expand COUNT retained planning owners");
+        add_case([&] { return compile(fixed,true,projected,empty,false,false,false,false,false,expanded); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(), "composite Expand COUNT retained planning owners");
     }
-    plans.push_back(compile(fixed,true,false,false,false,true,false,false,false,3));
+    add_case([&] { return compile(fixed,true,false,false,false,true,false,false,false,3); });
 
 
-    for(bool grouped:{false,true})plans.push_back(compile(fixed,grouped,false,true,false,false,false,false,true));
-    plans.push_back(compile(fixed,false,false,true,false,true,false,false,true));
-    bool sum_rejected=false;
-    try {(void)compile(fixed,false,false,false,true);}
-    catch(const std::exception &error) {
-        const std::string text=error.what();
-        sum_rejected=text.find("native aggregate public result needs")!=std::string::npos;
-        if(!sum_rejected)throw;
+    for(bool grouped:{false,true})add_case([&] { return compile(fixed,grouped,false,true,false,false,false,false,true); });
+    add_case([&] { return compile(fixed,false,false,true,false,true,false,false,true); });
+    if (group == case_group) {
+        bool sum_rejected=false;
+        try {(void)compile(fixed,false,false,false,true);}
+        catch(const std::exception &error) {
+            const std::string text=error.what();
+            sum_rejected=text.find("native aggregate public result needs")!=std::string::npos;
+            if(!sum_rejected)throw;
+        }
+        check(sum_rejected,"unsupported native HUGEINT SUM was not explicitly rejected before Worker publication");
     }
-    check(sum_rejected,"unsupported native HUGEINT SUM was not explicitly rejected before Worker publication");
+    case_group = "grouping_sets";
     const size_t grouping_sets_begin=plans.size();
     for(bool descriptor:{false,true})for(bool empty:{false,true}) {
-        plans.push_back(compile_grouping_sets(fixed,empty,descriptor));
-        check(plans.back().owner_closed && plans.back().runtime.expired(), "GroupingSets retained planning owners");
+        add_case([&] { return compile_grouping_sets(fixed,empty,descriptor); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(), "GroupingSets retained planning owners");
     }
     const size_t grouping_flag_begin=plans.size();
     for(bool descriptor:{false,true})for(bool empty:{false,true}) {
-        plans.push_back(compile_grouping_sets(fixed,empty,descriptor,false,true));
-        check(plans.back().owner_closed && plans.back().runtime.expired(), "GROUPING flag retained planning owners");
+        add_case([&] { return compile_grouping_sets(fixed,empty,descriptor,false,true); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(), "GROUPING flag retained planning owners");
     }
     const size_t rollup_cube_begin=plans.size();
     for(unsigned syntax:{1U,2U})for(bool flag:{false,true})for(bool empty:{false,true}) {
-        plans.push_back(compile_grouping_sets(fixed,empty,false,false,flag,syntax));
-        check(plans.back().owner_closed && plans.back().runtime.expired(), "ROLLUP/CUBE retained planning owners");
+        add_case([&] { return compile_grouping_sets(fixed,empty,false,false,flag,syntax); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(), "ROLLUP/CUBE retained planning owners");
     }
+    case_group = "distinct";
     const size_t distinct_begin = plans.size();
     for (bool empty : {false,true}) {
-        plans.push_back(compile(fixed,false,false,empty,false,false,false,false,false,0,true));
-        check(plans.back().owner_closed && plans.back().runtime.expired(), "DISTINCT retained planning/runtime owners");
+        add_case([&] { return compile(fixed,false,false,empty,false,false,false,false,false,0,true); });
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(), "DISTINCT retained planning/runtime owners");
     }
     const auto a32 = directory.path/"a32.parquet", b32 = directory.path/"b32.parquet";
     oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(a32.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(b32.string())+" (FORMAT PARQUET)");
     const auto fixed32 = discover_parquet_table({a32,b32,a32});
-    plans.push_back(compile(fixed32,false,false,false,false,false,false,false,false,0,true));
-    plans.push_back(compile(fixed,false,false,true,false,false,false,false,true,0,true));
+    add_case([&] { return compile(fixed32,false,false,false,false,false,false,false,false,0,true); });
+    add_case([&] { return compile(fixed,false,false,true,false,false,false,false,true,0,true); });
     const auto nulls = directory.path/"nulls.parquet";
     oracle.query("COPY (SELECT key,NULL::BIGINT AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_nulls = discover_parquet_table({nulls,nulls,nulls});
-    plans.push_back(compile(fixed_nulls,false,false,false,false,false,false,false,false,0,true));
-    plans.back().all_null = true;
+    add_case([&] { return compile(fixed_nulls,false,false,false,false,false,false,false,false,0,true); });
+    if (auto &plan = plans.back()) plan->all_null = true;
     for (bool empty : {false,true})
-        plans.push_back(compile(fixed,true,false,empty,false,false,false,false,false,0,true));
-    plans.push_back(compile(fixed32,true,false,false,false,false,false,false,false,0,true));
-    plans.push_back(compile(fixed_nulls,true,false,false,false,false,false,false,false,0,true));
-    plans.back().all_null = true;
+        add_case([&] { return compile(fixed,true,false,empty,false,false,false,false,false,0,true); });
+    add_case([&] { return compile(fixed32,true,false,false,false,false,false,false,false,0,true); });
+    add_case([&] { return compile(fixed_nulls,true,false,false,false,false,false,false,false,0,true); });
+    if (auto &plan = plans.back()) plan->all_null = true;
     for (bool empty : {false,true})
-        plans.push_back(compile(fixed,true,false,empty,false,false,false,false,false,0,true,true));
-    plans.push_back(compile(fixed32,true,false,false,false,false,false,false,false,0,true,true));
-    plans.push_back(compile(fixed,true,false,false,false,false,false,false,false,0,true,true,1));
+        add_case([&] { return compile(fixed,true,false,empty,false,false,false,false,false,0,true,true); });
+    add_case([&] { return compile(fixed32,true,false,false,false,false,false,false,false,0,true,true); });
+    add_case([&] { return compile(fixed,true,false,false,false,false,false,false,false,0,true,true,1); });
     struct PendingCase {
         std::function<Built(const std::shared_ptr<NativePlanningRuntime> &)> build;
+        bool selected = false;
         bool all_null = false;
     };
     std::vector<PendingCase> pending_cases;
     const auto queue_case = [&](auto... args) {
         pending_cases.push_back({[arguments = std::make_tuple(std::move(args)...)](const auto &runtime) {
             return std::apply([&](const auto &...values) { return compile_in_runtime(runtime, values...); }, arguments);
-        }});
+        }, group == case_group});
     };
     const size_t mixed_distinct_begin = plans.size() + pending_cases.size();
     for (unsigned ordinary : {1U,2U}) for (bool empty : {false,true})
@@ -1336,6 +1348,7 @@ void run(const Directory &directory) {
     oracle.query("COPY (SELECT key,value,1::BIGINT AS group_key FROM read_parquet("+sql_string(b.string())+") UNION ALL SELECT * FROM (VALUES (2::BIGINT,30::BIGINT,2::BIGINT),(NULL,1,NULL),(1,2,NULL)) t(key,value,group_key)) TO "+sql_string(two_b.string())+" (FORMAT PARQUET)");
     const auto fixed_two = discover_parquet_table({two_a,two_b,two_a});
     const auto two_source = "read_parquet(["+sql_string(two_a.string())+","+sql_string(two_b.string())+","+sql_string(two_a.string())+"])";
+    case_group = "distinct_pairs";
     const size_t two_begin = plans.size() + pending_cases.size();
     for (bool empty : {false,true})
         queue_case(fixed_two,false,false,empty,false,false,false,false,false,0,true,false,4,0,true);
@@ -1386,6 +1399,7 @@ void run(const Directory &directory) {
     oracle.query("COPY (SELECT key,value,group_key,NULL::BIGINT AS regular_value FROM "+column_source+
         ") TO "+sql_string(column_nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_column32 = discover_parquet_table({column32}), fixed_column_nulls = discover_parquet_table({column_nulls});
+    case_group = "distinct_mixed_counts";
     const size_t column_two_begin = plans.size() + pending_cases.size();
     for (bool grouped : {false,true}) {
         for (bool empty : {false,true})
@@ -1416,6 +1430,7 @@ void run(const Directory &directory) {
     oracle.query("COPY (SELECT key,value,group_key,NULL::BIGINT AS regular_value,extra_value FROM "+arity_source+
         ") TO "+sql_string(arity_nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_arity32 = discover_parquet_table({arity32}), fixed_arity_nulls = discover_parquet_table({arity_nulls});
+    case_group = "distinct_arity";
     const size_t multiple_distinct_begin = plans.size() + pending_cases.size();
     for (unsigned arity : {3U,4U}) for (bool grouped : {false,true}) for (unsigned ordinary : {0U,5U}) {
         for (bool empty : {false,true})
@@ -1443,6 +1458,7 @@ void run(const Directory &directory) {
     const auto fixed_groups32 = discover_parquet_table({groups32}), fixed_groups_nulls = discover_parquet_table({groups_nulls});
     const size_t multiple_groups_begin = plans.size() + pending_cases.size();
     for (unsigned group_count : {2U,3U}) for (unsigned arity : {2U,3U,4U}) for (unsigned ordinary : {0U,5U}) {
+        case_group = group_count == 2 ? "distinct_two_group_keys" : "distinct_three_group_keys";
         for (bool empty : {false,true})
             queue_case(fixed_groups,true,false,empty,false,false,false,false,false,0,true,false,4,ordinary,true,arity,group_count);
         queue_case(fixed_groups,true,false,true,false,false,false,false,true,0,true,false,4,ordinary,true,arity,group_count);
@@ -1451,63 +1467,82 @@ void run(const Directory &directory) {
         queue_case(fixed_groups_nulls,true,false,false,false,false,false,false,false,0,true,false,4,ordinary,true,arity,group_count);
     }
     const size_t multiple_groups_supplement = plans.size() + pending_cases.size();
-    for (unsigned group_count : {2U,3U}) for (unsigned ordinary : {1U,2U})
+    for (unsigned group_count : {2U,3U}) for (unsigned ordinary : {1U,2U}) {
+        case_group = group_count == 2 ? "distinct_two_group_keys" : "distinct_three_group_keys";
         queue_case(fixed_groups,true,false,false,false,false,false,false,false,0,true,false,4,ordinary,true,3,group_count);
+    }
     // Wide cases are isolated planning queries. Use the fixture's four
     // reserved slots and preserve original case order for Worker replays.
-    std::cerr << "NATIVE_AGGREGATE phase=wide-planning cases=" << pending_cases.size() << '\n';
+    const auto queued_begin = plans.size();
     std::vector<std::optional<Built>> compiled_cases(pending_cases.size());
     const auto build_lane = [&](size_t lane) {
         auto runtime = NativePlanningRuntime::create_native_safe();
         for (size_t index = lane; index < pending_cases.size(); index += 4) {
             const auto &item = pending_cases[index];
+            if (!item.selected) continue;
             auto &compiled = compiled_cases[index].emplace(item.build(runtime));
             compiled.all_null |= item.all_null;
         }
     };
-    auto second_lane = std::async(std::launch::async, build_lane, 1);
-    auto third_lane = std::async(std::launch::async, build_lane, 2);
-    auto fourth_lane = std::async(std::launch::async, build_lane, 3);
-    build_lane(0);
-    second_lane.get();
-    third_lane.get();
-    fourth_lane.get();
-    for (auto &result : compiled_cases) {
-        check(result->owner_closed && result->runtime.expired(), "queued Aggregate retained its planning owner");
-        plans.push_back(std::move(result.value()));
+    if (std::any_of(pending_cases.begin(), pending_cases.end(), [](const auto &item) { return item.selected; })) {
+        auto second_lane = std::async(std::launch::async, build_lane, 1);
+        auto third_lane = std::async(std::launch::async, build_lane, 2);
+        auto fourth_lane = std::async(std::launch::async, build_lane, 3);
+        build_lane(0);
+        second_lane.get();
+        third_lane.get();
+        fourth_lane.get();
     }
-    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
-    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-    // Reuse exactly the compiled artifact for replay; there is no live planner
-    // or compile Connection when any Worker begins to execute it.
+    for (const auto &result : compiled_cases)
+        if (result)
+            check(result->owner_closed && result->runtime.expired(), "queued Aggregate retained its planning owner");
+    const auto queued_end = queued_begin + compiled_cases.size();
     const auto decimal_a=directory.path/"rewrite-decimal-a.parquet",decimal_b=directory.path/"rewrite-decimal-b.parquet";
     for(const auto &files:std::vector<std::pair<fs::path,fs::path>>{{a,decimal_a},{b,decimal_b}})
         oracle.query("COPY (SELECT key,value::DECIMAL(18,0) AS value FROM read_parquet("+sql_string(files.first.string())+
             ")) TO "+sql_string(files.second.string())+" (FORMAT PARQUET)");
     const auto fixed_decimal=discover_parquet_table({decimal_a,decimal_b,decimal_a});
     const auto decimal_source="read_parquet(["+sql_string(decimal_a.string())+","+sql_string(decimal_b.string())+","+sql_string(decimal_a.string())+"])";
-    const auto representative_begin=plans.size();
+    case_group = "distinct_rewrite";
+    const auto representative_begin=plans.size() + compiled_cases.size();
     const auto text_a=directory.path/"text-a.parquet",text_b=directory.path/"text-b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES ('Ab'::VARCHAR,1::BIGINT),(NULL,2),('ab',3)) t(key,value)) TO "+sql_string(text_a.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT * FROM (VALUES ('AB'::VARCHAR,4::BIGINT),('Z',5),('z',6)) t(key,value)) TO "+sql_string(text_b.string())+" (FORMAT PARQUET)");
     const auto fixed_text=discover_parquet_table({text_a,text_b,text_a});
     const auto text_source="read_parquet(["+sql_string(text_a.string())+","+sql_string(text_b.string())+","+sql_string(text_a.string())+"])";
     for (unsigned variant:{7U,8U}) for (bool empty:{false,true}) {
-        plans.push_back(compile_distinct_rewrite(fixed_text,variant,true,empty));
-        plans.back().rewrite_source=text_source;
+        add_case([&] { return compile_distinct_rewrite(fixed_text,variant,true,empty); });
+        if (auto &plan = plans.back()) plan->rewrite_source=text_source;
     }
-    const auto rewrite_begin=plans.size();
+    const auto rewrite_begin=plans.size() + compiled_cases.size();
     for(unsigned variant:{0U,1U,2U,3U,4U,5U,6U})for(bool grouped:{false,true})for(bool empty:{false,true}) {
-        plans.push_back(compile_distinct_rewrite(variant==1 || variant==2?fixed_decimal:fixed,variant,grouped,empty));
-        if(variant==1 || variant==2)plans.back().rewrite_source=decimal_source;
-        check(plans.back().owner_closed && plans.back().runtime.expired(),"DISTINCT rewrite EP retained planning owners");
+        add_case([&] { return compile_distinct_rewrite(variant==1 || variant==2?fixed_decimal:fixed,variant,grouped,empty); });
+        if (auto &plan = plans.back(); plan && (variant == 1 || variant == 2)) plan->rewrite_source=decimal_source;
+        if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(),"DISTINCT rewrite EP retained planning owners");
     }
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    // Reuse exactly the compiled artifact for replay; there is no live planner
+    // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{representative_begin,representative_begin+1,representative_begin+2,representative_begin+3,rewrite_begin,rewrite_begin+4,rewrite_begin+8,rewrite_begin+12,rewrite_begin+16,rewrite_begin+20,rewrite_begin+24,0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
         mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,mixed_distinct_begin-8,mixed_distinct_begin-4,mixed_distinct_begin-1,mixed_distinct_begin,mixed_distinct_begin+5,mixed_distinct_begin+6,global_mixed_begin,global_mixed_begin+5,global_mixed_begin+6,global_mixed_begin+8,multi_count_begin,multi_count_begin+9,multi_count_begin+10,multi_count_begin+11,two_begin,two_begin+2,two_begin+3,grouped_two_begin,grouped_two_begin+2,grouped_two_begin+3,mixed_two_begin,mixed_two_begin+2,mixed_two_begin+3,grouped_mixed_two_begin,grouped_mixed_two_begin+2,grouped_mixed_two_begin+3,column_two_begin,column_two_begin+2,column_two_begin+3,column_two_begin+6,column_two_begin+8,column_two_begin+9,multi_two_begin,multi_two_begin+2,multi_two_begin+3,multi_two_begin+12,multi_two_begin+18,multi_two_begin+20,multi_two_begin+21,multi_two_begin+30,multiple_distinct_begin,multiple_distinct_begin+2,multiple_distinct_begin+3,multiple_distinct_begin+6,multiple_distinct_begin+12,multiple_distinct_begin+18,multiple_distinct_begin+24,multiple_distinct_begin+30,multiple_distinct_begin+36,multiple_distinct_begin+42,multiple_distinct_begin+44,multiple_distinct_begin+45,multiple_groups_begin,multiple_groups_begin+2,multiple_groups_begin+3,multiple_groups_begin+6,multiple_groups_begin+18,multiple_groups_begin+30,multiple_groups_begin+36,multiple_groups_begin+42,multiple_groups_begin+54,multiple_groups_begin+66,multiple_groups_begin+68,multiple_groups_begin+69};
-    std::cerr << "NATIVE_AGGREGATE phase=worker-execution cases=" << plans.size() + replay.size() << '\n';
+    std::cerr << "NATIVE_AGGREGATE phase=worker-execution group=" << group << '\n';
+    const auto plan_count = plans.size() + compiled_cases.size();
+    const auto plan_at = [&](size_t index) -> const std::optional<Built> & {
+        if (index < queued_begin) return plans.at(index);
+        if (index < queued_end) return compiled_cases.at(index - queued_begin);
+        return plans.at(index - compiled_cases.size());
+    };
+    const auto selected_count = std::count_if(plans.begin(), plans.end(), [](const auto &plan) { return plan.has_value(); }) +
+        std::count_if(compiled_cases.begin(), compiled_cases.end(), [](const auto &plan) { return plan.has_value(); });
+    check(selected_count > 0, "aggregate group has no compiled cases");
+    const auto replay_count = std::count_if(replay.begin(), replay.end(), [&](size_t index) { return plan_at(index).has_value(); });
+    std::cerr << "NATIVE_AGGREGATE cases=" << selected_count << " replays=" << replay_count << '\n';
     const auto execute_case = [&](size_t iteration, DuckDBExecutor &oracle) {
-        const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
-        const auto &built=plans[plan_index];
+        const auto plan_index = iteration < plan_count ? iteration : replay.at(iteration - plan_count);
+        const auto &plan = plan_at(plan_index);
+        if (!plan) return;
+        const auto &built = *plan;
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
         const auto expected_source = built.all_null ? "read_parquet(["+sql_string(nulls.string())+","+
@@ -1658,16 +1693,17 @@ void run(const Directory &directory) {
         const auto second_error = second_lane.get();
         if (!first_error.empty() || !second_error.empty()) throw std::runtime_error(first_error + second_error);
     };
-    execute_interval(0, plans.size());
-    execute_interval(plans.size(), plans.size()+replay.size());
+    execute_interval(0, plan_count);
+    execute_interval(plan_count, plan_count + replay.size());
 }
 }
-int main() {
+int main(int argc, char **argv) {
     try {
+        if (argc != 2) throw std::invalid_argument("native Aggregate fixture requires a case group");
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto binding=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
+        auto binding=util::ThreadContext::bind_root();Directory directory;run(directory, argv[1]);directory.success=true;
         std::cout<<"Native Aggregate LP/default Session/two-Worker EP row bags and replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

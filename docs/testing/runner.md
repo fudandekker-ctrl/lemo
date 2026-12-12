@@ -113,7 +113,9 @@ PG resident 测试执行（含 `--execute-only`）与 `--check-only` 在依赖�
 
 `transport_channel_cache` 在无网络条件下核对千对端、分域、并发创建、共享引用、回收和在途引用；`cluster_registry` 核对有效成员、重入、过期、失败注册与销毁的传输引用交接。
 
-`transport_channel_reuse` 使用单个本地 mock gRPC 服务、100/1000 个不同回环端口，在同为 128 项临时缓存预算下，比较无对端持有与 `retain_rpc_peer` 持有时的真实 TCP/RPC 复用；各工作集先预热，再执行 1024 次串行请求，交替持有/不持有顺序运行三轮。服务回复包含请求标签与实际 TCP peer；记录 channel 新建、同目标 peer 变化及逐请求耗时，不执行 Worker/SQL。测试在独立进程中将文件描述符软限额至少提高到 4096 以容纳千个监听端口与千对本地 socket，退出恢复原值；硬限额不足时报环境缺项。`LEMO_CHANNEL_RPC_OUTPUT` 可指定逐请求 CSV 路径。串行回环测试不证明多机并发派发吞吐，也不将 peer 不变视为绝对未重连证明。
+`transport_channel_reuse` 是默认 IT，使用单个本地 mock gRPC 服务，在两项临时缓存预算下检查可复用的两个回环端点、三个端点引起的淘汰重连，以及持有三个对端引用时的复用。服务核对真实请求和 TCP peer。
+
+`transport_channel_reuse_scale` 是显式性能专项，使用单个本地 mock gRPC 服务、100/1000 个不同回环端口，在同为 128 项临时缓存预算下，比较无对端持有与 `retain_rpc_peer` 持有时的真实 TCP/RPC 复用；各工作集先预热，再执行 1024 次串行请求，交替持有/不持有顺序运行三轮。服务回复包含请求标签与实际 TCP peer；记录 channel 新建、同目标 peer 变化及逐请求耗时，不执行 Worker/SQL。测试在独立进程中将文件描述符软限额至少提高到 4096 以容纳千个监听端口与千对本地 socket，退出恢复原值；硬限额不足时报环境缺项。`LEMO_CHANNEL_RPC_OUTPUT` 可指定逐请求 CSV 路径。串行回环测试不证明多机并发派发吞吐，也不将 peer 不变视为绝对未重连证明。
 
 ```sh
 # 只读列出源码声明的选择；不准备环境，不执行测试，不代表实际注册通过
@@ -142,7 +144,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--suite it` | 真实交接，CTest `it` 标签；包含独立 metadata 测试 |
 | `--suite e2e` | 正式入口产品行为，CTest `e2e` 标签 |
 | `--suite tooling` | 工程保障：CTest `engineering` 标签及部署/runner/文档等 Python 辅助检查；所选 helper 按需准备自己的依赖 |
-| `--suite all` | 默认选中全部主测试、独立 metadata 两项及默认辅助检查；三个 remote 入口须按名称显式选择，手动 case 不自动加入。不允许可选依赖缺失而漏注册 |
+| `--suite all` | 默认选中全部主测试、独立 metadata 两项及默认辅助检查；远端专项、`transport_channel_reuse_scale`、`cluster_membership_gc` 按名称显式选择，手动 case 不自动加入。不允许可选依赖缺失而漏注册 |
 | `--tests NAME ...` | 所选范围内的精确名称；拼错、层级不匹配或空集合失败。独立服务可显式选择 iceberg_store / metadata_runtime |
 | `--case NAME` | 当前支持 `--tests pg_resident` 的具名 case，不把它报告成整个入口通过 |
 | `--spark-sql-regression-manifest PATH` | 与 `--tests spark_sql_grouping` 配合。使用 `scripts/spark_sql_inventory.py --file-index` 生成的清单，逐条对照 Spark 4.0.1 的结果值和输出列类型。有状态文件通过 CLI 的 `-f` 在同一会话中按原顺序执行。已确认无会话依赖的 `ceil-floor-with-scale-param.sql`、`inline-table.sql`、`cte-nested.sql`、`try_arithmetic.sql`、`try_cast.sql` 与 `try_aggregates.sql` 逐条启动会话，以核对中间的预期错误。逐条报告保存在本次夹具目录，回放失败时保留生成的 SQL 文件 |

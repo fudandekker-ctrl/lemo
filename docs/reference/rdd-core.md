@@ -1367,15 +1367,15 @@ CLI 在每个 Expand 的 actual child 切断真实 computation：先编 seed 的
 | 路径 | 当前资格及交接 | 剩余边界 |
 |---|---|---|
 | 原 Shuffle reader | SHJ 使用真实 NativeShuffledPlanningRDD 或其上的一层列投影；SMJ 可再经过既有 Filter/local Sort 等窄依赖 | 保原精确键、查询服务、完整Hash族、reducer域与输入位置检查。 |
-| Window computed 输入 | SMJ 识别 NativeWindowPlanningRDD，可穿限定窄链；普通 SHJ 仍要求实际 Shuffle reader 域 | 依原窗口输入域和完整实际输出布局；不是任意computed算子。 |
+| Window computed 输入 | 符合键和布局约束的 Window 输出可供 SHJ/SMJ 消费，见[Window 消费者合同](#native-window-join-consumers) | 依原窗口输入域和完整实际输出布局；不是任意computed算子。 |
 | Aggregate computed 输入 | 仅 sort_merge 分支识别 NativeAggregatePlanningRDD | SHJ 不据该分支取得聚合computed资格，不能通过取消Exchange准备来强行接纳。 |
 | 同键嵌套 Join | 仅 sort_merge 分支识别实际 NativeJoinPlanningRDD，且内部必须为 InnerLike SortMergeJoinExec | 下层SHJ、非Inner SMJ等不在此computed分支；“嵌套Join全部缺”与“全部支持”均不符合源码。 |
 | Hash/布局事实 | join_key_ordinals 要求实际直接AttributeReference/ordinal及获准native类型；join_input_hash匹配完整同序tuple、实际分区数、native输出layout | 路由子集、错序/缺键、别名类型/未知Hash族不放宽；Single域沿原完整输入合同。 |
 | RDD→EP | validator仅对非computed侧调用validate_shuffle，computed侧保实际OneToOne父及同族Hash；collector用scoped_visit(actual input)，reader侧用shuffle_producer | 已有统一collector接线，无需为认定“旧backend只收reader”另建执行图；实际各输入域仍需匹配运行证据。 |
 
-**旧结论处置。** 普通 SHJ 的实际 Shuffle reader 和配对 reducer 域要求继续有效。列投影由真实窄依赖 RDD 传入并核对原 Shuffle 键。SMJ 沿用已有 computed 输入处理。
+**旧结论处置。** 在非 computed 输入分支，普通 SHJ 的实际 Shuffle reader 和配对 reducer 域要求继续有效。列投影由真实窄依赖 RDD 传入并核对原 Shuffle 键。SMJ 沿用已有 computed 输入处理。
 
-**下一执行项。** 在原物理准备任务下核这两个SMJ输入域的实际producer、物理属性与已有正式compile/Worker断言，确认“源码已接但缺证据”或实际缺接缝；SHJ computed扩展保留独立范围。未完成该组合核查前不新增算法、强制Exchange或测试，也不将本包升级为集成闭合。
+**下一执行项。** 在原物理准备任务下核这两个SMJ输入域的实际producer、物理属性与已有正式compile/Worker断言，确认“源码已接但缺证据”或实际缺接缝；现有 Window 之外的 SHJ computed 扩展保留独立范围。未完成该组合核查前不新增算法、强制Exchange或测试，也不将本包升级为集成闭合。
 
 
 <a id="smj-computed-consumer-audit"></a>

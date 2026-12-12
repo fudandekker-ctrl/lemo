@@ -2996,7 +2996,9 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
     }
 }
 
-void source_shuffle_recovery(const Directory &directory) {
+enum class SourceRecoveryPart { Initial, Intermediate, Nested };
+
+void source_shuffle_recovery(const Directory &directory, SourceRecoveryPart part) {
     DuckDBExecutor oracle((directory.path/"source-recovery-oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     const auto fixed=discover_parquet_table({a,b,a});
@@ -3007,9 +3009,18 @@ void source_shuffle_recovery(const Directory &directory) {
     outputs.restore();first.start();second.start();
     e::PlanningHeapHost heap;
     const std::vector<std::pair<fs::path,std::string>> files{{first_root,first.incarnation()},{second_root,second.incarnation()}};
-    source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files);
-    source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,true);
-    for(int mode=0;mode<7;++mode) {
+    if (part == SourceRecoveryPart::Initial) {
+        source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files);
+        source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,true);
+    }
+    if (part == SourceRecoveryPart::Nested) {
+        for(int mode=0;mode<8;++mode)
+            source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,5,false,false,false,false,true);
+        return;
+    }
+    const int first_mode = part == SourceRecoveryPart::Initial ? 0 : 4;
+    const int end_mode = part == SourceRecoveryPart::Initial ? 4 : 7;
+    for(int mode=first_mode;mode<end_mode;++mode) {
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode);
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,true);
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true);
@@ -3017,6 +3028,7 @@ void source_shuffle_recovery(const Directory &directory) {
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,3,true);
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,4,true,true);
     }
+    if (part == SourceRecoveryPart::Initial) return;
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,5);
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,5,true);
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,6,true,true);
@@ -3025,8 +3037,6 @@ void source_shuffle_recovery(const Directory &directory) {
     for(int mode=0;mode<7;++mode)
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,4,true,true,mode>=4,true);
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,6,true,true,false,true);
-    for(int mode=0;mode<8;++mode)
-        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,5,false,false,false,false,true);
 }
 
 // Exercise the public application configuration, without a fixture service or
@@ -4301,16 +4311,28 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     }
 }
 
+void write_aqe_sources(const Directory &directory, DuckDBExecutor &oracle) {
+    const auto a = directory.path/"a.parquet", b = directory.path/"b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+}
+
+void prepare_aqe_sources(const Directory &directory) {
+    DuckDBExecutor writer((directory.path/"input-writer").string());
+    write_aqe_sources(directory, writer);
+}
+
+enum class AqeFixturePart { Replay, SourceDrivers, ExtendedSourceChains, ResultActions };
+
 void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false,
         BroadcastReplanSelection broadcast_selection=BroadcastReplanSelection::All,ShuffleReplanSelection shuffle_selection=ShuffleReplanSelection::All,
-        bool rebalance_only=false) {
+        bool rebalance_only=false, AqeFixturePart part=AqeFixturePart::Replay) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
-    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    write_aqe_sources(directory, oracle);
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     if(source_graph_only) {
@@ -4355,162 +4377,171 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;
     }
-    const std::vector<Case> cases{{},{false},{true,false},{true,true,false},{true,true,true,false},
-        {true,true,true,true,true},{true,true,true,true,false,true},{true,true,true,true,false,false,false}};
     std::vector<Built> plans;
-    for(const auto &scenario:cases) {
-        std::cerr << "NATIVE_AQE phase=compile case=" << plans.size() << '\n';
-        plans.push_back(compile(fixed,scenario,planning_owner));
-        std::cerr << "NATIVE_AQE phase=compiled case=" << plans.size()-1 << '\n';
-        planning_heap->collect();
-        // The factory roots the detached Exchange clone, whose backend/cache
-        // starts empty. Sealed Job metadata does not own compilation services.
-        check(plans.back().runtime.expired(),
-            "sealed native artifact retained its compilation Runtime across collection");
+    if (part == AqeFixturePart::Replay) {
+        const std::vector<Case> cases{{},{false},{true,false},{true,true,false},{true,true,true,false},
+            {true,true,true,true,true},{true,true,true,true,false,true},{true,true,true,true,false,false,false}};
+        for(const auto &scenario:cases) {
+            std::cerr << "NATIVE_AQE phase=compile case=" << plans.size() << '\n';
+            plans.push_back(compile(fixed,scenario,planning_owner));
+            std::cerr << "NATIVE_AQE phase=compiled case=" << plans.size()-1 << '\n';
+            planning_heap->collect();
+            // The factory roots the detached Exchange clone, whose backend/cache
+            // starts empty. Sealed Job metadata does not own compilation services.
+            check(plans.back().runtime.expired(),
+                "sealed native artifact retained its compilation Runtime across collection");
+        }
+        planning_owner = {};
+        rejects([&] { planning_heap->close(); }); // Actual factory roots, without the caller's dispatcher lease.
     }
-    planning_owner = {};
-    rejects([&] { planning_heap->close(); }); // Actual factory roots, without the caller's dispatcher lease.
-    source_shuffle_recovery(directory);
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,5,false,false,false,false,true);
-    source_chained_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
-    source_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
-    source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
-    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
-    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,true);
-    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true);
-    for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts);
-    for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true);
-    for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true);
-    for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true,false,true);
-    source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
-    // Separate real Stage -> handler -> Future -> publication executions.
-    // Keep every original sealed-artifact Runtime-release assertion above.
-    for (const auto &mode : std::vector<std::pair<bool, QueryResultDelivery>>{
-            {false, QueryResultDelivery::LocalFile}, {false, QueryResultDelivery::RemotePartitions},
-            {true, QueryResultDelivery::LocalFile}, {true, QueryResultDelivery::RemotePartitions}}) {
-        const bool cancel = mode.first;
-        const auto delivery = mode.second;
-        const bool remote = delivery == QueryResultDelivery::RemotePartitions;
-        NativeResultStageExecution result_stage;
-        auto live = compile(fixed, Case{}, planning_heap->dispatcher(), false, &result_stage);
-        check(!live.runtime.expired() && !result_stage.is_materialized() && !result_stage.has_failed(),
-            "external Result owner must retain the actual Session/PP until execution drains");
-        {
-            NetworkOptions options; options.aqe_enabled = true; options.aqe_rules.coalesce = true;
-            const auto name = std::string("result-stage-") + (remote ? "remote-" : "local-") + (cancel ? "cancel" : "success");
-            test::RegisteredCoordinator coordinator(directory.path/name,
-                {first.endpoint(), second.endpoint()}, options);
-            auto query = live.execution.query;
-            auto definition = std::move(query).bind_execution(coordinator.query_id());
-            auto foreign = definition;
-            foreign.native_job = std::make_shared<const NativeJobCompilation>(*definition.native_job);
-            rejects([&] { (void)result_stage.execute(coordinator, foreign, delivery); });
-            check(!result_stage.is_materialized() && !result_stage.has_failed(),
-                "foreign compilation is rejected before handler submission or Stage state mutation");
-            if (cancel) {
-                check(coordinator.request_cancel(), "cancel source accepts cancellation before Result dispatch");
-                std::exception_ptr actual;
-                try { (void)result_stage.execute(coordinator, std::move(definition), delivery); }
-                catch (const Cancelled &) { actual = std::current_exception(); }
-                check(actual && result_stage.has_failed() && !result_stage.is_materialized(),
-                    "actual cancellation settles the handler Future and publishes Stage failure only");
-                auto failure = result_stage.failure();
-                std::exception_ptr retained;
-                try { failure.rethrow(); } catch (...) { retained = std::current_exception(); }
-                check(retained == actual, "actual Result Stage publishes the same execution cancellation record");
-            } else {
-                const auto value = result_stage.execute(coordinator, definition, delivery);
-                const auto &delivered = value.get<NativeResultHandlerValue>().result();
-                check(result_stage.is_materialized() && !result_stage.has_failed() && !result_stage.failure(),
-                    "actual handler success reaches the original Result Stage publication cells");
-                source_job_completed(*live.observed, coordinator.attempts(), 1);
-                rejects([&] { (void)result_stage.execute(coordinator, definition, delivery); });
-                // Only the external consumer renews/releases these native
-                // descriptors; the planning graph must not own Worker leases.
-                struct ConsumerLeaseGuard {
-                    const std::vector<RemoteResultFile> &files;
-                    bool released = false;
-                    ~ConsumerLeaseGuard() {
-                        if (!released) for (const auto &file : files)
-                            try { NetworkClient(file.owner, 30000).release_result(file.incarnation, file.key); } catch (...) {}
-                    }
-                } leases{delivered.remote_files};
-                std::string actual;
-                if (remote) {
-                    check(delivered.artifact.empty() && !delivered.remote_files.empty(),
-                        "remote Result Stage must return actual Worker descriptors without a Master result file");
-                    const auto &receipts = live.observed->job_receipts.front();
-                    check(delivered.remote_files.size() == receipts.size(), "remote delivery must retain each actual nonempty selected output");
-                    result_stage = {};
-                    planning_heap->collect();
-                    check(live.runtime.expired(), "remote consumer value must not keep the released Session/PP Runtime alive");
-                    std::string paths;
-                    for (size_t i = 0; i < delivered.remote_files.size(); ++i) {
-                        const auto &file = delivered.remote_files[i];
-                        check(file.identity.query_id == coordinator.query_id() &&
-                            std::any_of(receipts.begin(), receipts.end(), [&](const auto &receipt) {
-                                return receipt.selected->identity == file.identity && file.output < receipt.selected->outputs.size() &&
-                                    receipt.selected->outputs[file.output].bytes == file.bytes;
-                            }), "remote handler descriptor must identify an actual selected source output");
-                        NetworkClient(file.owner, 30000).renew_result(file.incarnation, file.key, 30000);
-                        const auto path = directory.path/(name + "-" + std::to_string(i) + ".parquet");
-                        NetworkClient(file.owner, 30000).download(file.key, file.bytes, path);
-                        const auto fingerprint = fingerprint_local_file(path);
-                        check(fingerprint.bytes == file.bytes && fingerprint.sha256 == file.sha256,
-                            "remote result download must preserve actual selected bytes and SHA");
-                        if (!paths.empty()) paths += ',';
-                        paths += sql_string(path.string());
-                    }
-                    actual = "SELECT * FROM read_parquet([" + paths + "])";
+    if (part == AqeFixturePart::SourceDrivers) {
+        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,5,false,false,false,false,true);
+        source_chained_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
+        source_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
+        source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
+        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
+        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,true);
+        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true);
+        return;
+    }
+    if (part == AqeFixturePart::ExtendedSourceChains) {
+        for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts);
+        for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true);
+        for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true);
+        for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true,false,true);
+        source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
+        return;
+    }
+    if (part == AqeFixturePart::ResultActions) {
+        // Separate real Stage -> handler -> Future -> publication executions.
+        for (const auto &mode : std::vector<std::pair<bool, QueryResultDelivery>>{
+                {false, QueryResultDelivery::LocalFile}, {false, QueryResultDelivery::RemotePartitions},
+                {true, QueryResultDelivery::LocalFile}, {true, QueryResultDelivery::RemotePartitions}}) {
+            const bool cancel = mode.first;
+            const auto delivery = mode.second;
+            const bool remote = delivery == QueryResultDelivery::RemotePartitions;
+            NativeResultStageExecution result_stage;
+            auto live = compile(fixed, Case{}, planning_heap->dispatcher(), false, &result_stage);
+            check(!live.runtime.expired() && !result_stage.is_materialized() && !result_stage.has_failed(),
+                "external Result owner must retain the actual Session/PP until execution drains");
+            {
+                NetworkOptions options; options.aqe_enabled = true; options.aqe_rules.coalesce = true;
+                const auto name = std::string("result-stage-") + (remote ? "remote-" : "local-") + (cancel ? "cancel" : "success");
+                test::RegisteredCoordinator coordinator(directory.path/name,
+                    {first.endpoint(), second.endpoint()}, options);
+                auto query = live.execution.query;
+                auto definition = std::move(query).bind_execution(coordinator.query_id());
+                auto foreign = definition;
+                foreign.native_job = std::make_shared<const NativeJobCompilation>(*definition.native_job);
+                rejects([&] { (void)result_stage.execute(coordinator, foreign, delivery); });
+                check(!result_stage.is_materialized() && !result_stage.has_failed(),
+                    "foreign compilation is rejected before handler submission or Stage state mutation");
+                if (cancel) {
+                    check(coordinator.request_cancel(), "cancel source accepts cancellation before Result dispatch");
+                    std::exception_ptr actual;
+                    try { (void)result_stage.execute(coordinator, std::move(definition), delivery); }
+                    catch (const Cancelled &) { actual = std::current_exception(); }
+                    check(actual && result_stage.has_failed() && !result_stage.is_materialized(),
+                        "actual cancellation settles the handler Future and publishes Stage failure only");
+                    auto failure = result_stage.failure();
+                    std::exception_ptr retained;
+                    try { failure.rethrow(); } catch (...) { retained = std::current_exception(); }
+                    check(retained == actual, "actual Result Stage publishes the same execution cancellation record");
                 } else {
-                    check(delivered.remote_files.empty() && !delivered.artifact.empty(), "local Result Stage must not acquire remote leases");
-                    actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+                    const auto value = result_stage.execute(coordinator, definition, delivery);
+                    const auto &delivered = value.get<NativeResultHandlerValue>().result();
+                    check(result_stage.is_materialized() && !result_stage.has_failed() && !result_stage.failure(),
+                        "actual handler success reaches the original Result Stage publication cells");
+                    source_job_completed(*live.observed, coordinator.attempts(), 1);
+                    rejects([&] { (void)result_stage.execute(coordinator, definition, delivery); });
+                    // Only the external consumer renews/releases these native
+                    // descriptors; the planning graph must not own Worker leases.
+                    struct ConsumerLeaseGuard {
+                        const std::vector<RemoteResultFile> &files;
+                        bool released = false;
+                        ~ConsumerLeaseGuard() {
+                            if (!released) for (const auto &file : files)
+                                try { NetworkClient(file.owner, 30000).release_result(file.incarnation, file.key); } catch (...) {}
+                        }
+                    } leases{delivered.remote_files};
+                    std::string actual;
+                    if (remote) {
+                        check(delivered.artifact.empty() && !delivered.remote_files.empty(),
+                            "remote Result Stage must return actual Worker descriptors without a Master result file");
+                        const auto &receipts = live.observed->job_receipts.front();
+                        check(delivered.remote_files.size() == receipts.size(), "remote delivery must retain each actual nonempty selected output");
+                        result_stage = {};
+                        planning_heap->collect();
+                        check(live.runtime.expired(), "remote consumer value must not keep the released Session/PP Runtime alive");
+                        std::string paths;
+                        for (size_t i = 0; i < delivered.remote_files.size(); ++i) {
+                            const auto &file = delivered.remote_files[i];
+                            check(file.identity.query_id == coordinator.query_id() &&
+                                std::any_of(receipts.begin(), receipts.end(), [&](const auto &receipt) {
+                                    return receipt.selected->identity == file.identity && file.output < receipt.selected->outputs.size() &&
+                                        receipt.selected->outputs[file.output].bytes == file.bytes;
+                                }), "remote handler descriptor must identify an actual selected source output");
+                            NetworkClient(file.owner, 30000).renew_result(file.incarnation, file.key, 30000);
+                            const auto path = directory.path/(name + "-" + std::to_string(i) + ".parquet");
+                            NetworkClient(file.owner, 30000).download(file.key, file.bytes, path);
+                            const auto fingerprint = fingerprint_local_file(path);
+                            check(fingerprint.bytes == file.bytes && fingerprint.sha256 == file.sha256,
+                                "remote result download must preserve actual selected bytes and SHA");
+                            if (!paths.empty()) paths += ',';
+                            paths += sql_string(path.string());
+                        }
+                        actual = "SELECT * FROM read_parquet([" + paths + "])";
+                    } else {
+                        check(delivered.remote_files.empty() && !delivered.artifact.empty(), "local Result Stage must not acquire remote leases");
+                        actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+                    }
+                    const auto expected = "SELECT key,count(value),count(*) FROM " + source + " GROUP BY key";
+                    check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
+                        "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows == 0,
+                        "Result Stage handler changed complete NULL/duplicate result bag");
+                    std::set<std::pair<std::string, std::string>> owners;
+                    for (const auto &file : delivered.remote_files) owners.emplace(file.owner.str(), file.incarnation);
+                    for (const auto &owner : owners)
+                        check(NetworkClient(Endpoint::parse(owner.first), 30000).release_results(owner.second, coordinator.query_id()),
+                            "external Result consumer must release its actual Worker query leases");
+                    leases.released = true;
                 }
-                const auto expected = "SELECT key,count(value),count(*) FROM " + source + " GROUP BY key";
+            }
+            result_stage = {};
+            planning_heap->collect();
+            check(live.runtime.expired(), "last external Result owner release must free the real Session/PP Runtime while sealed EP survives");
+            live.observed->jobs.clear();
+        }
+        // New factory path, separate from every original sealed-artifact and
+        // explicit local/remote/cancellation Stage assertion above.
+        {
+            std::shared_ptr<const ResultActionFactory> factory;
+            auto live = compile(fixed, Case{}, planning_heap->dispatcher(), false, nullptr, &factory);
+            check(factory && !live.runtime.expired(), "external Result factory roots its actual Session/PP");
+            for (size_t action_index = 0; action_index < 2; ++action_index) {
+                test::RegisteredCoordinator coordinator(directory.path/("result-factory-"+std::to_string(action_index)),
+                    {first.endpoint(), second.endpoint()});
+                auto query = live.execution.query;
+                auto definition = std::move(query).bind_execution(coordinator.query_id());
+                auto action = factory->create();
+                auto delivered = action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+                const auto actual = "SELECT * FROM read_parquet("+sql_string(delivered.artifact.string())+")";
+                const auto expected = "SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
                 check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
                     "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows == 0,
-                    "Result Stage handler changed complete NULL/duplicate result bag");
-                std::set<std::pair<std::string, std::string>> owners;
-                for (const auto &file : delivered.remote_files) owners.emplace(file.owner.str(), file.incarnation);
-                for (const auto &owner : owners)
-                    check(NetworkClient(Endpoint::parse(owner.first), 30000).release_results(owner.second, coordinator.query_id()),
-                        "external Result consumer must release its actual Worker query leases");
-                leases.released = true;
+                    "fresh factory action preserves the independent complete NULL/duplicate result bag");
             }
+            check(live.observed->controllers.size() == 2 &&
+                !live.observed->controllers[0].owner_before(live.observed->controllers[1]) &&
+                !live.observed->controllers[1].owner_before(live.observed->controllers[0]),
+                "fresh per-action observers receive the same explicit controller ownership");
+            factory.reset(); planning_heap->collect();
+            check(live.runtime.expired(), "last Result factory/action release frees Runtime while the sealed artifact survives");
+            live.observed->jobs.clear();
         }
-        result_stage = {};
-        planning_heap->collect();
-        check(live.runtime.expired(), "last external Result owner release must free the real Session/PP Runtime while sealed EP survives");
-        live.observed->jobs.clear();
-    }
-    // New factory path, separate from every original sealed-artifact and
-    // explicit local/remote/cancellation Stage assertion above.
-    {
-        std::shared_ptr<const ResultActionFactory> factory;
-        auto live = compile(fixed, Case{}, planning_heap->dispatcher(), false, nullptr, &factory);
-        check(factory && !live.runtime.expired(), "external Result factory roots its actual Session/PP");
-        for (size_t action_index = 0; action_index < 2; ++action_index) {
-            test::RegisteredCoordinator coordinator(directory.path/("result-factory-"+std::to_string(action_index)),
-                {first.endpoint(), second.endpoint()});
-            auto query = live.execution.query;
-            auto definition = std::move(query).bind_execution(coordinator.query_id());
-            auto action = factory->create();
-            auto delivered = action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
-            const auto actual = "SELECT * FROM read_parquet("+sql_string(delivered.artifact.string())+")";
-            const auto expected = "SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
-            check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
-                "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows == 0,
-                "fresh factory action preserves the independent complete NULL/duplicate result bag");
-        }
-        check(live.observed->controllers.size() == 2 &&
-            !live.observed->controllers[0].owner_before(live.observed->controllers[1]) &&
-            !live.observed->controllers[1].owner_before(live.observed->controllers[0]),
-            "fresh per-action observers receive the same explicit controller ownership");
-        factory.reset(); planning_heap->collect();
-        check(live.runtime.expired(), "last Result factory/action release frees Runtime while the sealed artifact survives");
-        live.observed->jobs.clear();
+        return;
     }
     size_t selected_total=0;
     for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
@@ -5050,8 +5081,44 @@ int main(int argc,char **argv) {
             if(std::string(argv[1])=="--source-graph")running_exchange_preparation_cancellation(directory);
             directory.success=true;std::cout<<"Native source graph replan passed\n";return 0;
         }
-        run(directory);
-        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);running_exchange_preparation_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;
+        const std::string mode = argc == 2 ? argv[1] : "";
+        if (argc == 1) {
+            run(directory);
+        } else if (mode == "--source-shuffle-recovery") {
+            prepare_aqe_sources(directory);
+            source_shuffle_recovery(directory, SourceRecoveryPart::Initial);
+        } else if (mode == "--intermediate-shuffle-recovery") {
+            prepare_aqe_sources(directory);
+            source_shuffle_recovery(directory, SourceRecoveryPart::Intermediate);
+        } else if (mode == "--nested-shuffle-recovery") {
+            prepare_aqe_sources(directory);
+            source_shuffle_recovery(directory, SourceRecoveryPart::Nested);
+        } else if (mode == "--source-drivers") {
+            run(directory, false, false, false, BroadcastReplanSelection::All,
+                ShuffleReplanSelection::All, false, AqeFixturePart::SourceDrivers);
+        } else if (mode == "--extended-source-chains") {
+            run(directory, false, false, false, BroadcastReplanSelection::All,
+                ShuffleReplanSelection::All, false, AqeFixturePart::ExtendedSourceChains);
+        } else if (mode == "--result-actions") {
+            run(directory, false, false, false, BroadcastReplanSelection::All,
+                ShuffleReplanSelection::All, false, AqeFixturePart::ResultActions);
+        } else if (mode == "--generation-recovery") {
+            prepare_aqe_sources(directory);
+            generation_recovery(directory);
+        } else if (mode == "--final-result-recovery") {
+            prepare_aqe_sources(directory);
+            final_result_recovery(directory);
+            final_result_recovery(directory, QueryResultDelivery::RemotePartitions);
+        } else if (mode == "--lifecycle") {
+            prepare_aqe_sources(directory);
+            lifecycle_network(directory);
+            running_job_cancellation(directory);
+            running_exchange_preparation_cancellation(directory);
+            native_task_context_lifecycle(directory);
+        } else {
+            throw std::invalid_argument("unknown native AQE fixture mode");
+        }
+        directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

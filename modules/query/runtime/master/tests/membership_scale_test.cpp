@@ -70,7 +70,7 @@ void registration_storms() {
     check(old.get(),"late old verification replaced the new process");
     check(registry.heartbeat_report("replace","new",replacement,inventory("replace")),"new process was fenced by old verification");
 }
-void history_gc() {
+void endpoint_replacement(bool check_retention) {
     ClusterRegistry registry(500,1000,[](const Endpoint &,const std::string &id){return inventory(id);});
     const Endpoint endpoint{"127.0.0.1",12345};
     const auto old=registry.register_worker("old","old",endpoint);
@@ -79,6 +79,7 @@ void history_gc() {
     const auto replacement=registry.register_worker("new","new",endpoint);
     check(!hooks.valid(node) && !registry.heartbeat_report("old","old",old,inventory("old")),"endpoint reuse revived old identity");
     check(registry.heartbeat_report("new","new",replacement,inventory("new")),"lost endpoint could not be reused");
+    if (!check_retention) return;
     // Exercise production retention (60 seconds), without shortening the clock.
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(63);
     while (!registry.members().empty()) {
@@ -95,7 +96,8 @@ void history_gc() {
 int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("lemo-membership-scale-"+std::to_string(getpid()));
     try {
-        if (argc==2 && std::string(argv[1])=="--gc") {history_gc();return 0;}
+        if (argc == 2 && std::string(argv[1]) == "--gc") { endpoint_replacement(true); return 0; }
+        if (argc == 2 && std::string(argv[1]) == "--identity") { endpoint_replacement(false); return 0; }
         registration_storms();
         // Model distinct Worker replies without relying on OS-specific loopback
         // aliases. Real reverse RPC and TCP acceptance are covered separately.

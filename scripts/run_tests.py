@@ -101,7 +101,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     for optional in ('pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
-                     'pg_hdfs_iceberg_master_scan_real'):
+                     'pg_hdfs_iceberg_master_scan_real', 'transport_channel_reuse_scale', 'cluster_membership_gc'):
         if optional not in names:
             main.discard(optional)
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}

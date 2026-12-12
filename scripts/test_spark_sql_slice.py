@@ -46,6 +46,30 @@ def start(name, *arguments):
     return wait_for(endpoint)
 
 
+def verify_cli_batches(cases, settings, *, timeout, unordered=False):
+    # Keep batches small enough to use the existing CLI timeout. These cases
+    # are read-only and do not depend on session changes by earlier statements.
+    batch_size = 8
+    for start in range(0, len(cases), batch_size):
+        batch = cases[start:start + batch_size]
+        markers = [f'__lemo_cli_result_end_{start + position + 1}__' for position in range(len(batch))]
+        command = ';\n'.join(f"{sql}; SELECT '{marker}'" for (sql, _), marker in zip(batch, markers))
+        result = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', command],
+                                env=settings, capture_output=True, text=True, timeout=timeout)
+        lines = result.stdout.splitlines()
+        cursor = 0
+        for (sql, expected), marker in zip(batch, markers):
+            assert marker not in expected, (sql, marker)
+            assert marker in lines[cursor:], (sql, 'missing result marker', result.returncode,
+                                              lines[cursor:], result.stderr)
+            boundary = lines.index(marker, cursor)
+            actual = lines[cursor:boundary]
+            assert (sorted(actual) == sorted(expected) if unordered else actual == expected), (
+                sql, expected, actual, result.stderr)
+            cursor = boundary + 1
+        assert result.returncode == 0 and cursor == len(lines), (command, lines[cursor:], result.stderr)
+
+
 def regression_manifest(path, input_name):
     manifest = json.loads(Path(path).read_text(encoding='utf-8'))
     assert manifest['spark_baseline_commit'] == SPARK_COMMIT and manifest['file_index_verified']
@@ -1544,7 +1568,7 @@ try:
             return ["\t".join(value if value == r"\N" else value + " 00:00:00" for value in row.split("\t"))
                     for row in rows]
 
-        for temporal_sql, temporal_rows in (
+        verify_cli_batches((
                 (interval_sql, expected),
                 (timestamp_sql, timestamp_rows(expected)),
                 (timestamp_sql.replace("2 DAYS", "1 DAY 24 HOURS"), timestamp_rows(expected)),
@@ -1552,10 +1576,8 @@ try:
                     "\t".join([r"\N"] * 2), "2024-02-28\t2024-02-29",
                     *["2024-02-29\t2024-03-01"] * 2, *["2024-03-01\t2024-03-02"] * 2,
                     *["2024-03-02\t2024-03-03"] * 2, *["2024-03-03\t2024-03-03"] * 2,
-                ]))):
-            spark = run_sql(temporal_sql)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == temporal_rows, (
-                temporal_sql, temporal_rows, spark.stdout, spark.stderr)
+                ])),
+        ), settings, timeout=30)
         invalid_interval = ("SELECT COUNT(*) OVER (ORDER BY user_id RANGE INTERVAL 1 DAY PRECEDING) "
                             "FROM slice_source")
         spark = run_sql(invalid_interval)
@@ -1625,7 +1647,7 @@ try:
             invalid = micros_sql.replace(".000001999 SECONDS", interval)
             spark = run_sql(invalid)
             assert spark.returncode != 0 and error in spark.stderr, (invalid, spark.stdout, spark.stderr)
-        for sql, expected in (
+        verify_cli_batches((
                 ("SELECT DATE '2024-2-29T12:00:00', DATE'0015', DATE ' +2000-2 ', "
                  "DATE '2024-12-31' > DATE '2024-1-1'; "
                  "DESC QUERY SELECT DATE '0001-1-1' AS d; "
@@ -1679,12 +1701,12 @@ try:
                 ("SELECT TIMESTAMP '2024-01-01T00:15:00+01:00', TIMESTAMP_LTZ '2024-01-01T00:15:00Z', "
                  "TIMESTAMP '-0001', TIMESTAMP '+99999-03-18T12:03:17'",
                  ["2023-12-31 23:15:00\t2024-01-01 00:15:00\t-0001-01-01 00:00:00\t+99999-03-18 12:03:17"]),
+                # Spark 4.0.1 typeCoercion/native/binaryComparison.sql and UTC/NTZ variants.
                 ("SELECT DATE '1969-12-31' = TIMESTAMP_LTZ '1969-12-31T01:00:00+01:00', "
                  "TIMESTAMP_LTZ '1970-01-01T01:00:00+01:00' < TIMESTAMP_NTZ '1970-01-01 00:00:00.000001', "
                  "TIMESTAMP_NTZ '1970-01-01' = TIMESTAMP_LTZ '1970-01-01T01:00:00+01:00', "
                  "CAST(NULL AS DATE) = TIMESTAMP_LTZ '1970-01-01'",
                  ["true\ttrue\ttrue\t" + r"\N"]),
-                # Spark 4.0.1 typeCoercion/native/binaryComparison.sql and UTC/NTZ variants.
                 ("SELECT '1996-09-09 12:12:12.4' = TIMESTAMP('1996-09-09 12:12:12.4'), "
                  "TIMESTAMP_LTZ '1970-01-01' = '1970-01-01T01:00:00+01:00', "
                  "TIMESTAMP_NTZ '2024-02-29 00:00:00' < '2024-2-29T0:0:0.000001', "
@@ -1708,6 +1730,8 @@ try:
                  "CAST('1970-01-01T00:00:00-000031' AS TIMESTAMP_LTZ), "
                  "CAST('1970-01-01T00:00:00 GMT+00:00:31' AS TIMESTAMP_NTZ)",
                  ["1969-12-31 23:59:59.123456\t1970-01-01 00:00:31\t1970-01-01 00:00:00"]),
+        ), settings, timeout=30)
+        for sql, expected in (
                 ("SET spark.sql.timestampType=TIMESTAMP_NTZ; "
                  "SELECT TIMESTAMP '-0001', CAST('2024-01-02' AS TIMESTAMP), TYPEOF(CAST(NULL AS TIMESTAMP)); "
                  "RESET spark.sql.timestampType; SET spark.sql.timestampType",
@@ -1727,6 +1751,11 @@ try:
                  "TO_TIMESTAMP('1970-01-01T01:00:00+01:00'); RESET spark.sql.timestampType",
                  ["\t".join([r"\N", "2016-12-31 00:12:00", r"\N", "2016-12-31 00:00:00", "timestamp"]),
                   "spark.sql.timestampType\tTIMESTAMP_NTZ", "timestamp_ntz\ttimestamp\t1970-01-01 01:00:00"]),
+        ):
+            spark = run_sql(sql)
+            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
+                sql, expected, spark.stdout, spark.stderr)
+        verify_cli_batches((
                 ("SELECT HOUR(TIMESTAMP_NTZ '1969-12-31 23:59:59.999999'), "
                  "MINUTE(TIMESTAMP_NTZ '2024-1-1T2:5:7'), SECOND(TIMESTAMP_NTZ '2024-1-1T2:5:7.999999'), "
                  "SECOND(DATE '2024-1-1'), HOUR(NULL), MINUTE(CAST(NULL AS TIMESTAMP_NTZ)); "
@@ -1754,10 +1783,8 @@ try:
                  "DATEDIFF(NULL, DATE '2024'); "
                  "SELECT COUNT(*) FROM slice_source WHERE DATEDIFF(DATE_ADD(DATE '2024', CAST(user_id AS INT)), "
                  "DATE '2024') = 2; DESC QUERY SELECT DATEDIFF(DATE '2024', DATE '2024') AS d",
-                 ["11\t-2\t-1\t" + r"\N", "2", "d\tint\t" + r"\N"])):
-            spark = run_sql(sql)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
-                sql, expected, spark.stdout, spark.stderr)
+                 ["11\t-2\t-1\t" + r"\N", "2", "d\tint\t" + r"\N"]),
+        ), settings, timeout=30)
         for sql, expected, error in (
                 ("SELECT DATE '1900-2-29'", [], "invalid DATE literal"),
                 ("SELECT DATE '2024-2T10:00:00'", [], "invalid DATE literal"),
@@ -2388,8 +2415,25 @@ try:
             spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
                                    capture_output=True, text=True, timeout=30)
             assert spark.returncode != 0 and error in spark.stderr, (sql, spark.stdout, spark.stderr)
+    elif sys.argv[2:] == ["range"]:
+        verify_cli_batches([
+            ("SELECT * FROM RANGE(1 + 2)", ['0', '1', '2']),
+            ("SELECT r.n FROM RANGE(7, 0, -3, 2) AS r(n) ORDER BY n DESC", ['7', '4', '1']),
+            ("SELECT COUNT(*) FROM RANGE(2, 2)", ['0']),
+            ("SELECT * FROM RANGE(-9223372036854775808L, -9223372036854775807L)", ['-9223372036854775808']),
+            ("DESCRIBE QUERY SELECT * FROM RANGE(1 + 2)", ['id\tbigint\t' + r'\N']),
+        ], settings, timeout=15)
+        for call, expected in (
+            ('RANGE(1, 4, 0)', 'RANGE step cannot be zero'),
+            ('RANGE(1, 4, 1, 0)', 'RANGE partition count must be positive'),
+            ('RANGE(1.5D)', 'RANGE requires constant integer arguments'),
+        ):
+            invalid_range = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', f'SELECT * FROM {call}'],
+                                           env=settings, capture_output=True, text=True, timeout=15)
+            assert invalid_range.returncode != 0 and expected in invalid_range.stderr, (
+                call, invalid_range.stdout, invalid_range.stderr)
     elif sys.argv[2:] == ["values"]:
-        range_checks = [
+        value_checks = [
             ("SELECT d, TYPEOF(d) FROM VALUES (DATE '1969-12-31'), "
              "(TIMESTAMP_NTZ '1970-01-01 00:00:00.000001'), (TIMESTAMP_LTZ '1970-01-01T01:00:00+01:00'), "
              "(NULL) AS t(d) ORDER BY d",
@@ -2478,28 +2522,8 @@ try:
             ("SELECT TRY_ADD(DATE '2024-02-28', 1Y), TRY_ADD(2S, DATE '2024-02-28'), "
              "TRY_SUBTRACT(DATE '2024-03-01', 1), TRY_ADD(DATE '2024-02-28', NULL)",
              ['2024-02-29\t2024-03-01\t2024-02-29\t' + r'\N']),
-            ("SELECT * FROM RANGE(1 + 2)", ['0', '1', '2']),
-            ("SELECT r.n FROM RANGE(7, 0, -3, 2) AS r(n) ORDER BY n DESC", ['7', '4', '1']),
-            ("SELECT COUNT(*) FROM RANGE(2, 2)", ['0']),
-            ("SELECT * FROM RANGE(-9223372036854775808L, -9223372036854775807L)", ['-9223372036854775808']),
-            ("DESCRIBE QUERY SELECT * FROM RANGE(1 + 2)", ['id\tbigint\t' + r'\N']),
         ]
-        range_failures = []
-        for sql, expected in range_checks:
-            result = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql],
-                                    env=settings, capture_output=True, text=True, timeout=15)
-            if result.returncode != 0 or result.stdout.splitlines() != expected:
-                range_failures.append((sql, result.stdout, result.stderr))
-        assert not range_failures, range_failures
-        for call, expected in (
-            ('RANGE(1, 4, 0)', 'RANGE step cannot be zero'),
-            ('RANGE(1, 4, 1, 0)', 'RANGE partition count must be positive'),
-            ('RANGE(1.5D)', 'RANGE requires constant integer arguments'),
-        ):
-            invalid_range = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', f'SELECT * FROM {call}'],
-                                           env=settings, capture_output=True, text=True, timeout=15)
-            assert invalid_range.returncode != 0 and expected in invalid_range.stderr, (
-                call, invalid_range.stdout, invalid_range.stderr)
+        verify_cli_batches(value_checks, settings, timeout=15)
         # Spark 4.0.1 SQLQueryTestSuite results/inline-table.sql.out.
         all_null_values = 'select * from values ("one", null), ("two", null) as data(a, b)'
         upstream = subprocess.run(
@@ -2507,7 +2531,7 @@ try:
             capture_output=True, text=True, timeout=30)
         assert upstream.returncode == 0 and sorted(upstream.stdout.splitlines()) == [
             "one\t" + r"\N", "two\t" + r"\N"], (upstream.stdout, upstream.stderr)
-        for sql, expected in (
+        verify_cli_batches((
                 (f"DESC QUERY {all_null_values}", ["a\tstring\t" + r"\N", "b\tvoid\t" + r"\N"]),
                 ("VALUES (NULL), (NULL); DESC QUERY VALUES (NULL), (NULL); "
                  "DESC QUERY VALUES (CAST(NULL AS BOOLEAN)), (NULL)",
@@ -2554,12 +2578,8 @@ try:
                  "DESC QUERY SELECT NULL AS k UNION ALL SELECT NULL",
                  [r"\N", "1", "k\tint\t" + r"\N", "k\tvoid\t" + r"\N"]),
                 ("DESC QUERY SELECT (SELECT NULL) AS k", ["k\tvoid\t" + r"\N"]),
-                ("VALUES 2 AS t(k) UNION ALL SELECT 1 ORDER BY k", ["1", "2"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
-                sql, expected, spark.stdout, spark.stderr)
-        for sql, expected in (
+                ("VALUES 2 AS t(k) UNION ALL SELECT 1 ORDER BY k", ["1", "2"])), settings, timeout=30)
+        verify_cli_batches((
                 ("SELECT .0120 AS a, -2. AS b, 3BD AS c, 9223372036854775808 AS d",
                  ["0.0120\t-2\t3\t9223372036854775808"]),
                 ("SELECT 1.25 AS k UNION ALL SELECT 9223372036854775807L ORDER BY k",
@@ -2589,23 +2609,15 @@ try:
                  ["col1\tfloat\t" + r"\N", "col1\tdouble\t" + r"\N", "col1\tdouble\t" + r"\N"]),
                 ("SELECT 1F AS v UNION ALL SELECT 16777217L ORDER BY v", ["1.0", "16777217.0"]),
                 ("SELECT 1F AS v UNION SELECT 1.0BD", ["1.0"]),
-                ("SELECT CASE WHEN FALSE THEN 1F ELSE 16777217 END AS v", ["16777217.0"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
-                sql, expected, spark.stdout, spark.stderr)
-        for sql, expected in (
+                ("SELECT CASE WHEN FALSE THEN 1F ELSE 16777217 END AS v", ["16777217.0"])), settings, timeout=30)
+        verify_cli_batches((
                 ("SELECT user_id, RANK() OVER (ORDER BY user_id) AS r, DENSE_RANK() OVER (ORDER BY user_id) AS d "
                  "FROM slice_source WHERE user_id <= 2",
                  ["0\t1\t1", "1\t2\t2", "1\t2\t2", "2\t4\t3", "2\t4\t3"]),
                 ("SELECT user_id, amount, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY amount DESC NULLS LAST "
                  "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS n FROM slice_source WHERE user_id = 1",
-                 ["1\t6\t1", "1\t4\t2"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and sorted(spark.stdout.splitlines()) == sorted(expected), (
-                sql, expected, spark.stdout, spark.stderr)
-        for sql, expected in (
+                 ["1\t6\t1", "1\t4\t2"])), settings, timeout=30, unordered=True)
+        verify_cli_batches((
                 ("SELECT user_id, NTILE(1 + 1) OVER (ORDER BY user_id, amount) AS tile "
                  "FROM slice_source WHERE user_id <= 2 ORDER BY user_id",
                  ["0\t1", "1\t1", "1\t1", "2\t2", "2\t2"]),
@@ -2613,11 +2625,7 @@ try:
                  "FROM slice_source WHERE user_id = 1 WINDOW w AS (PARTITION BY user_id ORDER BY amount DESC) "
                  "ORDER BY amount DESC", ["6\t1\t1", "4\t2\t1"]),
                 ("DESCRIBE QUERY SELECT NTILE(2) OVER (ORDER BY user_id) AS tile FROM slice_source",
-                 ["tile\tint\t" + r"\N"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
-                sql, expected, spark.stdout, spark.stderr)
+                 ["tile\tint\t" + r"\N"])), settings, timeout=30)
         for window, fractions in (
                 ("PERCENT_RANK() OVER (ORDER BY user_id)", [0.0, 0.5, 0.5]),
                 ("CUME_DIST() OVER (ORDER BY user_id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
@@ -2630,7 +2638,7 @@ try:
                             (line.split('\t') for line in spark.stdout.splitlines()))
             assert len(actual) == 3 and [row[0] for row in actual] == [0, 1, 1] and all(
                 abs(row[1] - expected) < 1e-12 for row, expected in zip(actual, fractions)), actual
-        for sql, expected in (
+        verify_cli_batches((
                 ("SELECT user_id, COUNT(*) OVER (w) AS n, RANK() OVER alias_w AS r "
                  "FROM slice_source WHERE user_id <= 2 "
                  "WINDOW alias_w AS w, w AS (ORDER BY user_id) ORDER BY user_id",
@@ -2639,12 +2647,8 @@ try:
                  "ORDER BY n WINDOW w AS () LIMIT 1", ["2"]),
                 ("WITH q AS (SELECT COUNT(*) OVER w AS n FROM slice_source WHERE user_id = 1 "
                  "WINDOW w AS ()) SELECT MAX(n) OVER w AS m FROM q WINDOW w AS (ORDER BY n)",
-                 ["2", "2"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
-                sql, expected, spark.stdout, spark.stderr)
-        for sql, expected in (
+                 ["2", "2"])), settings, timeout=30)
+        verify_cli_batches((
                 ("SELECT user_id, amount, FIRST_VALUE(amount) RESPECT NULLS OVER w AS first_amount, "
                  "LAST_VALUE(amount, false) OVER w AS last_amount FROM slice_source WHERE user_id = 2 "
                  "WINDOW w AS (PARTITION BY user_id ORDER BY amount NULLS FIRST "
@@ -2667,11 +2671,7 @@ try:
                  ["\t".join((r"\N", r"\N")), "10\t" + r"\N"]),
                 ("SELECT amount, FIRST_VALUE(amount) OVER (ORDER BY amount ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), "
                  "LAST_VALUE(amount) OVER (ORDER BY amount) FROM slice_source "
-                 "WHERE user_id = 1 ORDER BY amount", ["4\t4\t4", "6\t4\t6"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
-                sql, expected, spark.stdout, spark.stderr)
+                 "WHERE user_id = 1 ORDER BY amount", ["4\t4\t4", "6\t4\t6"])), settings, timeout=30)
         for sql, equivalent in (
                 ("SELECT user_id, RANK() OVER (DISTRIBUTE BY user_id % 2 SORT BY amount NULLS LAST) "
                  "FROM slice_source", ("DISTRIBUTE BY", "PARTITION BY", "SORT BY", "ORDER BY")),
@@ -3330,7 +3330,7 @@ try:
                 env=settings, capture_output=True, text=True, timeout=30)
             assert invalid_equal_null.returncode != 0 and "requires exactly two arguments" in invalid_equal_null.stderr, (
                 invalid_equal_null.stdout, invalid_equal_null.stderr)
-        for sql, expected in (
+        verify_cli_batches((
                 ("SELECT HEX('abc' :: binary); "
                  "SELECT LOWER('Spark SQL'), UPPER('Spark SQL'), LOWER(NULL), UPPER(123), "
                  "LCASE('Élan'), UCASE('élan'), UCASE(NULL); "
@@ -3480,10 +3480,8 @@ try:
                 ("DESC QUERY SELECT CAST(.00000005BD AS DECIMAL(18,8)) * "
                  "CAST(1 AS DECIMAL(20,0)) AS rounded", ["rounded\tdecimal(38,7)\t" + r"\N"]),
                 ("SELECT amount * .5F AS half FROM slice_source WHERE user_id = 2 ORDER BY half NULLS FIRST",
-                 [r"\N", "5.0"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (sql, spark.stdout, spark.stderr)
+                 [r"\N", "5.0"]),
+        ), settings, timeout=30)
         for sql, oracle in (
                 ("-- leading comment;\nSELECT/* outer /* nested */ end */ 7; ; -- trailing",
                  "SELECT 7"),

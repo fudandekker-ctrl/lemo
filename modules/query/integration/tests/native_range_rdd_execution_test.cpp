@@ -1,6 +1,7 @@
 #include "file_backed_aqe_fixture.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "lemo/common/cancelled.hpp"
+#include <array>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -1461,14 +1462,41 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 }
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
-void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
+void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers, bool replay_only = false) {
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication app(runtime, context);
     d::DuckDB oracle_database(nullptr);
     d::Connection oracle(oracle_database);
+    std::array<std::vector<fs::path>, 12> shared_inputs;
+    size_t generated_files = 0;
+    std::chrono::steady_clock::duration input_time{};
+    const auto inputs_for = [&](int mode) -> const std::vector<fs::path> & {
+        auto &inputs = shared_inputs.at(mode);
+        if (!inputs.empty()) return inputs;
+        const auto start = std::chrono::steady_clock::now();
+        const auto input_root = directory.path / ("fixed-sort-input-" + std::to_string(mode));
+        fs::create_directories(input_root);
+        for(int part=0;part<(mode==8?1:4);++part) {
+            const auto path = input_root / (std::to_string(part) + ".parquet");
+            inputs.push_back(path);
+            const int count=mode==5?(part==0?5001:70):mode==4?0:mode==3?(part==0?4001:1):70;
+            const auto sql=mode==1?"SELECT 7::BIGINT k, 3::BIGINT v, -3::BIGINT payload FROM range("+std::to_string(count)+")":
+                "SELECT CASE WHEN range%9=0 THEN NULL ELSE range%7 END::BIGINT k, (range+"+std::to_string(part*10000)+")::BIGINT v, -(range+"+std::to_string(part*10000)+")::BIGINT payload FROM range("+std::to_string(count)+")";
+            const auto boundary=mode>=9?"SELECT CASE WHEN range=0 THEN "+std::string(mode==10?"'-9223372036854775808'":"'9223372036854775807'")+"::BIGINT ELSE range END k, CASE WHEN range=0 THEN "+(mode==11?"-1":"1")+" ELSE range+"+std::to_string(part*10000)+" END::BIGINT v, range::BIGINT payload FROM range("+std::to_string(count)+")":sql;
+            const auto stored=mode==6?"SELECT k AS physical_k,v AS physical_v,payload AS physical_payload FROM ("+sql+") t":boundary;
+            auto result=oracle.Query("COPY ("+stored+") TO "+sql_string(path.string())+
+                (mode==6?" (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {physical_k:1,physical_v:2,physical_payload:3})":" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)"));
+            if(result->HasError())result->ThrowError();
+        }
+        generated_files += inputs.size();
+        input_time += std::chrono::steady_clock::now() - start;
+        return inputs;
+    };
     for(int mode:{0,1,2,3,4,5,6,7,8,9,10,11})for(bool descending:{false,true})for(int projection:{0,1,2,3,4,5})for(int slice:{0,1,2,3,4,5})for(int arithmetic:{0,1,2})for(int predicate:{0,1,2,3}) {
+        if (replay_only && ((mode != 0 && mode != 5 && mode != 7) ||
+                descending || projection || slice || arithmetic || predicate)) continue;
         if(predicate) {
             if(descending || projection!=4 || !arithmetic || slice==1)continue;
             if(predicate==2 && (mode!=0 || arithmetic!=2 || (slice!=0 && slice!=2)))continue;
@@ -1497,17 +1525,12 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         const bool topk=slice==1 || slice==2;
         const uint64_t skip=slice>=2?11:0, count=17, upper=count+skip;
         const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+"-expr-"+std::to_string(arithmetic)+"-predicate-"+std::to_string(predicate)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
+        // Keep each scan directory private while sharing immutable file content.
         std::vector<fs::path> files;
-        for(int part=0;part<(mode==8?1:4);++part) {
-            const auto path=root/(std::to_string(part)+".parquet");files.push_back(path);
-            const int count=mode==5?(part==0?5001:70):mode==4?0:mode==3?(part==0?4001:1):70;
-            const auto sql=mode==1?"SELECT 7::BIGINT k, 3::BIGINT v, -3::BIGINT payload FROM range("+std::to_string(count)+")":
-                "SELECT CASE WHEN range%9=0 THEN NULL ELSE range%7 END::BIGINT k, (range+"+std::to_string(part*10000)+")::BIGINT v, -(range+"+std::to_string(part*10000)+")::BIGINT payload FROM range("+std::to_string(count)+")";
-            const auto boundary=mode>=9?"SELECT CASE WHEN range=0 THEN "+std::string(mode==10?"'-9223372036854775808'":"'9223372036854775807'")+"::BIGINT ELSE range END k, CASE WHEN range=0 THEN "+(mode==11?"-1":"1")+" ELSE range+"+std::to_string(part*10000)+" END::BIGINT v, range::BIGINT payload FROM range("+std::to_string(count)+")":sql;
-            const auto stored=mode==6?"SELECT k AS physical_k,v AS physical_v,payload AS physical_payload FROM ("+sql+") t":boundary;
-            auto result=oracle.Query("COPY ("+stored+") TO "+sql_string(path.string())+
-                (mode==6?" (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {physical_k:1,physical_v:2,physical_payload:3})":" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)"));
-            if(result->HasError())result->ThrowError();
+        for (const auto &input : inputs_for(mode)) {
+            const auto path = root / input.filename();
+            fs::create_hard_link(input, path);
+            files.push_back(path);
         }
         if(mode==7)files.push_back(files.front());
         Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},false},{3,"payload",{TypeKind::BigInt},false}};
@@ -1649,16 +1672,28 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             (ordered?" ORDER BY "+oracle_key+" "+(descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST":"")+
             (limited?" LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(skip):"");
         const auto expected=values(oracle,ordered?expected_sql:"SELECT * FROM ("+expected_sql+") q ORDER BY ALL");
-        auto unrelated=oracle.Query("COPY (SELECT -999::BIGINT k, -999::BIGINT v) TO "+sql_string((root/"later-file.parquet").string())+" (FORMAT PARQUET)");
-        if(unrelated->HasError())unrelated->ThrowError();
-        // A later unselected file cannot enter the fixed input domain.
-        for(int replay=0;replay<2;++replay) {
-            test::RegisteredCoordinator coordinator(root/("result-"+std::to_string(replay)),workers);
+        const auto execute = [&](const char *name) {
+            test::RegisteredCoordinator coordinator(root/name,workers);
             const auto result=coordinator.execute_result(compiled.query,QueryResultDelivery::LocalFile);
             check(!result.artifact.empty() && values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")"+(ordered?"":" ORDER BY ALL"))==expected,
                 "fixed-source global Sort and final projection must preserve exact ordered rows/NULLs/duplicates and hide sort keys");
+            return coordinator.query_id();
+        };
+        const auto first_query = execute("result-0");
+        if (replay_only) {
+            // The new file matches the scan schema and would add a row to
+            // the sorted result if execution reevaluated the directory.
+            auto unrelated = oracle.Query("COPY (SELECT -999::BIGINT k, 987654321::BIGINT v, "
+                "-987654321::BIGINT payload) TO " + sql_string((root/"later-file.parquet").string()) + " (FORMAT PARQUET)");
+            if (unrelated->HasError()) unrelated->ThrowError();
+            check(values(oracle, "SELECT count(*) FROM read_parquet(" +
+                sql_string((root/"*.parquet").string()) + ") WHERE v = 987654321") ==
+                std::vector<std::vector<std::string>>{{"1"}}, "Range replay fixture cannot discover the new input file");
+            check(execute("result-1") != first_query, "fixed-source Sort replay reused its execution identity");
         }
     }
+    std::cerr << "NATIVE_FIXED_SORT input_files=" << generated_files << " input_ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds>(input_time).count() << '\n';
 }
 // Isolated entry/lifecycle contract fixture. The RPC service records exact
 // requested versions; it is not an Iceberg transaction/GC implementation.
@@ -1956,45 +1991,73 @@ void dense_range_hash_output(WorkerServer &worker) {
     }
     std::cout<<"PASS Worker Range input with dense Hash output\n";
 }
-void run(const Directory &directory) {
-    d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
-    detached_range_region_contract();
+enum class RangeCases { Boundaries, Limits, Ordered, Replay };
+
+std::vector<Input> range_inputs(RangeCases cases) {
     constexpr auto lo=std::numeric_limits<int64_t>::min(),hi=std::numeric_limits<int64_t>::max();
     std::vector<Input> inputs;
-    for(const auto input:std::vector<Input>{{0,11,3},{5,-8,-4},{-8,-4,2},{-3,-8,-2},{17,18,7},
-        {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})inputs.push_back(input);
-    for(int pipeline:{1,2,3})for(const auto input:std::vector<Input>{{0,10,1,1,false,1,pipeline},
-        {0,10,1,3,false,1,pipeline},{0,4,1,6,false,1,pipeline},{5,5,1,3,false,1,pipeline}})inputs.push_back(input);
-    for(int mode:{1,2})for(int pipeline:{1,2,3})for(int slices:{1,3,6})for(int bound:{0,2,20}) {
-        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=mode;input.limit=bound;
-        if(mode==2 && bound==2)input.offset=1;
-        inputs.push_back(input);
+    if (cases == RangeCases::Boundaries) {
+        for(const auto input:std::vector<Input>{{0,11,3},{5,-8,-4},{-8,-4,2},{-3,-8,-2},{17,18,7},
+            {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})inputs.push_back(input);
+        for(int pipeline:{1,2,3})for(const auto input:std::vector<Input>{{0,10,1,1,false,1,pipeline},
+            {0,10,1,3,false,1,pipeline},{0,4,1,6,false,1,pipeline},{5,5,1,3,false,1,pipeline}})inputs.push_back(input);
+        for(const auto input:std::vector<Input>{{0,11,3,{},false,3},{0,10,1,3},{0,4,1,6},{1,-2,-2,6},
+            {5,5,1,3},{0,5,-1,3},{0,130,1,130},{lo,hi,hi,100},{hi,lo,lo,100}})inputs.push_back(input);
+    } else if (cases == RangeCases::Limits) {
+        for(int mode:{1,2})for(int pipeline:{1,2,3})for(int slices:{1,3,6})for(int bound:{0,2,20}) {
+            Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=mode;input.limit=bound;
+            if(mode==2 && bound==2)input.offset=1;
+            inputs.push_back(input);
+        }
+        for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(int bound:{0,2,20,-1}) {
+            Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=3;input.limit=bound;input.offset=bound==0?0:1;inputs.push_back(input);
+        }
+        {Input input{5,5,1,3,false,1,1};input.limit_mode=3;inputs.push_back(input);}
+        for(int slices:{1,3})for(int bound:{2,20,-1}) {
+            Input input{0,4,1,slices,false,1,3};input.limit_mode=4;input.limit=bound;input.offset=1;inputs.push_back(input);
+        }
+        for(int slices:{1,6})for(int bound:{-1,2}) {Input input{0,4,1,slices,false,1,1};input.limit_mode=2;input.limit=bound;input.offset=1;inputs.push_back(input);}
+        for(int mode:{1,2}) {Input input{5,5,1,3,false,1,1};input.limit_mode=mode;inputs.push_back(input);}
+    } else if (cases == RangeCases::Ordered) {
+        for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(bool descending:{false,true}) {
+            Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=5;input.limit=3;input.offset=1;input.descending=descending;inputs.push_back(input);
+        }
+        {Input input{5,5,1,3,false,1,1};input.limit_mode=5;inputs.push_back(input);}
+        for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(bool descending:{false,true}) {
+            Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=7;input.descending=descending;inputs.push_back(input);
+        }
+        for(int slices:{1,3}) {Input input{0,10,1,slices,false,1,3};input.limit_mode=8;input.descending=true;inputs.push_back(input);}
+        for(int slices:{1,3,6})for(int pipeline:{1,2,3}) {
+            Input ascending{0,10,1,slices,false,1,pipeline};ascending.limit_mode=9;inputs.push_back(ascending);
+            Input descending{5,-7,-2,slices,false,1,pipeline};descending.limit_mode=9;descending.descending=true;inputs.push_back(descending);
+        }
+        {Input input{5,5,1,3,false,1,1};input.limit_mode=7;input.descending=true;inputs.push_back(input);}
+        for(int slices:{1,3})for(bool descending:{false,true}) {
+            Input input{0,10,1,slices,false,1,3};input.limit_mode=6;input.limit=4;input.offset=1;input.descending=descending;inputs.push_back(input);
+        }
+    } else {
+        inputs = {{0,10,1,3}, {1,-2,-2,6}, {5,5,1,3}, {0,130,1,130}};
+        Input local_zero{0,4,1,6,false,1,1};
+        local_zero.limit_mode = 1;
+        local_zero.limit = 0;
+        inputs.push_back(local_zero);
+        Input collect{0,4,1,3,false,1,1};
+        collect.limit_mode = 2;
+        collect.offset = 1;
+        inputs.push_back(collect);
+        Input ordered{0,4,1,3,false,1,3};
+        ordered.limit_mode = 5;
+        ordered.limit = 3;
+        ordered.offset = 1;
+        ordered.descending = true;
+        inputs.push_back(ordered);
     }
-    for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(int bound:{0,2,20,-1}) {
-        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=3;input.limit=bound;input.offset=bound==0?0:1;inputs.push_back(input);
-    }
-    {Input input{5,5,1,3,false,1,1};input.limit_mode=3;inputs.push_back(input);}
-    for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(bool descending:{false,true}) {
-        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=5;input.limit=3;input.offset=1;input.descending=descending;inputs.push_back(input);
-    }
-    {Input input{5,5,1,3,false,1,1};input.limit_mode=5;inputs.push_back(input);}
-    for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(bool descending:{false,true}) {
-        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=7;input.descending=descending;inputs.push_back(input);
-    }
-    for(int slices:{1,3}) {Input input{0,10,1,slices,false,1,3};input.limit_mode=8;input.descending=true;inputs.push_back(input);}
-    for(int slices:{1,3,6})for(int pipeline:{1,2,3}) {
-        Input ascending{0,10,1,slices,false,1,pipeline};ascending.limit_mode=9;inputs.push_back(ascending);
-        Input descending{5,-7,-2,slices,false,1,pipeline};descending.limit_mode=9;descending.descending=true;inputs.push_back(descending);
-    }
-    {Input input{5,5,1,3,false,1,1};input.limit_mode=7;input.descending=true;inputs.push_back(input);}
-    for(int slices:{1,3})for(bool descending:{false,true}) {
-        Input input{0,10,1,slices,false,1,3};input.limit_mode=6;input.limit=4;input.offset=1;input.descending=descending;inputs.push_back(input);
-    }
-    for(int slices:{1,3})for(int bound:{2,20,-1}) {
-        Input input{0,4,1,slices,false,1,3};input.limit_mode=4;input.limit=bound;input.offset=1;inputs.push_back(input);
-    }
-    for(int slices:{1,6})for(int bound:{-1,2}) {Input input{0,4,1,slices,false,1,1};input.limit_mode=2;input.limit=bound;input.offset=1;inputs.push_back(input);}
-    for(int mode:{1,2}) {Input input{5,5,1,3,false,1,1};input.limit_mode=mode;inputs.push_back(input);}
+    return inputs;
+}
+
+void run(const Directory &directory, RangeCases cases) {
+    d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
+    const auto inputs = range_inputs(cases);
     // Each scenario keeps its own Runtime and PlanningHeap. Compile independent
     // scenarios within this fixture's four resource slots, and preserve replay order.
     std::vector<std::optional<Built>> compiled(inputs.size());
@@ -2013,49 +2076,53 @@ void run(const Directory &directory) {
     for (auto &built : compiled) plans.push_back(std::move(*built));
     for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() && built.services.expired() && built.rdd.expired(),
         "persisted Range EP retained Session/runtime/services/RDD owner");
-    for(const auto input:std::vector<Input>{{0,11,3,{},false,3},{0,10,1,3},{0,4,1,6},{1,-2,-2,6},
-        {5,5,1,3},{0,5,-1,3},{0,130,1,130},{lo,hi,hi,100},{hi,lo,lo,100}})plans.push_back(compile(input));
-    for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() &&
-        built.services.expired() && built.rdd.expired(),"multi/empty Range retained its planning owner");
-    rejects(Phase::ToRDD,"native read Range requires a batch leaf",[&]{(void)compile({0,11,3,1,true});});
-    rejects(Phase::ToRDD,"native Range requires its batch leaf and legal partition domain",[&]{(void)compile({0,11,3,0});});
-    // The LP cardinality exceeds DuckDB's signed current_idx limit; planning
-    // must refuse during actual native compilation, without scheduling a Task.
-    rejects(Phase::Lower,"Native Range partition exceeds DuckDB signed ordinal capacity",[&]{(void)compile({lo,hi,1});});
+    if (cases == RangeCases::Boundaries) {
+        constexpr auto lo=std::numeric_limits<int64_t>::min(),hi=std::numeric_limits<int64_t>::max();
+        rejects(Phase::ToRDD,"native read Range requires a batch leaf",[&]{(void)compile({0,11,3,1,true});});
+        rejects(Phase::ToRDD,"native Range requires its batch leaf and legal partition domain",[&]{(void)compile({0,11,3,0});});
+        // The LP cardinality exceeds DuckDB's signed current_idx limit; planning
+        // must refuse during actual native compilation, without scheduling a Task.
+        rejects(Phase::Lower,"Native Range partition exceeds DuckDB signed ordinal capacity",[&]{(void)compile({lo,hi,1});});
+    }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-    ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()});
-    fixed_source_sort(directory,{first.endpoint(),second.endpoint()});
-    fixed_preparation_read_lifecycle(directory);
-    for(size_t index=0;index<plans.size();++index) for(size_t replay=0;replay<2;++replay) {
-        const auto &built=plans[index];
-        test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(index)+"-"+std::to_string(replay)),
-            {first.endpoint(),second.endpoint()});
-        const auto delivered=coordinator.execute_result(built.execution.query,QueryResultDelivery::LocalFile);
-        const bool no_tasks=std::all_of(built.execution.query.stages.begin(),built.execution.query.stages.end(),
-            [](const auto &stage){return stage.tasks.empty();});
-        if(no_tasks) {
-            check(delivered.sealed_empty && delivered.artifact.empty() && coordinator.attempts().empty(),
-                "empty Range invented output files or Attempts");
-            continue;
+    const size_t executions = cases == RangeCases::Replay ? 2 : 1;
+    for (size_t index = 0; index < plans.size(); ++index) {
+        std::string first_query_id;
+        for (size_t replay = 0; replay < executions; ++replay) {
+            const auto &built=plans[index];
+            test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(index)+"-"+std::to_string(replay)),
+                {first.endpoint(),second.endpoint()});
+            if (cases == RangeCases::Replay) {
+                if (replay == 0) first_query_id = coordinator.query_id();
+                else check(coordinator.query_id() != first_query_id, "Range replay reused its execution identity");
+            }
+            const auto delivered=coordinator.execute_result(built.execution.query,QueryResultDelivery::LocalFile);
+            const bool no_tasks=std::all_of(built.execution.query.stages.begin(),built.execution.query.stages.end(),
+                [](const auto &stage){return stage.tasks.empty();});
+            if(no_tasks) {
+                check(delivered.sealed_empty && delivered.artifact.empty() && coordinator.attempts().empty(),
+                    "empty Range invented output files or Attempts");
+                continue;
+            }
+            check(!delivered.sealed_empty,"nonempty Range became a zero-task result");
+            // Spark collect follows partition order, each partition follows its step.
+            const auto actual=read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(delivered.artifact.string())+")");
+            const auto expected=read(oracle,built.oracle);
+            if(built.unordered_count) {
+                check(actual.size()==*built.unordered_count,"Collect global limit/offset cardinality differs from Spark");
+                std::set<int64_t> seen;
+                for(auto value:actual)check(std::find(expected.begin(),expected.end(),value)!=expected.end() && seen.insert(value).second,
+                    "Collect emitted a row outside its actual input or duplicated an input row");
+            } else check(actual==expected,"Range Worker values/order differ from independent DuckDB");
+            unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
+                ++selected;const auto stage=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
+                    [&](const auto &value){return value.id==attempt.identity.stage_id;});
+                check(stage!=built.execution.query.stages.end() && attempt.identity.task_id<stage->tasks.size(),"Range selected a false Task identity");
+            }
+            size_t tasks=0;for(const auto &stage:built.execution.query.stages)tasks+=stage.tasks.size();
+            check(selected==tasks,"Range omitted real empty/nonempty partition Tasks");
         }
-        check(!delivered.sealed_empty,"nonempty Range became a zero-task result");
-        // Spark collect follows partition order, each partition follows its step.
-        const auto actual=read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(delivered.artifact.string())+")");
-        const auto expected=read(oracle,built.oracle);
-        if(built.unordered_count) {
-            check(actual.size()==*built.unordered_count,"Collect global limit/offset cardinality differs from Spark");
-            std::set<int64_t> seen;
-            for(auto value:actual)check(std::find(expected.begin(),expected.end(),value)!=expected.end() && seen.insert(value).second,
-                "Collect emitted a row outside its actual input or duplicated an input row");
-        } else check(actual==expected,"Range Worker replay values/order differ from independent DuckDB");
-        unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
-            ++selected;const auto stage=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
-                [&](const auto &value){return value.id==attempt.identity.stage_id;});
-            check(stage!=built.execution.query.stages.end() && attempt.identity.task_id<stage->tasks.size(),"Range selected a false Task identity");
-        }
-        size_t tasks=0;for(const auto &stage:built.execution.query.stages)tasks+=stage.tasks.size();
-        check(selected==tasks,"Range omitted real empty/nonempty partition Tasks");
     }
 }
 }
@@ -2095,8 +2162,22 @@ int main(int argc,char **argv) {
             native_disk_cache_reads(directory);
         } else if(argc==2 && std::string(argv[1])=="--copied-limit") {
             copied_limit_execution(directory);
+        } else if (argc == 2 && std::string(argv[1]) == "--limits") {
+            run(directory, RangeCases::Limits);
+        } else if (argc == 2 && std::string(argv[1]) == "--ordered-limits") {
+            run(directory, RangeCases::Ordered);
+        } else if (argc == 2 && std::string(argv[1]) == "--replay") {
+            run(directory, RangeCases::Replay);
+        } else if (argc == 2 && (std::string(argv[1]) == "--sort-exchanges" ||
+                std::string(argv[1]) == "--sort-replay")) {
+            const bool replay_only = std::string(argv[1]) == "--sort-replay";
+            WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+            WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+            if (!replay_only) ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()});
+            fixed_source_sort(directory,{first.endpoint(),second.endpoint()},replay_only);
         } else {
-            check(argc==1,"unknown Range execution fixture selection");run(directory);
+            check(argc==1,"unknown Range execution fixture selection");
+            run(directory, RangeCases::Boundaries);
         }
         directory.success=true;
         std::cout<<"Native Range selected fixture passed\n";return 0;

@@ -1,3 +1,4 @@
+#include <array>
 #include <future>
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
@@ -658,7 +659,11 @@ void sample_composition(const Directory &directory, const TableDefinition &fixed
     });
     host.collect(); host.close(); verify_native_checks(checks);
 }
-void sample_aggregate_composition(const Directory &directory) {
+enum class SampleAggregatePart { Base, CountStar, CountValue, CountOther };
+
+void sample_aggregate_composition(const Directory &directory, SampleAggregatePart part) {
+    const auto forms = std::array<std::pair<unsigned, unsigned>, 4>{{{0,10}, {10,16}, {16,22}, {22,28}}};
+    const auto [first_form, last_form] = forms.at(static_cast<size_t>(part));
     Directory input_directory; const auto fixed = files(input_directory);
     const auto null_file = input_directory.path/"sample-null-values.parquet";
     const auto other_first = input_directory.path/"other-a.parquet", other_second = input_directory.path/"other-b.parquet";
@@ -688,11 +693,11 @@ void sample_aggregate_composition(const Directory &directory) {
             test::initialize_planner_conf();
             auto session = make<Session>(directory.path/(optional ? "sample-aggregate-optional" : "sample-aggregate-required"));
             if (!optional) session->disable_optional_preparations();
-            size_t scenario = optional ? 28 * 3 : 0;
+            size_t scenario = (optional ? 28 * 3 : 0) + first_form * 3;
             // Forms 10..15 repeat the DISTINCT source shapes with one ordinary COUNT(*).
             // Forms 16..21 use one ordinary COUNT(value), preserving NULL-sensitive updates.
             // Forms 22..27 count another nullable column outside the dedup key tuple.
-            for (unsigned form = 0; form < 28; ++form) for (double fraction : {0.0,0.5,1.0}) {
+            for (unsigned form = first_form; form < last_form; ++form) for (double fraction : {0.0,0.5,1.0}) {
                 const bool other_column = form >= 22;
                 const bool column_count = form >= 16;
                 const bool mixed = form >= 10;
@@ -834,14 +839,19 @@ void sample_aggregate_composition(const Directory &directory) {
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-a"); first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-b"); second.start();
     d::DuckDB database(nullptr); d::Connection reader(database);
-    check(distinct_replay.has_value(),"positive-rate Sample DISTINCT replay case was not prepared");
-    check(mixed_replay.has_value(),"positive-rate Sample mixed COUNT replay case was not prepared");
-    check(column_replay.has_value(),"positive-rate Sample mixed COUNT(value) replay case was not prepared");
-    check(other_replay.has_value(),"positive-rate Sample mixed COUNT(other_value) replay case was not prepared");
-    for (size_t iteration = 0; iteration < checks.size()+5; ++iteration) {
-        const auto &entry = checks.at(iteration == checks.size() ? 7 : iteration == checks.size()+1 ? *distinct_replay :
-            iteration == checks.size()+2 ? *mixed_replay : iteration == checks.size()+3 ? *column_replay :
-            iteration == checks.size()+4 ? *other_replay : iteration);
+    std::vector<size_t> replay;
+    if (part == SampleAggregatePart::Base) {
+        replay.push_back(7);
+        check(distinct_replay.has_value(), "positive-rate Sample DISTINCT replay case was not prepared");
+        replay.push_back(*distinct_replay);
+    } else {
+        const auto index = part == SampleAggregatePart::CountStar ? mixed_replay :
+            part == SampleAggregatePart::CountValue ? column_replay : other_replay;
+        check(index.has_value(), "positive-rate Sample mixed COUNT replay case was not prepared");
+        replay.push_back(*index);
+    }
+    for (size_t iteration = 0; iteration < checks.size() + replay.size(); ++iteration) {
+        const auto &entry = checks.at(iteration < checks.size() ? iteration : replay.at(iteration - checks.size()));
         test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{first.endpoint(),second.endpoint()});
         const auto result_path = coordinator.execute(entry.execution.query);
         auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");
@@ -1737,47 +1747,63 @@ void cartesian_conditions(const Directory &directory) {
             "conditional Cartesian Worker result differs from independent DuckDB row bag");
     }
 }
-int main() {
+int main(int argc, char **argv) {
     try {
+        const std::string mode = argc == 2 ? argv[1] : "";
+        if (argc > 2 || (argc == 2 && mode != "--sampling" && mode != "--sample-aggregate" &&
+                mode != "--sample-count-star" && mode != "--sample-count-value" &&
+                mode != "--sample-count-other" && mode != "--composition" && mode != "--metrics" &&
+                mode != "--generate-metrics" && mode != "--map-generate-metrics" &&
+                mode != "--inline-stack-metrics" && mode != "--expand"))
+            throw std::invalid_argument("unknown native RDD fixture mode");
         auto thread_root=util::ThreadContext::bind_root();
-        Directory directory;DuckDBExecutor writer((directory.path/"writer").string());
-        const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
-        for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
-            " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
-        auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        // The independent fixture families own separate plans, worker paths
-        // and metrics. Their internal two-slot runs reserve four slots together.
-        auto execution = std::async(std::launch::async, [&] {
-            auto root = util::ThreadContext::bind_root();
-            std::cerr << "NATIVE_RDD phase=actual-execution\n";
-            actual_ep(directory,fixed);
-            std::cerr << "NATIVE_RDD phase=sampling\n";
-            sample_composition(directory,fixed);
-            std::cerr << "NATIVE_RDD phase=sample-aggregate\n";
-            sample_aggregate_composition(directory);
-            std::cerr << "NATIVE_RDD phase=composition\n";
-            union_cutoff_ordinals(directory,fixed);
-            basic_composition(directory,fixed);
-            cartesian_partition_pairs(directory,fixed);
-            cartesian_conditions(directory);
-        });
-        metrics_completion(directory);
-        std::cerr << "NATIVE_RDD phase=generator-metrics\n";
-        {
+        Directory directory;
+        if (mode == "--metrics") {
+            metrics_completion(directory);
+        } else if (mode == "--expand") {
+            expand_composition(directory);
+        } else if (mode == "--generate-metrics" || mode == "--map-generate-metrics" ||
+                mode == "--inline-stack-metrics") {
             WorkerServer first({"127.0.0.1",0}, "127.0.0.1", directory.path/"generate-metrics-worker-a");
             WorkerServer second({"127.0.0.1",0}, "127.0.0.1", directory.path/"generate-metrics-worker-b");
             first.start();
             second.start();
             const std::vector<Endpoint> workers{first.endpoint(), second.endpoint()};
-            generate_output_rows_metrics(directory, workers);
-            generate_output_rows_metrics(directory, workers, true);
-            generate_output_rows_metrics(directory, workers, false, true);
-            generate_output_rows_metrics(directory, workers, true, true);
-            generate_output_rows_metrics(directory, workers, false, false, true);
-            generate_output_rows_metrics(directory, workers, false, false, false, true);
+            if (mode == "--generate-metrics") {
+                generate_output_rows_metrics(directory, workers);
+                generate_output_rows_metrics(directory, workers, true);
+            } else if (mode == "--map-generate-metrics") {
+                generate_output_rows_metrics(directory, workers, false, true);
+                generate_output_rows_metrics(directory, workers, true, true);
+            } else {
+                generate_output_rows_metrics(directory, workers, false, false, true);
+                generate_output_rows_metrics(directory, workers, false, false, false, true);
+            }
+        } else if (mode == "--sample-aggregate") {
+            sample_aggregate_composition(directory, SampleAggregatePart::Base);
+        } else if (mode == "--sample-count-star") {
+            sample_aggregate_composition(directory, SampleAggregatePart::CountStar);
+        } else if (mode == "--sample-count-value") {
+            sample_aggregate_composition(directory, SampleAggregatePart::CountValue);
+        } else if (mode == "--sample-count-other") {
+            sample_aggregate_composition(directory, SampleAggregatePart::CountOther);
+        } else {
+            DuckDBExecutor writer((directory.path/"writer").string());
+            const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+            for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
+                " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
+            auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
+            if (mode == "--sampling") {
+                sample_composition(directory,fixed);
+            } else if (mode == "--composition") {
+                union_cutoff_ordinals(directory,fixed);
+                basic_composition(directory,fixed);
+                cartesian_partition_pairs(directory,fixed);
+                cartesian_conditions(directory);
+            } else {
+                actual_ep(directory,fixed);
+            }
         }
-        expand_composition(directory);
-        execution.get();
         directory.success=true;
         std::cout<<"native RDD to validated Worker EP passed\n";
         return 0;

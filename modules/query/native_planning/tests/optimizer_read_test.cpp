@@ -1147,8 +1147,10 @@ void count_one_shuffle_profile(Fixture &f) {
     for (const auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
         const auto child = phase == c::OptimizerReadPhase::Before ? projected : prepared_projected;
         const auto key = child->output()[0];
+        const auto default_count_hash = node<c::RepartitionByExpression>(
+            c::LogicalPlan::Expressions{key}, child, std::nullopt);
+        validate_native_optimizer_read_plan(*f.connection, default_count_hash, phase);
         for (const auto &outside : std::vector<LP>{
-                node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key}, child, std::nullopt),
                 node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key}, child, 4097),
                 node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{c::Rand::from_seed(1)}, child, 4)}) {
             rejects<c::UnsupportedOptimizerPath>([&] {

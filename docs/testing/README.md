@@ -110,7 +110,7 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 `native_physical_boundaries` 在 2026-11-09 的 macOS Debug / DuckDB 2.0.0 取消适配 SDK 验证中，在 `integer_series_nonnull_contracts()` 的 `ordinality` 公开 NOT NULL 证明处拒绝。节点复制候选与最新 main `a6c021cb` 的原始 C++ 实现、原始测试均在同一位置失败；原因尚未定位，不能认定本次复制优化引入回归，也不能将该入口及失败后的 CTE/边界场景记作通过。候选报告为 `runs/test-runner/20261109T081551Z-a5d3ad9b/report.json`，完整原始源码/测试对照为 `runs/test-runner/20261109T082526Z-1a8ce860/report.json`。本轮其余九项 C++/模块检查通过；未放宽非空断言、跳过场景或修复此独立问题。
 
-`cluster_service` 的 `service-join` 在 macOS Debug 下覆盖 Join 后 COUNT 的 ExplainPlan 与完整查询执行，核对两 Worker 的结果与 DuckDB 参考值。公开 `n` 列的非空证明及此前在 Apple Silicon 上的动态库 RTTI 缺口见 [COUNT 状态最终化](../reference/aggregation.md#count-状态最终化的非空证明)。
+`cluster_service_cli` 的 `service-join` 在 macOS Debug 下覆盖 Join 后 COUNT 的 ExplainPlan 与完整查询执行，核对两 Worker 的结果与 DuckDB 参考值。公开 `n` 列的非空证明及此前在 Apple Silicon 上的动态库 RTTI 缺口见 [COUNT 状态最终化](../reference/aggregation.md#count-状态最终化的非空证明)。
 
 `pg_native_query_counts` 已在 `34630fa3` 上复核通过（5 分区、2 个 Worker），报告为 `runs/test-runner/20261104T041935Z-b47ac85b/report.json`。旧浮点 STRUCT 复合键记录不再列作当前已复现的失败；此结果只覆盖现有 counts 场景，不外推任意内部 STRUCT 的传输或分发资格。
 
@@ -1329,6 +1329,54 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 `pg_resident` 拥有公共绑定与代表查询检查，窗口、关系组合、值/参数及 live AQE 分别归 `pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`；`pg_resident_protocol`（`--case resident-lifecycle`）拥有正式 PG 协议、类型 Describe、ACL、取消、Worker 替换、断连和 master 丢失的生命周期检查。各入口各自启动与清理 fixture，运行其中一项不代表其他项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
 
 `physical_optimizer` 是独立链接的 PP 优化契约入口，广播选择断言从 `native_physical_contract` 迁入，保留阈值/显式策略/未知和关闭反例，并验证 Hash 选择记录及 Window 最小上界规则；后者继续拥有必要准备和物理合同，追加无证明不产生属性、过期/非法 Hash 选择记录拒绝。真实自动广播和 Exchange 复用仍由对应原生物理专项验证，不因独立 UT 通过而省略交接证据。
+
+### 原生 RDD、AQE 和 Aggregate 集成夹具
+
+下表各组按行为注册为 IT，沿用原资源槽位。每个 RDD 入口的 CTest 超时为 180 秒，每个 AQE 和 Aggregate 入口为 240 秒。全量测试包含下表全部入口。
+
+| 原入口 | 当前选择 | 断言范围 |
+|---|---|---|
+| `native_rdd_execution` | `native_rdd_execution`、`native_rdd_sampling`、`native_rdd_sample_aggregate`、`native_rdd_sample_count_star`、`native_rdd_sample_count_value`、`native_rdd_sample_count_other`、`native_rdd_composition`、`native_rdd_metrics`、`native_rdd_generate_metrics`、`native_rdd_map_generate_metrics`、`native_rdd_inline_stack_metrics`、`native_rdd_expand` | 基本 EP、采样、采样聚合、Union/Cartesian 组合、指标完成和 Expand |
+| `native_aqe_rdd_execution` | `native_aqe_rdd_execution`、`native_aqe_source_shuffle_recovery`、`native_aqe_intermediate_shuffle_recovery`、`native_aqe_nested_shuffle_recovery`、`native_aqe_source_drivers`、`native_aqe_extended_source_chains`、`native_aqe_result_actions`、`native_aqe_generation_recovery`、`native_aqe_final_result_recovery`、`native_aqe_lifecycle` | AQE 制品回放、Shuffle 恢复、Source Driver、结果 Action、代际恢复、两种结果交付的恢复、生命周期和取消 |
+| `native_aggregate_rdd_execution` | `native_aggregate_rdd_basic`、`native_aggregate_rdd_grouping_sets`、`native_aggregate_rdd_distinct`、`native_aggregate_rdd_distinct_pairs`、`native_aggregate_rdd_distinct_mixed_counts`、`native_aggregate_rdd_distinct_arity`、`native_aggregate_rdd_distinct_two_group_keys`、`native_aggregate_rdd_distinct_three_group_keys`、`native_aggregate_rdd_distinct_rewrite` | 各入口只编译所属行为组的计划，执行与回放在同一入口完成。完整覆盖须选择全部九项 |
+
+### Spark SQL CLI 值与 Range 入口
+
+`spark_sql_values` 验证值、类型、集合操作及窗口等行为，`spark_sql_range` 独立验证 Range 表函数的行、类型及非法参数。两者各自管理本机夹具。值、Range、表达式和日期时间入口的无状态成功语句可分批共用 CLI 启动，按结果分隔符逐 case 检查原有行序或行袋。需要独立会话配置、词法边界或非零退出码的用例保留各自进程，专用 oracle 和比较逻辑继续由各自场景维护。
+
+### Range RDD 集成夹具
+
+| 入口 | 独立行为 |
+|---|---|
+| `native_range_rdd_execution` | 数值边界、步长、分区、基础 P/F 和非法输入拒绝 |
+| `native_range_rdd_limits` | 局部、收集及非终端截取，覆盖空输入、零上限和偏移 |
+| `native_range_rdd_ordered_limits` | 排序与截取组合，覆盖升降序、自然顺序和分布要求 |
+| `native_range_rdd_sort_exchanges` | Range 和固定扫描输入的排序准备与 Exchange。同一数据模式复用只读 Parquet，各场景使用独立目录并执行一次 |
+| `native_range_rdd_sort_replay` | 覆盖固定扫描、行组切分和重复文件输入。首轮通过后加入同 Schema 文件，确认目录可发现该文件，再用新查询身份重跑冻结计划并核对结果 |
+| `native_range_rdd_replay` | 在新的 Coordinator 上重用同一编译计划，核执行身份、结果及选中 Task |
+| `native_range_region_contract`、`native_range_read_lifecycle` | 脱离规划堆的 Region 合同、独立读取准备与生命周期 |
+
+原 195 个执行场景在前三个入口各执行一次。回放入口覆盖多分区、负步长、空 Range、130 分区、局部零截取、无序收集截取和有序截取，使用原结果与 Task 校验。各入口拥有自己的夹具目录，沿用原资源槽位与超时。
+
+### Cluster Service 集成夹具
+
+`cluster_service` 验证调度、取消、Worker 故障重试和查询结果生命周期。
+`cluster_service_cli` 使用生产 Master 验证 CLI、SQL 结果及协议拒绝。
+`cluster_service_master_identity` 在同一自有工作目录依次启动两次 Master，以同一查询计划核对新执行身份及旧句柄拒绝。
+三个入口分别拥有输入、进程和目录，保留 180 秒超时与原资源槽位。
+
+### 窗口聚合、真实连接与成员回收
+
+| 默认入口 | 独立行为 |
+|---|---|
+| `native_aggregate_window_rdd_execution` | 聚合窗口的帧、peer、分组和单桶 Hash，含原制品回放 |
+| `native_window_outer_aggregate`、`native_window_set_consumers` | 窗口结果进入外层聚合、DISTINCT、集合运算或上层 Window |
+| `native_window_union_join`、`native_window_join_consumers` | Union 或派生 Window 结果进入 SHJ/SMJ，分别核对合法分布和独立结果行袋 |
+| `native_window_composition` | 同块输入组合、终端截取及公共结果类型 |
+| `transport_channel_reuse` | 小型真实 TCP 夹具验证复用、淘汰重连与持有期间的连接复用 |
+| `cluster_membership_identity` | 租约过期后复用端点，核对旧身份拒绝和新心跳接受 |
+
+窗口六组保留原数据、双 Worker、预期结果及回放。每组拥有独立目录和进程。完整 100／1,000 端口三轮对照通过 `--tests transport_channel_reuse_scale` 运行。生产 60 秒成员历史保留和回收后旧身份拒绝通过 `--tests cluster_membership_gc` 验证。两项显式测试沿用原负载和时限。
 
 ### 已拆分场景的断言所有权
 

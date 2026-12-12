@@ -40,8 +40,8 @@ public:
 };
 struct Server {
     std::unique_ptr<grpc::Server> server;
-    std::vector<int> ports = std::vector<int>(1000, 0);
-    explicit Server(Probe &probe) {
+    std::vector<int> ports;
+    Server(Probe &probe, size_t count) : ports(count, 0) {
         grpc::ServerBuilder builder;
         for (auto &port : ports)
             builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
@@ -60,8 +60,8 @@ void reset_cache(size_t capacity) {
 double percentile(std::vector<double> values, double q) {
     std::sort(values.begin(), values.end()); return values.at(static_cast<size_t>((values.size() - 1) * q));
 }
-void run_case(const std::vector<int> &ports, size_t workers, bool retained, unsigned round, std::ostream *csv) {
-    const size_t capacity = 128;
+size_t run_case(const std::vector<int> &ports, size_t workers, bool retained, unsigned round, std::ostream *csv,
+              size_t capacity = 128, size_t requests = 1024) {
     reset_cache(capacity);
     std::vector<Endpoint> endpoints;
     for (size_t i = 0; i < workers; ++i)
@@ -74,7 +74,7 @@ void run_case(const std::vector<int> &ports, size_t workers, bool retained, unsi
     size_t created = 0, peer_changes = 0;
     for (const bool warm : {true, false}) {
         const auto begin = Clock::now();
-        const size_t count = warm ? workers : 1024;
+        const size_t count = warm ? workers : requests;
         for (size_t i = 0; i < count; ++i) {
             const size_t index = i % workers;
             const auto started = Clock::now();
@@ -103,21 +103,36 @@ void run_case(const std::vector<int> &ports, size_t workers, bool retained, unsi
                 << ',' << i << ',' << index << ',' << elapsed << ',' << fresh << ',' << changed << ',' << peer << '\n';
         }
         if (!warm) {
-            check(created == (!retained && workers > capacity ? 1024 : 0), "cyclic cache miss pattern changed");
+            check(created == (!retained && workers > capacity ? requests : 0), "cyclic cache miss pattern changed");
             std::cout << "CHANNEL_RPC workers=" << workers << " capacity=" << capacity << " retained=" << retained << " round=" << round
                 << " requests=" << count << " channel_created=" << created << " peer_changes=" << peer_changes
                 << " wall_ms=" << std::chrono::duration<double, std::milli>(Clock::now() - begin).count()
                 << " rpc_p50_ms=" << percentile(latencies,.5) << " rpc_p95_ms=" << percentile(latencies,.95) << '\n';
         }
     }
+    return peer_changes;
 }
 }
-int main() {
+int main(int argc, char **argv) {
     try {
-        FileLimit descriptors;
+        const bool functional = argc == 2 && std::string(argv[1]) == "--functional";
+        check(argc == 1 || functional, "usage: transport_channel_reuse_test [--functional]");
         const auto capacity = rpc_channel_cache_capacity();
         struct Restore { size_t capacity; ~Restore() { reset_cache(capacity); } } restore{capacity};
-        Probe probe; Server server(probe);
+        Probe probe;
+        if (functional) {
+            Server server(probe, 3);
+            check(run_case(server.ports, 2, false, 0, nullptr, 2, 6) == 0,
+                "cached channels did not reuse their TCP connection");
+            check(run_case(server.ports, 3, false, 0, nullptr, 2, 6) > 0,
+                "evicted channels did not reconnect through TCP");
+            check(run_case(server.ports, 3, true, 0, nullptr, 2, 6) == 0,
+                "retained channels did not reuse their TCP connection");
+            check(probe.requests == 26, "functional TCP probe request count differs");
+            return 0;
+        }
+        FileLimit descriptors;
+        Server server(probe, 1000);
         std::ofstream csv;
         if (const auto *path = lemo::get_environment("LEMO_CHANNEL_RPC_OUTPUT")) {
             csv.open(path); check(bool(csv), "cannot open channel RPC evidence");

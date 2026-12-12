@@ -709,7 +709,7 @@ void sample_lp_ingress(d::Connection &connection) {
             "Sample stays below WHERE and retains its base occurrence output");
         const auto copy=planning_cast<const c::Sample>(sample->with_new_children({sample->child()}));
         check(copy && copy->seed()==sample->seed() && copy->fraction()==sample->fraction(),"Sample copies retain seed and fraction");
-        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);},"Sample");
+        validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before);
     }
     BoundExpression division{ExpressionKind::Divide,{TypeKind::Integer},false};
     division.children={integer_expression(1),integer_expression(2)}; // Original PG integer hint is not the native division domain.

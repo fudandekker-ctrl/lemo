@@ -317,14 +317,9 @@ void exercise(const TableDefinition &fixed) {
                 std::nullopt,window_left->region(),window_right->region());
             else physical=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),type,c::BuildRight,
                 std::nullopt,window_left->region(),window_right->region());
-            if (!merge) {
-                const auto hash_join = test::native_rdd::cast<e::joins::ShuffledHashJoinExec>(physical);
-                rejects([&]{backend->shuffled_hash_join(hash_join, window_left, window_right);},
-                    "native Join requires actual Hash Shuffle lineage");
-                continue;
-            }
-            const auto actual = test::native_rdd::cast<NativeJoinPlanningRDD>(
-                backend->sort_merge_join(test::native_rdd::cast<e::joins::SortMergeJoinExec>(physical), window_left, window_right));
+            const auto actual = test::native_rdd::cast<NativeJoinPlanningRDD>(merge
+                ? backend->sort_merge_join(test::native_rdd::cast<e::joins::SortMergeJoinExec>(physical), window_left, window_right)
+                : backend->shuffled_hash_join(test::native_rdd::cast<e::joins::ShuffledHashJoinExec>(physical), window_left, window_right));
             const auto inputs=actual->task_inputs();
             check(inputs.size()==2 && inputs[0].owner==window_left && inputs[1].owner==window_right &&
                 actual->computed_input(false) && actual->computed_input(true) && !actual->single_input_domain(),
@@ -339,7 +334,7 @@ void exercise(const TableDefinition &fixed) {
                 check(compile_native_rdd_region(*local).computation->fragment().output_schema.size()==2,
                     "whole P/F above Window Join must use the same actual child cutoffs");
             } catch (const std::exception &error) {
-                throw std::runtime_error(std::string("compile Project above Window SMJ: ") + error.what());
+                throw std::runtime_error(std::string("compile Project above Window Join: ") + error.what());
             }
             NativeRDDRegionSelection invalid{actual,{{window_left->region(),window_left,native_rdd_task_output_schema(*window_left)},
                 {inputs[1].boundary,window_right,native_rdd_task_output_schema(*window_right)}}};

@@ -15,11 +15,16 @@ import grpc
 from grpc_transport import channel, call as typed_call, _messages
 from rpc_fixture import convert,values,query_id,bind_query,label_text
 
-binary=Path(sys.argv[1]).resolve()
-fixture=Path(sys.argv[2]).resolve()
-plan_fixture=Path(sys.argv[3]).resolve()
-root=Path(tempfile.mkdtemp(prefix='cluster-service-',dir=Path(__file__).resolve().parents[1]/'runs'))
-children=[]
+if len(sys.argv) != 4:
+    raise ValueError('Usage: test_cluster_service.py <lemo> <scheduler|cli|identity> <fixture>')
+binary = Path(sys.argv[1]).resolve()
+mode = sys.argv[2]
+case_fixture = Path(sys.argv[3]).resolve()
+if mode not in ('scheduler', 'cli', 'identity'):
+    raise ValueError(f'Unknown cluster service fixture: {mode}')
+root = Path(tempfile.mkdtemp(prefix=f'cluster-service-{mode}-', dir=Path(__file__).resolve().parents[1]/'runs'))
+children = []
+coordinators = {}
 
 def cli(*args,ok=True):
     label=None
@@ -30,7 +35,8 @@ def cli(*args,ok=True):
     result=subprocess.run([str(binary),*map(str,args)],capture_output=True,text=True,timeout=40)
     if label is not None and result.returncode==0:
         bind_query(args[1],label,result.stdout.split('query_id=',1)[1].splitlines()[0])
-    assert coor.poll() is None,('coordinator exited',coor.returncode,coor.args)
+    coordinator = coordinators[str(args[1])]
+    assert coordinator.poll() is None, ('coordinator exited', coordinator.returncode, coordinator.args)
     if ok and result.returncode:
         raise AssertionError((args,result.stdout,result.stderr))
     if not ok:
@@ -49,7 +55,10 @@ def start(args,directory,label):
         for line in log.read_text().splitlines():
             if line.startswith(label+'='):
                 return line.split()[0].split('=',1)[1]
-    return proc,wait(endpoint),log
+    address = wait(endpoint)
+    if label == 'coordinator':
+        coordinators[address] = proc
+    return proc, address, log
 
 def wait(predicate,timeout=30):
     deadline=time.monotonic()+timeout
@@ -91,7 +100,8 @@ def stop(proc):
     if proc.poll() is None:
         proc.kill();proc.wait(timeout=10)
 
-try:
+def verify_scheduler():
+    fixture = case_fixture
     db=duckdb.connect()
     data=root/'data.parquet'
     db.execute(f"COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO '{data}' (FORMAT PARQUET)")
@@ -304,11 +314,35 @@ try:
     # An invalid query fails explicitly and leaves healthy capacity reusable.
     cli('cluster-submit',address,'bad','--native-query',fixture_query,'--principal','unknown');finish(address,'bad','failed')
     stop(w1);stop(w2);stop(coor)
-    # Public CLI submits owned plans; separate processes, two files and NULL semantics.
+    return {
+        'passed': ['late worker join', 'FIFO ready sets and membership resume', 'idle predecessor bypass',
+                   'queued cancellation', 'live task selection and stage rounds', 'scheduler diagnostics',
+                   'server query identity and expired handle rejection', 'global resource reservations',
+                   'real Worker SIGKILL and retry', 'stable ID restart and new generation', 'drain/resume',
+                   'running cancellation', 'result transfer', 'explicit terminal result release',
+                   'service path ownership rejection'],
+        'fifo_baseline': {
+            'workers': 1, 'slots': 2, 'first_ready_tasks': 8,
+            'first_collection_tasks': 1, 'second_tasks': 2,
+            'ready_to_reserve_ns': [row['wait_ns'] for row in grants
+                                    if row['request_id'] in (first_job.name, second_job.name)],
+            'scope': 'controlled fixture including drain wait; not a production throughput benchmark',
+        },
+    }
+
+
+def orders_files(db):
     a=root/'orders-a.parquet';b=root/'orders-b.parquet'
     db.execute('CREATE TABLE orders AS SELECT (i%13)::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i::BIGINT END amount FROM range(20000) t(i)')
     for i,path in enumerate((a,b)):
         db.execute(f"COPY (SELECT * FROM orders WHERE rowid%2={i}) TO '{path}' (FORMAT PARQUET)")
+    return a, b
+
+
+def verify_cli():
+    plan_fixture = case_fixture
+    db = duckdb.connect()
+    a, b = orders_files(db)
     db.execute("""CREATE TABLE report_orders(user_id BIGINT, amount BIGINT);
                   INSERT INTO report_orders VALUES
                   (1, 4), (1, 6), (2, 10), (2, NULL), (3, NULL), (3, NULL),
@@ -612,27 +646,72 @@ try:
         assert actual_types==public_types,(actual_types,public_types)
     with concurrent.futures.ThreadPoolExecutor(2) as executor:
         list(executor.map(query,range(len(queries))))
-    # The same client request ID in another master boot is a separate execution.
-    cli('cluster-submit',address,'after-restart','--native-query',plans[0],'--principal','fixture')
-    finish(address,'after-restart')
-    next_master_job=next((root/'pg').glob('session-*/'+query_id(address,'after-restart')))
-    next_master_events=[json.loads(line) for line in (next_master_job/'events.log').read_text().splitlines()]
-    assert next_master_events and all(row['request_id']==query_id(address,'after-restart') for row in next_master_events),next_master_events
-    assert {row['master_session'] for row in next_master_events}.isdisjoint(
-        {row['master_session'] for row in replacement_events}),(next_master_events,replacement_events)
-    assert {row['query_id'] for row in next_master_events}.isdisjoint(
-        {row['query_id'] for row in replacement_events}),(next_master_events,replacement_events)
     # Graceful shutdown must stop query threads and release the root lock.
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
-    evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','live task selection and stage rounds','scheduler diagnostics','server query identity and expired handle rejection','global resource reservations','real Worker SIGKILL and retry',
-                        'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
-                        'Spark SQL CLI cancellation, reads, ordered aggregates and outer joins against DuckDB', 'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
-              'root':str(root),'physical_multi_host':False,
-              'fifo_baseline':{'workers':1,'slots':2,'first_ready_tasks':8,'first_collection_tasks':1,'second_tasks':2,
-                               'ready_to_reserve_ns':[row['wait_ns'] for row in grants if row['request_id'] in (first_job.name,second_job.name)],
-                               'scope':'controlled fixture including drain wait; not a production throughput benchmark'}}
-    (root/'validation.json').write_text(json.dumps(evidence,indent=2))
-    print(json.dumps(evidence,indent=2))
+    return {'passed': ['Spark SQL CLI cancellation, reads, ordered aggregates and outer joins against DuckDB',
+                       'concurrent owned plans and Join aggregate versus DuckDB',
+                       'historical and mixed plan rejection', 'graceful Coordinator shutdown']}
+
+
+def verify_master_identity():
+    plan_fixture = case_fixture
+    with duckdb.connect() as db:
+        a, b = orders_files(db)
+    source = root/'service-source.bound'
+    plan = root/'service-group.bound'
+    subprocess.run([str(plan_fixture), 'source', str(a), str(source)], check=True)
+    subprocess.run([str(plan_fixture), 'service-group', str(source), str(plan), '--native'], check=True)
+    workspace = root/'identity-master'
+    arguments = [binary, 'master', '127.0.0.1:0', workspace, '--frontend-role', 'fixture',
+                 '--shared-table', f'orders={a}', '--shared-table', f'orders={b}']
+    sessions = []
+    executed = []
+    requests = []
+    for boot in (1, 2):
+        coor, address, _ = start(arguments, root/f'identity-boot-{boot}', 'coordinator')
+        first, _, _ = worker(address, f'identity-{boot}-w1')
+        second, _, _ = worker(address, f'identity-{boot}-w2')
+        wait(lambda: len([member for member in members(address) if member['state'] == 'alive']) == 2)
+        if requests:
+            with channel(address) as live:
+                try:
+                    typed_call(live, 'Cluster', 'QueryStatus', _messages().QueryId(request_id=requests[0]))
+                except grpc.RpcError as error:
+                    assert error.code() == grpc.StatusCode.INVALID_ARGUMENT, error
+                    assert 'unknown query (released or expired)' in error.details(), error.details()
+                else:
+                    raise AssertionError('new Master accepted the old query handle')
+        label = 'after-restart'
+        cli('cluster-submit', address, label, '--native-query', plan, '--principal', 'fixture')
+        finish(address, label)
+        request = query_id(address, label)
+        job = next(workspace.glob(f'session-*/{request}'))
+        events = [json.loads(line) for line in (job/'events.log').read_text().splitlines()]
+        assert events and all(row['request_id'] == request for row in events), events
+        sessions.append({row['master_session'] for row in events})
+        executed.append({row['query_id'] for row in events})
+        requests.append(request)
+        coor.send_signal(signal.SIGTERM)
+        assert coor.wait(timeout=10) == 0
+        stop(first)
+        stop(second)
+    assert requests[0] != requests[1], requests
+    assert sessions[0].isdisjoint(sessions[1]), sessions
+    assert executed[0].isdisjoint(executed[1]), executed
+    return {
+        'passed': ['same native plan in two Master boots', 'fresh query and Master session identity',
+                   'old query handle fenced after graceful restart'],
+        'boots': [{'request_id': request, 'master_sessions': sorted(session), 'query_ids': sorted(queries)}
+                  for request, session, queries in zip(requests, sessions, executed)],
+    }
+
+
+try:
+    run = {'scheduler': verify_scheduler, 'cli': verify_cli, 'identity': verify_master_identity}
+    evidence = run[mode]()
+    evidence.update(root=str(root), physical_multi_host=False)
+    (root/'validation.json').write_text(json.dumps(evidence, indent=2))
+    print(json.dumps(evidence, indent=2))
 finally:
     for proc in reversed(children):stop(proc)
     print('evidence='+str(root),flush=True)
