@@ -39,6 +39,20 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 每个具名场景应能说明保护哪项承诺、经过哪些生产接口、主要断言及失败边界。语义测试不能只用非空、行数或进程退出码代替完整结果；探活检查可以只验可达性，但不据此声明语义正确。结构断言只保护必要合同，不固定无关 Stage 数量或某个合法优化策略。
 
+#### UT 评审指引
+
+评审新增或修改的 UT 时，先定位生产调用方依赖的模块契约，再检查用例能否发现该契约被破坏。一个注册入口可以包含同一模块的多个具名场景。固定会影响判定的输入、时钟或事件顺序，确保失败信息能定位到场景和违反的预期。预期值由契约、手写结果或独立参考给出，避免用被测实现生成自己的预期。
+
+| 契约 | 评审要点 | 现有示例 |
+|---|---|---|
+| 状态与错误 | 选择能改变状态转换的输入。重复、过期身份或非法转换涉及副作用时，同时检查返回结果和受保护状态。 | `dataset` 核对选中身份，并检查重复注册时 epoch 保持不变。见 [dataset_test.cpp](../../modules/query/runtime/master/tests/dataset_test.cpp)。 |
+| 协议与数据 | 检查生产消费者依赖的字段语义和边界。兼容性属于契约时，按承诺范围检查缺省字段、拒绝行为或稳定表示。 | `task_protocol` 有失败信息、结果端口和稀疏字段的往返场景。见 [task_test.cpp](../../modules/cluster/protocol/tests/task_test.cpp)。 |
+| 优化器改写 | 同时覆盖合法改写和能区分适用条件的反例。结构断言固定规则承诺的改写及下游依赖的属性。涉及 NULL、短路或求值错误等语义风险时，用小输入验证可观察行为。 | `catalyst_eliminate_limits` 区分全局与分区行数上界；`catalyst_constant_propagation` 用含 NULL 的输入检查过滤语义。见 [eliminate_limits_test.cpp](../../modules/query/catalyst/tests/eliminate_limits_test.cpp) 和 [constant_propagation_test.cpp](../../modules/query/catalyst/tests/constant_propagation_test.cpp)。 |
+
+模块直接依赖 DuckDB 时，可用真实内核检查模块语义。验证优化、Task 编译与执行之间的生产交接时，按 IT 归类。选择断言和反例时以本次变化影响的契约为准，沿用现有测试框架和断言方式。
+
+#### 夹具与测试取舍
+
 夹具只准备场景需要的数据和服务，拥有独立目录、端口、进程及清理责任。故障钩子只能控制被验收的故障边界，不另写执行算法或输出选择权威。兼容场景可共享不可变输入或批量摊薄启动，但需保留状态隔离、具名结果、单场景执行及异常清理；权限、连接、快照和恢复场景不因共享夹具失去前提。当前 resident 专项仍独立启动，批量执行是后续实现事项。
 
 删除测试的依据是产品行为已退役，或有效断言已由相同前提、边界和判错能力的场景承接。相似 SQL、共用 helper、耗时较长或另一层已通过都不是充分依据；不为保留无生产消费者的测试维持第二套实现。性能与资源治理保留真实故障条件和断言，先消除重复准备与计算。
@@ -74,6 +88,51 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 ## 当前回归证据与待恢复入口
 
 历史记录中的产品名称、引擎字段和路径标签已统一为 Lemo；提交、计时、状态与原始摘要保持原证据含义。归一后的路径标签不表示原部署目录已改名；需要原始拼写和字节时查相应历史 Git 版本。名称整理不构成新制品的运行验证。
+
+### UT 覆盖盘点
+
+本轮按风险抽查选中输出身份、Task 回执、Worker 资源准入、结果流和优化器改写。先记录能定位到生产合同和现有断言的缺口，汇总评审后再确定用例改动。本轮的收尾条件是每类关键合同都有代表性源码核对以及明确的已覆盖和待补边界。注册入口数不作为完成条件。全量入口及每种输入组合未逐项核查。
+
+#### Dataset 输出选择
+
+状态：已补用例。原盘点基线为 `51205fde1`，范围限于 `dataset` 入口中的登记、完成、失效和替换。盘点覆盖状态根据源码断言判定。行为定义见 [Master 输出管理合同](../design/master.md)和 [OutputTracker 登记与失效实现](../../modules/query/runtime/master/src/query/output_tracker.cpp)。
+
+| 契约 | `dataset` 的源码证据 | 本轮补充的断言 |
+|---|---|---|
+| 选齐生产者后才完成 Stage | 部分选中时拒绝完成和读取；选齐后生成物化，重复完成保持 generation。 | — |
+| 有效选择在失效前不可替换 | 相同 Attempt 的重复登记不推进 epoch；修改其输出元数据时拒绝，保持已有 generation。 | 用回执及位置均合法的 Attempt 1 尝试替换仍有效的 Attempt 0，断言拒绝，且选中身份、epoch 和 generation 保持不变。 |
+| Attempt 不可倒退 | 已失效 Attempt 不能重新登记。 | 先登记并失效 Attempt 1，再提交从未登记或失效过的 Attempt 0，以单独检查最新 Attempt 围栏。断言拒绝，任务仍未选中、Stage 未就绪且 epoch 保持不变。 |
+| 精确失效及替换 | 外部或重复失效不推进 epoch；精确失效保留其他生产者及旧快照。替换后生成下一代，旧身份不能撤销新选择。 | — |
+
+断言见 [Dataset 测试](../../modules/query/runtime/master/tests/dataset_test.cpp)。两个反例均补在原 `dataset` 入口。真实取数失败、调度补算和消费者重新取得结果由 IT 验证。
+
+#### Task 结果回执
+
+状态：已补用例。原盘点基线为 `51205fde1`，范围限于 `task_protocol` 对 `validate_result_receipt` 的直接断言。依据为 [Task 协议](../reference/protocols/task.md)、[回执校验实现](../../modules/cluster/protocol/src/task.cpp)和 [Task 协议测试](../../modules/cluster/protocol/tests/task_test.cpp)。
+
+| 契约 | `task_protocol` 的源码证据 | 本轮补充的断言 |
+|---|---|---|
+| 回执绑定到已准入的身份和输出意图 | 合法回执通过，错误 Attempt、错误表写入意图、空输出被拒绝。测试区分回执校验和任务定义准入。 | — |
+| 每个预期输出坐标恰好出现一次，每个输出文件路径唯一 | 追加重复输出会拒绝，但也使总数超出预期，无法单独证明坐标或路径校验。 | 从至少两条合法输出开始，分别制造等长的重复坐标和重复路径。重复坐标时保留各自路径；重复路径时保留各自坐标。 |
+| 指标回执的状态文件字段必须自洽 | 原始定义和缓存计算基座均校验无文件的零状态、缺失、重复及错误指标定义。 | 保持指标身份正确，补合法的有文件非零状态，再分别验证零状态带文件、非零状态摘要非法时拒绝。这里检查回执描述，真实文件读取和摘要核验按对应交接测试。 |
+
+两个反例均补在原 `task_protocol` 入口，指标字段校验沿用原始定义与缓存基座的对照。
+
+#### Worker Shuffle 暂存准入
+
+状态：已补用例。原盘点基线为 `51205fde1`。`worker_input_budget` 已检查完整暂存、忙时回退、磁盘刚好容纳窗口、并发准入和取消后复用。抽查范围限于 [reserve_task_staging 实现](../../modules/cluster/worker/src/shuffle_io.cpp)及[预算测试](../../modules/cluster/worker/tests/input_budget_test.cpp)。
+
+原有磁盘场景的可用空间恰好容纳窗口。已补反例沿用总量 96 MiB、最大块 32 MiB、窗口 64 MiB，分别给出 64 MiB 和 64 MiB 减一字节的磁盘余量。后者检查拒绝，并确认全部预算仍可申请。继续使用字节账本夹具，实际磁盘故障及储存清理由原交接测试承担。
+
+#### Parquet 结果流
+
+状态：已补用例。原盘点基线为 `51205fde1`。`result_stream` 已检查读完和 EOF、类型转换、Schema 类型不符、打开前取消以及单个超大 VARCHAR/BLOB 单元。依据为[结果流实现](../../modules/engine/executor/src/result_stream.cpp)及[结果流测试](../../modules/engine/executor/tests/result_stream_test.cpp)。
+
+单元格大小与整行累计大小是两个独立上限。原有大值用例只有一列，会先命中单元格校验。已补反例使用两个均合法的 VARCHAR 单元，分别组成恰好 512 KiB 和超过上限一字节的行，断言前者完整返回、后者按行大小限制失败。另一个已补反例是在已经读出首行、结果仍有缓冲行时取消，断言下一次读取抛出 `Cancelled`，且独立流仍可读。该场景不要求并发协调 Fetch，也不声明覆盖远端取消。
+
+#### 优化器规则抽查
+
+源码核对基线为 `51205fde1`。`catalyst_eliminate_limits` 已对照全局与分区行数上界、未知上界、零行输出属性和整数宽度；`catalyst_constant_propagation` 已对照普通等号与 NULL-safe 等号，并保留能观察到三值逻辑差异的反例。本次在这些已选契约中未确认需要新增的 UT。其他规则、规则组合及执行交接未逐项核查。见 [LIMIT 消除测试](../../modules/query/catalyst/tests/eliminate_limits_test.cpp)及[常量传播测试](../../modules/query/catalyst/tests/constant_propagation_test.cpp)。
 
 <a id="module-decoupling-20261127"></a>
 ### 八模块接口解耦与构建（2026-11-27）

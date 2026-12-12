@@ -26,6 +26,15 @@ int main() {
         auto wrong=schema;wrong[0].type={TypeKind::Integer};rejects([&]{ParquetResultStream invalid(instance,file.string(),wrong);});
         ParquetResultStream stopped(instance,file.string(),schema);stopped.request_stop();rejects([&]{stopped.next();});
         ParquetResultStream healthy(instance,file.string(),schema);check(bool(healthy.next()));
+        ParquetResultStream parallel_reader(instance, file.string(), schema);
+        const auto parallel_first = parallel_reader.next();
+        check(parallel_first && (*parallel_first)[0] == "0");
+        healthy.request_stop();
+        bool cancelled_after_read = false;
+        try { healthy.next(); } catch (const Cancelled &) { cancelled_after_read = true; }
+        check(cancelled_after_read);
+        const auto parallel_second = parallel_reader.next();
+        check(parallel_second && (*parallel_second)[0] == "1");
         ParquetResultStream deferred(instance,file.string(),schema,ResultStreamStart::Deferred);
         const auto deferred_row=deferred.next();
         check(deferred_row && deferred_row->size()==6 && (*deferred_row)[0]=="0" && !(*deferred_row)[1] &&
@@ -81,6 +90,19 @@ int main() {
         ParquetResultStream blob_bound(instance,large_blob.string(),{{1,"value",{TypeKind::Blob},true}});rejects([&]{blob_bound.next();});
         const auto big=root/"big.parquet";db.query("COPY (SELECT repeat('x',600000)::VARCHAR AS label) TO "+sql_string(big.string())+" (FORMAT PARQUET)");
         ParquetResultStream huge(instance,big.string(),{{1,"label",{TypeKind::Varchar},true}});rejects([&]{huge.next();});
+        const auto wide = root / "wide.parquet";
+        db.query("COPY (SELECT repeat('a', 262144) AS a, repeat('b', 262144 + i::INTEGER) AS b "
+            "FROM range(2) t(i) ORDER BY i) TO " + sql_string(wide.string()) + " (FORMAT PARQUET)");
+        ParquetResultStream wide_reader(instance, wide.string(), {
+            {1, "a", {TypeKind::Varchar}, false}, {2, "b", {TypeKind::Varchar}, false}});
+        const auto exact = wide_reader.next();
+        check(exact && exact->size() == 2 && (*exact)[0] == std::string(262144, 'a') &&
+            (*exact)[1] == std::string(262144, 'b'));
+        bool row_limit = false;
+        try { wide_reader.next(); } catch (const std::runtime_error &error) {
+            row_limit = std::string(error.what()) == "result row exceeds transfer limit";
+        }
+        check(row_limit);
         std::cout<<"PASS one-chunk result stream, exact scalar types, NULL/Unicode/decimal, schema rejection, cancellation isolation and oversized cell bound\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

@@ -181,6 +181,18 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     check(tracker.block(ref)->source.key!=consumer1->source.key && tracker.block(ref)->epoch>consumer1->epoch);
     check(tracker.outputs_on_worker(first.worker.endpoint,"worker-a").size()==1 &&
         tracker.outputs_on_worker(first.worker.endpoint,"worker-new").size()==1);
+    OutputTracker fenced(plan, "q", std::string(64, 'a'));
+    check(fenced.register_selected(first) && fenced.register_selected(second));
+    check(fenced.complete(stage)->generation == 1);
+    rejects([&] { fenced.register_selected(replacement); });
+    check(fenced.selected(stage, ref.task_id)->local.identity == first.local.identity &&
+        fenced.epoch() == 2 && fenced.materialization(stage)->generation == 1);
+
+    OutputTracker latest_only(plan, "q", std::string(64, 'a'));
+    check(latest_only.register_selected(replacement));
+    check(latest_only.invalidate(replacement.local.identity));
+    rejects([&] { latest_only.register_selected(first); });
+    check(!latest_only.selected(stage, ref.task_id) && !latest_only.ready(stage) && latest_only.epoch() == 2);
     // Rebuild accepts only caller-verified records; runtime generations are not evidence.
     OutputTracker restored(plan,"q",std::string(64,'a'));
     restored.register_selected(replacement);restored.register_selected(second);

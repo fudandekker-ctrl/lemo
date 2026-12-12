@@ -682,6 +682,19 @@ int main() {
                     rejects([&]{validate_result_receipt(binding,bad);});
                     bad=receipt;bad.metrics.front().definition=std::string(64,'f');
                     rejects([&]{validate_result_receipt(binding,bad);});
+                    auto with_file = receipt;
+                    auto &state = with_file.metrics.front();
+                    state.zero = false;
+                    state.path = "/objects/metric-state";
+                    state.bytes = 12;
+                    state.sha256 = std::string(64, 'a');
+                    validate_result_receipt(binding, with_file);
+                    bad = with_file;
+                    bad.metrics.front().zero = true;
+                    rejects([&] { validate_result_receipt(binding, bad); });
+                    bad = with_file;
+                    bad.metrics.front().sha256.back() = 'g';
+                    rejects([&] { validate_result_receipt(binding, bad); });
                 }
                 RemoteTask remote; remote.spec = spec; remote.files.resize(spec.inputs.size());
                 bool shared = false;
@@ -1993,6 +2006,17 @@ int main() {
                 // This boundary checks receipts only; it never admits unadmitted.
                 validate_result_receipt(unadmitted,receipt);
             }
+            auto partitioned_binding = region_request.spec;
+            partitioned_binding.output_ports = {{0, OutputLayout::Hash, 2, 0, explicit_region.output_schema.front().id}};
+            ResultManifest two_outputs{partitioned_binding.identity, {
+                {0, "/objects/part-0", 1, 12}, {1, "/objects/part-1", 1, 12}}};
+            validate_result_layout(partitioned_binding, two_outputs);
+            auto duplicate_coordinate = two_outputs;
+            duplicate_coordinate.outputs.back().partition = 0;
+            rejects([&] { validate_result_receipt(partitioned_binding, duplicate_coordinate); });
+            auto duplicate_path = two_outputs;
+            duplicate_path.outputs.back().path = duplicate_path.outputs.front().path;
+            rejects([&] { validate_result_receipt(partitioned_binding, duplicate_path); });
             const auto region_snapshot = make_remote_task_snapshot(region_request);
             require(region_snapshot.spec.computation_base == region_base &&
                 encode_task_spec(region_snapshot.spec) == encoded && required_task_protocol(region_snapshot.spec) == 36,

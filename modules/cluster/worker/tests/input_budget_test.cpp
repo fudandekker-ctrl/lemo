@@ -159,6 +159,18 @@ int main(int argc,char **argv) {
             full.hold.reset();fallback.hold.reset();
             auto disk=quota.reserve_task_staging(96*mib,32*mib,64*mib,[]{});
             require(disk.bytes==64*mib,"complete residency ignored available disk");disk.hold.reset();
+            bool disk_short = false;
+            try {
+                quota.reserve_task_staging(96*mib, 32*mib, 64*mib-1, [] {});
+            } catch (const std::runtime_error &error) {
+                disk_short = std::string(error.what()) == "insufficient free disk for task inputs";
+            }
+            require(disk_short, "Task window accepted disk one byte below its requirement");
+            int admission_checks = 0;
+            auto after_disk_rejection = quota.reserve_task_staging(160*mib, 160*mib, 160*mib, [&] {
+                require(++admission_checks == 1, "disk rejection retained staging quota");
+            });
+            after_disk_rejection.hold.reset();
             auto large=quota.reserve_task_staging(192*mib,32*mib,256*mib,[]{});
             require(large.bytes==64*mib,"oversized total did not retain the legal window fallback");large.hold.reset();
             // Competing complete requests must atomically reserve or fall back,
