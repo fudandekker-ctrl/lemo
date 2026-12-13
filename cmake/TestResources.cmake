@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  result_cursor_contract
   application_cli_admission
   application_parameter_contract application_compaction_contract application_open_table_contract
   foundation_artifact_contract

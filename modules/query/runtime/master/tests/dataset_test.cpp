@@ -383,6 +383,57 @@ TEST(Dataset, CoalesceTargetsAndBoundaries) {
     rejects([&] { coalesce_shuffle_boundaries({1},0,0); });
 }
 
+TEST(Dataset, CoalesceEmptyDomainsAndExactTargetsHaveFixedBoundaries) {
+    EXPECT_TRUE(coalesce_group_parallelism({}, 3).empty());
+    EXPECT_TRUE(coalesce_shuffle_targets({}, 5, 1, 3).empty());
+    EXPECT_TRUE(coalesce_shuffle_boundaries({}, 5, 1).empty());
+    EXPECT_EQ(coalesce_shuffle_boundaries({0}, 5, 0), (std::vector<uint32_t>{0, 1}));
+    EXPECT_EQ(coalesce_shuffle_boundaries({5}, 5, 5), (std::vector<uint32_t>{0, 1}));
+    EXPECT_EQ(coalesce_shuffle_boundaries({2, 3, 5}, 5, 0), (std::vector<uint32_t>{0, 2, 3}));
+}
+
+TEST(Dataset, CoalesceInvalidPoliciesRejectBeforeEmptyDomainShortCircuit) {
+    EXPECT_THROW(coalesce_group_parallelism({}, 0), std::runtime_error);
+    EXPECT_THROW(coalesce_shuffle_targets({}, 0, 1, 1), std::runtime_error);
+    EXPECT_THROW(coalesce_shuffle_targets({}, 1, 0, 1), std::runtime_error);
+    EXPECT_THROW(coalesce_shuffle_targets({}, 1, 1, 0), std::runtime_error);
+    EXPECT_THROW(coalesce_shuffle_boundaries({}, 0, 0), std::runtime_error);
+    EXPECT_THROW(coalesce_shuffle_boundaries({}, 4, 5), std::runtime_error);
+    EXPECT_THROW(coalesce_shuffle_boundaries({1}, 4, 5), std::runtime_error);
+    EXPECT_EQ(coalesce_shuffle_boundaries({1}, 4, 4), (std::vector<uint32_t>{0, 1}));
+}
+
+TEST(Dataset, CoalesceMinimumFragmentChoosesAdjacentIntervalWithoutDroppingBuckets) {
+    // A small middle interval joins its smaller predecessor when the next block
+    // is larger; otherwise it joins the next interval, even across the target.
+    EXPECT_EQ(coalesce_shuffle_boundaries({6, 1, 8}, 6, 2), (std::vector<uint32_t>{0, 2, 3}));
+    EXPECT_EQ(coalesce_shuffle_boundaries({4, 1, 4}, 4, 2), (std::vector<uint32_t>{0, 1, 3}));
+    EXPECT_EQ(coalesce_shuffle_boundaries({0, 4, 0, 1}, 4, 2), (std::vector<uint32_t>{0, 4}));
+    EXPECT_EQ(coalesce_shuffle_boundaries({0, 0}, 4, 4), (std::vector<uint32_t>{0, 2}));
+}
+
+TEST(Dataset, CoalesceOverflowRejectsWithoutMutatingInputsAndSubsequentCallsRemainUsable) {
+    const std::vector<uint64_t> sizes{1, UINT64_MAX};
+    try {
+        (void)coalesce_shuffle_boundaries(sizes, UINT64_MAX, 2);
+        FAIL() << "overflowing merged interval was accepted";
+    } catch (const std::runtime_error &error) {
+        EXPECT_EQ(std::string(error.what()), "dataset graph: coalesce statistics overflow");
+    }
+    EXPECT_EQ(sizes, (std::vector<uint64_t>{1, UINT64_MAX}));
+    EXPECT_EQ(coalesce_shuffle_boundaries(sizes, UINT64_MAX, 1), (std::vector<uint32_t>{0, 1, 2}));
+    EXPECT_EQ(coalesce_shuffle_boundaries({UINT64_MAX}, UINT64_MAX, 0), (std::vector<uint32_t>{0, 1}));
+}
+
+TEST(Dataset, CoalesceParallelismRoundsSharesAndTargetsRespectMinimumAndAdvisory) {
+    EXPECT_EQ(coalesce_group_parallelism({1, 1, 1}, 2), (std::vector<uint32_t>{1, 1, 1}));
+    EXPECT_EQ(coalesce_group_parallelism({1, 3}, 2), (std::vector<uint32_t>{1, 2}));
+    EXPECT_EQ(coalesce_shuffle_targets({5}, 100, 1, 2), (std::vector<uint64_t>{3}));
+    EXPECT_EQ(coalesce_shuffle_targets({0, 0}, 100, 7, 2), (std::vector<uint64_t>{7, 7}));
+    EXPECT_EQ(coalesce_shuffle_targets({1000}, 10, 1, 2), (std::vector<uint64_t>{10}));
+    EXPECT_EQ(coalesce_shuffle_targets({1}, 10, 7, 2), (std::vector<uint64_t>{7}));
+}
+
 TEST(Dataset, NativeRange) {
     native_range_contracts();
 }
@@ -458,6 +509,478 @@ TEST(Dataset, SnapshotLifetime) { selected_output_contract("snapshot"); }
 TEST(Dataset, InputSnapshot) { selected_output_contract("inputs"); }
 TEST(Dataset, JobRebinding) { selected_output_contract("job"); }
 TEST(Dataset, LocationRejections) { selected_output_contract("locations"); }
+
+namespace {
+class OutputTrackerContracts : public ::testing::Test {
+protected:
+    ExecutionPlan plan;
+    std::unique_ptr<OutputTracker> tracker;
+    void SetUp() override {
+        // Owned metadata only: these source names are never opened by this UT.
+        plan = lemo::test::native_shuffle_tasks({"/fixture/a.parquet", "/fixture/b.parquet"}, 2);
+        tracker = std::make_unique<OutputTracker>(plan, "q", std::string(64, 'a'));
+    }
+    SelectedTaskOutput output(uint32_t task, uint32_t attempt = 0) const {
+        ResultManifest manifest{{"q", 0, task, attempt}, {}};
+        for (uint32_t bucket = 0; bucket < 2; ++bucket) {
+            const auto key = remote_task_key(manifest.identity) + output_suffix(0, bucket);
+            manifest.outputs.push_back({bucket, std::filesystem::path("/objects") / key, bucket + 3, (bucket + 1) * 10});
+        }
+        return tracked(manifest);
+    }
+    void select_all() {
+        ASSERT_TRUE(tracker->register_selected(output(0)));
+        ASSERT_TRUE(tracker->register_selected(output(1)));
+        ASSERT_NE(tracker->complete(0), nullptr);
+    }
+    void expect_ready_unchanged(const std::shared_ptr<const Materialization> &snapshot,
+                                const SelectedTaskOutput *first, const SelectedTaskOutput *second) {
+        EXPECT_EQ(tracker->epoch(), 2u);
+        EXPECT_EQ(tracker->selected_count(0), 2u);
+        ASSERT_TRUE(tracker->ready(0));
+        EXPECT_EQ(tracker->selected(0, 0), first);
+        EXPECT_EQ(tracker->selected(0, 1), second);
+        EXPECT_EQ(tracker->materialization_snapshot(0), snapshot);
+        EXPECT_EQ(tracker->complete(0), snapshot.get());
+        EXPECT_EQ(snapshot->generation, 1u);
+        EXPECT_EQ(snapshot->blocks.size(), 4u);
+    }
+};
+}
+
+TEST_F(OutputTrackerContracts, IdenticalReplayKeepsSelectedOwnerAndCompletedGeneration) {
+    auto caller = output(0);
+    const auto original = caller;
+    ASSERT_TRUE(tracker->register_selected(caller));
+    const auto *owner = tracker->selected(0, 0);
+    ASSERT_NE(owner, nullptr);
+    caller.sha256[0] = std::string(64, 'c');
+    caller.sources[0].fallback_key = "caller-mutated";
+    caller.local.outputs[0].rows = 999;
+    EXPECT_EQ(owner->sha256[0], std::string(64, 'b'));
+    EXPECT_EQ(owner->local.outputs[0].rows, 3u);
+    EXPECT_NE(owner->sources[0].fallback_key, "caller-mutated");
+    EXPECT_FALSE(tracker->register_selected(original));
+    EXPECT_EQ(tracker->epoch(), 1u);
+    EXPECT_EQ(tracker->selected(0, 0), owner);
+    ASSERT_TRUE(tracker->register_selected(output(1)));
+    ASSERT_NE(tracker->complete(0), nullptr);
+    const auto snapshot = tracker->materialization_snapshot(0);
+    const auto *peer = tracker->selected(0, 1);
+    EXPECT_FALSE(tracker->register_selected(original));
+    expect_ready_unchanged(snapshot, owner, peer);
+}
+
+TEST_F(OutputTrackerContracts, ConflictingValidMetadataCannotReplaceACompletedSelection) {
+    ASSERT_NO_FATAL_FAILURE(select_all());
+    const auto snapshot = tracker->materialization_snapshot(0);
+    const auto *first = tracker->selected(0, 0), *second = tracker->selected(0, 1);
+    const std::vector<std::pair<std::string, std::function<void(SelectedTaskOutput &)>>> mutations{
+        {"digest", [](auto &value) { value.sha256[0] = std::string(64, 'c'); }},
+        {"rows", [](auto &value) { ++value.local.outputs[0].rows; }},
+        {"bytes", [](auto &value) { ++value.local.outputs[0].bytes; ++value.sources[0].bytes; }},
+        {"incarnation", [](auto &value) { value.worker.incarnation = "new-incarnation"; }},
+        {"registration", [](auto &value) { value.worker.registration = "new-registration"; }},
+        {"fallback", [](auto &value) { value.sources[0].fallback_key = "another-mirror"; }},
+        {"higher-attempt", [&](auto &value) { value = output(0, 1); }}
+    };
+    for (const auto &[name, mutate] : mutations) {
+        SCOPED_TRACE(name);
+        auto candidate = output(0); mutate(candidate);
+        EXPECT_THROW(tracker->register_selected(candidate), std::invalid_argument);
+        expect_ready_unchanged(snapshot, first, second);
+        EXPECT_EQ(first->sha256[0], std::string(64, 'b'));
+        EXPECT_EQ(first->local.outputs[0].rows, 3u);
+        EXPECT_EQ(first->local.outputs[0].bytes, 10u);
+        EXPECT_FALSE(tracker->register_selected(output(0)));
+    }
+}
+
+TEST_F(OutputTrackerContracts, ForeignQueryUnknownStageAndUnknownTaskCannotDisturbReadyOutputs) {
+    ASSERT_NO_FATAL_FAILURE(select_all());
+    const auto snapshot = tracker->materialization_snapshot(0);
+    const auto *first = tracker->selected(0, 0), *second = tracker->selected(0, 1);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        SCOPED_TRACE(mode);
+        auto candidate = output(0);
+        if (mode == 0) candidate.local.identity.query_id = "foreign";
+        if (mode == 1) candidate.local.identity.stage_id = 99;
+        if (mode == 2) candidate.local.identity.task_id = 99;
+        EXPECT_THROW(tracker->register_selected(candidate), std::invalid_argument);
+        expect_ready_unchanged(snapshot, first, second);
+    }
+    EXPECT_FALSE(tracker->register_selected(output(1)));
+    expect_ready_unchanged(snapshot, first, second);
+}
+
+TEST_F(OutputTrackerContracts, InvalidPeerReceiptLeavesSiblingAndAttemptAdmissionUnchanged) {
+    const std::vector<std::pair<std::string, std::function<void(SelectedTaskOutput &)>>> mutations{
+        {"missing-partition", [](auto &value) { value.local.outputs.pop_back(); }},
+        {"duplicate-partition", [](auto &value) { value.local.outputs[1].partition = 0; }},
+        {"unknown-port", [](auto &value) { value.local.outputs[0].port = 9; }},
+        {"missing-hash", [](auto &value) { value.sha256.pop_back(); }},
+        {"short-hash", [](auto &value) { value.sha256[0] = std::string(63, 'b'); }},
+        {"invalid-hash", [](auto &value) { value.sha256[0] = std::string(64, 'G'); }},
+        {"source-owner", [](auto &value) { ++value.sources[0].owner.port; }},
+        {"source-key", [](auto &value) { value.sources[0].key += "-foreign"; }},
+        {"source-bytes", [](auto &value) { ++value.sources[0].bytes; }},
+        {"source-origin", [](auto &value) { value.sources[0].origin = InputOrigin::Unknown; }},
+        {"missing-location", [](auto &value) { value.sources.pop_back(); }},
+        {"fallback-endpoint", [](auto &value) { value.sources[0].fallback.port = 0; }}
+    };
+    ASSERT_TRUE(tracker->register_selected(output(0)));
+    const auto *sibling = tracker->selected(0, 0);
+    for (const auto &[name, mutate] : mutations) {
+        SCOPED_TRACE(name);
+        // A rejected future Attempt must not poison admission of valid Attempt 0.
+        auto candidate = output(1, 99); mutate(candidate);
+        // Receipt validation and location validation have distinct error owners.
+        EXPECT_THROW(tracker->register_selected(candidate), std::exception);
+        EXPECT_EQ(tracker->epoch(), 1u);
+        EXPECT_EQ(tracker->selected_count(0), 1u);
+        EXPECT_EQ(tracker->selected(0, 0), sibling);
+        EXPECT_EQ(tracker->selected(0, 1), nullptr);
+        EXPECT_FALSE(tracker->ready(0));
+    }
+    ASSERT_TRUE(tracker->register_selected(output(1)));
+    const auto *view = tracker->complete(0);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->generation, 1u);
+    EXPECT_EQ(view->blocks.size(), 4u);
+    EXPECT_EQ(tracker->epoch(), 2u);
+}
+
+TEST_F(OutputTrackerContracts, IncompleteCompletionDoesNotPublishOrConsumeMaterializationGeneration) {
+    EXPECT_THROW(tracker->complete(0), std::invalid_argument);
+    EXPECT_EQ(tracker->epoch(), 0u);
+    ASSERT_TRUE(tracker->register_selected(output(0)));
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        EXPECT_THROW(tracker->complete(0), std::invalid_argument);
+        EXPECT_THROW(tracker->materialization_snapshot(0), std::invalid_argument);
+        EXPECT_THROW(tracker->block({0, 0, 0, 0}), std::invalid_argument);
+        EXPECT_EQ(tracker->epoch(), 1u);
+        EXPECT_EQ(tracker->selected_count(0), 1u);
+        EXPECT_FALSE(tracker->ready(0));
+    }
+    ASSERT_TRUE(tracker->register_selected(output(1)));
+    const auto *view = tracker->complete(0);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->generation, 1u);
+    EXPECT_EQ(view->statistics.port_partitions.at({0, 0}).rows, 6u);
+    EXPECT_EQ(view->statistics.port_partitions.at({0, 1}).rows, 8u);
+}
+
+TEST_F(OutputTrackerContracts, MultipleRepairsFenceEveryOldAttemptAndPreserveSiblingOwnership) {
+    ASSERT_NO_FATAL_FAILURE(select_all());
+    const auto *sibling = tracker->selected(0, 1);
+    for (uint32_t attempt = 1; attempt <= 3; ++attempt) {
+        SCOPED_TRACE(attempt);
+        const auto old_snapshot = tracker->materialization_snapshot(0);
+        const auto previous = output(0, attempt - 1);
+        ASSERT_TRUE(tracker->invalidate(previous.local.identity));
+        EXPECT_FALSE(tracker->ready(0));
+        EXPECT_EQ(tracker->selected_count(0), 1u);
+        EXPECT_EQ(tracker->selected(0, 1), sibling);
+        EXPECT_FALSE(tracker->invalidate(previous.local.identity));
+        EXPECT_THROW(tracker->register_selected(previous), std::invalid_argument);
+        ASSERT_TRUE(tracker->register_selected(output(0, attempt)));
+        const auto *view = tracker->complete(0);
+        ASSERT_NE(view, nullptr);
+        EXPECT_EQ(view->generation, attempt + 1u);
+        EXPECT_EQ(tracker->epoch(), 2u + 2u * attempt);
+        EXPECT_EQ(old_snapshot->generation, attempt);
+        for (uint32_t stale = 0; stale < attempt; ++stale) {
+            const auto obsolete = output(0, stale);
+            EXPECT_FALSE(tracker->invalidate(obsolete.local.identity));
+            EXPECT_THROW(tracker->register_selected(obsolete), std::invalid_argument);
+        }
+        EXPECT_FALSE(tracker->invalidate({"foreign", 0, 0, attempt}));
+        EXPECT_FALSE(tracker->invalidate({"q", 99, 0, attempt}));
+        EXPECT_FALSE(tracker->invalidate({"q", 0, 99, attempt}));
+        EXPECT_FALSE(tracker->invalidate({"q", 0, 0, attempt + 1}));
+        EXPECT_EQ(tracker->selected(0, 1), sibling);
+        EXPECT_EQ(tracker->complete(0), view);
+        EXPECT_EQ(tracker->epoch(), 2u + 2u * attempt);
+        const auto block = tracker->block({0, 0, 0, 0});
+        ASSERT_TRUE(block);
+        EXPECT_EQ(block->producer.attempt_id, attempt);
+        EXPECT_EQ(block->output.rows, 3u);
+        EXPECT_EQ(block->sha256, std::string(64, 'b'));
+        EXPECT_EQ(block->source.key, output(0, attempt).sources[0].key);
+    }
+}
+
+TEST_F(OutputTrackerContracts, InvalidJobRebindingPreservesOwnersAndAllowsNextLegalJob) {
+    ASSERT_NO_FATAL_FAILURE(select_all());
+    const auto snapshot = tracker->materialization_snapshot(0);
+    const auto *first = tracker->selected(0, 0), *second = tracker->selected(0, 1);
+    auto changed = plan;
+    changed.stages[0].tasks[0].inputs[0].uri += ".changed";
+    EXPECT_THROW(tracker->begin_job(make_plan_snapshot(changed, "q")), std::invalid_argument);
+    expect_ready_unchanged(snapshot, first, second);
+    auto successor = plan;
+    successor.stages.back().id = 2; successor.result_stage = 2;
+    tracker->begin_job(make_plan_snapshot(successor, "q"));
+    EXPECT_FALSE(tracker->ready(0));
+    EXPECT_EQ(tracker->selected(0, 0), first);
+    EXPECT_EQ(tracker->selected(0, 1), second);
+    EXPECT_EQ(tracker->epoch(), 2u);
+    const auto *view = tracker->complete(0);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->generation, 2u);
+    EXPECT_EQ(snapshot->generation, 1u);
+    EXPECT_EQ(tracker->inputs(2).size(), 2u);
+}
+
+TEST_F(OutputTrackerContracts, ReleasedTrackerDataLivesUntilLastSnapshotAndInputOwnerExits) {
+    ASSERT_NO_FATAL_FAILURE(select_all());
+    auto snapshot = tracker->materialization_snapshot(0);
+    auto inputs = tracker->inputs(1);
+    std::weak_ptr<const ResultManifest> retained = snapshot->blocks.producers.front();
+    const auto *selected = tracker->selected(0, 0);
+    tracker->release(); tracker->release();
+    EXPECT_FALSE(retained.expired());
+    ASSERT_EQ(inputs.size(), 2u);
+    EXPECT_EQ(inputs.at({0, 0}).get(), selected);
+    EXPECT_EQ(inputs.at({0, 0})->local.identity.query_id, "q");
+    EXPECT_EQ(snapshot->generation, 1u);
+    EXPECT_EQ(snapshot->blocks.size(), 4u);
+    EXPECT_THROW(tracker->register_selected(output(0)), std::invalid_argument);
+    EXPECT_THROW(tracker->complete(0), std::invalid_argument);
+    EXPECT_THROW(tracker->inputs(1), std::invalid_argument);
+    EXPECT_FALSE(tracker->invalidate({"q", 0, 0, 0}));
+    EXPECT_TRUE(tracker->outputs_on_worker({"127.0.0.1", 9001}, "worker-a").empty());
+    snapshot.reset();
+    EXPECT_FALSE(retained.expired());
+    inputs.clear();
+    EXPECT_TRUE(retained.expired());
+}
+
+namespace {
+class ShuffleManagerContracts : public ::testing::Test {
+protected:
+    ExecutionPlan plan;
+    std::unique_ptr<ShuffleManager> manager;
+    void SetUp() override {
+        plan = lemo::test::native_shuffle_tasks({"/fixture/a.parquet", "/fixture/b.parquet"}, 2);
+        manager = std::make_unique<ShuffleManager>(make_plan_snapshot(plan, "q"));
+    }
+    ExecutionPlan consumer_revision() const {
+        auto next = plan;
+        auto &consumer = next.stages.back();
+        for (const auto &input : consumer.tasks.back().inputs) {
+            consumer.tasks.front().input_ports.front().inputs.push_back(
+                static_cast<uint32_t>(consumer.tasks.front().inputs.size()));
+            consumer.tasks.front().inputs.push_back(input);
+        }
+        consumer.tasks.resize(1);
+        validate_plan(next);
+        return next;
+    }
+    ExecutionPlan producer_revision(uint32_t task_id) const {
+        auto next = plan;
+        next.stages.front().tasks.back().id = task_id;
+        for (auto &task : next.stages.back().tasks) for (auto &input : task.inputs)
+            if (input.producer && input.producer->task_id == 1) input.producer->task_id = task_id;
+        validate_plan(next);
+        return next;
+    }
+    void expect_original(const RegisteredExchange *owner) {
+        EXPECT_EQ(manager->state(), ShuffleManager::State::Active);
+        EXPECT_EQ(&manager->exchange(1), owner);
+        const auto *installed = manager->layout(0, 0);
+        ASSERT_NE(installed, nullptr);
+        EXPECT_EQ(installed, owner);
+        EXPECT_EQ(manager->layout(0, 9), nullptr);
+        EXPECT_EQ(manager->layout(1, 0), nullptr);
+        EXPECT_EQ(installed->id, 1u);
+        EXPECT_EQ(installed->stage, 0u);
+        EXPECT_EQ(installed->port, 0u);
+        EXPECT_EQ(installed->kind, ExchangeKind::Hash);
+        EXPECT_EQ(installed->buckets, 2u);
+        EXPECT_EQ(installed->producers, (std::set<uint32_t>{0, 1}));
+    }
+};
+}
+
+TEST_F(ShuffleManagerContracts, ConsumerRevisionPreservesRegisteredProducerNodeAcrossRepeatedAdoption) {
+    const auto *owner = &manager->exchange(1);
+    const auto next = consumer_revision();
+    for (unsigned revision = 0; revision < 3; ++revision) {
+        auto token = manager->prepare_adoption(next, {1});
+        expect_original(owner);
+        manager->adopt_plan(std::move(token));
+        expect_original(owner);
+    }
+}
+
+TEST_F(ShuffleManagerContracts, PreparedProducerReplacementOwnsValuesAndDoesNotModifyInstalledLayout) {
+    const auto *owner = &manager->exchange(1);
+    auto next = producer_revision(9);
+    auto token = manager->prepare_adoption(next, {0, 1});
+    expect_original(owner);
+    // Mutating or discarding the caller's plan cannot reinterpret a prepared token.
+    next = producer_revision(17);
+    next.stages.clear();
+    expect_original(owner);
+    manager->adopt_plan(std::move(token));
+    const auto &adopted = manager->exchange(1);
+    EXPECT_EQ(manager->layout(0, 0), &adopted);
+    EXPECT_EQ(adopted.stage, 0u);
+    EXPECT_EQ(adopted.buckets, 2u);
+    EXPECT_EQ(adopted.producers, (std::set<uint32_t>{0, 9}));
+}
+
+TEST_F(ShuffleManagerContracts, MovedConsumedStaleAndForeignTokensLeaveCurrentLayoutUnchanged) {
+    const auto *owner = &manager->exchange(1);
+    const auto next = consumer_revision();
+    auto token = manager->prepare_adoption(next, {1});
+    auto stale = manager->prepare_adoption(producer_revision(9), {0, 1});
+    auto moved = std::move(token);
+    EXPECT_THROW(manager->adopt_plan(std::move(token)), std::invalid_argument);
+    expect_original(owner);
+    manager->adopt_plan(std::move(moved));
+    expect_original(owner);
+    EXPECT_THROW(manager->adopt_plan(std::move(moved)), std::invalid_argument);
+    EXPECT_THROW(manager->adopt_plan(std::move(stale)), std::invalid_argument);
+    expect_original(owner);
+    ShuffleManager foreign(make_plan_snapshot(plan, "q"));
+    auto foreign_token = foreign.prepare_adoption(producer_revision(17), {0, 1});
+    EXPECT_THROW(manager->adopt_plan(std::move(foreign_token)), std::invalid_argument);
+    expect_original(owner);
+    const auto &foreign_layout = foreign.exchange(1);
+    EXPECT_EQ(foreign_layout.producers, (std::set<uint32_t>{0, 1}));
+    auto valid = manager->prepare_adoption(next, {1});
+    manager->adopt_plan(std::move(valid));
+    expect_original(owner);
+}
+
+TEST_F(ShuffleManagerContracts, InvalidStageDeclarationsDoNotInvalidateAPreviouslyPreparedLegalToken) {
+    struct Candidate {
+        const char *name;
+        ExecutionPlan plan;
+        std::vector<uint32_t> revised, retired;
+    };
+    auto omitted = plan; omitted.stages.erase(omitted.stages.begin());
+    // Malformed layout/declaration inputs are intentional: preparation checks
+    // these guards itself; it is not the full plan certification authority.
+    std::vector<Candidate> candidates{
+        {"duplicate-revised", plan, {1, 1}, {}},
+        {"duplicate-retired", plan, {1}, {99, 99}},
+        {"revised-and-retired", plan, {0}, {0}},
+        {"missing-revised-stage", plan, {99}, {}},
+        {"retired-stage-still-present", plan, {1}, {0}},
+        {"omitted-retained-producer", omitted, {1}, {}},
+        {"undeclared-producer-change", producer_revision(9), {1}, {}}
+    };
+    const auto *owner = &manager->exchange(1);
+    for (const auto &candidate : candidates) {
+        SCOPED_TRACE(candidate.name);
+        auto valid = manager->prepare_adoption(consumer_revision(), {1});
+        EXPECT_THROW(manager->prepare_adoption(candidate.plan, candidate.revised, candidate.retired),
+                     std::invalid_argument);
+        expect_original(owner);
+        // Preparation failure must not advance the revision or consume this token.
+        manager->adopt_plan(std::move(valid));
+        expect_original(owner);
+    }
+}
+
+TEST_F(ShuffleManagerContracts, DuplicateExchangeAndPortMetadataRejectBeforeAnyLayoutReplacement) {
+    auto duplicate_exchange = plan;
+    duplicate_exchange.stages.back().exchanges = duplicate_exchange.stages.front().exchanges;
+    auto duplicate_port = plan;
+    auto extra = duplicate_port.stages.front().exchanges.front(); extra.id = 9;
+    duplicate_port.stages.front().exchanges.push_back(extra);
+    auto duplicate_stage = plan; duplicate_stage.stages.push_back(plan.stages.back());
+    const auto *owner = &manager->exchange(1);
+    for (const auto &candidate : {duplicate_exchange, duplicate_port, duplicate_stage}) {
+        auto valid = manager->prepare_adoption(consumer_revision(), {1});
+        EXPECT_THROW(manager->prepare_adoption(candidate, {0, 1}), std::invalid_argument);
+        expect_original(owner);
+        manager->adopt_plan(std::move(valid));
+        expect_original(owner);
+    }
+}
+
+TEST_F(ShuffleManagerContracts, CertifiedProducerRetirementReplacesBothExchangeAndPortIndexes) {
+    auto next = plan;
+    next.stages.front().id = 2;
+    next.stages.front().exchanges.front().id = 3;
+    for (auto &task : next.stages.back().tasks) {
+        task.input_ports.front().exchange = 3;
+        for (auto &input : task.inputs) if (input.producer) input.producer->stage_id = 2;
+    }
+    validate_plan(next);
+    const auto *owner = &manager->exchange(1);
+    auto token = manager->prepare_adoption(next, {2, 1}, {0});
+    expect_original(owner);
+    manager->adopt_plan(std::move(token));
+    EXPECT_EQ(manager->layout(0, 0), nullptr);
+    EXPECT_THROW(manager->exchange(1), std::invalid_argument);
+    const auto &replacement = manager->exchange(3);
+    EXPECT_EQ(manager->layout(2, 0), &replacement);
+    EXPECT_EQ(replacement.id, 3u);
+    EXPECT_EQ(replacement.stage, 2u);
+    EXPECT_EQ(replacement.port, 0u);
+    EXPECT_EQ(replacement.kind, ExchangeKind::Hash);
+    EXPECT_EQ(replacement.buckets, 2u);
+    EXPECT_EQ(replacement.producers, (std::set<uint32_t>{0, 1}));
+    EXPECT_EQ(manager->layout(1, 0), nullptr);
+    auto valid = manager->prepare_adoption(next, {1});
+    manager->adopt_plan(std::move(valid));
+    EXPECT_EQ(manager->layout(2, 0), &replacement);
+}
+
+TEST_F(ShuffleManagerContracts, ManagerMoveTransfersTokenAuthorityAndReplacementFencesOldTokens) {
+    const auto *owner = &manager->exchange(1);
+    auto token = manager->prepare_adoption(consumer_revision(), {1});
+    ShuffleManager moved(std::move(*manager));
+    EXPECT_THROW(manager->prepare_adoption(plan, {1}), std::invalid_argument);
+    moved.adopt_plan(std::move(token));
+    EXPECT_EQ(&moved.exchange(1), owner);
+    EXPECT_EQ(moved.layout(0, 0), owner);
+    EXPECT_EQ(moved.exchange(1).producers, (std::set<uint32_t>{0, 1}));
+    auto obsolete = moved.prepare_adoption(producer_revision(9), {0, 1});
+    moved = ShuffleManager(make_plan_snapshot(plan, "q"));
+    const auto *fresh = &moved.exchange(1);
+    EXPECT_THROW(moved.adopt_plan(std::move(obsolete)), std::invalid_argument);
+    EXPECT_EQ(&moved.exchange(1), fresh);
+    EXPECT_EQ(moved.exchange(1).producers, (std::set<uint32_t>{0, 1}));
+    auto valid = moved.prepare_adoption(consumer_revision(), {1});
+    moved.adopt_plan(std::move(valid));
+    EXPECT_EQ(&moved.exchange(1), fresh);
+}
+
+TEST_F(ShuffleManagerContracts, RetirementAndReleaseFenceLookupPreparationAndAdoption) {
+    const auto *owner = &manager->exchange(1);
+    auto valid = manager->prepare_adoption(consumer_revision(), {1});
+    EXPECT_THROW(manager->release(), std::invalid_argument);
+    expect_original(owner);
+    manager->adopt_plan(std::move(valid));
+    expect_original(owner);
+    auto retiring = manager->prepare_adoption(producer_revision(9), {0, 1});
+    auto releasing = manager->prepare_adoption(producer_revision(17), {0, 1});
+    manager->retire(); manager->retire();
+    EXPECT_EQ(manager->state(), ShuffleManager::State::Retiring);
+    EXPECT_THROW(manager->require_active(), std::invalid_argument);
+    EXPECT_THROW(manager->exchange(1), std::invalid_argument);
+    EXPECT_THROW(manager->layout(0, 0), std::invalid_argument);
+    EXPECT_THROW(manager->prepare_adoption(plan, {1}), std::invalid_argument);
+    EXPECT_THROW(manager->adopt_plan(std::move(retiring)), std::invalid_argument);
+    EXPECT_EQ(manager->state(), ShuffleManager::State::Retiring);
+    manager->release(); manager->release(); manager->retire();
+    EXPECT_EQ(manager->state(), ShuffleManager::State::Released);
+    EXPECT_THROW(manager->require_active(), std::invalid_argument);
+    EXPECT_THROW(manager->exchange(1), std::invalid_argument);
+    EXPECT_THROW(manager->layout(0, 0), std::invalid_argument);
+    EXPECT_THROW(manager->prepare_adoption(plan, {1}), std::invalid_argument);
+    EXPECT_THROW(manager->adopt_plan(std::move(releasing)), std::invalid_argument);
+    EXPECT_EQ(manager->state(), ShuffleManager::State::Released);
+    ShuffleManager independent(make_plan_snapshot(plan, "q"));
+    EXPECT_EQ(independent.state(), ShuffleManager::State::Active);
+    EXPECT_EQ(independent.exchange(1).producers, (std::set<uint32_t>{0, 1}));
+}
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
