@@ -31,7 +31,7 @@
 
 故障、性能/容量、物理多机和外部系统互操作是专项维度，不是第四层。故障状态转换可在 UT 验证，运行中输出补算在 IT 验证，客户端观察失败与后续可用性在 E2E 验证。规模测试说明真实或模拟成员、实际计算负载和资源约束；本机多 Worker 不证明物理多机，模拟对象存储不证明真实服务互操作。
 
-UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、进程数或耗时。测试框架、部署脚本、文档检查归工程保障，按其自身边界验证，不计作 SQL 产品行为覆盖。层次之外分别描述所属行为、故障/容量等专项、依赖环境及资源成本；现有标签不能表达的属性先在场景说明中明确，不假称已有自动选择能力。
+UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、进程数或耗时。测试框架、部署脚本等工具的行为测试同样按其自身边界归 UT/IT/E2E，并保留 tooling 责任域，不计作 SQL 产品行为覆盖。静态依赖、编译/链接 API 合同、来源一致性与文档检查归 `check`；它是工程检查类别，不是第四种行为测试层级。混合入口以其主要承诺分类，保留原有附带断言，不据 API 冒烟检查宣称完整运行能力。层次之外分别描述所属行为、专项、依赖环境及资源成本。
 
 <a id="module-ut-standard"></a>
 ### 模块 UT 完善标准
@@ -83,17 +83,25 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 | 步骤 | 作者与评审核对项 |
 |---|---|
-| 选层级 | 说明要保护的契约和调用边界，按[分层原则](#按边界分层)选择 UT、IT 或 E2E。独立的工具与部署检查归工程保障 |
+| 选层级 | 说明要保护的契约和调用边界，按[分层原则](#按边界分层)选择 UT、IT 或 E2E；静态、编译/链接和来源检查归 check。工具行为同样按边界分层，责任域独立声明 |
 | 定入口与 case | 一个入口组织一类相关行为。每个可独立判定的变体拥有稳定 ID，自己建立所需状态并负责清理。依赖同一会话、事务或故障状态的完整流程保留为一个 case。评审检查只运行该 case 时的准备、断言和收尾是否完整 |
-| 写断言 | 从契约、固定预期或独立参考取得 expected，同时核对适用的错误、无副作用和清理边界。新增 C++ UT 与 IT 接入 GoogleTest，新增 E2E 接入 pytest。非 C++ UT 沿用其语言框架，并在注册检查中按入口声明 |
-| 注册 | 在所属模块登记入口、层级、责任域和资源类别。GoogleTest 登记逐 case XML，E2E 使用 pytest 包装器并登记具名 case，或使用原生 pytest 的具名节点。既有非标准框架入口按名称保留迁移例外，新增入口遵循当前规则 |
+| 写断言 | 从契约、固定预期或独立参考取得 expected，同时核对适用的错误、无副作用和清理边界。C++ UT/IT 接入 GoogleTest，Python 行为测试、E2E 和 check 接入 pytest。其他语言工作流由统一框架启动，保留原生断言 |
+| 注册 | 在所属模块登记入口、层级或 check 类别、责任域和资源类别。GoogleTest 登记逐 case XML；pytest 登记具名节点或完整工作流 case。C++ UT/IT 不保留历史框架例外；包装场景必须如实说明报告粒度 |
 | 自检与交付 | 先用正式 runner 的 `--suite all --list` 检查源码注册，再按授权选择受影响的入口和代表性 case。核对 HTML 顶部入口数和 case 数、逐 case 结果及原始证据。若仅获准修改，注明未执行的验证 |
 
 仓库的 `Validate test registration` 检查在 PR 和推送到 `main` 时运行源码注册检查。正式 runner 也检查选中入口的实际 CTest 注册及逐 case 结果。CMake 配置检查层级、责任域和资源声明。GitHub 是否阻止未通过检查的 PR 合入取决于目标分支的保护配置。评审负责判断分层、case 独立性和断言有效性。
 
+### 非 C++ UT 与辅助入口
+
+`console_diagnostics` 由 pytest 收集原有 unittest case；`hudi_adapter_unit` 由 pytest 启动原 Java UT 工作流。所有辅助入口均经 pytest 执行，保留其依赖准备和外层超时；`membership_remote`、`scheduler_remote`、`resident_binding`、`repository_downloads_python` 需要保持原 SDK Python 或验证解释器自身，因此由 pytest 启动原 managed-Python unittest 工作流，各按一个工作流 case 报告。`run_e2e_pytest.py` 是共用的 pytest 执行和报告适配器，文件名不决定层级或 check 类别。C++ UT 的既有场景断言保留在进程内函数，由具名 GoogleTest case 直接调用；CTest 用过滤器保持原入口粒度。
+
+纯编译/链接合同的 fixture 继续独立构建，保留原 `static_assert` 和依赖闭包检查，由 pytest 启动原二进制并记录退出结果，不为报告接入向其链接 GoogleTest。真实 CLI 行为由 pytest 启动原工作流。`--suite check` 选择工程检查；`--suite tooling` 保留历史工程范围，可包含多个行为层级和 check，不作为层级标签。历史 engineering 报告仍可展示。源码接入不代表编译、收集或运行验收。
+
+普通测试执行按 UT → IT → E2E 分阶段串行，check 独立放在最后；同层跨 main、metadata 和辅助入口完成后再推进，层内保留资源约束和并发。具体执行及失败处理见[统一入口](runner.md#选择范围与模式)。工程工具的 UT/IT 仍不计作 SQL 产品行为覆盖。
+
 ### IT 框架与报告
 
-GoogleTest 是新增和迁移 IT 的标准框架。按可独立判定的交接行为注册具名 case，并由 runner 汇总每个 case 的结果。CTest 继续管理测试入口、资源及进程隔离，IT 外层超时统一为 300 秒。依赖既有脚本或独立进程的 IT 可由 GoogleTest 启动整个具名场景，保留原参数、故障注入、网络及外部服务夹具。此类报告按场景计数，场景内的多条断言共用一个结果。经正式 Spark SQL CLI 执行并校验公开行为的场景归 E2E。
+GoogleTest 是新增和迁移 C++ IT 的标准框架；Python IT 使用 pytest。按可独立判定的交接行为注册具名 case，并由 runner 汇总每个 case 的结果。CTest 继续管理测试入口、资源及进程隔离，IT 外层超时统一为 300 秒。依赖既有脚本或独立进程的 IT 可由 GoogleTest 启动整个具名场景，保留原参数、故障注入、网络及外部服务夹具。此类报告按场景计数，场景内的多条断言共用一个结果。经正式 Spark SQL CLI 执行并校验公开行为的场景归 E2E。
 
 ### E2E 框架与报告
 
@@ -252,7 +260,7 @@ HdfsFileIO 新增 [hdfs_file_io_test.cpp](../../modules/storage/files/tests/hdfs
 
 RpcClient 新增 [client_admission_test.cpp](../../modules/foundation/transport/tests/client_admission_test.cpp)，五个具名 UT 为 `rpc_admission_timeout`、`rpc_admission_cancelled`、`rpc_admission_count`、`rpc_admission_size` 和 `rpc_admission_key`。直接验证构造 timeout、预取消、批量数量、累计字节及 key 校验在网络访问前拒绝，consume/completed 回调均未发生。原 rpc_test.cpp 的空闲超时、流中取消、其他流隔离、暂存清理、分派满队列及异步 RPC 额度为真实传输证据；channel_cache_test.cpp 直接验证跨域 channel 所有权和末所有者释放。NetworkServer 发布和读租约直接 UT 见后文 artifact_registry 两例。新增五例已纳入本次统一验证。
 
-NetworkServer 新增 [artifact_registry_test.cpp](../../modules/foundation/transport/tests/artifact_registry_test.cpp) 的 `artifact_registry_batch_conflict` 与 `artifact_registry_revoke_drain`。直接调用生产发布/本地读租约接口，server 不 start，不创建网络监听。检查批次与既有 key 冲突时新 key 不可见、旧 key 保持且新 key 随后可正常发布；撤销后拒绝新读、已有读租约阻止完成、排空后幂等删除注册且源文件保持 caller 所有权。网络发送者及跨进程回收继续复用 transport_rpc 专项。新增两例已纳入本次统一验证。
+NetworkServer 的 `artifact_registry_batch_conflict` 位于 [artifact_registry_batch_test.cpp](../../modules/foundation/transport/tests/artifact_registry_batch_test.cpp)，使用原生 GoogleTest；`artifact_registry_revoke_drain` 位于 [artifact_registry_test.cpp](../../modules/foundation/transport/tests/artifact_registry_test.cpp)，同样由原生 GoogleTest case 直接执行。直接调用生产发布/本地读租约接口，server 不 start，不创建网络监听。检查批次与既有 key 冲突时新 key 不可见、旧 key 保持且新 key 随后可正常发布；撤销后拒绝新读、已有读租约阻止完成、排空后幂等删除注册且源文件保持 caller 所有权。网络发送者及跨进程回收继续复用 transport_rpc 专项。新增两例已纳入本次统一验证。
 
 InternalTransaction 新增 [transaction_admission_test.cpp](../../modules/catalog/transaction/tests/transaction_admission_test.cpp) 三个具名 UT：`transaction_admission_identity`、`transaction_admission_mode`、`transaction_admission_revision`。分别通过 prepare 和 prepare_for_commit 调用生产前置校验，核对具体错误，并确认 operations 目录为空，非法请求没有产生 journal 或 abandonment 标记。CatalogClient 只作为未调用的具体依赖存在；用例要求在 RPC 前失败。真实提交、部分 seal 与 InternalTransactionCleanup 重试继续归原 IT。新增三例已纳入本次统一验证。
 

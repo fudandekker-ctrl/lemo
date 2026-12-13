@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/frontend/pg_bridge.h"
 #include <cstring>
 #include <iostream>
@@ -5,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         if (argc != 2) throw std::runtime_error("expected a PG adapter boundary case");
         const std::string name = argv[1];
@@ -54,4 +55,45 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(PgAdapterBoundaryTest, missing_block) {
+    char program[] = "pg_adapter_boundary_test";
+    char scenario[] = "missing-block";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(PgAdapterBoundaryTest, null_query) {
+    char program[] = "pg_adapter_boundary_test";
+    char scenario[] = "null-query";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(PgAdapterBoundaryTest, source_count) {
+    char program[] = "pg_adapter_boundary_test";
+    char scenario[] = "source-count";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(PgAdapterBoundaryTest, session_partitions) {
+    char program[] = "pg_adapter_boundary_test";
+    char scenario[] = "session-partitions";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(PgAdapterBoundaryTest, session_principal) {
+    char program[] = "pg_adapter_boundary_test";
+    char scenario[] = "session-principal";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

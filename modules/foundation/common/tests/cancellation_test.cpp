@@ -55,7 +55,7 @@ void expired_wait_restores_lock() {
     require(owner.owns_lock(), "expired wait did not restore its owner lock");
 }
 }
-int run_legacy_case(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         require(argc == 2, "expected a cancellation case");
         const std::string name = argv[1];
@@ -73,42 +73,42 @@ int run_legacy_case(int argc, char **argv) {
     return 0;
 }
 
-TEST(FoundationLegacyCancellation, callback_failure) {
-    char program[] = "test"; char selected[] = "callback-failure";
-    char *arguments[] = {program, selected};
-    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+TEST(CancellationTest, callback_failure) {
+    char program[] = "cancellation_test";
+    char scenario[] = "callback-failure";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
 }
 
-TEST(FoundationLegacyCancellation, copied_context) {
-    char program[] = "test"; char selected[] = "copied-context";
-    char *arguments[] = {program, selected};
-    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+TEST(CancellationTest, check_exception) {
+    char program[] = "cancellation_test";
+    char scenario[] = "check-exception";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
 }
 
-TEST(FoundationLegacyCancellation, revoke_all) {
-    char program[] = "test"; char selected[] = "revoke-all";
-    char *arguments[] = {program, selected};
-    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+TEST(CancellationTest, copied_context) {
+    char program[] = "cancellation_test";
+    char scenario[] = "copied-context";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
 }
 
-TEST(FoundationLegacyCancellation, check_exception) {
-    char program[] = "test"; char selected[] = "check-exception";
-    char *arguments[] = {program, selected};
-    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+TEST(CancellationTest, expired_wait) {
+    char program[] = "cancellation_test";
+    char scenario[] = "expired-wait";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
 }
 
-TEST(FoundationLegacyCancellation, expired_wait) {
-    char program[] = "test"; char selected[] = "expired-wait";
-    char *arguments[] = {program, selected};
-    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+TEST(CancellationTest, revoke_all) {
+    char program[] = "cancellation_test";
+    char scenario[] = "revoke-all";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
 }
+
 int main(int argc, char **argv) {
-    if (argc == 2 && argv[1][0] != '-') {
-        std::string selected = argv[1];
-        for (auto &c : selected) if (c == '-') c = '_';
-        testing::GTEST_FLAG(filter) = "FoundationLegacyCancellation." + selected;
-        argc = 1;
-    }
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();
 }

@@ -26,7 +26,41 @@ from e2e_case_selection import declared_workflow_cases, workflow_commands
 from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
 
 ROOT = Path(__file__).resolve().parents[1]
-TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
+TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'check': 'check'}
+EXECUTION_LAYERS = ('ut', 'it', 'e2e', 'check')
+# Compatibility scope for --suite tooling; it is an area selection, not a layer.
+TOOLING_AUXILIARY = {
+    'boost_headers',
+    'build_cache',
+    'compiler_cache_remote',
+    'cppgc_package',
+    'deployment',
+    'documentation',
+    'duckdb_initialization',
+    'fixture_cleanup',
+    'http_observer',
+    'hudi_oracle_session',
+    'native_preflight',
+    'native_query_oracle',
+    'nightly_report',
+    'nightly_stages',
+    'profile_summary',
+    'repository_downloads',
+    'repository_downloads_python',
+    'resident_binding',
+    'runner',
+    'sdk_packages',
+    'trace_context',
+}
+TOOLING_BEHAVIOR_MAIN = {
+    'compilation_contracts_api',
+    'file_io_contracts',
+    'internal_metadata_contracts',
+    'lemo_identity',
+    'metadata_model',
+    'native_adaptive_api',
+    'rdd_columns_api',
+}
 SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
 FOUNDATION_MAIN = {'catalyst_trees', 'planning_heap', 'planning_collector'}
 
@@ -39,7 +73,7 @@ AUXILIARY = {
     'pg_frontend_contracts': ('ut', 'test_pg_frontend_contracts.py'),
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
     'hdfs_writer_contract': ('it', 'test_hdfs_writer_contract.py'),
-    'duckdb_initialization': ('tooling', 'test_duckdb_initialization.py'),
+    'duckdb_initialization': ('check', 'test_duckdb_initialization.py'),
     'tpcds_remote': ('e2e', 'test_tpcds_remote.py'),
     'hdfs_results_remote': ('e2e', 'test_hdfs_results_remote.py'),
     'hdfs_results_performance': ('e2e', 'test_hdfs_results_performance.py'),
@@ -48,114 +82,40 @@ AUXILIARY = {
     'membership_process_remote': ('it', 'test_membership_process_remote.py'),
     'scheduler_process_remote': ('it', 'test_scheduler_process_remote.py'),
     'scheduler_remote': ('it', 'test_scheduler_remote.py'),
-    'deployment': ('tooling', 'test_deploy_cluster.py'),
-    'runner': ('tooling', 'test_test_runner.py'),
-    'boost_headers': ('tooling', 'test_bootstrap_boost.py'),
-    'native_preflight': ('tooling', 'test_native_preflight.py'),
-    'cppgc_package': ('tooling', 'test_cppgc_package.py'),
-    'build_cache': ('tooling', 'test_build_cache.py'),
-    'sdk_packages': ('tooling', 'test_sdk_package.py'),
-    'trace_context': ('tooling', 'test_trace_context.py'),
-    'repository_downloads': ('tooling', 'test_repository_downloads.py'),
-    'repository_downloads_python': ('tooling', 'test_repository_downloads_python.py'),
-    'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
-    'nightly_report': ('tooling', 'test_nightly_report.py'),
-    'nightly_stages': ('tooling', 'test_nightly_stages.py'),
-    'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
-    'documentation': ('tooling', 'test_documentation.py'),
-    'native_query_oracle': ('tooling', 'test_native_query_oracle.py'),
+    'deployment': ('ut', 'test_deploy_cluster.py'),
+    'runner': ('it', 'test_test_runner.py'),
+    'boost_headers': ('ut', 'test_bootstrap_boost.py'),
+    'native_preflight': ('ut', 'test_native_preflight.py'),
+    'cppgc_package': ('it', 'test_cppgc_package.py'),
+    'build_cache': ('it', 'test_build_cache.py'),
+    'sdk_packages': ('it', 'test_sdk_package.py'),
+    'trace_context': ('check', 'test_trace_context.py'),
+    'repository_downloads': ('check', 'test_repository_downloads.py'),
+    'repository_downloads_python': ('check', 'test_repository_downloads_python.py'),
+    'compiler_cache_remote': ('it', 'test_compiler_cache_remote.py'),
+    'nightly_report': ('it', 'test_nightly_report.py'),
+    'nightly_stages': ('it', 'test_nightly_stages.py'),
+    'fixture_cleanup': ('ut', 'test_fixture_cleanup_contracts.py'),
+    'documentation': ('check', 'test_documentation.py'),
+    'native_query_oracle': ('ut', 'test_native_query_oracle.py'),
     'console_ui': ('ut', 'test_console_ui.py'),
-    'http_observer': ('tooling', 'test_http_observer.py'),
-    'profile_summary': ('tooling', 'test_profile_summary.py'),
-    'hudi_oracle_session': ('tooling', 'test_hudi_oracle_session.py'),
-    'resident_binding': ('tooling', 'test_resident_binding.py'),
+    'http_observer': ('ut', 'test_http_observer.py'),
+    'profile_summary': ('ut', 'test_profile_summary.py'),
+    'hudi_oracle_session': ('ut', 'test_hudi_oracle_session.py'),
+    'resident_binding': ('ut', 'test_resident_binding.py'),
 }
 
 
-# Existing standalone contracts are exempt by exact entry name and layer.
-# Keep native and non-C++ exceptions separate so native migrations can remove entries.
-NON_CPP_UT = {'console_diagnostics', 'hudi_adapter_unit'}
-LEGACY_FRAMEWORK_ENTRIES = {
-    'ut': {
-        'artifact_registry_batch_conflict',
-        'artifact_registry_revoke_drain',
-        'cancellation_callback_failure',
-        'cancellation_check_exception',
-        'cancellation_copied_context',
-        'cancellation_expired_wait',
-        'cancellation_revoke_all',
-        'catalog_write_abort_restart',
-        'catalog_write_payload_conflict',
-        'catalog_write_reservation_rollback',
-        'coordinator_admission_missing_hooks',
-        'coordinator_admission_missing_owner',
-        'coordinator_shared_domain',
-        'dag_installation_abort_fence',
-        'dag_installation_duplicate_stage',
-        'file_io_capability_failure',
-        'file_io_capability_metadata_only',
-        'file_io_capability_native',
-        'hdfs_file_io_identity',
-        'hdfs_file_io_namespace',
-        'hdfs_file_io_stopped_location',
-        'local_file_io_embedded_nul',
-        'local_file_io_empty',
-        'local_file_io_identity',
-        'local_file_io_non_normalized',
-        'local_file_io_remote',
-        'memory_admission_headroom_overflow',
-        'memory_admission_tiny_limit',
-        'memory_admission_unknown_rss_recovery',
-        'parameter_spellings_alias_conflict',
-        'parameter_spellings_repeatable',
-        'parameter_spellings_role_isolation',
-        'parameter_spellings_unknown',
-        'pg_adapter_missing_block',
-        'pg_adapter_null_query',
-        'pg_adapter_source_count',
-        'pg_session_partitions',
-        'pg_session_principal',
-        'planning_owner_nested_failure',
-        'resource_rejection_invalid_budget',
-        'resource_rejection_invalid_id',
-        'resource_rejection_oversized_id',
-        'resource_rejection_stale_revision',
-        'result_stream_empty_eof',
-        'result_stream_schema_name',
-        'result_stream_stop_after_eof',
-        'rpc_admission_cancelled',
-        'rpc_admission_count',
-        'rpc_admission_key',
-        'rpc_admission_size',
-        'rpc_admission_timeout',
-        's3_file_io_identity',
-        's3_file_io_invalid_bucket',
-        's3_file_io_missing_object',
-        's3_file_io_unsafe_selector',
-        'task_admission_context_failure',
-        'task_admission_reconciling',
-        'task_admission_registration_pending',
-        'task_admission_stale_registration',
-        'task_admission_stopping',
-        'transaction_admission_identity',
-        'transaction_admission_mode',
-        'transaction_admission_revision',
-    },
-    'it': {
-        'cluster_membership_gc',
-        'iceberg_partition_overwrite_hdfs_real',
-        'iceberg_upload_inode_hdfs_real',
-        'transport_channel_reuse_scale',
-    },
-}
+# Python UTs use pytest; C++ UT/IT entries must register GoogleTest.
+PYTEST_UT = {'console_diagnostics', 'hudi_adapter_unit'}
 
 
 def require_test_framework(name, tier, *, googletest, pytest):
-    if tier == 'e2e' and not pytest:
-        raise EnvironmentError(f'E2E entry {name} must use run_e2e_pytest.py')
-    if tier in LEGACY_FRAMEWORK_ENTRIES and not googletest:
-        if name not in LEGACY_FRAMEWORK_ENTRIES[tier] and not (tier == 'ut' and name in NON_CPP_UT):
-            raise EnvironmentError(f'{tier.upper()} entry {name} must register GoogleTest')
+    if tier in ('e2e', 'check') or (tier == 'ut' and name in PYTEST_UT):
+        if not pytest:
+            raise EnvironmentError(f'{tier.upper()} entry {name} must use run_e2e_pytest.py')
+    elif tier in ('ut', 'it') and not googletest:
+        raise EnvironmentError(f'{tier.upper()} entry {name} must register GoogleTest')
 
 
 def source_tests(root):
@@ -218,7 +178,8 @@ def source_tests(root):
 
 def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
-    main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
+    main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]
+            or (suite == 'tooling' and (tiers[name] == 'check' or name in TOOLING_BEHAVIOR_MAIN))}
     for optional in ('pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
                      'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real',
                      'pg_hdfs_iceberg_master_scan_join_pruning_real',
@@ -227,7 +188,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
                      'cluster_membership_gc'):
         if optional not in names:
             main.discard(optional)
-    auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
+    auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier or (suite == 'tooling' and name in TOOLING_AUXILIARY)}
     for optional in ('iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
         if not names or optional not in names:
             main.discard(optional)
@@ -276,7 +237,7 @@ def features_for(selection, commands, prepare_targets=()):
         features.update({'native', 'hdfspp'})
     if selection['metadata']:
         features.add('metadata')
-    if any(AUXILIARY[name][0] == 'e2e' for name in selection['auxiliary']):
+    if selection['auxiliary']:
         features.add('pytest')
     if {'resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python'} & set(selection['auxiliary']):
         features.add('python')
@@ -499,7 +460,7 @@ def parser():
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--pg-coverage', action='store_true', help='Collect LLVM coverage for PostgreSQL frontend owners; use a dedicated --build-dir')
     result.add_argument('--core-coverage', action='store_true', help='Instrument core control-plane owners and collect LLVM coverage; use a dedicated --build-dir')
-    result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
+    result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'check', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
     result.add_argument('--case', help='Select one case from pg_resident or a migrated Spark SQL entry')
     result.add_argument('--spark-sql-regression-manifest', type=Path,
@@ -757,6 +718,8 @@ class Runner:
         if (self.args.build_dir == Path('build/test-runner') and foundation_only(selection, self.args.prepare_target)):
             self.build = local_path(self.root, self.root / 'build/test-runner-foundations')
         self.report['layers'].update({name: TIERS[AUXILIARY[name][0]] for name in selection['auxiliary']})
+        self.report['areas'] = {name: ['tooling'] for name in selection['auxiliary']
+                                if name in TOOLING_AUXILIARY}
         self.report['selection'] = selection
         self.report['case'] = self.args.case
         if self.args.spark_sql_regression_input and not self.args.spark_sql_regression_manifest:
@@ -1014,6 +977,38 @@ class Runner:
             env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['LEMO_HUDI_BRIDGE'] = str(environment.hudi / 'run')
         if 'pytest' in self.report['features']:
             env['LEMO_PYTEST_REPORT_DIR'] = str(self.output / 'pytest')
+        unknown_layers = {self.report['layers'][name]
+                          for names in selection.values() for name in names} - set(EXECUTION_LAYERS)
+        if unknown_layers:
+            raise EnvironmentError('Unsupported execution layers: ' + ', '.join(sorted(unknown_layers)))
+        self.report['execution_phases'] = []
+        for layer in EXECUTION_LAYERS:
+            stage = {namespace: [name for name in names if self.report['layers'][name] == layer]
+                     for namespace, names in selection.items()}
+            if not any(stage.values()):
+                continue
+            phase = {'layer': layer, 'selection': stage, 'status': 'running'}
+            self.report['execution_phases'].append(phase)
+            start = len(self.report['results'])
+            started = time.monotonic()
+            print('Running layer: ' + layer.upper(), flush=True)
+            self.save_report()
+            try:
+                self._execute_stage(environment, stage, env, layer)
+                phase['status'] = ('passed' if all(result['status'] == 'passed'
+                                   for result in self.report['results'][start:]) else 'failed')
+            except KeyboardInterrupt:
+                phase['status'] = 'interrupted'
+                raise
+            except Exception:
+                phase['status'] = 'error'
+                raise
+            finally:
+                phase['seconds'] = round(time.monotonic() - started, 3)
+                self.save_report()
+        return all(result['status'] == 'passed' for result in self.report['results'])
+
+    def _execute_stage(self, environment, selection, env, layer):
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
             names = selection[namespace]
             if not names:
@@ -1035,12 +1030,12 @@ class Runner:
                 record = {'name': names[0], 'namespace': namespace, 'case': self.args.case,
                           'status': 'passed' if result.returncode == 0 else 'failed',
                           'log': self.report['commands'][-1]['log']}
-                if self.report['layers'][names[0]] == 'e2e' and 'pytest' in self.report['features']:
+                if (self.report['layers'][names[0]] in ('e2e', 'check') or names[0] in PYTEST_UT) and 'pytest' in self.report['features']:
                     attach_pytest_cases(record, self.output)
                 self.report['results'].append(record)
                 continue
-            xml = self.output / (namespace + '-results.xml')
-            print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
+            xml = self.output / (namespace + '-' + layer + '-results.xml')
+            print('Running %s %s: %d tests, %d resource slots' % (layer.upper(), namespace, len(names), self.args.jobs), flush=True)
             pattern = '^(' + '|'.join(re.escape(name) for name in names) + ')$'
             googletest_names = {
                 test['name'] for test in self.report.get(namespace + '_registration', [])
@@ -1058,7 +1053,8 @@ class Runner:
                          env=test_env, allow_failure=True)
             results = junit_results(xml, namespace, names)
             for result in results:
-                if 'pytest' in self.report['features'] and self.report['layers'][result['name']] == 'e2e':
+                result['junit'] = str(xml)
+                if 'pytest' in self.report['features'] and (self.report['layers'][result['name']] in ('e2e', 'check') or result['name'] in PYTEST_UT):
                     attach_pytest_cases(result, self.output)
                 if result['name'] in googletest_names:
                     case_xml = self.output / 'googletest' / (result['name'] + '.xml')
@@ -1079,11 +1075,19 @@ class Runner:
             env['LEMO_HDFSPP_ROOT'] = str(environment.hdfspp)
         for name in selection['auxiliary']:
             tier, module = AUXILIARY[name]
-            if tier == 'e2e':
+            if tier in ('ut', 'it', 'e2e', 'check'):
                 case_env = {**env, 'LEMO_REMOTE_E2E_DRIVER_PYTHON': sys.executable}
+                # Keep SDK-dependent drivers and interpreter-provenance checks in their
+                # original managed environment, exposed as one pytest workflow case.
+                if name in ('membership_remote', 'scheduler_remote', 'repository_downloads_python', 'resident_binding'):
+                    pytest_command = [environment.pytest_python, self.root / 'scripts/run_e2e_pytest.py',
+                                      name, '--', environment.python, '-m', 'unittest', 'discover',
+                                      '-s', 'scripts', '-p', module, '-v']
+                else:
+                    pytest_command = [environment.pytest_python, self.root / 'scripts/run_e2e_pytest.py',
+                                      name, '--pytest', self.root / 'scripts' / module]
                 outcome = self.command(
-                    [environment.pytest_python, self.root / 'scripts/run_e2e_pytest.py',
-                     name, '--pytest', self.root / 'scripts' / module],
+                    pytest_command,
                     env=case_env, allow_failure=True,
                     timeout=auxiliary_timeout(name, env, self.args.prepare_timeout),
                 )
@@ -1098,27 +1102,6 @@ class Runner:
                     result['status'] = 'skipped'
                 self.report['results'].append(result)
                 continue
-            python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python') else sys.executable
-            result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
-                                   '-p', AUXILIARY[name][1], '-v'], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
-            output = Path(self.report['commands'][-1]['log']).read_text()
-            count = re.search(r'Ran (\d+) tests?', output)
-            skipped = re.search(r'skipped=(\d+)', output)
-            status = ('failed' if result.returncode else 'not-run' if count is None or int(count[1]) == 0
-                      else 'skipped' if skipped and int(skipped[1]) else 'passed')
-            case_results = [
-                {'name': label, 'status': {'ok': 'passed', 'FAIL': 'failed',
-                                          'ERROR': 'failed', 'skipped': 'skipped'}[outcome]}
-                for label, outcome in re.findall(
-                    r'^(.+? \([^\n]+\)) \.\.\. (ok|FAIL|ERROR|skipped)(?: .*)?$',
-                    output, flags=re.MULTILINE)
-            ]
-            self.report['results'].append({'namespace': 'auxiliary', 'name': name,
-                                           'case_results': case_results,
-                                           'log': self.report['commands'][-1]['log'],
-                                           'status': status, 'cases': int(count[1]) if count else 0,
-                                           'skipped': int(skipped[1]) if skipped else 0})
-        return all(r['status'] == 'passed' for r in self.report['results'])
 
     def run(self):
         if self.args.offline and self.args.prepare_materials_only:
@@ -1296,7 +1279,7 @@ class Runner:
                 if hasattr(environment, 'component_package_info'):
                     self.report['native_components'] = environment.component_package_info
                 self.save_report()
-                if {'ut', 'it', 'e2e'}.intersection(self.report.get('layers', {}).values()):
+                if set(EXECUTION_LAYERS).intersection(self.report.get('layers', {}).values()):
                     from html_test_report import render
                     temporary = self.output / 'report.html.tmp'
                     temporary.write_text(render(self.report, self.output), encoding='utf-8')

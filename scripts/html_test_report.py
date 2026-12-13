@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-LAYERS = ('ut', 'it', 'e2e', 'engineering')
+LAYERS = ('ut', 'it', 'e2e', 'check', 'engineering')
 STATES = {
     'passed': '通过', 'failed': '失败', 'skipped': '跳过', 'not-run': '未执行',
 }
@@ -25,7 +25,7 @@ def render(report, output):
     entries = {(item['namespace'], item['name']): item for item in report['results']}
     selected = report.get('selection', {})
     layers = report.get('layers', {})
-    heading = {'ut': 'UT', 'it': 'IT', 'e2e': 'E2E', 'engineering': '工程检查'}
+    heading = {'ut': 'UT', 'it': 'IT', 'e2e': 'E2E', 'check': '检查', 'engineering': '工程检查（历史分类）'}
     summary = []
     sections = []
     for layer in LAYERS:
@@ -61,14 +61,15 @@ def render(report, output):
             if result.get('case_log'):
                 details += link(result['case_log'], result.get('case_log_label', 'GoogleTest XML')) + ' '
             evidence = result.get('log')
-            xml = output / f'{namespace}-results.xml'
+            xml = Path(result['junit']) if result.get('junit') else output / f'{namespace}-results.xml'
             if evidence:
                 details += link(evidence, '命令日志')
             elif xml.is_file():
                 details += link(xml, 'JUnit XML')
             count = totals(cases) if cases else '具体用例未采集'
             opened = ' open' if status != 'passed' or rows['other'] else ''
-            blocks.append(f'<details{opened}><summary>{escape(name)} · {STATES[status]} · '
+            area = ' · 工程工具' if 'tooling' in report.get('areas', {}).get(name, []) else ''
+            blocks.append(f'<details{opened}><summary>{escape(name)}{area} · {STATES[status]} · '
                           f'{count}</summary>{details}</details>')
         counts = [sum(case['status'] == state for case in layer_cases) for state in STATES]
         cells = [heading[layer], len(groups), len(groups) - reported_groups, len(layer_cases), *counts]

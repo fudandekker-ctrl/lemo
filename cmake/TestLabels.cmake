@@ -12,6 +12,7 @@ lemo_label_tests(ut
   foundation_download_timeout_contract
   planning_owner_executor
   foundation_value_contract foundation_file_contract foundation_lifecycle_contract foundation_numeric_contract foundation_value_wire_contract foundation_work_pool_contract
+  compilation_contracts_api file_io_contracts internal_metadata_contracts metadata_model native_adaptive_api rdd_columns_api
   cluster_shuffle_writer_unit
   cluster_scan_preparation_unit
   cluster_shuffle_window_unit cluster_metadata_handoff
@@ -536,6 +537,7 @@ lemo_label_tests(it
 
 )
 lemo_label_tests(e2e
+  lemo_identity
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
   spark_sql_slice
@@ -670,10 +672,26 @@ lemo_label_tests(e2e
   pg_resident_uuid pg_resident_uuid_protocol pg_resident_uuid_admission pg_sql_udf pg_sql_udf_arguments pg_sql_udf_lifecycle pg_sql_udf_permissions pg_sql_udf_admission pg_window_frames pg_window_frames_rows_range pg_window_frames_prepared pg_window_initialization pg_window_initialization_prepared pg_window_prefix pg_window_prefix_errors
   pg_window_values pg_window_values_frames pg_window_values_composition pg_window_values_protocol pg_window_values_demand pg_window_values_planning
 )
-lemo_label_tests(engineering
-  file_io_contracts file_io_binding_api rdd_columns_api rdd_input_analysis_api rdd_computations_api rdd_read_domains_api ordinary_observer_api source_observer_api aqe_task_plan_api query_handoff_api read_adapter_api write_adapter_api adaptive_statistics_api native_adaptive_api physical_compilation_api compilation_contracts_api query_compilation_api native_read_environment_api native_read_api native_read_result_api task_contracts metadata_model
-  catalog_contracts internal_metadata_contracts catalog_client_api
-  lemo_identity
+lemo_label_tests(check
+  file_io_binding_api
+  rdd_input_analysis_api
+  rdd_computations_api
+  rdd_read_domains_api
+  ordinary_observer_api
+  source_observer_api
+  aqe_task_plan_api
+  query_handoff_api
+  read_adapter_api
+  write_adapter_api
+  adaptive_statistics_api
+  physical_compilation_api
+  query_compilation_api
+  native_read_environment_api
+  native_read_api
+  native_read_result_api
+  task_contracts
+  catalog_contracts
+  catalog_client_api
   module_boundaries
 )
 lemo_label_tests(master
@@ -1456,7 +1474,7 @@ foreach(name IN LISTS registered_tests)
   set(area_count 0)
   set(cost_count 0)
   foreach(label IN LISTS labels)
-    if(label MATCHES "^(ut|it|e2e|engineering)$")
+    if(label MATCHES "^(ut|it|e2e|check)$")
       math(EXPR layer_count "${layer_count} + 1")
     elseif(label MATCHES "^(master|worker|frontend|table|storage|plan|protocol|console|tooling)$")
       math(EXPR area_count "${area_count} + 1")

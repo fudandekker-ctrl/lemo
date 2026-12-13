@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../src/memory_admission.hpp"
 #include <iostream>
 
@@ -6,7 +7,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         require(argc == 2, "expected a memory admission case");
         using lemo::worker_detail::MemoryAdmission;
@@ -36,4 +37,31 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(MemoryAdmissionTest, headroom_overflow) {
+    char program[] = "memory_admission_test";
+    char scenario[] = "headroom-overflow";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(MemoryAdmissionTest, tiny_limit) {
+    char program[] = "memory_admission_test";
+    char scenario[] = "tiny-limit";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(MemoryAdmissionTest, unknown_rss_recovery) {
+    char program[] = "memory_admission_test";
+    char scenario[] = "unknown-rss-recovery";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

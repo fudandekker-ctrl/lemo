@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/executor/executor.hpp"
 #include <iostream>
@@ -25,7 +26,7 @@ public:
     }
 };
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("lemo-file-capability-" + std::to_string(getpid()));
     struct Cleanup {
@@ -67,4 +68,31 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(FileIoCapabilityTest, failure) {
+    char program[] = "file_io_capability_test";
+    char scenario[] = "failure";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(FileIoCapabilityTest, metadata_only) {
+    char program[] = "file_io_capability_test";
+    char scenario[] = "metadata-only";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(FileIoCapabilityTest, native) {
+    char program[] = "file_io_capability_test";
+    char scenario[] = "native";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

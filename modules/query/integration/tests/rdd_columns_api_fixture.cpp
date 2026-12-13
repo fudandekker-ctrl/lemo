@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../src/rdd_graph/column_binding.hpp"
 #include "../src/rdd_graph/column_facts.hpp"
 #include <type_traits>
@@ -11,7 +12,7 @@ static_assert(!Complete<lemo::NativeJobShuffleCapture>::value && !Complete<lemo:
     !Complete<lemo::native_rdd_execution_detail::ComputationDescription>::value &&
     !Complete<lemo::native_rdd_execution_detail::ReadDomainBinder>::value,
     "column semantics cannot import graph records or execution attachments");
-int main() {
+static int run_contract_scenario() {
     using namespace lemo::native_rdd_execution_detail;
     auto volatile collect = &collect_column_facts;
     auto volatile project = &projected_references;
@@ -30,4 +31,13 @@ int main() {
     auto different = source; different.value = p::ValueId(0); different.nullable = true;
     if (semantics.inherit(different, &source, false) || different.value != p::ValueId(0)) return 6;
     return 0;
+}
+
+TEST(ModuleContracts, rdd_columns_api) {
+    ASSERT_EQ(run_contract_scenario(), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

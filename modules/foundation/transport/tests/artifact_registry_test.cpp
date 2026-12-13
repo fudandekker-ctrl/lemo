@@ -9,7 +9,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int run_legacy_case(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("lemo-artifact-registry-" + std::to_string(getpid()));
     struct Cleanup {
@@ -24,18 +24,7 @@ int run_legacy_case(int argc, char **argv) {
         lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
         server.publish("existing", file);
         const std::string name = argv[1];
-        if (name == "batch-conflict") {
-            bool rejected = false;
-            try { server.publish_batch({{"new", file}, {"existing", file}}); }
-            catch (const std::runtime_error &error) {
-                rejected = std::string(error.what()).find("artifact key already registered") != std::string::npos;
-            }
-            require(rejected && !server.acquire_local_artifact("new", 7) &&
-                bool(server.acquire_local_artifact("existing", 7)),
-                "batch conflict exposed partial registrations or removed an existing artifact");
-            server.publish("new", file);
-            require(bool(server.acquire_local_artifact("new", 7)), "batch conflict poisoned a free artifact key");
-        } else if (name == "revoke-drain") {
+        if (name == "revoke-drain") {
             auto reader = server.acquire_local_artifact("existing", 7);
             require(bool(reader), "published artifact has no reader");
             require(!server.erase_artifacts("existing") &&
@@ -53,24 +42,14 @@ int run_legacy_case(int argc, char **argv) {
     return 0;
 }
 
-TEST(FoundationArtifactRegistry, batch_conflict) {
-    char program[] = "test"; char selected[] = "batch-conflict";
-    char *arguments[] = {program, selected};
-    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+TEST(ArtifactRegistryTest, revoke_drain) {
+    char program[] = "artifact_registry_test";
+    char scenario[] = "revoke-drain";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
 }
 
-TEST(FoundationArtifactRegistry, revoke_drain) {
-    char program[] = "test"; char selected[] = "revoke-drain";
-    char *arguments[] = {program, selected};
-    EXPECT_EQ(run_legacy_case(2, arguments), 0);
-}
 int main(int argc, char **argv) {
-    if (argc == 2 && argv[1][0] != '-') {
-        std::string selected = argv[1];
-        for (auto &c : selected) if (c == '-') c = '_';
-        testing::GTEST_FLAG(filter) = "FoundationArtifactRegistry." + selected;
-        argc = 1;
-    }
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();
 }

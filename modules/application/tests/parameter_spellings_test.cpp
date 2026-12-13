@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../src/parameter_spellings.hpp"
 #include <iostream>
 
@@ -6,7 +7,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         require(argc == 2, "expected parameter spelling case");
         using lemo::application_detail::ParameterSpellings;
@@ -46,4 +47,38 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(ParameterSpellingsTest, alias_conflict) {
+    char program[] = "parameter_spellings_test";
+    char scenario[] = "alias-conflict";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ParameterSpellingsTest, repeatable) {
+    char program[] = "parameter_spellings_test";
+    char scenario[] = "repeatable";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ParameterSpellingsTest, role_isolation) {
+    char program[] = "parameter_spellings_test";
+    char scenario[] = "role-isolation";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ParameterSpellingsTest, unknown) {
+    char program[] = "parameter_spellings_test";
+    char scenario[] = "unknown";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

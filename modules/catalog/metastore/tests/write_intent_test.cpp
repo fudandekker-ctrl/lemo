@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include <iostream>
 #include <unistd.h>
@@ -15,7 +16,7 @@ lemo::CatalogCommit request(const std::string &id) {
         {{1, "id", {}, false}}};
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("lemo-write-intent-" + std::to_string(getpid()));
     struct Cleanup {
@@ -69,4 +70,31 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(CatalogWriteIntentTest, abort_restart) {
+    char program[] = "catalog_write_intent_test";
+    char scenario[] = "abort-restart";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(CatalogWriteIntentTest, payload_conflict) {
+    char program[] = "catalog_write_intent_test";
+    char scenario[] = "payload-conflict";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(CatalogWriteIntentTest, reservation_rollback) {
+    char program[] = "catalog_write_intent_test";
+    char scenario[] = "reservation-rollback";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

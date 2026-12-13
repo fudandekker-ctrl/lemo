@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalog/internal_metadata.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -11,7 +12,7 @@ static_assert(!Complete<lemo::CatalogClient>::value && !Complete<lemo::CatalogSt
 namespace {
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 }
-int main() {
+static int run_contract_scenario() {
     try {
         // Frozen v2 text, independent of the encoder's output. No files or DB.
         const std::string snapshot = "LEMO_INTERNAL_TABLE 2\n\"table-id\" \"orders\" \"op\" \"\" 1\n1\n1 \"id\" 0 0 0 0\n0\n";
@@ -34,4 +35,13 @@ int main() {
         check(rejected, "trailing manifest data must still be rejected");
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}
+
+TEST(ModuleContracts, internal_metadata_contracts) {
+    ASSERT_EQ(run_contract_scenario(), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

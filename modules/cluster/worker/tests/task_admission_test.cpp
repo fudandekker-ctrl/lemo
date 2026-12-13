@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../src/task_runtime.hpp"
 #include "lemo/transport/endpoint.hpp"
 #include <iostream>
@@ -7,7 +8,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         require(argc == 2, "expected a Task admission case");
         using lemo::worker_detail::TaskRuntime;
@@ -69,4 +70,45 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(TaskAdmissionTest, context_failure) {
+    char program[] = "task_admission_test";
+    char scenario[] = "context-failure";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(TaskAdmissionTest, reconciling) {
+    char program[] = "task_admission_test";
+    char scenario[] = "reconciling";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(TaskAdmissionTest, registration_pending) {
+    char program[] = "task_admission_test";
+    char scenario[] = "registration-pending";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(TaskAdmissionTest, stale_registration) {
+    char program[] = "task_admission_test";
+    char scenario[] = "stale-registration";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(TaskAdmissionTest, stopping) {
+    char program[] = "task_admission_test";
+    char scenario[] = "stopping";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

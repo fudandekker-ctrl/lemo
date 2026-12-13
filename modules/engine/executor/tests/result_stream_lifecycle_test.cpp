@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/executor/result_stream.hpp"
 #include <filesystem>
 #include <iostream>
@@ -8,7 +9,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("lemo-result-lifecycle-" + std::to_string(getpid()));
     struct Cleanup {
@@ -60,4 +61,31 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(ResultStreamLifecycleTest, empty_eof) {
+    char program[] = "result_stream_lifecycle_test";
+    char scenario[] = "empty-eof";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ResultStreamLifecycleTest, schema_name) {
+    char program[] = "result_stream_lifecycle_test";
+    char scenario[] = "schema-name";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ResultStreamLifecycleTest, stop_after_eof) {
+    char program[] = "result_stream_lifecycle_test";
+    char scenario[] = "stop-after-eof";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }
