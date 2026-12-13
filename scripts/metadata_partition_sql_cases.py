@@ -595,56 +595,108 @@ def exercise(binary, endpoint, store, root, fixture, run, query, client, new_cli
     return evidence
 
 
-def exercise_multi_partition(query, location, log, client):
+def exercise_multi_partition(query, location, log, client, case=None):
     from metadata_master_scan_cases import trace_events
 
-    for spec in (
-        '', 'identity(region), identity(region)',
-        'identity(region), identity(missing)', 'identity(region), day(event_ts),',
-        'month(event_ts)', 'identity(region', 'identity()',
-        'identity(region,event_ts)', 'identity(region) day(event_ts)',
-        'identity("REGION")',
+    if case is not None and case not in (
+        'multi_partition_invalid_spec_empty',
+        'multi_partition_invalid_spec_duplicate_field',
+        'multi_partition_invalid_spec_missing_field',
+        'multi_partition_invalid_spec_trailing_comma',
+        'multi_partition_invalid_spec_unsupported_month',
+        'multi_partition_invalid_spec_unclosed_transform',
+        'multi_partition_invalid_spec_missing_argument',
+        'multi_partition_invalid_spec_extra_argument',
+        'multi_partition_invalid_spec_missing_separator',
+        'multi_partition_invalid_spec_quoted_case_mismatch',
+        'multi_partition_invalid_day_date_single',
+        'multi_partition_invalid_day_date_multi',
+        'multi_partition_invalid_day_bigint_single',
+        'multi_partition_invalid_day_bigint_multi',
+        'multi_partition_invalid_day_text_single',
+        'multi_partition_invalid_day_text_multi',
+        'multi_partition_layout_day_region',
+        'multi_partition_layout_three_text',
+        'multi_partition_pruning_day_range',
+        'multi_partition_pruning_region',
+        'multi_partition_pruning_day_and_region',
+        'multi_partition_pruning_null_pair',
+        'multi_partition_pruning_disjunction',
+        'multi_partition_pruning_suffix',
     ):
-        rows, errors, description, _ = client.query(
-            "CREATE TABLE dates.invalid_spec (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
-            f"WITH (lemo_partition_spec = '{spec}')")
-        assert [error['C'] for error in errors] == ['0A000'], (spec, errors)
-        assert rows == [] and description is None, (spec, rows, description)
-        assert query("SELECT to_regclass('dates.invalid_spec')") == [[None]], spec
+        raise ValueError(f'Unknown multi-field partition case: {case}')
 
-    for source_type in ('DATE', 'BIGINT', 'TEXT'):
-        for options in (
-            "lemo_partition_by = 'source_value', lemo_partition_transform = 'day'",
-            "lemo_partition_spec = 'day(source_value), identity(region)'",
+    if case is None or case.startswith('multi_partition_invalid_spec_'):
+        for case_id, spec in (
+            ('multi_partition_invalid_spec_empty', ''),
+            ('multi_partition_invalid_spec_duplicate_field', 'identity(region), identity(region)'),
+            ('multi_partition_invalid_spec_missing_field', 'identity(region), identity(missing)'),
+            ('multi_partition_invalid_spec_trailing_comma', 'identity(region), day(event_ts),'),
+            ('multi_partition_invalid_spec_unsupported_month', 'month(event_ts)'),
+            ('multi_partition_invalid_spec_unclosed_transform', 'identity(region'),
+            ('multi_partition_invalid_spec_missing_argument', 'identity()'),
+            ('multi_partition_invalid_spec_extra_argument', 'identity(region,event_ts)'),
+            ('multi_partition_invalid_spec_missing_separator', 'identity(region) day(event_ts)'),
+            ('multi_partition_invalid_spec_quoted_case_mismatch', 'identity("REGION")'),
         ):
-            sql = (
-                f"CREATE TABLE dates.invalid_day (source_value {source_type}, region TEXT) "
-                f"WITH ({options})"
-            )
-            rows, errors, description, _ = client.query(sql)
-            assert len(errors) == 1 and 'unsupported partition source type' in errors[0]['M'], (sql, errors)
-            assert rows == [] and description is None, (sql, rows, description)
-            assert query("SELECT to_regclass('dates.invalid_day')") == [[None]], sql
+            if case not in (None, case_id):
+                continue
+            rows, errors, description, _ = client.query(
+                "CREATE TABLE dates.invalid_spec (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
+                f"WITH (lemo_partition_spec = '{spec}')")
+            assert [error['C'] for error in errors] == ['0A000'], (spec, errors)
+            assert rows == [] and description is None, (spec, rows, description)
+            assert query("SELECT to_regclass('dates.invalid_spec')") == [[None]], spec
 
+        if case is not None:
+            return
+
+    if case is None or case.startswith('multi_partition_invalid_day_'):
+        for source_type in ('DATE', 'BIGINT', 'TEXT'):
+            for layout, options in (
+                ('single', "lemo_partition_by = 'source_value', lemo_partition_transform = 'day'"),
+                ('multi', "lemo_partition_spec = 'day(source_value), identity(region)'"),
+            ):
+                if case not in (None, f'multi_partition_invalid_day_{source_type.lower()}_{layout}'):
+                    continue
+                sql = (
+                    f"CREATE TABLE dates.invalid_day (source_value {source_type}, region TEXT) "
+                    f"WITH ({options})"
+                )
+                rows, errors, description, _ = client.query(sql)
+                assert len(errors) == 1 and 'unsupported partition source type' in errors[0]['M'], (sql, errors)
+                assert rows == [] and description is None, (sql, rows, description)
+                assert query("SELECT to_regclass('dates.invalid_day')") == [[None]], sql
+
+        if case is not None:
+            return
+
+    first, second = TEXT_KEYS
+    seed_day_region = case is None or case == 'multi_partition_layout_day_region' or (
+        case.startswith('multi_partition_pruning_') and case != 'multi_partition_pruning_suffix'
+    )
+    seed_three_text = case in (None, 'multi_partition_layout_three_text', 'multi_partition_pruning_suffix')
     # Deliberately declare the partition fields in the reverse of their schema order.
-    query("CREATE TABLE dates.day_region (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
-          "WITH (lemo_partition_spec = 'day(event_ts), identity(region)')")
+    if seed_day_region:
+        query("CREATE TABLE dates.day_region (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
+              "WITH (lemo_partition_spec = 'day(event_ts), identity(region)')")
     query('SET lemo.query_partitions=1')
     try:
-        query("INSERT INTO dates.day_region SELECT "
-              "CASE WHEN i = 5 THEN NULL WHEN i = 2 THEN 'b' ELSE 'a' END::text, "
-              "CASE i WHEN 1 THEN TIMESTAMPTZ '1970-01-01 07:59:59.999999+08' "
-              "WHEN 2 THEN TIMESTAMPTZ '1969-12-31 10:00:00+00' "
-              "WHEN 3 THEN TIMESTAMPTZ '1969-12-31 00:00:00+00' "
-              "WHEN 4 THEN TIMESTAMPTZ '1970-01-01 08:00:00+08' END, i "
-              "FROM generate_series(1::bigint, 5::bigint) AS input(i)")
-        query("CREATE TABLE dates.three_text (left_key TEXT, right_key TEXT, suffix TEXT, v BIGINT) "
-              "WITH (lemo_partition_spec = ' identity( LEFT_KEY ) , identity(\"right_key\") , identity(suffix) ')")
-        first, second = TEXT_KEYS
-        query(f"INSERT INTO dates.three_text SELECT '{first}'::text, "
-              f"CASE WHEN i = 3 THEN '{first}' ELSE '{second}' END::text, "
-              f"CASE WHEN i = 2 THEN '{second}' ELSE '{first}' END::text, i "
-              "FROM generate_series(1::bigint, 4::bigint) AS input(i)")
+        if seed_day_region:
+            query("INSERT INTO dates.day_region SELECT "
+                  "CASE WHEN i = 5 THEN NULL WHEN i = 2 THEN 'b' ELSE 'a' END::text, "
+                  "CASE i WHEN 1 THEN TIMESTAMPTZ '1970-01-01 07:59:59.999999+08' "
+                  "WHEN 2 THEN TIMESTAMPTZ '1969-12-31 10:00:00+00' "
+                  "WHEN 3 THEN TIMESTAMPTZ '1969-12-31 00:00:00+00' "
+                  "WHEN 4 THEN TIMESTAMPTZ '1970-01-01 08:00:00+08' END, i "
+                  "FROM generate_series(1::bigint, 5::bigint) AS input(i)")
+        if seed_three_text:
+            query("CREATE TABLE dates.three_text (left_key TEXT, right_key TEXT, suffix TEXT, v BIGINT) "
+                  "WITH (lemo_partition_spec = ' identity( LEFT_KEY ) , identity(\"right_key\") , identity(suffix) ')")
+            query(f"INSERT INTO dates.three_text SELECT '{first}'::text, "
+                  f"CASE WHEN i = 3 THEN '{first}' ELSE '{second}' END::text, "
+                  f"CASE WHEN i = 2 THEN '{second}' ELSE '{first}' END::text, i "
+                  "FROM generate_series(1::bigint, 4::bigint) AS input(i)")
     finally:
         query('RESET lemo.query_partitions')
 
@@ -654,6 +706,8 @@ def exercise_multi_partition(query, location, log, client):
         ('three_text', [('left_key', 'identity'), ('right_key', 'identity'), ('suffix', 'identity')],
          {(first, second, first): 2, (first, second, second): 1, (first, first, first): 1}),
     ]:
+        if case not in (None, f'multi_partition_layout_{table}'):
+            continue
         native = StaticTable.from_metadata(location(table, 'dates'))
         assert [(native.schema().find_field(f.source_id).name, str(f.transform))
                 for f in native.spec().fields] == fields
@@ -674,21 +728,24 @@ def exercise_multi_partition(query, location, log, client):
         assert observed == expected, (table, observed)
 
     before_epoch = "event_ts < TIMESTAMPTZ '1970-01-01 00:00:00+00'"
-    for predicate, rows, files in [
-        (before_epoch, 3, 2),
-        ("region = 'a'", 3, 2),
-        (f"{before_epoch} AND region = 'a'", 2, 1),
-        ("event_ts IS NULL AND region IS NULL", 1, 1),
-        ("region = 'b' OR v = 4", 2, 4),
+    for case_id, predicate, rows, files in [
+        ('multi_partition_pruning_day_range', before_epoch, 3, 2),
+        ('multi_partition_pruning_region', "region = 'a'", 3, 2),
+        ('multi_partition_pruning_day_and_region', f"{before_epoch} AND region = 'a'", 2, 1),
+        ('multi_partition_pruning_null_pair', "event_ts IS NULL AND region IS NULL", 1, 1),
+        ('multi_partition_pruning_disjunction', "region = 'b' OR v = 4", 2, 4),
     ]:
+        if case not in (None, case_id):
+            continue
         offset = log.stat().st_size
         assert query(f'SELECT count(*) FROM dates.day_region WHERE {predicate}') == [[str(rows)]]
         events = [e for e in trace_events(log, offset)
                   if e.get('event') == 'iceberg_partition_pruning' and e['source'] == 'managed:dates:day_region']
         assert events and all(e['files_selected'] == files for e in events), (predicate, events)
 
-    offset = log.stat().st_size
-    assert query(f"SELECT count(*) FROM dates.three_text WHERE suffix = '{second}'") == [['1']]
-    events = [e for e in trace_events(log, offset)
-              if e.get('event') == 'iceberg_partition_pruning' and e['source'] == 'managed:dates:three_text']
-    assert events and all(e['files_selected'] == 1 for e in events), events
+    if case in (None, 'multi_partition_pruning_suffix'):
+        offset = log.stat().st_size
+        assert query(f"SELECT count(*) FROM dates.three_text WHERE suffix = '{second}'") == [['1']]
+        events = [e for e in trace_events(log, offset)
+                  if e.get('event') == 'iceberg_partition_pruning' and e['source'] == 'managed:dates:three_text']
+        assert events and all(e['files_selected'] == 1 for e in events), events

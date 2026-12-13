@@ -40,7 +40,7 @@ def render(report, output):
             result = entries.get((namespace, name), {})
             status = result.get('status', 'not-run')
             cases = result.get('case_results', [])
-            if result.get('case'):
+            if result.get('case') and not cases:
                 cases = [dict(name=result['case'], status=status)]
             layer_cases.extend(cases)
             reported_groups += bool(cases)
@@ -49,8 +49,9 @@ def render(report, output):
                 case_status = case['status']
                 bucket = 'passed' if case_status == 'passed' else 'other'
                 detail = case.get('detail', '')
+                duration = f" · {case['seconds']:.2f} 秒" if 'seconds' in case else ''
                 message = f"<pre>{escape(detail)}</pre>" if detail else ''
-                rows[bucket].append(f"<li>{escape(case['name'])} · {STATES[case_status]}{message}</li>")
+                rows[bucket].append(f"<li>{escape(case['name'])} · {STATES[case_status]}{duration}{message}</li>")
             details = '<ul>' + ''.join(rows['other']) + '</ul>' if rows['other'] else ''
             if rows['passed']:
                 details += (f"<details><summary>展开 {len(rows['passed'])} 个通过用例</summary>"
@@ -58,7 +59,7 @@ def render(report, output):
             if result.get('case_error'):
                 details += '<p>' + escape(result['case_error']) + '</p>'
             if result.get('case_log'):
-                details += link(result['case_log'], 'GoogleTest XML') + ' '
+                details += link(result['case_log'], result.get('case_log_label', 'GoogleTest XML')) + ' '
             evidence = result.get('log')
             xml = output / f'{namespace}-results.xml'
             if evidence:

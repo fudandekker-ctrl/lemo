@@ -13,7 +13,7 @@ from test_worker_resources import rpc
 from rpc_fixture import observe_queries
 from plan_description import task_counts
 
-def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoint):
+def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoint, subcase=None):
     def check_main_path_aqe(aqe_sql,label,join=False):
         aqe_expected=[[None if v is None else str(v) for v in row] for row in db.execute(aqe_sql).fetchall()]
         before_queries=set(observe_queries(endpoint))
@@ -76,5 +76,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
             'reduced_stages':reduced,
             'unsupported_resume':str(replay),
             'verification_scope':'live Portal rows and selected Task-domain reduction; no internal phase attribution or disk replay authority'},indent=2)+'\n')
-    check_main_path_aqe('SELECT user_id,COUNT(*) AS n FROM orders WHERE user_id<23 GROUP BY user_id','main-path-aqe')
-    check_main_path_aqe('SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23','main-path-aqe-join',True)
+    if subcase in (None, 'aggregate_portal_coalescing'):
+        check_main_path_aqe('SELECT user_id,COUNT(*) AS n FROM orders WHERE user_id<23 GROUP BY user_id','main-path-aqe')
+    if subcase in (None, 'join_portal_coalescing'):
+        check_main_path_aqe('SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23','main-path-aqe-join',True)

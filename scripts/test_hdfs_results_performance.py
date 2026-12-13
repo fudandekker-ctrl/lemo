@@ -16,7 +16,7 @@ class HdfsResultPerformance(unittest.TestCase):
         self.assertTrue(directory.is_relative_to((ROOT/'runs').resolve()))
         driver=(directory/config['driver']).resolve()
         self.assertTrue(driver.is_relative_to(directory))
-        subprocess.run([sys.executable,str(driver)],cwd=ROOT,check=True)
+        subprocess.run([os.environ.get('LEMO_REMOTE_E2E_DRIVER_PYTHON', sys.executable),str(driver)],cwd=ROOT,check=True)
         report=json.loads((directory/'comparison.json').read_text())
         self.assertEqual(report['status'],'complete')
         self.assertEqual(report['source_sha256'],config['source_sha256'])

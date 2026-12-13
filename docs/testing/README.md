@@ -37,6 +37,12 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 GoogleTest 是新增和迁移 IT 的标准框架。按可独立判定的交接行为注册具名 case，并由 runner 汇总每个 case 的结果。CTest 继续管理测试入口、资源及进程隔离，IT 外层超时统一为 300 秒。依赖既有脚本或独立进程的 IT 可由 GoogleTest 启动整个具名场景，保留原参数、故障注入、网络及外部服务夹具。此类报告按场景计数，场景内的多条断言共用一个结果。经正式 Spark SQL CLI 执行并校验公开行为的场景归 E2E。
 
+### E2E 框架与报告
+
+Python E2E 使用 pytest 注册和执行具名用例。可独立执行的输入用稳定 ID 参数化，共享状态的完整业务流程按一个用例记录。现有入口由 pytest 启动其原工作流，因此一个入口可先提供一个工作流级用例结果。CTest 保留原入口、资源约束和外层超时，runner 汇总 GoogleTest 和 pytest 的用例结果到同一个 HTML。
+
+pytest 随本次报告保存 JUnit XML。执行期间保留选集与结果检查点。进程提前结束时，已完成用例保留结果，进行中的用例标记为中断失败，尚未开始的用例计为未执行。准备、断言或清理失败应保留对应阶段和原始日志。
+
 ### 断言所有权与夹具原则
 
 同一契约的主要变体放在能够充分观察它的最低层，跨层测试保留独有的交接证据。UT 不替代真实交接，IT 不替代正式入口，E2E 也不要求重复底层全部组合。例如聚合的分布证明和非法输入归 UT，跨分区状态传递与最终行袋归 IT，PG 类型/参数到分布式结果的代表场景归 E2E。
@@ -558,14 +564,14 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 | 受影响行为 | 直接相关专项 |
 |---|---|
-| 标量基数、相关绑定与消费者 | `pg_native_subqueries`、`pg_domain_adoption`、`pg_native_set_scope` |
-| EXISTS、ANY/ALL 与纯表达式相关键 | `pg_quantified_subquery`、`pg_boolean_exists`、`pg_comparison_exists`、`pg_compound_exists`、`pg_expression_exists` |
+| 标量基数、相关绑定与消费者 | `pg_native_subqueries_scalar`、`pg_native_subqueries_correlation`、`pg_native_subqueries_values`、`pg_domain_adoption`、`pg_native_set_scope` |
+| EXISTS、ANY/ALL 与纯表达式相关键 | `pg_native_subqueries_quantified`、`pg_quantified_subquery_any`、`pg_quantified_subquery_all`、`pg_quantified_subquery_routing`、`pg_boolean_exists`、`pg_comparison_exists`、`pg_compound_exists`、`pg_expression_exists` |
 | 聚合/FILTER/HAVING 的错误需求 | `pg_aggregate_demand`、`pg_conditional_decimal_avg` |
-| VALUES、公共类型与 CAST | `pg_native_values`、相关 `pg_resident_*` 类型专项 |
+| VALUES、公共类型与 CAST | `pg_native_values_types`、`pg_native_values_composition`、`pg_native_values_ordering`、相关 `pg_resident_*` 类型专项 |
 | 排名、偏移/取值函数及有限前缀 | `pg_fractional_ranking`、`pg_lag_lead`、`pg_lazy_offset`、`pg_window_values`、`pg_window_prefix` |
-| 帧、日历表达式及初始化 | `pg_window_frames`、`pg_calendar_expression`、`pg_window_initialization` |
-| 序列与生成器 | `pg_native_generators` |
-| SQL 内联、ACL 与缓存生命周期 | `pg_sql_udf`、`pg_native_sql_udf`、`pg_extension_assessment`、`pg_native_lifecycle`；PG/Portal 变化按需追加 `pg_adapter` 与交接场景 |
+| 帧、日历表达式及初始化 | `pg_window_frames`、`pg_window_frames_rows_range`、`pg_window_frames_prepared`、`pg_calendar_expression`、`pg_window_initialization` |
+| 序列与生成器 | `pg_native_generators_from`、`pg_native_generators_project_set`、`pg_native_generators_composition`、`pg_native_generators_lateral`、`pg_native_generators_prepared`、`pg_native_generators_errors` |
+| SQL 内联、ACL 与缓存生命周期 | `pg_sql_udf*`、`pg_native_sql_udf*`、`pg_extension_assessment`、`pg_native_lifecycle`；PG/Portal 变化按需追加 `pg_adapter` 与交接场景 |
 
 专项覆盖的组合由测试源码与实际断言确定，不把名称相似当成覆盖，也不从历史通过数推导当前能力。未实现的扩展与明确拒绝边界仍需有零交付/无副作用反例。
 
@@ -1535,7 +1541,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 ### Spark SQL CLI 值与 Range 入口
 
-`spark_sql_values` 验证值、类型、集合操作及窗口等行为，`spark_sql_range` 独立验证 Range 表函数的行、类型及非法参数。两者各自管理本机夹具。值、Range、表达式和日期时间入口的无状态成功语句可分批共用 CLI 启动，按结果分隔符逐 case 检查原有行序或行袋。需要独立会话配置、词法边界或非零退出码的用例保留各自进程，专用 oracle 和比较逻辑继续由各自场景维护。
+`spark_sql_values` 验证值、类型、集合操作及窗口等行为，`spark_sql_range` 独立验证 Range 表函数的行、类型及非法参数。两者各自管理本机夹具。Range 注册八个具名 pytest 用例，共享集群夹具，每个用例在独立 CLI 会话执行，也可单独选择。值、表达式和日期时间入口的无状态成功语句可分批共用 CLI 启动，按结果分隔符逐 case 检查原有行序或行袋。需要独立会话配置、词法边界或非零退出码的用例保留各自进程，专用 oracle 和比较逻辑继续由各自场景维护。
 
 ### Range RDD 集成夹具
 

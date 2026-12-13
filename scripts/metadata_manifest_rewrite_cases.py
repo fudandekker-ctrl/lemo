@@ -14,7 +14,9 @@ import pyarrow.parquet as pq
 from pyiceberg.table import StaticTable
 
 
-def exercise(binary, metadata, root, schema, source, fixture, env, start, run):
+def exercise(binary, metadata, root, schema, source, fixture, env, start, run, *, case=None):
+    if case not in (None, 'manifest_rewrite_concurrent_publication', 'manifest_rewrite_planning_comparison', 'manifest_rewrite_crash_before_publication', 'manifest_rewrite_crash_after_publication'):
+        raise ValueError(f'Unknown manifest rewrite case: {case}')
     store = root / 'manifest-rewrite-store'
     table = '"local" "default" "orders"'
     payload = 'LEMO_REWRITE_MANIFESTS'
@@ -107,73 +109,89 @@ def exercise(binary, metadata, root, schema, source, fixture, env, start, run):
     try:
         run([binary, 'metadata-create', endpoint, 'local.default.orders', 'rewrite-create', schema])
         table_id = sql("SELECT table_id FROM ice_tables WHERE name='orders'")[0][0]
-        for index in range(5):
-            rpc('commit', prepare_write(f'rewrite-append-{index}'))
-        before = head()
-        old_read = read('rewrite-held', 0)
-        assert old_read[5] == before and len(manifests(before)[1]) == 5 and not jobs()
-        competing = prepare_write('rewrite-racing-append')
+        if case in (None, 'manifest_rewrite_concurrent_publication'):
+            for index in range(5):
+                rpc('commit', prepare_write(f'rewrite-append-{index}'))
+            before = head()
+            old_read = read('rewrite-held', 0)
+            assert old_read[5] == before and len(manifests(before)[1]) == 5 and not jobs()
+            competing = prepare_write('rewrite-racing-append')
 
-        fixture.metadata_create_entered.clear()
-        fixture.metadata_create_release.clear()
-        fixture.pause_metadata_prefix = urlsplit(before).path.rsplit('/', 1)[0] + '/'
-        try:
-            restart(enabled)
-            assert fixture.metadata_create_entered.wait(5), jobs()
-            assert head() == before and jobs()[0][2] == 'queued'
-            # The foreground same-table append publishes while the rewrite is
-            # parked after its HDFS metadata close and before the table CAS.
-            rpc('commit', competing)
+            fixture.metadata_create_entered.clear()
+            fixture.metadata_create_release.clear()
+            fixture.pause_metadata_prefix = urlsplit(before).path.rsplit('/', 1)[0] + '/'
+            try:
+                restart(enabled)
+                assert fixture.metadata_create_entered.wait(5), jobs()
+                assert head() == before and jobs()[0][2] == 'queued'
+                # The foreground same-table append publishes while the rewrite is
+                # parked after its HDFS metadata close and before the table CAS.
+                rpc('commit', competing)
+                raced_head = head()
+                assert raced_head != before and not fixture.metadata_create_release.is_set()
+            finally:
+                fixture.pause_metadata_prefix = None
+                fixture.metadata_create_release.set()
+            _, _, _, after = wait_for(lambda: compacted(raced_head), 'replan after foreground CAS')
+            assert jobs()[0][1:3] == (before, 'failed') and head() == after
+            assert read('rewrite-held', 0) == old_read
+            rpc('commit-read', f'{table} "rewrite-held"')
+
+        elif case == 'manifest_rewrite_planning_comparison':
+            for index in range(6):
+                rpc('commit', prepare_write(f'rewrite-append-{index}'))
             raced_head = head()
-            assert raced_head != before and not fixture.metadata_create_release.is_set()
-        finally:
-            fixture.pause_metadata_prefix = None
-            fixture.metadata_create_release.set()
-        _, _, _, after = wait_for(lambda: compacted(raced_head), 'replan after foreground CAS')
-        assert jobs()[0][1:3] == (before, 'failed') and head() == after
-        assert read('rewrite-held', 0) == old_read
-        rpc('commit-read', f'{table} "rewrite-held"')
+            restart(enabled)
+            _, _, _, after = wait_for(lambda: compacted(raced_head), 'rewrite before planning comparison')
+            assert head() == after
+        else:
+            rpc('commit', prepare_write('rewrite-crash-seed'))
 
-        original, original_manifests = manifests(raced_head)
-        rewritten, rewritten_manifests = manifests(after)
-        assert len(original_manifests) == 6 and len(rewritten_manifests) == 1
-        assert rewritten.current_snapshot().parent_snapshot_id == original.current_snapshot().snapshot_id
-        assert rewritten.current_snapshot().summary.operation.value == 'replace'
-        original_entries = entry_ids(original, original_manifests)
-        assert original_entries == entry_ids(rewritten, rewritten_manifests)
-        assert all(entry.status.name == 'EXISTING' for manifest in rewritten_manifests
-                   for entry in manifest.fetch_manifest_entry(rewritten.io, discard_deleted=True))
-        assert Counter(tuple(row.items()) for row in original.scan().to_arrow().to_pylist()) == \
-               Counter(tuple(row.items()) for row in rewritten.scan().to_arrow().to_pylist())
+        if case in (None, 'manifest_rewrite_concurrent_publication', 'manifest_rewrite_planning_comparison'):
+            original, original_manifests = manifests(raced_head)
+            rewritten, rewritten_manifests = manifests(after)
+            assert len(original_manifests) == 6 and len(rewritten_manifests) == 1
+            assert rewritten.current_snapshot().parent_snapshot_id == original.current_snapshot().snapshot_id
+            assert rewritten.current_snapshot().summary.operation.value == 'replace'
+            original_entries = entry_ids(original, original_manifests)
+            assert original_entries == entry_ids(rewritten, rewritten_manifests)
+            assert all(entry.status.name == 'EXISTING' for manifest in rewritten_manifests
+                       for entry in manifest.fetch_manifest_entry(rewritten.io, discard_deleted=True))
+            assert Counter(tuple(row.items()) for row in original.scan().to_arrow().to_pylist()) == \
+                   Counter(tuple(row.items()) for row in rewritten.scan().to_arrow().to_pylist())
 
-        revision = sql("SELECT count(*) FROM ice_commits WHERE table_id=? AND rowid <= "
-                       "(SELECT rowid FROM ice_commits WHERE metadata=?)", (table_id, raced_head))[0][0]
-        samples = {'before': [], 'after': []}
-        for index in range(3):
-            for label, selected, listing in [('before', revision, original_manifests), ('after', 0, rewritten_manifests)]:
-                read_id = f'rewrite-measure-{label}-{index}'
-                start_index = len(fixture.access)
-                result = read(read_id, selected)
-                assert result[5] == (raced_head if label == 'before' else after)
-                file_offset = 10 + 6 * int(result[9])
-                assert int(result[file_offset]) == len(result[file_offset + 1:])
-                assert Counter(result[file_offset + 1:]) == Counter({item[0]: count for item, count in original_entries.items()})
-                paths = {urlsplit(manifest.manifest_path).path for manifest in listing}
-                opens = Counter(access['path'] for access in fixture.access[start_index:]
-                                if access['path'] in paths and access['operation'] == ['OPEN']
-                                and access['user'] == ['metadata-user'] and access['redirect'])
-                assert set(opens) == paths and sum(opens.values()) == len(paths), opens
-                phases = wait_for(lambda: [line for log in root.glob('metadata-*.log')
-                                           for line in log.read_text().splitlines()
-                                           if 'plan_files' in line and read_id in line], 'planning trace')
-                assert len(phases) == 1, phases
-                phase = json.loads(phases[0])
-                samples[label].append({'manifest_opens': sum(opens.values()), 'planning_ns': int(phase['duration_ns'])})
-                rpc('commit-read', f'{table} "{read_id}"')
+        samples = {}
+        if case in (None, 'manifest_rewrite_planning_comparison'):
+            revision = sql("SELECT count(*) FROM ice_commits WHERE table_id=? AND rowid <= "
+                           "(SELECT rowid FROM ice_commits WHERE metadata=?)", (table_id, raced_head))[0][0]
+            samples = {'before': [], 'after': []}
+            for index in range(3):
+                for label, selected, listing in [('before', revision, original_manifests), ('after', 0, rewritten_manifests)]:
+                    read_id = f'rewrite-measure-{label}-{index}'
+                    start_index = len(fixture.access)
+                    result = read(read_id, selected)
+                    assert result[5] == (raced_head if label == 'before' else after)
+                    file_offset = 10 + 6 * int(result[9])
+                    assert int(result[file_offset]) == len(result[file_offset + 1:])
+                    assert Counter(result[file_offset + 1:]) == Counter({item[0]: count for item, count in original_entries.items()})
+                    paths = {urlsplit(manifest.manifest_path).path for manifest in listing}
+                    opens = Counter(access['path'] for access in fixture.access[start_index:]
+                                    if access['path'] in paths and access['operation'] == ['OPEN']
+                                    and access['user'] == ['metadata-user'] and access['redirect'])
+                    assert set(opens) == paths and sum(opens.values()) == len(paths), opens
+                    phases = wait_for(lambda: [line for log in root.glob('metadata-*.log')
+                                               for line in log.read_text().splitlines()
+                                               if 'plan_files' in line and read_id in line], 'planning trace')
+                    assert len(phases) == 1, phases
+                    phase = json.loads(phases[0])
+                    samples[label].append({'manifest_opens': sum(opens.values()), 'planning_ns': int(phase['duration_ns'])})
+                    rpc('commit-read', f'{table} "{read_id}"')
 
         # Both crash boundaries are driven by the production SQLite publication
         # observer. No HDFS object or table head is synthesized in the test.
         for mode in ('before', 'after'):
+            if case not in (None, f'manifest_rewrite_crash_{mode}_publication'):
+                continue
             restart(disabled)
             rpc('commit', prepare_write(f'rewrite-crash-{mode}'))
             crash_base = head()

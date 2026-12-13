@@ -248,6 +248,8 @@ class Environment:
                 if python_versions(candidate / 'bin/python') == PYTHON_PACKAGES:
                     self.python = candidate / 'bin/python'
                     break
+        self.pytest_requirements = self.root / 'scripts/e2e-pytest-requirements.txt'
+        self.pytest_python = self.base / ('pytest-' + digest(self.pytest_requirements)[:12]) / 'bin/python' if self.pytest_requirements.is_file() else None
         self.extensions = Path(args.extensions_dir).absolute() if args.extensions_dir else self.base / 'extensions-2.0.0'
         self.hudi = self.base / ('hudi-' + fingerprint(root, HUDI_SOURCES)[:12])
         self.oracle = self.base / ('metadata-oracle-' + fingerprint(root, ORACLE_SOURCES)[:12])
@@ -504,6 +506,28 @@ class Environment:
                 self.command([self.python, '-m', 'pip', 'install', 'duckdb==2.0.0',
                               'pyiceberg[sql-sqlite,pyarrow]==0.10.0', 'pyarrow==26.0.0', 'moto[server]==5.2.4', 'grpcio==1.76.0', 'protobuf==6.33.0'])
             require(lambda: python_versions(self.python) == PYTHON_PACKAGES, 'Python package versions mismatch', prepare_python)
+        if 'pytest' in features:
+            def pytest_ready():
+                if self.pytest_python is None or not self.pytest_python.is_file():
+                    return False
+                pinned = [line.split()[0].split('==') for line in self.pytest_requirements.read_text().splitlines()]
+                code = 'from importlib.metadata import version; assert all(version(k)==v for k,v in ' + repr(pinned) + ')'
+                return subprocess.run([self.pytest_python, '-c', code], capture_output=True, timeout=30).returncode == 0
+
+            def prepare_pytest():
+                builder, version = venv_python(self.args.venv_python)
+                if builder is None or version != '3.12':
+                    raise EnvironmentError('pytest requires the managed CPython 3.12 builder')
+                destination = self.pytest_python.parent.parent
+                if destination.exists():
+                    destination = destination.with_name(destination.name + '-' + uuid.uuid4().hex[:8])
+                    self.pytest_python = destination / 'bin/python'
+                local_path(self.root, destination)
+                self.command([builder, '-m', 'venv', destination])
+                self.command([self.pytest_python, '-m', 'pip', 'install', '--require-hashes',
+                              '--only-binary=:all:', '-r', self.pytest_requirements])
+
+            require(pytest_ready, 'Managed pytest environment is missing or mismatched', prepare_pytest)
         if 'extensions' in features:
             require(lambda: verify_extensions(self.root, self.extensions), 'DuckDB extension checksums mismatch',
                     lambda: self.provision('extensions_dir', 'bootstrap_duckdb_extensions.py', ['--destination', self.extensions]))
@@ -616,6 +640,7 @@ class Environment:
                 '-DLEMO_HUDI_TEST_ORACLE=' + str(self.hudi / 'oracle'),
                 '-DLEMO_METADATA_ORACLE=' + str(self.oracle / 'run'),
                 '-DLEMO_METADATA_BINARY=' + str(self.metadata / 'lemo-metadata'),
+                '-DLEMO_PYTEST_PYTHON=' + (str(self.pytest_python) if 'pytest' in features else ''),
                 '-DLEMO_S3_TEST_PYTHON=' + (str(self.python) if 'python' in features else ''),
                 '-DLEMO_ICEBERG_FIXTURE=' + (str(self.fixture) if 'fixture' in features else ''),
                 '-DLEMO_TEST_PARALLEL_JOBS=' + str(self.args.jobs)]
@@ -645,6 +670,9 @@ class Environment:
                                ('hudi', self.hudi), ('oracle', self.oracle), ('metadata', self.metadata)]:
             if feature in features:
                 paths[feature] = str(value)
+        if 'pytest' in features:
+            paths['pytest_python'] = str(self.pytest_python)
+            paths['pytest_requirements_sha256'] = digest(self.pytest_requirements)
         if 'python' in features:
             paths['python_versions'] = python_versions(self.python)
         return paths

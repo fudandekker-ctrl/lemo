@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real resident services -> Web -> PG Portal -> master -> Workers acceptance."""
 import argparse
+from contextlib import contextmanager
 import csv
 from deploy_cluster import console_ready
 import getpass
@@ -47,7 +48,7 @@ class Fixture:
                 if line.startswith('worker listening='):return line.split()[1].split('=',1)[1]
             time.sleep(.02)
         raise RuntimeError('Startup deadline: '+label)
-    def setup(self):
+    def start_cluster(self):
         import pyarrow as pa
         import pyarrow.parquet as pq
         a=self.args;self.catalog=self.start([a.metadata,'127.0.0.1:0',self.root/'catalog'],'metadata')
@@ -64,16 +65,9 @@ class Fixture:
                                 '--managed-namespace','monitor=local.default','--master-auto-rewrite-interval-ms','1000',
                                 '--frontend-role',getpass.getuser()],'coordinator')
         self.workers=[self.start([a.binary,'worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
-        deployment=self.root/'console-deployment.json'
-        missing_worker='127.0.0.1:1'
-        deployment.write_text(json.dumps({'name':'fixture','commit':'fixture-version','release':'fixture-bundle',
-                                          'phase':'start','host':'localhost','failed':False,'updated_at':time.time(),
-                                          'workers':self.workers+[missing_worker]}))
-        self.start_web(deployment_info=deployment)
-        assert console_ready(urlsplit(self.url).port,'fixture','fixture-bundle')==self.url+'/'
-        state=self.wait_deployed_web(frontend_ready=False)
-        assert state['deployment']['missing_workers']==[missing_worker] and not state['catalog_configured'],state
-        assert not state['frontend_ready'] and not state['catalogs'],state
+
+    def start_frontend(self):
+        a = self.args
         password=self.root/'password';password.write_text('fixture-only-password\n');password.chmod(0o600)
         with socket.socket() as frontend_port:
             frontend_port.bind(('127.0.0.1',0));port=frontend_port.getsockname()[1]
@@ -86,11 +80,6 @@ class Fixture:
         self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
         assert self.read_transactions()==self.seed_reads,'frontend binding created a read transaction'
         self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
-        state=self.wait_deployed_web(frontend_ready=True)
-        assert state['deployment']['missing_workers']==[missing_worker] and not state['catalog_configured'],state
-        self.server.terminate();self.server.wait(timeout=15)
-        print('PASS deployed Web serves before PG and without Catalog, reports missing Worker and detects PG readiness',flush=True)
-        self.start_web()
 
     def wait_deployed_web(self, frontend_ready):
         deadline=time.monotonic()+15
@@ -150,6 +139,229 @@ class Fixture:
         cleanup_frontend(self.root, self.frontend, succeeded=succeeded)
 
 
+def deployed_console_detects_frontend_readiness(fixture):
+    deployment=fixture.root/'console-deployment.json'
+    missing_worker='127.0.0.1:1'
+    deployment.write_text(json.dumps({'name':'fixture','commit':'fixture-version','release':'fixture-bundle',
+                                      'phase':'start','host':'localhost','failed':False,'updated_at':time.time(),
+                                      'workers':fixture.workers+[missing_worker]}))
+    fixture.start_web(deployment_info=deployment)
+    assert console_ready(urlsplit(fixture.url).port,'fixture','fixture-bundle')==fixture.url+'/'
+    state=fixture.wait_deployed_web(frontend_ready=False)
+    assert state['deployment']['missing_workers']==[missing_worker] and not state['catalog_configured'],state
+    assert not state['frontend_ready'] and not state['catalogs'],state
+    fixture.start_frontend()
+    state=fixture.wait_deployed_web(frontend_ready=True)
+    assert state['deployment']['missing_workers']==[missing_worker] and not state['catalog_configured'],state
+    fixture.server.terminate();fixture.server.wait(timeout=15)
+    print('PASS deployed Web serves before PG and without Catalog, reports missing Worker and detects PG readiness',flush=True)
+
+
+def observe_compaction_state(fixture):
+    state = fixture.wait_state()
+    deadline=time.monotonic()+15
+    while state['compaction']['pending_tables'] is None and time.monotonic()<deadline:
+        time.sleep(.1)
+        state=fixture.api('/api/state')
+    assert state['compaction']['pending_tables']==1, state['compaction']
+    assert state['compaction']['slot_limit']==0 and state['compaction']['mode']=='independent'
+
+
+def observe_cluster_configuration(fixture):
+    state = fixture.wait_state()
+    configuration=state['configuration']
+    pg=configuration['postgresql']
+    assert set(pg)=={'postgres_version','portal_abi','master','user','settings','auth_rules','mappings'}
+    assert isinstance(pg['auth_rules'],list) and pg['auth_rules']
+    assert pg['postgres_version']=='17.4' and pg['portal_abi']==2 and pg['master']==fixture.master
+    assert pg['settings']['port']==str(fixture.config['port']) and pg['settings']['listen_addresses']=='127.0.0.1'
+    assert pg['settings']['max_connections'] and pg['settings']['lemo.query_result_batch_rows']
+    assert configuration['master']['endpoint']==fixture.master and configuration['master']['sources'][0]['source']=='orders'
+    assert configuration['catalog']['endpoint']==fixture.catalog and configuration['catalog']['directories'][0]['name']=='local'
+
+
+def observe_external_services(fixture):
+    state = fixture.wait_state()
+    assert {s['role'] for s in state['services']}=={'frontend','catalog','master','compaction'}
+    selector=next(s for s in state['services'] if s['role']=='compaction')
+    assert selector['state']=='未启动' and selector['pid'] is None
+    assert next(s for s in state['services'] if s['role']=='frontend')['protocol']=='PostgreSQL'
+    assert all(s['state']=='在线' for s in state['services'] if s['role']!='compaction') and not state['processes']
+    assert next(s['endpoint'] for s in state['services'] if s['role']=='frontend').startswith('127.0.0.1:')
+    assert all(not w['owned'] and w['membership']=='alive' for w in state['workers'])
+    expected_services={'catalog':fixture.processes[0].pid,'master':fixture.processes[1].pid,'frontend':int(fixture.postmaster)}
+    assert {s['role']:s['pid'] for s in state['services'] if s['role']!='compaction'}==expected_services
+    assert {w['endpoint']:w['pid'] for w in state['workers']}==dict(zip(fixture.workers,[p.pid for p in fixture.processes[2:]]))
+    assert all(s['pid']!=fixture.server.pid for s in state['services'])
+
+
+@contextmanager
+def hidden_catalog_manifests(fixture):
+    manifests = list((fixture.root / 'catalog').rglob('*.avro'))
+    assert manifests, 'fixture must contain real manifests'
+    hidden_manifests = []
+    try:
+        for manifest in manifests:
+            hidden = manifest.with_suffix('.avro.hidden')
+            manifest.rename(hidden)
+            hidden_manifests.append((manifest, hidden))
+        yield
+    finally:
+        for manifest, hidden in reversed(hidden_manifests):
+            hidden.rename(manifest)
+
+
+def catalog_without_manifests(fixture):
+    with hidden_catalog_manifests(fixture):
+        binding = fixture.api('/api/catalog/resolve', {'table': 'local.default.orders'})
+        assert 'layout' in binding and 'layout_error' not in binding
+        assert fixture.read_transactions() == fixture.seed_reads, 'binding acquired a read transaction'
+    assert binding['location'].startswith('/') or binding['location'].startswith('file:')
+    assert len(binding['mapping']['fields'])==2 and binding['mapping']['pg_schema']=='business' and binding['mapping']['pg_relation']=='orders'
+    assert isinstance(binding['snapshot']['snapshot_id'],str)
+    layout=binding['layout']
+    assert layout['snapshot_id']==binding['snapshot']['snapshot_id'] and layout['revision']==binding['snapshot']['catalog_revision']
+    assert layout['specs']==[{'id':0,'fields':[]}]
+    assert not any(key in layout for key in ('file_count','record_count','bytes','group_count','groups','files'))
+
+
+
+def preview_without_manifests(fixture):
+    with hidden_catalog_manifests(fixture):
+        preview = fixture.query('SELECT SUM(amount) AS total FROM business.orders', 'explain')
+        assert preview['status'] == 'succeeded' and preview['plan_origin'] == 'preview', preview
+        assert fixture.read_transactions() == fixture.seed_reads, 'compile preview acquired a read transaction'
+
+
+def compile_only_preview(fixture):
+    before=observations(fixture.master)
+    explain=fixture.query('SELECT SUM(amount) AS total FROM business.orders','explain')
+    assert explain['status']=='succeeded' and not explain['execution_id'] and explain['plan'].startswith('LEMO_NATIVE_QUERY ')
+    assert explain['plan_origin']=='preview' and not explain['stages'] and not explain['attempts']
+    assert observations(fixture.master)==before
+    assert fixture.read_transactions()==fixture.seed_reads,'compile-only created a read transaction'
+
+
+def query_execution_details(fixture):
+    expected=str(sum(i for i in range(3000) if i%17))
+    query=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
+    assert query['status']=='succeeded',query
+    assert query['result']['rows']==[[expected]] and query['execution_id'],query
+    reads=fixture.read_transactions()
+    assert len(reads)>len(fixture.seed_reads) and any(row[1]=='active' for row in reads),'execution lost conservative snapshot protection'
+    execution=fixture.api('/api/executions/'+query['execution_id'])
+    assert execution['sql_query_id']==query['id'] and execution['attempts']
+    assert sum(s['tasks'] for s in execution['stages'])>0 and any(s['parents'] for s in execution['stages'])
+    assert {a['worker'] for a in execution['attempts']}.issubset(set(fixture.workers))
+    assert all(a['stage_round']>0 for a in execution['attempts'])
+    assert all(a['started_at'] and a['finished_at'] and int(a['duration_ns'])>0 and a['elapsed_seconds']>0 and a['clock_source']=='master' for a in execution['attempts'])
+
+
+def query_csv_download(fixture):
+    scan=fixture.query('SELECT user_id,amount FROM business.orders')
+    assert scan['status']=='succeeded' and scan['result']['row_count']=='3000' and len(scan['result']['rows'])==100
+    with urlopen(fixture.url+'/api/queries/'+scan['id']+'/result') as response:
+        rows=list(csv.reader(response.read().decode().splitlines()))
+        assert response.headers['Content-Type'].startswith('text/csv') and len(rows)==3001 and any(r[1]=='\\N' for r in rows[1:])
+
+
+def failed_binding_has_no_read_transaction(fixture):
+    before_bad=fixture.read_transactions()
+    bad=fixture.query('SELECT missing_column FROM business.orders')
+    assert bad['status']=='failed' and bad['sqlstate']=='42703' and not bad['execution_id']
+    assert fixture.read_transactions()==before_bad,'failed binding acquired a read transaction'
+
+
+def reject_multiple_statements(fixture):
+    multiple=fixture.query('SELECT * FROM business.orders; SELECT * FROM business.orders')
+    assert multiple['status']=='failed' and not multiple['execution_id']
+
+
+def observe_external_pg_execution(fixture):
+    connection=PgLibrary(fixture.config['install']).connect(fixture.config)
+    try:
+        assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
+        external_id=connection.query("SELECT current_setting('lemo.session_last_query_id')")[0][0]
+    finally:connection.close()
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        state=fixture.api('/api/state')
+        external=[q for q in state['executions'] if q['id']==external_id]
+        if external:break
+        time.sleep(.1)
+    assert external and external[0]['sql_query_id'] is None
+    assert (fixture.frontend/'data/postmaster.pid').read_text().splitlines()[0]==fixture.postmaster
+
+
+def crash_restart_removes_stale_results(fixture):
+    scan = fixture.query('SELECT user_id,amount FROM business.orders')
+    assert scan['status'] == 'succeeded', scan
+    old_workspace=fixture.workspace
+    assert (old_workspace/scan['id']/'result.csv').exists()
+    fixture.server.kill();fixture.server.wait(timeout=10)
+    assert old_workspace.exists(), 'crash test did not leave a stale console session'
+    fixture.start_web(retention_seconds=1)
+    deadline=time.monotonic()+10
+    while old_workspace.exists() and time.monotonic()<deadline:time.sleep(.02)
+    assert not old_workspace.exists(),'restart did not asynchronously collect the abandoned session'
+    state=fixture.api('/api/state')
+    assert not state['queries'] and state['result_retention_seconds']==1
+
+
+def result_expiration(fixture):
+    assert fixture.api('/api/state')['result_retention_seconds'] == 1
+    expected = str(sum(i for i in range(3000) if i % 17))
+    retained=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
+    assert retained['status']=='succeeded' and retained['expires_at']-retained['finished_at']==1,retained
+    with urlopen(fixture.url+'/api/queries/'+retained['id']+'/result') as response:
+        assert expected in response.read().decode()
+    from urllib.error import HTTPError
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        try:fixture.api('/api/queries/'+retained['id'])
+        except HTTPError as error:
+            assert error.code==404;break
+        time.sleep(.03)
+    else:raise AssertionError('expired console result remained accessible')
+    deadline=time.monotonic()+5
+    while (fixture.workspace/retained['id']).exists() and time.monotonic()<deadline:time.sleep(.02)
+    assert not (fixture.workspace/retained['id']).exists()
+    try:fixture.api('/api/queries/'+retained['id']+'/result')
+    except HTTPError as error:assert error.code==404
+    else:raise AssertionError('expired CSV download was admitted')
+    assert not fixture.api('/api/state')['queries']
+
+
+def shutdown_preserves_cluster(fixture):
+    fixture.server.terminate();fixture.server.wait(timeout=15)
+    assert all(p.poll() is None for p in fixture.processes),'Web stopped a cluster service'
+    connection=PgLibrary(fixture.config['install']).connect(fixture.config)
+    try:
+        assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
+        connection.query("SELECT current_setting('lemo.session_last_query_id')")[0][0]
+    finally:connection.close()
+    assert rpc(fixture.catalog)
+
+
+CONSOLE_CASES = {
+    'deployed_console_detects_frontend_readiness': deployed_console_detects_frontend_readiness,
+    'observe_compaction_state': observe_compaction_state,
+    'observe_cluster_configuration': observe_cluster_configuration,
+    'observe_external_services': observe_external_services,
+    'catalog_without_manifests': catalog_without_manifests,
+    'preview_without_manifests': preview_without_manifests,
+    'compile_only_preview': compile_only_preview,
+    'query_execution_details': query_execution_details,
+    'query_csv_download': query_csv_download,
+    'failed_binding_has_no_read_transaction': failed_binding_has_no_read_transaction,
+    'reject_multiple_statements': reject_multiple_statements,
+    'observe_external_pg_execution': observe_external_pg_execution,
+    'crash_restart_removes_stale_results': crash_restart_removes_stale_results,
+    'result_expiration': result_expiration,
+    'shutdown_preserves_cluster': shutdown_preserves_cluster,
+}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary',type=Path,default=ROOT/'build/lemo')
@@ -157,151 +369,37 @@ def main():
     parser.add_argument('--pg-deps',type=Path,default=ROOT/'.deps/pg-portal')
     parser.add_argument('--pg-module',type=Path,default=ROOT/'build/lemo_pg.so')
     parser.add_argument('--preview',action='store_true',help='Keep the independently provisioned fixture alive')
-    args=parser.parse_args();fixture=Fixture(args);passed=[]
+    parser.add_argument('--case', choices=CONSOLE_CASES, help='Run one resident Console scenario')
+    args = parser.parse_args()
+    if args.preview and args.case:
+        parser.error('--preview and --case are mutually exclusive')
+    fixture = Fixture(args)
+    passed = []
     try:
-        fixture.setup();state=fixture.wait_state()
+        fixture.start_cluster()
+        selected = (args.case,) if args.case else tuple(CONSOLE_CASES)
+        if not args.preview and selected[0] == 'deployed_console_detects_frontend_readiness':
+            deployed_console_detects_frontend_readiness(fixture)
+            passed.append(selected[0])
+            selected = selected[1:]
+        if selected or args.preview:
+            if not fixture.pg_started:
+                fixture.start_frontend()
+            fixture.start_web(retention_seconds=1 if args.case == 'result_expiration' else 3600)
+            fixture.wait_state()
         if args.preview:
             print(json.dumps({'preview':fixture.url,'artifacts':str(fixture.root)}),flush=True)
             signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
             while True:time.sleep(1)
-        deadline=time.monotonic()+15
-        while state['compaction']['pending_tables'] is None and time.monotonic()<deadline:
-            time.sleep(.1)
-            state=fixture.api('/api/state')
-        assert state['compaction']['pending_tables']==1, state['compaction']
-        assert state['compaction']['slot_limit']==0 and state['compaction']['mode']=='independent'
-        assert {s['role'] for s in state['services']}=={'frontend','catalog','master','compaction'}
-        selector=next(s for s in state['services'] if s['role']=='compaction')
-        assert selector['state']=='未启动' and selector['pid'] is None
-        assert next(s for s in state['services'] if s['role']=='frontend')['protocol']=='PostgreSQL'
-        configuration=state['configuration']
-        pg=configuration['postgresql']
-        assert set(pg)=={'postgres_version','portal_abi','master','user','settings','auth_rules','mappings'}
-        assert isinstance(pg['auth_rules'],list) and pg['auth_rules']
-        assert pg['postgres_version']=='17.4' and pg['portal_abi']==2 and pg['master']==fixture.master
-        assert pg['settings']['port']==str(fixture.config['port']) and pg['settings']['listen_addresses']=='127.0.0.1'
-        assert pg['settings']['max_connections'] and pg['settings']['lemo.query_result_batch_rows']
-        assert configuration['master']['endpoint']==fixture.master and configuration['master']['sources'][0]['source']=='orders'
-        assert configuration['catalog']['endpoint']==fixture.catalog and configuration['catalog']['directories'][0]['name']=='local'
-        assert all(s['state']=='在线' for s in state['services'] if s['role']!='compaction') and not state['processes']
-        assert next(s['endpoint'] for s in state['services'] if s['role']=='frontend').startswith('127.0.0.1:')
-        assert all(not w['owned'] and w['membership']=='alive' for w in state['workers'])
-        expected_services={'catalog':fixture.processes[0].pid,'master':fixture.processes[1].pid,'frontend':int(fixture.postmaster)}
-        assert {s['role']:s['pid'] for s in state['services'] if s['role']!='compaction'}==expected_services
-        assert {w['endpoint']:w['pid'] for w in state['workers']}==dict(zip(fixture.workers,[p.pid for p in fixture.processes[2:]]))
-        assert all(s['pid']!=fixture.server.pid for s in state['services'])
-        passed.append('existing services observed; Workers discovered from master; no Web-owned processes')
-        # Table browsing must succeed even when snapshot manifests are unavailable.
-        manifests=list((fixture.root/'catalog').rglob('*.avro'))
-        assert manifests,'fixture must contain real manifests'
-        try:
-            for manifest in manifests:manifest.rename(manifest.with_suffix('.avro.hidden'))
-            binding=fixture.api('/api/catalog/resolve',{'table':'local.default.orders'})
-            assert 'layout' in binding and 'layout_error' not in binding
-            preview=fixture.query('SELECT SUM(amount) AS total FROM business.orders','explain')
-            assert preview['status']=='succeeded' and preview['plan_origin']=='preview',preview
-            assert fixture.read_transactions()==fixture.seed_reads,'binding/compile preview acquired a read transaction'
-        finally:
-            for manifest in manifests:
-                hidden=manifest.with_suffix('.avro.hidden')
-                if hidden.exists():hidden.rename(manifest)
-        assert binding['location'].startswith('/') or binding['location'].startswith('file:')
-        assert len(binding['mapping']['fields'])==2 and binding['mapping']['pg_schema']=='business' and binding['mapping']['pg_relation']=='orders'
-        assert isinstance(binding['snapshot']['snapshot_id'],str)
-        layout=binding['layout']
-        assert layout['snapshot_id']==binding['snapshot']['snapshot_id'] and layout['revision']==binding['snapshot']['catalog_revision']
-        assert layout['specs']==[{'id':0,'fields':[]}]
-        assert not any(key in layout for key in ('file_count','record_count','bytes','group_count','groups','files'))
-        passed.append('Catalog-native table enumeration, Schema, exact snapshot IDs and Location; explicit frontend mapping')
-        before=observations(fixture.master)
-        explain=fixture.query('SELECT SUM(amount) AS total FROM business.orders','explain')
-        assert explain['status']=='succeeded' and not explain['execution_id'] and explain['plan'].startswith('LEMO_NATIVE_QUERY ')
-        assert explain['plan_origin']=='preview' and not explain['stages'] and not explain['attempts']
-        assert observations(fixture.master)==before
-        assert fixture.read_transactions()==fixture.seed_reads,'compile-only created a read transaction'
-        passed.append('binding and compile-only preview create no read transactions or Worker tasks, including with unavailable manifests')
-        expected=str(sum(i for i in range(3000) if i%17))
-        query=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
-        assert query['status']=='succeeded',query
-        assert query['result']['rows']==[[expected]] and query['execution_id'],query
-        reads=fixture.read_transactions()
-        assert len(reads)>len(fixture.seed_reads) and any(row[1]=='active' for row in reads),'execution lost conservative snapshot protection'
-        execution=fixture.api('/api/executions/'+query['execution_id'])
-        assert execution['sql_query_id']==query['id'] and execution['attempts']
-        assert sum(s['tasks'] for s in execution['stages'])>0 and any(s['parents'] for s in execution['stages'])
-        assert {a['worker'] for a in execution['attempts']}.issubset(set(fixture.workers))
-        assert all(a['stage_round']>0 for a in execution['attempts'])
-        assert all(a['started_at'] and a['finished_at'] and int(a['duration_ns'])>0 and a['elapsed_seconds']>0 and a['clock_source']=='master' for a in execution['attempts'])
-        passed.append('PG Portal execution, exact result, frontend query identity, retained master Stage/Task/Attempt/timings')
-        scan=fixture.query('SELECT user_id,amount FROM business.orders')
-        assert scan['status']=='succeeded' and scan['result']['row_count']=='3000' and len(scan['result']['rows'])==100
-        with urlopen(fixture.url+'/api/queries/'+scan['id']+'/result') as response:
-            rows=list(csv.reader(response.read().decode().splitlines()))
-            assert response.headers['Content-Type'].startswith('text/csv') and len(rows)==3001 and any(r[1]=='\\N' for r in rows[1:])
-        before_bad=fixture.read_transactions()
-        bad=fixture.query('SELECT missing_column FROM business.orders')
-        assert bad['status']=='failed' and bad['sqlstate']=='42703' and not bad['execution_id']
-        assert fixture.read_transactions()==before_bad,'failed binding acquired a read transaction'
-        multiple=fixture.query('SELECT * FROM business.orders; SELECT * FROM business.orders')
-        assert multiple['status']=='failed' and not multiple['execution_id']
-        passed.append('bounded preview, full streamed CSV, NULL distinction, PG errors and multiple-statement rejection')
-        connection=PgLibrary(fixture.config['install']).connect(fixture.config)
-        pid=connection.pid
-        try:
-            assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
-            external_id=connection.query("SELECT current_setting('lemo.session_last_query_id')")[0][0]
-        finally:connection.close()
-        deadline=time.monotonic()+10
-        while time.monotonic()<deadline:
-            state=fixture.api('/api/state')
-            external=[q for q in state['executions'] if q['id']==external_id]
-            if external:break
-            time.sleep(.1)
-        assert external and external[0]['sql_query_id'] is None
-        assert (fixture.frontend/'data/postmaster.pid').read_text().splitlines()[0]==fixture.postmaster
-        passed.append('external PG client executions visible; same resident postmaster across queries')
-        old_workspace=fixture.workspace
-        assert (old_workspace/scan['id']/'result.csv').exists()
-        fixture.server.kill();fixture.server.wait(timeout=10)
-        assert old_workspace.exists(), 'crash test did not leave a stale console session'
-        fixture.start_web(retention_seconds=1)
-        deadline=time.monotonic()+10
-        while old_workspace.exists() and time.monotonic()<deadline:time.sleep(.02)
-        assert not old_workspace.exists(),'restart did not asynchronously collect the abandoned session'
-        state=fixture.api('/api/state')
-        assert not state['queries'] and state['result_retention_seconds']==1
-        retained=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
-        assert retained['status']=='succeeded' and retained['expires_at']-retained['finished_at']==1,retained
-        with urlopen(fixture.url+'/api/queries/'+retained['id']+'/result') as response:
-            assert expected in response.read().decode()
-        from urllib.error import HTTPError
-        deadline=time.monotonic()+10
-        while time.monotonic()<deadline:
-            try:fixture.api('/api/queries/'+retained['id'])
-            except HTTPError as error:
-                assert error.code==404;break
-            time.sleep(.03)
-        else:raise AssertionError('expired console result remained accessible')
-        deadline=time.monotonic()+5
-        while (fixture.workspace/retained['id']).exists() and time.monotonic()<deadline:time.sleep(.02)
-        assert not (fixture.workspace/retained['id']).exists()
-        try:fixture.api('/api/queries/'+retained['id']+'/result')
-        except HTTPError as error:assert error.code==404
-        else:raise AssertionError('expired CSV download was admitted')
-        assert not fixture.api('/api/state')['queries']
-        passed.append('crashed-session restart cleanup, HTTP download, timed history/result expiration and 404')
-        fixture.server.terminate();fixture.server.wait(timeout=15)
-        assert all(p.poll() is None for p in fixture.processes),'Web stopped a cluster service'
-        connection=PgLibrary(fixture.config['install']).connect(fixture.config)
-        try:
-            assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
-            external_id=connection.query("SELECT current_setting('lemo.session_last_query_id')")[0][0]
-        finally:connection.close()
-        assert rpc(fixture.catalog)
-        passed.append('Web shutdown leaves catalog, frontend, master and Workers alive and queryable')
-        report={'status':'passed','cases':passed,'artifacts':str(fixture.root)}
-        (fixture.root/'result.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print(json.dumps(report,ensure_ascii=False))
-    finally:fixture.close(succeeded=sys.exc_info()[0] is None and not args.preview)
+        for case_id in selected:
+            CONSOLE_CASES[case_id](fixture)
+            passed.append(case_id)
+        report = {'status': 'passed', 'cases': passed, 'artifacts': str(fixture.root)}
+        (fixture.root/'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
+        print(json.dumps(report, ensure_ascii=False))
+    finally:
+        fixture.close(succeeded=sys.exc_info()[0] is None and not args.preview)
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    main()

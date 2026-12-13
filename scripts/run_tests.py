@@ -15,12 +15,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import uuid
 import xml.etree.ElementTree as ET
 
 from bootstrap_provenance import fingerprint
+from e2e_case_selection import declared_workflow_cases
 from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,6 +85,14 @@ def source_tests(root):
                 raise EnvironmentError('Duplicate tier for ' + name)
             tiers[name] = tier
     commands = dict(re.findall(r'add_test\(NAME\s+(\w+)\s+COMMAND\s+(.*?)\)\s*', text, re.S))
+    workflows = re.findall(r'lemo_add_e2e_workflows\(\s*(\w+)\s+(--[\w-]+)\s+(.*?)\)', text, re.S)
+    for name, mode, arguments in workflows:
+        if name in commands:
+            raise EnvironmentError('Duplicate source test: ' + name)
+        commands[name] = (
+            '"${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" '
+            f'{name} {mode} {arguments}'
+        )
     for name in commands:
         if name not in tiers:
             raise EnvironmentError('Unclassified source test: ' + name)
@@ -101,7 +111,11 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     for optional in ('pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
-                     'pg_hdfs_iceberg_master_scan_real', 'transport_channel_reuse_scale', 'cluster_membership_gc'):
+                     'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real',
+                     'pg_hdfs_iceberg_master_scan_join_pruning_real',
+                     'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real',
+                     'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'transport_channel_reuse_scale',
+                     'cluster_membership_gc'):
         if optional not in names:
             main.discard(optional)
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
@@ -137,7 +151,7 @@ def features_for(selection, commands, prepare_targets=()):
                 {'native', 'cppgc'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set())
     for name in selection['main']:
         body = commands[name]
-        for marker, feature in [('LEMO_S3_TEST_PYTHON', 'python'),
+        for marker, feature in [('LEMO_S3_TEST_PYTHON', 'python'), ('LEMO_PYTEST_PYTHON', 'pytest'),
                                 ('LEMO_DUCKDB_EXTENSIONS', 'extensions'),
                                 ('LEMO_HUDI', 'hudi'), ('LEMO_METADATA_ORACLE', 'oracle'),
                                 ('LEMO_METADATA_BINARY', 'metadata'), ('LEMO_ICEBERG_FIXTURE', 'fixture')]:
@@ -153,6 +167,8 @@ def features_for(selection, commands, prepare_targets=()):
         features.update({'native', 'hdfspp'})
     if selection['metadata']:
         features.add('metadata')
+    if any(AUXILIARY[name][0] == 'e2e' for name in selection['auxiliary']):
+        features.add('pytest')
     if {'resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python'} & set(selection['auxiliary']):
         features.add('python')
     if features & {'extensions', 'fixture'}:
@@ -275,6 +291,48 @@ def googletest_cases(path):
         return []
 
 
+def attach_pytest_cases(result, output):
+    directory = output / 'pytest'
+    checkpoint = directory / (result['name'] + '.json')
+    case_xml = directory / (result['name'] + '.xml')
+    try:
+        cases = json.loads(checkpoint.read_text())
+    except (OSError, ValueError):
+        cases = []
+    # JUnit contains terminal outcomes, including aggregated teardown errors.
+    # The checkpoint keeps collection and progress when XML cannot be finalized.
+    try:
+        xml_cases = list(ET.parse(case_xml).iter('testcase'))
+    except (OSError, ET.ParseError):
+        xml_cases = []
+    if not cases:
+        for item in xml_cases:
+            failure = next((node for node in item if node.tag in ('failure', 'error')), None)
+            skipped = item.find('skipped')
+            case = {'name': item.get('name', ''),
+                    'status': 'failed' if failure is not None else 'skipped' if skipped is not None else 'passed',
+                    'seconds': float(item.get('time', '0'))}
+            if failure is not None:
+                case['detail'] = failure.text or failure.get('message', '')
+            cases.append(case)
+    for case in cases:
+        if case['status'] == 'running':
+            case['status'] = 'failed'
+            case['detail'] = 'Execution ended before pytest recorded case completion'
+    result['case_results'] = cases
+    if case_xml.is_file():
+        result['case_log'] = str(case_xml)
+        result['case_log_label'] = 'pytest JUnit XML'
+    elif checkpoint.is_file():
+        result['case_log'] = str(checkpoint)
+        result['case_log_label'] = 'pytest checkpoint'
+    if result['status'] == 'passed' and (not cases or any(
+        case['status'] in ('failed', 'not-run') for case in cases
+    )):
+        result['status'] = 'failed'
+        result['case_error'] = 'pytest case results are missing or incomplete'
+
+
 def auxiliary_timeout(name, env, default):
     """Only an explicit remote-observation config may opt out of its process deadline."""
     path = env.get('LEMO_TPCDS_REMOTE_CONFIG') if name == 'tpcds_remote' else None
@@ -327,7 +385,7 @@ def parser():
     result.add_argument('--core-coverage', action='store_true', help='Instrument core control-plane owners and collect LLVM coverage; use a dedicated --build-dir')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
-    result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
+    result.add_argument('--case', help='Select one case from pg_resident or a migrated Spark SQL entry')
     result.add_argument('--spark-sql-regression-manifest', type=Path,
                         help='Replay a pinned Spark SQL input with spark_sql_grouping')
     result.add_argument('--spark-sql-regression-input',
@@ -534,17 +592,48 @@ class Runner:
         for name in selection['auxiliary']:
             if not (self.root / 'scripts' / AUXILIARY[name][1]).is_file():
                 raise EnvironmentError('Missing auxiliary test module: ' + name)
-        if self.args.case and selection != {'main': ['pg_resident'], 'auxiliary': [], 'metadata': []}:
-            raise EnvironmentError('--case requires exactly --tests pg_resident')
         if self.args.case:
-            choices = []
-            for node in ast.walk(ast.parse((self.root / 'scripts/test_pg_resident.py').read_text())):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == 'add_argument' and node.args
-                        and isinstance(node.args[0], ast.Constant) and node.args[0].value == '--case'):
-                    choices = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'choices')
-            if self.args.case not in choices:
-                raise EnvironmentError('Unknown pg_resident case: ' + self.args.case)
+            from spark_sql_grouping_cases import GROUPING_ENTRY_CASES
+            from spark_sql_value_cases import VALUE_ENTRY_CASES
+            from spark_sql_insert_cases import INSERT_ENTRY_CASES
+            from spark_sql_range_cases import RANGE_CASE_IDS
+            from spark_sql_select_cases import SPARK_SQL_CASES
+            from spark_sql_session_cases import SESSION_ENTRY_CASES
+            from spark_sql_temporal_cases import TEMPORAL_CASES
+
+            spark_cases = {'spark_sql_range': RANGE_CASE_IDS, **INSERT_ENTRY_CASES}
+            spark_cases.update((entry, tuple(case[0] for case in cases))
+                               for entry, cases in SPARK_SQL_CASES.items())
+            spark_cases.update((entry, tuple(case.__name__ for case in cases))
+                               for entry, cases in SESSION_ENTRY_CASES.items())
+            spark_cases.update((entry, tuple(case[0] for case in cases))
+                               for entry, cases in TEMPORAL_CASES.items())
+            spark_cases.update((entry, tuple(case.__name__ for case in cases))
+                               for entry, cases in {**GROUPING_ENTRY_CASES, **VALUE_ENTRY_CASES}.items())
+            if self.args.spark_sql_regression_manifest:
+                if self.args.case != 'upstream_sql_replay':
+                    raise EnvironmentError('With --case, a Spark SQL regression manifest requires upstream_sql_replay')
+                spark_cases['spark_sql_grouping'] += ('upstream_sql_replay',)
+            names = selection['main']
+            entry = names[0] if len(names) == 1 and not selection['auxiliary'] and not selection['metadata'] else None
+            workflow_cases = declared_workflow_cases(shlex.split(commands[entry])) if entry in commands else ()
+            if workflow_cases:
+                if self.args.case not in workflow_cases:
+                    raise EnvironmentError(f'Unknown {entry} case: {self.args.case}')
+            elif entry in spark_cases:
+                if self.args.case not in spark_cases[entry]:
+                    raise EnvironmentError(f'Unknown {entry} case: {self.args.case}')
+            elif entry == 'pg_resident':
+                choices = []
+                for node in ast.walk(ast.parse((self.root / 'scripts/test_pg_resident.py').read_text())):
+                    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == 'add_argument' and node.args
+                            and isinstance(node.args[0], ast.Constant) and node.args[0].value == '--case'):
+                        choices = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'choices')
+                if self.args.case not in choices:
+                    raise EnvironmentError('Unknown pg_resident case: ' + self.args.case)
+            else:
+                raise EnvironmentError('--case requires exactly one entry with selectable cases')
         self.report['layers'] = {name: tiers[name] for name in selection['main'] + selection['metadata']}
         if (not self.args.prepare_target and self.args.build_dir == Path('build/test-runner') and selection['main']
                 and set(selection['main']) <= SCRIPT_ONLY_MAIN):
@@ -802,18 +891,32 @@ class Runner:
         env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['LEMO_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
             env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['LEMO_HUDI_BRIDGE'] = str(environment.hudi / 'run')
+        if 'pytest' in self.report['features']:
+            env['LEMO_PYTEST_REPORT_DIR'] = str(self.output / 'pytest')
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
             names = selection[namespace]
             if not names:
                 continue
             if namespace == 'main' and self.args.case:
                 test = self.report['main_registration'][0]
-                command = test['command'] + ['--case', self.args.case]
+                selector = '--select-case' if declared_workflow_cases(test['command']) else '--case'
+                command = test['command'] + [selector, self.args.case]
                 properties = {p['name']: p['value'] for p in test.get('properties', [])}
-                result = self.command(command, env=env, allow_failure=True, timeout=float(properties.get('TIMEOUT', 300)))
-                self.report['results'].append({'name': names[0], 'namespace': namespace, 'case': self.args.case,
-                                               'status': 'passed' if result.returncode == 0 else 'failed',
-                                               'log': self.report['commands'][-1]['log']})
+                case_env = env.copy()
+                timeout = float(properties.get('TIMEOUT', 300))
+                for assignment in properties.get('ENVIRONMENT', []):
+                    key, _, value = assignment.partition('=')
+                    if key == 'LEMO_E2E_CASE_TIMEOUT':
+                        case_env[key] = value
+                        case_budget = float(value)
+                        timeout = case_budget + 10 if case_budget else None
+                result = self.command(command, env=case_env, allow_failure=True, timeout=timeout)
+                record = {'name': names[0], 'namespace': namespace, 'case': self.args.case,
+                          'status': 'passed' if result.returncode == 0 else 'failed',
+                          'log': self.report['commands'][-1]['log']}
+                if self.report['layers'][names[0]] == 'e2e' and 'pytest' in self.report['features']:
+                    attach_pytest_cases(record, self.output)
+                self.report['results'].append(record)
                 continue
             xml = self.output / (namespace + '-results.xml')
             print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
@@ -834,6 +937,8 @@ class Runner:
                          env=test_env, allow_failure=True)
             results = junit_results(xml, namespace, names)
             for result in results:
+                if 'pytest' in self.report['features'] and self.report['layers'][result['name']] == 'e2e':
+                    attach_pytest_cases(result, self.output)
                 if result['name'] in googletest_names:
                     case_xml = self.output / 'googletest' / (result['name'] + '.xml')
                     result['case_results'] = googletest_cases(case_xml)
@@ -852,6 +957,26 @@ class Runner:
         if 'hdfspp_contract' in selection['auxiliary']:
             env['LEMO_HDFSPP_ROOT'] = str(environment.hdfspp)
         for name in selection['auxiliary']:
+            tier, module = AUXILIARY[name]
+            if tier == 'e2e':
+                case_env = {**env, 'LEMO_REMOTE_E2E_DRIVER_PYTHON': sys.executable}
+                outcome = self.command(
+                    [environment.pytest_python, self.root / 'scripts/run_e2e_pytest.py',
+                     name, '--pytest', self.root / 'scripts' / module],
+                    env=case_env, allow_failure=True,
+                    timeout=auxiliary_timeout(name, env, self.args.prepare_timeout),
+                )
+                result = {'namespace': 'auxiliary', 'name': name,
+                          'status': 'failed' if outcome.returncode else 'passed',
+                          'log': self.report['commands'][-1]['log']}
+                attach_pytest_cases(result, self.output)
+                cases = result['case_results']
+                result['cases'] = len(cases)
+                result['skipped'] = sum(case['status'] == 'skipped' for case in cases)
+                if result['status'] == 'passed' and cases and result['skipped'] == len(cases):
+                    result['status'] = 'skipped'
+                self.report['results'].append(result)
+                continue
             python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
                                    '-p', AUXILIARY[name][1], '-v'], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))

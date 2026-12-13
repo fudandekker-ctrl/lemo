@@ -3,11 +3,16 @@ from collections import Counter
 from decimal import Decimal
 import duckdb
 
-def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, query):
-    for right, expected in (
-        ('native_values', [['10'], ['11'], [None]]),
-        ('native_empty', [[None]]),
-    ):
+def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, query, subcase=None):
+    cases = (
+        ('duplicate_and_null_build_values', 'native_values', [['10'], ['11'], [None]]),
+        ('empty_build', 'native_empty', [[None]]),
+    )
+    if subcase is not None and subcase not in {case_id for case_id, _, _ in cases}:
+        raise ValueError(f'unknown ordered EXISTS subcase: {subcase}')
+    for case_id, right, expected in cases:
+        if subcase not in (None, case_id):
+            continue
         exists = (
             'SELECT a.amount FROM business.native_values a WHERE a.user_id=2 OR EXISTS ('
             f'SELECT 1 FROM business.{right} b WHERE b.user_id=a.user_id AND b.amount>=10 AND b.amount<=11)'
@@ -20,169 +25,196 @@ def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, que
         assert actual == reference, (exists, actual, reference)
     print('PASS ordered EXISTS with duplicate, NULL and empty inputs', flush=True)
 
-def run_scopes(*, assert_composition, client, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query):
-    correlated_count = (
-        'SELECT a.user_id, (SELECT count(*) FROM business.native_values b '
-        'WHERE (b.user_id=a.user_id AND b.amount=10) OR (b.user_id=a.user_id AND b.amount=11)) '
-        'FROM business.native_values a WHERE a.user_id=1 OR a.user_id=2'
-    )
-    counts = Counter({('1', '2'): 2, ('2', '0'): 1})
-    assert native_expected(correlated_count) == counts
-    assert Counter(map(tuple, query(correlated_count))) == counts
-    print('PASS correlated COUNT with matched and unmatched inputs', flush=True)
+def run_scopes(*, assert_composition, client, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query, subcase=None):
+    def check_correlated_count_subquery():
+        correlated_count = (
+            'SELECT a.user_id, (SELECT count(*) FROM business.native_values b '
+            'WHERE (b.user_id=a.user_id AND b.amount=10) OR (b.user_id=a.user_id AND b.amount=11)) '
+            'FROM business.native_values a WHERE a.user_id=1 OR a.user_id=2'
+        )
+        counts = Counter({('1', '2'): 2, ('2', '0'): 1})
+        assert native_expected(correlated_count) == counts
+        assert Counter(map(tuple, query(correlated_count))) == counts
+        print('PASS correlated COUNT with matched and unmatched inputs', flush=True)
 
-    mark_prefix = 'SELECT a.user_id, a.user_id IN (SELECT b.user_id FROM business.'
-    for build, where, expected in (
-        ('native_values', ' WHERE b.user_id=1 OR b.user_id IS NULL',
-         Counter({('1', 't'): 2, (None, None): 1, ('2', None): 1})),
-        ('native_values', ' WHERE b.user_id=1',
-         Counter({('1', 't'): 2, (None, None): 1, ('2', 'f'): 1})),
-        ('native_empty', '',
-         Counter({('1', 'f'): 2, (None, 'f'): 1, ('2', 'f'): 1})),
-    ):
-        mark = (mark_prefix + build + ' b' + where + ') FROM business.native_values a '
-                'WHERE a.user_id IN (1,2) OR a.user_id IS NULL')
-        assert native_expected(mark) == expected
-        assert Counter(map(tuple, query(mark))) == expected
-    print('PASS nullable IN subquery markers with matches, misses, NULLs and empty builds', flush=True)
-    # A later scope can hit the same source through a different PG mapping.
-    # Reuse must retain occurrence-specific Schema checks, even for an unused
-    # mapped column, and an error must not retain preparation-local state.
-    ddl=query("SELECT pg_catalog.lemo_source_ddl('business','orders_type_alias','orders')")[0][0]
-    query(ddl)
-    try:
-        query('ALTER FOREIGN TABLE business.orders_type_alias ALTER COLUMN user_id TYPE TEXT')
-        failed('WITH a AS (SELECT amount FROM business.orders), b AS (SELECT amount FROM business.orders_type_alias) SELECT amount FROM a UNION ALL SELECT amount FROM b','0A000')
-        query('ALTER FOREIGN TABLE business.orders_type_alias ALTER COLUMN user_id TYPE BIGINT')
-        body='WITH a AS (SELECT amount FROM business.orders), b AS (SELECT amount FROM business.orders_type_alias) SELECT amount FROM a UNION ALL SELECT amount FROM b'
-        expected=native_expected('SELECT amount FROM business.orders UNION ALL SELECT amount FROM business.orders')
-        assert numeric_bag(query(body))==numeric_bag(expected.elements())
-    finally:
-        query('DROP FOREIGN TABLE business.orders_type_alias')
-    # RECURSIVE permits recursion but does not make an acyclic CTE recursive.
-    # Compare the owned descriptors at the real PG export boundary, without
-    # requiring a physical recursive execution path. PG topologically orders
-    # forward dependencies before the adapter sees the analyzed Query.
-    nonrecursive_with=[
-        ('WITH RECURSIVE x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x',
-         'WITH x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x'),
-        ('WITH RECURSIVE x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
-         'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'),
-        ('WITH RECURSIVE x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
-         'WITH x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'),
-        ('WITH RECURSIVE x AS (SELECT user_id FROM y), y AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x',
-         'WITH y AS (SELECT user_id FROM business.native_values), x AS (SELECT user_id FROM y) SELECT user_id FROM x'),
-        ('SELECT d.user_id FROM (WITH RECURSIVE x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x) d',
-         'SELECT d.user_id FROM (WITH x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x) d')]
-    for body,reference in nonrecursive_with:
-        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
-        expected_wire=query('SELECT lemo_compile('+literal(reference)+')')[0][0]
-        assert wire and wire==expected_wire,(body,wire,expected_wire)
-    recursive_definition='x(n) AS (SELECT user_id FROM business.native_values WHERE user_id=1 UNION ALL SELECT n+1 FROM x WHERE n<3)'
-    for body in [
-        'WITH RECURSIVE '+recursive_definition+' SELECT n FROM x',
-        'WITH RECURSIVE '+recursive_definition+' SELECT user_id FROM business.native_values',
-        'SELECT d.n FROM (WITH RECURSIVE '+recursive_definition+' SELECT n FROM x) d']:
-        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
-        lines=assert_composition(wire)
-        assert wire.startswith('LEMO_NATIVE_QUERY ') and 'recursive 1' in lines,(body,wire)
-        assert any(line.startswith('input_loop ') and line!='input_loop 0' for line in lines),(body,wire)
-    for body in [
-        'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION SELECT n FROM x) SELECT a.n,b.n FROM x a JOIN x b ON a.n=b.n',
-        'WITH RECURSIVE seed(n) AS (SELECT 1::BIGINT), x(n) AS (SELECT n FROM seed UNION ALL SELECT n+1 FROM x WHERE n<3) SELECT n FROM x']:
-        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
-        assert wire.startswith('LEMO_NATIVE_QUERY ') and 'recursive 1' in assert_composition(wire),(body,wire)
-    for body in [
-        'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) SEARCH DEPTH FIRST BY n SET ordering SELECT n FROM x',
-        'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) CYCLE n SET cycle USING path SELECT n FROM x']:
-        failed('SELECT lemo_compile('+literal(body)+')','0A000')
-    # Native query scopes retain bag, dedup and local ordering boundaries.
-    composition_cases=[
-        'SELECT d.user_id FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) d',
-        'SELECT d.user_id,d.safe_value FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS safe_value FROM business.native_values) d WHERE d.user_id>1',
-        'SELECT d.x,d.y FROM (SELECT user_id AS x,amount AS y FROM business.native_values WHERE amount>0 OR amount IS NULL) d WHERE d.x<10 OR d.x IS NULL',
-        'SELECT d.x,d.n,o.amount FROM (SELECT user_id AS x,count(*) AS n FROM business.native_values GROUP BY user_id HAVING count(*)>1) d LEFT JOIN business.orders o ON d.x=o.user_id',
-        'SELECT d.user_id,o.amount FROM (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 4 OFFSET 1) d JOIN business.orders o ON d.user_id=o.user_id',
-        'SELECT DISTINCT user_id FROM business.native_values',
-        'SELECT DISTINCT user_id,amount FROM business.native_values',
-        'SELECT DISTINCT a.user_id,b.amount FROM business.native_values a LEFT JOIN business.orders b ON a.user_id=b.user_id',
-        'SELECT DISTINCT d.user_id FROM (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 5 OFFSET 1) d',
-        'SELECT user_id AS x FROM business.native_values UNION ALL SELECT user_id AS y FROM business.native_values',
-        'SELECT user_id FROM business.native_values UNION ALL SELECT NULL::BIGINT',
-        'SELECT user_id FROM business.native_values UNION SELECT 1::BIGINT UNION SELECT NULL::BIGINT',
-        'SELECT user_id AS x FROM business.native_values UNION SELECT user_id AS y FROM business.native_values',
-        'SELECT user_id FROM business.native_empty UNION ALL SELECT user_id FROM business.native_values',
-        'SELECT user_id FROM business.native_values UNION SELECT user_id FROM business.native_empty',
-        'SELECT user_id FROM business.native_empty UNION SELECT user_id FROM business.native_empty',
-        'SELECT CAST(user_id AS BIGINT) AS x FROM business.native_values UNION ALL SELECT CAST(user_id AS INTEGER) FROM business.orders WHERE user_id<3',
-        'SELECT u.x,count(*),CAST(sum(u.y) AS NUMERIC(38,0)) FROM (SELECT user_id AS x,amount AS y FROM business.native_values UNION ALL SELECT user_id,amount FROM business.native_values) u GROUP BY u.x HAVING count(*)>1',
-        'SELECT u.x,o.amount FROM (SELECT user_id AS x FROM business.native_values UNION SELECT user_id FROM business.native_empty) u LEFT JOIN business.orders o ON u.x=o.user_id',
-        '(SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3) UNION ALL (SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 2)',
-        'WITH x AS (SELECT user_id,amount FROM business.native_values) SELECT x.user_id,x.amount FROM x WHERE x.amount IS NULL OR x.amount>0',
-        'WITH x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
-        'WITH x AS MATERIALIZED (SELECT user_id,amount FROM business.native_values) SELECT a.user_id,a.amount,b.amount FROM x a LEFT JOIN x b ON a.user_id=b.user_id',
-        'WITH x AS MATERIALIZED (SELECT DISTINCT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
-        'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3), y AS (SELECT user_id FROM x) SELECT user_id FROM y UNION SELECT user_id FROM x',
-        'WITH x AS (SELECT user_id FROM business.native_values) SELECT d.user_id FROM (WITH x AS (SELECT user_id FROM business.orders WHERE user_id<3) SELECT user_id FROM x) d UNION ALL SELECT user_id FROM x']
-    for body in composition_cases:
-        actual=query(body);expected_composition=native_expected(body)
-        assert numeric_bag(actual)==numeric_bag(expected_composition.elements()),(body,actual,expected_composition)
-        composition_wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
-        assert_composition(composition_wire)
-    composition_ordered=[
-        'SELECT DISTINCT user_id,amount FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 6 OFFSET 1',
-        'SELECT user_id AS x FROM business.native_values UNION SELECT user_id FROM business.orders WHERE user_id<4 ORDER BY x NULLS LAST LIMIT 5 OFFSET 1',
-        'SELECT u.x FROM ((SELECT user_id AS x FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3) UNION ALL (SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 2)) u ORDER BY u.x NULLS LAST',
-        'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 4) SELECT user_id FROM x UNION ALL SELECT user_id FROM x ORDER BY user_id NULLS LAST LIMIT 5 OFFSET 1']
-    for body in composition_ordered:
-        actual=query(body)
-        assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
-        assert 'planning_path native' in distributed_explain(body)
-    # E2E compares complete set-operation bags; distribution proofs live in IT.
-    distributed_sets=[
-        ('SELECT DISTINCT user_id FROM business.native_values',True),
-        ('SELECT DISTINCT user_id,amount FROM business.native_values',True),
-        ("SELECT DISTINCT CASE WHEN user_id IS NULL THEN NULL::TEXT WHEN user_id<3 THEN 'a'::TEXT ELSE '你好'::TEXT END AS k FROM business.native_values",False),
-        ('SELECT DISTINCT CAST(amount AS NUMERIC(18,2)) AS k FROM business.native_values',True),
-        ('SELECT DISTINCT CAST(user_id AS DOUBLE PRECISION) AS k FROM business.native_values',True),
-        ('SELECT user_id,amount FROM business.native_values UNION SELECT user_id,amount FROM business.orders WHERE user_id<4',True),
-        ('SELECT DISTINCT u.user_id,u.amount FROM (SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4) u',True)]
-    for body,numeric in distributed_sets:
-        actual=query(body);expected_sets=native_expected(body)
-        assert (numeric_bag(actual)==numeric_bag(expected_sets.elements()) if numeric else Counter(map(tuple,actual))==expected_sets),(body,actual)
-        distributed_explain(body)
-    distributed_union='SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4'
-    assert numeric_bag(query(distributed_union))==numeric_bag(native_expected(distributed_union).elements())
-    distributed_explain(distributed_union)
-    distributed_shared='WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x WHERE user_id<3 UNION ALL SELECT user_id FROM x WHERE user_id>=2 OR user_id IS NULL'
-    assert numeric_bag(query(distributed_shared))==numeric_bag(native_expected(distributed_shared).elements())
-    distributed_explain(distributed_shared)
-    fallible_shared='WITH x AS MATERIALIZED (SELECT CASE WHEN amount>8192 THEN abs(0::BIGINT-amount-9223372036854767615::BIGINT) ELSE amount END AS v FROM business.native_hot) (SELECT v FROM x LIMIT 1) UNION ALL (SELECT v FROM x LIMIT 1)'
-    # Direct CTE producer prefetch can race LIMIT cancellation. Retain
-    # the exact LIMIT graph as an Explain-only boundary check; require
-    # deterministic runtime failure only when all producer rows are demanded.
-    distributed_explain(fallible_shared)
-    demanded_shared=fallible_shared.replace(' LIMIT 1','')
-    demanded_rows,demanded_errors,_,_=client.query(demanded_shared)
-    assert demanded_errors and not demanded_rows and 'Overflow' in demanded_errors[0]['M'],(demanded_rows,demanded_errors)
-    demanded_oracle_error=None
-    try:native_expected(demanded_shared)
-    except duckdb.OutOfRangeException as error:demanded_oracle_error=str(error)
-    assert demanded_oracle_error and 'Overflow' in demanded_oracle_error,demanded_oracle_error
-    pruned_shared='WITH x AS MATERIALIZED (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'
-    assert numeric_bag(query(pruned_shared))==numeric_bag(native_expected(pruned_shared).elements())
-    composition_parameter='WITH x AS MATERIALIZED (SELECT user_id FROM business.orders WHERE user_id<$1) SELECT DISTINCT u.user_id FROM (SELECT user_id FROM x UNION ALL SELECT user_id FROM x) u ORDER BY u.user_id NULLS LAST LIMIT $2 OFFSET $3'
-    query('SET plan_cache_mode=force_generic_plan; PREPARE native_composition(bigint,bigint,bigint) AS '+composition_parameter)
-    for values in [(6,3,1),(0,5,0),(None,3,0),(6,None,999),(6,0,0)]:
-        args_text=','.join('NULL' if value is None else str(value) for value in values)
-        actual=query('EXECUTE native_composition('+args_text+')')
-        assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(composition_parameter,list(values)),(values,actual)
-    composition_cache=distributed_explain('EXECUTE native_composition(6,3,1)')
-    assert distributed_explain('EXECUTE native_composition(6,3,1)')==composition_cache
-    assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
-    query('SET plan_cache_mode=auto')
-    query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
-    query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
-    failed('EXECUTE native_composition(6,3,1)','42501')
-    failed('EXPLAIN EXECUTE native_composition(6,3,1)','42501')
-    query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')
+    def check_nullable_in_markers():
+        mark_prefix = 'SELECT a.user_id, a.user_id IN (SELECT b.user_id FROM business.'
+        for build, where, expected in (
+            ('native_values', ' WHERE b.user_id=1 OR b.user_id IS NULL',
+             Counter({('1', 't'): 2, (None, None): 1, ('2', None): 1})),
+            ('native_values', ' WHERE b.user_id=1',
+             Counter({('1', 't'): 2, (None, None): 1, ('2', 'f'): 1})),
+            ('native_empty', '',
+             Counter({('1', 'f'): 2, (None, 'f'): 1, ('2', 'f'): 1})),
+        ):
+            mark = (mark_prefix + build + ' b' + where + ') FROM business.native_values a '
+                    'WHERE a.user_id IN (1,2) OR a.user_id IS NULL')
+            assert native_expected(mark) == expected
+            assert Counter(map(tuple, query(mark))) == expected
+        print('PASS nullable IN subquery markers with matches, misses, NULLs and empty builds', flush=True)
+
+    def check_relation_alias_binding():
+        ddl=query("SELECT pg_catalog.lemo_source_ddl('business','orders_type_alias','orders')")[0][0]
+        query(ddl)
+        try:
+            query('ALTER FOREIGN TABLE business.orders_type_alias ALTER COLUMN user_id TYPE TEXT')
+            failed('WITH a AS (SELECT amount FROM business.orders), b AS (SELECT amount FROM business.orders_type_alias) SELECT amount FROM a UNION ALL SELECT amount FROM b','0A000')
+            query('ALTER FOREIGN TABLE business.orders_type_alias ALTER COLUMN user_id TYPE BIGINT')
+            body='WITH a AS (SELECT amount FROM business.orders), b AS (SELECT amount FROM business.orders_type_alias) SELECT amount FROM a UNION ALL SELECT amount FROM b'
+            expected=native_expected('SELECT amount FROM business.orders UNION ALL SELECT amount FROM business.orders')
+            assert numeric_bag(query(body))==numeric_bag(expected.elements())
+        finally:
+            query('DROP FOREIGN TABLE business.orders_type_alias')
+
+    def check_nonrecursive_with():
+        nonrecursive_with=[
+            ('WITH RECURSIVE x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x',
+             'WITH x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x'),
+            ('WITH RECURSIVE x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+             'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'),
+            ('WITH RECURSIVE x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+             'WITH x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'),
+            ('WITH RECURSIVE x AS (SELECT user_id FROM y), y AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x',
+             'WITH y AS (SELECT user_id FROM business.native_values), x AS (SELECT user_id FROM y) SELECT user_id FROM x'),
+            ('SELECT d.user_id FROM (WITH RECURSIVE x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x) d',
+             'SELECT d.user_id FROM (WITH x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x) d')]
+        for body,reference in nonrecursive_with:
+            wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+            expected_wire=query('SELECT lemo_compile('+literal(reference)+')')[0][0]
+            assert wire and wire==expected_wire,(body,wire,expected_wire)
+
+    def check_recursive_cte_boundaries():
+        recursive_definition='x(n) AS (SELECT user_id FROM business.native_values WHERE user_id=1 UNION ALL SELECT n+1 FROM x WHERE n<3)'
+        for body in [
+            'WITH RECURSIVE '+recursive_definition+' SELECT n FROM x',
+            'WITH RECURSIVE '+recursive_definition+' SELECT user_id FROM business.native_values',
+            'SELECT d.n FROM (WITH RECURSIVE '+recursive_definition+' SELECT n FROM x) d']:
+            wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+            lines=assert_composition(wire)
+            assert wire.startswith('LEMO_NATIVE_QUERY ') and 'recursive 1' in lines,(body,wire)
+            assert any(line.startswith('input_loop ') and line!='input_loop 0' for line in lines),(body,wire)
+        for body in [
+            'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION SELECT n FROM x) SELECT a.n,b.n FROM x a JOIN x b ON a.n=b.n',
+            'WITH RECURSIVE seed(n) AS (SELECT 1::BIGINT), x(n) AS (SELECT n FROM seed UNION ALL SELECT n+1 FROM x WHERE n<3) SELECT n FROM x']:
+            wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+            assert wire.startswith('LEMO_NATIVE_QUERY ') and 'recursive 1' in assert_composition(wire),(body,wire)
+        for body in [
+            'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) SEARCH DEPTH FIRST BY n SET ordering SELECT n FROM x',
+            'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) CYCLE n SET cycle USING path SELECT n FROM x']:
+            failed('SELECT lemo_compile('+literal(body)+')','0A000')
+
+    def check_composition_and_ordering():
+        composition_cases=[
+            'SELECT d.user_id FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) d',
+            'SELECT d.user_id,d.safe_value FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS safe_value FROM business.native_values) d WHERE d.user_id>1',
+            'SELECT d.x,d.y FROM (SELECT user_id AS x,amount AS y FROM business.native_values WHERE amount>0 OR amount IS NULL) d WHERE d.x<10 OR d.x IS NULL',
+            'SELECT d.x,d.n,o.amount FROM (SELECT user_id AS x,count(*) AS n FROM business.native_values GROUP BY user_id HAVING count(*)>1) d LEFT JOIN business.orders o ON d.x=o.user_id',
+            'SELECT d.user_id,o.amount FROM (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 4 OFFSET 1) d JOIN business.orders o ON d.user_id=o.user_id',
+            'SELECT DISTINCT user_id FROM business.native_values',
+            'SELECT DISTINCT user_id,amount FROM business.native_values',
+            'SELECT DISTINCT a.user_id,b.amount FROM business.native_values a LEFT JOIN business.orders b ON a.user_id=b.user_id',
+            'SELECT DISTINCT d.user_id FROM (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 5 OFFSET 1) d',
+            'SELECT user_id AS x FROM business.native_values UNION ALL SELECT user_id AS y FROM business.native_values',
+            'SELECT user_id FROM business.native_values UNION ALL SELECT NULL::BIGINT',
+            'SELECT user_id FROM business.native_values UNION SELECT 1::BIGINT UNION SELECT NULL::BIGINT',
+            'SELECT user_id AS x FROM business.native_values UNION SELECT user_id AS y FROM business.native_values',
+            'SELECT user_id FROM business.native_empty UNION ALL SELECT user_id FROM business.native_values',
+            'SELECT user_id FROM business.native_values UNION SELECT user_id FROM business.native_empty',
+            'SELECT user_id FROM business.native_empty UNION SELECT user_id FROM business.native_empty',
+            'SELECT CAST(user_id AS BIGINT) AS x FROM business.native_values UNION ALL SELECT CAST(user_id AS INTEGER) FROM business.orders WHERE user_id<3',
+            'SELECT u.x,count(*),CAST(sum(u.y) AS NUMERIC(38,0)) FROM (SELECT user_id AS x,amount AS y FROM business.native_values UNION ALL SELECT user_id,amount FROM business.native_values) u GROUP BY u.x HAVING count(*)>1',
+            'SELECT u.x,o.amount FROM (SELECT user_id AS x FROM business.native_values UNION SELECT user_id FROM business.native_empty) u LEFT JOIN business.orders o ON u.x=o.user_id',
+            '(SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3) UNION ALL (SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 2)',
+            'WITH x AS (SELECT user_id,amount FROM business.native_values) SELECT x.user_id,x.amount FROM x WHERE x.amount IS NULL OR x.amount>0',
+            'WITH x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+            'WITH x AS MATERIALIZED (SELECT user_id,amount FROM business.native_values) SELECT a.user_id,a.amount,b.amount FROM x a LEFT JOIN x b ON a.user_id=b.user_id',
+            'WITH x AS MATERIALIZED (SELECT DISTINCT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+            'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3), y AS (SELECT user_id FROM x) SELECT user_id FROM y UNION SELECT user_id FROM x',
+            'WITH x AS (SELECT user_id FROM business.native_values) SELECT d.user_id FROM (WITH x AS (SELECT user_id FROM business.orders WHERE user_id<3) SELECT user_id FROM x) d UNION ALL SELECT user_id FROM x']
+        for body in composition_cases:
+            actual=query(body);expected_composition=native_expected(body)
+            assert numeric_bag(actual)==numeric_bag(expected_composition.elements()),(body,actual,expected_composition)
+            composition_wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+            assert_composition(composition_wire)
+        composition_ordered=[
+            'SELECT DISTINCT user_id,amount FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 6 OFFSET 1',
+            'SELECT user_id AS x FROM business.native_values UNION SELECT user_id FROM business.orders WHERE user_id<4 ORDER BY x NULLS LAST LIMIT 5 OFFSET 1',
+            'SELECT u.x FROM ((SELECT user_id AS x FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 3) UNION ALL (SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 2)) u ORDER BY u.x NULLS LAST',
+            'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values ORDER BY user_id NULLS LAST LIMIT 4) SELECT user_id FROM x UNION ALL SELECT user_id FROM x ORDER BY user_id NULLS LAST LIMIT 5 OFFSET 1']
+        for body in composition_ordered:
+            actual=query(body)
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+            assert 'planning_path native' in distributed_explain(body)
+
+    def check_distributed_sets_and_union():
+        distributed_sets=[
+            ('SELECT DISTINCT user_id FROM business.native_values',True),
+            ('SELECT DISTINCT user_id,amount FROM business.native_values',True),
+            ("SELECT DISTINCT CASE WHEN user_id IS NULL THEN NULL::TEXT WHEN user_id<3 THEN 'a'::TEXT ELSE '你好'::TEXT END AS k FROM business.native_values",False),
+            ('SELECT DISTINCT CAST(amount AS NUMERIC(18,2)) AS k FROM business.native_values',True),
+            ('SELECT DISTINCT CAST(user_id AS DOUBLE PRECISION) AS k FROM business.native_values',True),
+            ('SELECT user_id,amount FROM business.native_values UNION SELECT user_id,amount FROM business.orders WHERE user_id<4',True),
+            ('SELECT DISTINCT u.user_id,u.amount FROM (SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4) u',True)]
+        for body,numeric in distributed_sets:
+            actual=query(body);expected_sets=native_expected(body)
+            assert (numeric_bag(actual)==numeric_bag(expected_sets.elements()) if numeric else Counter(map(tuple,actual))==expected_sets),(body,actual)
+            distributed_explain(body)
+        distributed_union='SELECT user_id,amount FROM business.native_values UNION ALL SELECT user_id,amount FROM business.orders WHERE user_id<4'
+        assert numeric_bag(query(distributed_union))==numeric_bag(native_expected(distributed_union).elements())
+        distributed_explain(distributed_union)
+
+    def check_materialized_shared_scope():
+        distributed_shared='WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x WHERE user_id<3 UNION ALL SELECT user_id FROM x WHERE user_id>=2 OR user_id IS NULL'
+        assert numeric_bag(query(distributed_shared))==numeric_bag(native_expected(distributed_shared).elements())
+        distributed_explain(distributed_shared)
+
+    def check_fallible_shared_cte_demand():
+        fallible_shared='WITH x AS MATERIALIZED (SELECT CASE WHEN amount>8192 THEN abs(0::BIGINT-amount-9223372036854767615::BIGINT) ELSE amount END AS v FROM business.native_hot) (SELECT v FROM x LIMIT 1) UNION ALL (SELECT v FROM x LIMIT 1)'
+        # Direct CTE producer prefetch can race LIMIT cancellation. Retain
+        # the exact LIMIT graph as an Explain-only boundary check; require
+        # deterministic runtime failure only when all producer rows are demanded.
+        distributed_explain(fallible_shared)
+        demanded_shared=fallible_shared.replace(' LIMIT 1','')
+        demanded_rows,demanded_errors,_,_=client.query(demanded_shared)
+        assert demanded_errors and not demanded_rows and 'Overflow' in demanded_errors[0]['M'],(demanded_rows,demanded_errors)
+        demanded_oracle_error=None
+        try:native_expected(demanded_shared)
+        except duckdb.OutOfRangeException as error:demanded_oracle_error=str(error)
+        assert demanded_oracle_error and 'Overflow' in demanded_oracle_error,demanded_oracle_error
+
+    def check_pruned_shared_cte_expression():
+        pruned_shared='WITH x AS MATERIALIZED (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'
+        assert numeric_bag(query(pruned_shared))==numeric_bag(native_expected(pruned_shared).elements())
+
+    def check_prepared_scope_and_permissions():
+        composition_parameter='WITH x AS MATERIALIZED (SELECT user_id FROM business.orders WHERE user_id<$1) SELECT DISTINCT u.user_id FROM (SELECT user_id FROM x UNION ALL SELECT user_id FROM x) u ORDER BY u.user_id NULLS LAST LIMIT $2 OFFSET $3'
+        query('SET plan_cache_mode=force_generic_plan; PREPARE native_composition(bigint,bigint,bigint) AS '+composition_parameter)
+        for values in [(6,3,1),(0,5,0),(None,3,0),(6,None,999),(6,0,0)]:
+            args_text=','.join('NULL' if value is None else str(value) for value in values)
+            actual=query('EXECUTE native_composition('+args_text+')')
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(composition_parameter,list(values)),(values,actual)
+        composition_cache=distributed_explain('EXECUTE native_composition(6,3,1)')
+        assert distributed_explain('EXECUTE native_composition(6,3,1)')==composition_cache
+        assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
+        query('SET plan_cache_mode=auto')
+        query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+        query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
+        failed('EXECUTE native_composition(6,3,1)','42501')
+        failed('EXPLAIN EXECUTE native_composition(6,3,1)','42501')
+        query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')
+
+    checks = {
+        'correlated_count_subquery': check_correlated_count_subquery,
+        'nullable_in_markers': check_nullable_in_markers,
+        'relation_alias_binding': check_relation_alias_binding,
+        'nonrecursive_with': check_nonrecursive_with,
+        'recursive_cte_boundaries': check_recursive_cte_boundaries,
+        'composition_and_ordering': check_composition_and_ordering,
+        'distributed_sets_and_union': check_distributed_sets_and_union,
+        'materialized_shared_scope': check_materialized_shared_scope,
+        'fallible_shared_cte_demand': check_fallible_shared_cte_demand,
+        'pruned_shared_cte_expression': check_pruned_shared_cte_expression,
+        'prepared_scope_and_permissions': check_prepared_scope_and_permissions,
+    }
+    for check in (subcase,) if subcase else checks:
+        checks[check]()

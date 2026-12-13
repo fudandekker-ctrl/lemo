@@ -24,58 +24,115 @@ def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric
     print('PASS nonempty Inner SMJ chain reuses the same key and repartitions for a different key', flush=True)
 
 
-def run_join_trees(*, assert_composition, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query):
-    # Each FROM leaf has its own identity, including repeated base mappings.
-    multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'
-    multi_right_deep=' FROM business.native_values a JOIN (business.orders b JOIN business.native_values c ON b.user_id=c.user_id) ON a.user_id=b.user_id'
-    multi_outer=' FROM (business.native_values a FULL JOIN business.orders b ON a.user_id=b.user_id) LEFT JOIN business.native_values c ON b.user_id=c.user_id'
-    multi_right=' FROM business.native_values a RIGHT JOIN (business.orders b LEFT JOIN business.native_values c ON b.user_id=c.user_id AND c.amount>10) ON a.user_id=b.user_id'
-    multi_bushy=' FROM (business.native_values a JOIN business.orders b ON a.user_id=b.user_id) JOIN (business.native_values c JOIN business.orders d ON c.user_id=d.user_id) ON b.user_id=c.user_id'
-    multi_projection='SELECT a.user_id,a.amount,b.user_id,b.amount,c.user_id,c.amount'
-    multi_group='SELECT c.user_id,count(*) AS n,count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0)),CAST(avg(c.amount) AS DOUBLE PRECISION)'
-    multi_cases=[
-        multi_projection+multi_inner,multi_projection+multi_right_deep,
-        multi_projection+multi_inner+' AND a.amount<c.amount WHERE b.amount>0',
-        multi_projection+multi_outer,multi_projection+multi_right,
-        multi_projection+multi_outer+' WHERE c.user_id IS NULL',
-        multi_projection+multi_outer+' WHERE a.user_id IS NULL',
-        multi_group+multi_inner+' GROUP BY c.user_id HAVING count(*)>1',
-        multi_group+multi_outer+' GROUP BY c.user_id HAVING count(*)>0',
-        multi_group+multi_right+' GROUP BY c.user_id',
-        multi_projection+multi_inner.replace('business.orders b','business.native_empty b'),
-        multi_projection+multi_outer.replace('business.orders b','business.native_empty b'),
-        multi_projection+multi_right.replace('business.native_values a','business.native_empty a'),
-        'SELECT count(*),count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0))'+multi_outer.replace('business.native_values c','business.native_empty c'),
-        multi_projection+multi_bushy,
-        multi_projection+multi_outer+' AND false',
-        multi_group+multi_outer+' AND false GROUP BY c.user_id',
-        multi_projection+multi_outer+' WHERE false']
-    for body in multi_cases:
-        actual=query(body);expected_multi=native_expected(body)
-        assert numeric_bag(actual)==numeric_bag(expected_multi.elements()),(body,actual,expected_multi)
-    for body in [multi_projection+multi_inner,multi_projection+multi_bushy,multi_projection+multi_outer]:
-        multi_wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
-        assert_composition(multi_wire)
-        distributed_explain(body)
-    multi_ordered=[
-        multi_projection+multi_inner+' ORDER BY a.user_id NULLS LAST,a.amount,b.amount,c.amount LIMIT 5 OFFSET 2',
-        multi_group+multi_outer+' GROUP BY c.user_id ORDER BY n DESC,c.user_id NULLS LAST LIMIT 4 OFFSET 1',
-        multi_projection+multi_bushy+' ORDER BY a.user_id,a.amount,b.amount,c.amount LIMIT 5']
-    for body in multi_ordered:
-        actual=query(body)
-        assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
-    multi_parameter=multi_projection+multi_outer+' AND $1 ORDER BY COALESCE(a.user_id,b.user_id,c.user_id) NULLS LAST,a.user_id NULLS FIRST,b.user_id NULLS FIRST,a.amount,b.amount,c.amount LIMIT $2 OFFSET $3'
-    query('SET plan_cache_mode=force_generic_plan; PREPARE native_multi(boolean,bigint,bigint) AS '+multi_parameter)
-    for values in [(True,5,2),(False,7,0),(None,7,1),(True,None,999),(True,0,0)]:
-        args_text=','.join('NULL' if value is None else ('TRUE' if value else 'FALSE') if isinstance(value,bool) else str(value) for value in values)
-        actual=query('EXECUTE native_multi('+args_text+')')
-        assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(multi_parameter,list(values)),(values,actual)
-    multi_cache=distributed_explain('EXECUTE native_multi(TRUE,5,2)')
-    assert distributed_explain('EXECUTE native_multi(TRUE,5,2)')==multi_cache
-    assert query('EXECUTE native_multi(TRUE,5,2)')
-    query('SET plan_cache_mode=auto')
-    query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
-    query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
-    failed('EXECUTE native_multi(TRUE,5,2)','42501')
-    failed('EXPLAIN EXECUTE native_multi(TRUE,5,2)','42501')
-    query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')
+def run_join_trees(*, assert_composition, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query, subcase=None):
+    def check_distributed_join_tree_shapes():
+        multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'
+        multi_right_deep=' FROM business.native_values a JOIN (business.orders b JOIN business.native_values c ON b.user_id=c.user_id) ON a.user_id=b.user_id'
+        multi_outer=' FROM (business.native_values a FULL JOIN business.orders b ON a.user_id=b.user_id) LEFT JOIN business.native_values c ON b.user_id=c.user_id'
+        multi_right=' FROM business.native_values a RIGHT JOIN (business.orders b LEFT JOIN business.native_values c ON b.user_id=c.user_id AND c.amount>10) ON a.user_id=b.user_id'
+        multi_bushy=' FROM (business.native_values a JOIN business.orders b ON a.user_id=b.user_id) JOIN (business.native_values c JOIN business.orders d ON c.user_id=d.user_id) ON b.user_id=c.user_id'
+        multi_projection='SELECT a.user_id,a.amount,b.user_id,b.amount,c.user_id,c.amount'
+        multi_group='SELECT c.user_id,count(*) AS n,count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0)),CAST(avg(c.amount) AS DOUBLE PRECISION)'
+        multi_cases = (
+            ('inner_left_deep', multi_projection+multi_inner),
+            ('inner_right_deep', multi_projection+multi_right_deep),
+            ('residual_and_filter', multi_projection+multi_inner+' AND a.amount<c.amount WHERE b.amount>0'),
+            ('full_then_left', multi_projection+multi_outer),
+            ('right_over_left', multi_projection+multi_right),
+            ('right_unmatched', multi_projection+multi_outer+' WHERE c.user_id IS NULL'),
+            ('left_unmatched', multi_projection+multi_outer+' WHERE a.user_id IS NULL'),
+            ('inner_group_having', multi_group+multi_inner+' GROUP BY c.user_id HAVING count(*)>1'),
+            ('outer_group_having', multi_group+multi_outer+' GROUP BY c.user_id HAVING count(*)>0'),
+            ('right_group', multi_group+multi_right+' GROUP BY c.user_id'),
+            ('empty_inner_input', multi_projection+multi_inner.replace('business.orders b','business.native_empty b')),
+            ('empty_full_input', multi_projection+multi_outer.replace('business.orders b','business.native_empty b')),
+            ('empty_right_input', multi_projection+multi_right.replace('business.native_values a','business.native_empty a')),
+            ('empty_left_aggregate', 'SELECT count(*),count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0))'+multi_outer.replace('business.native_values c','business.native_empty c')),
+            ('bushy_inner', multi_projection+multi_bushy),
+            ('false_outer_join_condition', multi_projection+multi_outer+' AND false'),
+            ('grouped_false_outer_join_condition', multi_group+multi_outer+' AND false GROUP BY c.user_id'),
+            ('empty_outer_where', multi_projection+multi_outer+' WHERE false'),
+        )
+        for case_id, body in multi_cases:
+            if subcase not in (None, 'distributed_join_tree_shapes', case_id):
+                continue
+            actual=query(body);expected_multi=native_expected(body)
+            assert numeric_bag(actual)==numeric_bag(expected_multi.elements()),(body,actual,expected_multi)
+            if case_id in ('inner_left_deep', 'bushy_inner', 'full_then_left'):
+                multi_wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+                assert_composition(multi_wire)
+                distributed_explain(body)
+        return tuple(case_id for case_id, _ in multi_cases)
+
+    def check_ordered_join_trees():
+        multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'
+        multi_outer=' FROM (business.native_values a FULL JOIN business.orders b ON a.user_id=b.user_id) LEFT JOIN business.native_values c ON b.user_id=c.user_id'
+        multi_bushy=' FROM (business.native_values a JOIN business.orders b ON a.user_id=b.user_id) JOIN (business.native_values c JOIN business.orders d ON c.user_id=d.user_id) ON b.user_id=c.user_id'
+        multi_projection='SELECT a.user_id,a.amount,b.user_id,b.amount,c.user_id,c.amount'
+        multi_group='SELECT c.user_id,count(*) AS n,count(a.user_id),CAST(sum(b.amount) AS NUMERIC(38,0)),CAST(avg(c.amount) AS DOUBLE PRECISION)'
+        multi_ordered = (
+            ('left_deep_ordered_slice', multi_projection+multi_inner+' ORDER BY a.user_id NULLS LAST,a.amount,b.amount,c.amount LIMIT 5 OFFSET 2'),
+            ('grouped_outer_ordered_slice', multi_group+multi_outer+' GROUP BY c.user_id ORDER BY n DESC,c.user_id NULLS LAST LIMIT 4 OFFSET 1'),
+            ('bushy_ordered_limit', multi_projection+multi_bushy+' ORDER BY a.user_id,a.amount,b.amount,c.amount LIMIT 5'),
+        )
+        for case_id, body in multi_ordered:
+            if subcase not in (None, 'ordered_join_trees', case_id):
+                continue
+            actual=query(body)
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+
+        return tuple(case_id for case_id, _ in multi_ordered)
+
+    def check_prepared_join_tree_and_permissions():
+        selected = None if subcase == 'prepared_join_tree_and_permissions' else subcase
+        multi_outer=' FROM (business.native_values a FULL JOIN business.orders b ON a.user_id=b.user_id) LEFT JOIN business.native_values c ON b.user_id=c.user_id'
+        multi_projection='SELECT a.user_id,a.amount,b.user_id,b.amount,c.user_id,c.amount'
+        multi_parameter=multi_projection+multi_outer+' AND $1 ORDER BY COALESCE(a.user_id,b.user_id,c.user_id) NULLS LAST,a.user_id NULLS FIRST,b.user_id NULLS FIRST,a.amount,b.amount,c.amount LIMIT $2 OFFSET $3'
+        query('SET plan_cache_mode=force_generic_plan; PREPARE native_multi(boolean,bigint,bigint) AS '+multi_parameter)
+        for case_id, values in (
+            ('prepared_join_tree_true_slice', (True, 5, 2)),
+            ('prepared_join_tree_false_condition', (False, 7, 0)),
+            ('prepared_join_tree_null_condition', (None, 7, 1)),
+            ('prepared_join_tree_unbounded_limit', (True, None, 999)),
+            ('prepared_join_tree_zero_limit', (True, 0, 0)),
+        ):
+            if selected not in (None, case_id):
+                continue
+            args_text=','.join('NULL' if value is None else ('TRUE' if value else 'FALSE') if isinstance(value,bool) else str(value) for value in values)
+            actual=query('EXECUTE native_multi('+args_text+')')
+            assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(multi_parameter,list(values)),(values,actual)
+        if selected in (None, 'prepared_join_tree_plan_reuse'):
+            multi_cache=distributed_explain('EXECUTE native_multi(TRUE,5,2)')
+            assert distributed_explain('EXECUTE native_multi(TRUE,5,2)')==multi_cache
+            assert query('EXECUTE native_multi(TRUE,5,2)')
+        permission_cases = ('prepared_join_tree_revoke_execute', 'prepared_join_tree_revoke_explain')
+        if selected in permission_cases:
+            assert query('EXECUTE native_multi(TRUE,5,2)')
+        query('SET plan_cache_mode=auto')
+        if selected in (None, *permission_cases):
+            query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+            query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
+            try:
+                if selected in (None, 'prepared_join_tree_revoke_execute'):
+                    failed('EXECUTE native_multi(TRUE,5,2)','42501')
+                if selected in (None, 'prepared_join_tree_revoke_explain'):
+                    failed('EXPLAIN EXECUTE native_multi(TRUE,5,2)','42501')
+            finally:
+                query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')
+
+    shape_ids = check_distributed_join_tree_shapes()
+    ordered_ids = check_ordered_join_trees()
+    if subcase in (
+        None, 'prepared_join_tree_and_permissions',
+        'prepared_join_tree_true_slice',
+        'prepared_join_tree_false_condition',
+        'prepared_join_tree_null_condition',
+        'prepared_join_tree_unbounded_limit',
+        'prepared_join_tree_zero_limit',
+        'prepared_join_tree_plan_reuse',
+        'prepared_join_tree_revoke_execute',
+        'prepared_join_tree_revoke_explain',
+    ):
+        check_prepared_join_tree_and_permissions()
+    elif subcase not in (*shape_ids, *ordered_ids, 'distributed_join_tree_shapes', 'ordered_join_trees'):
+        raise ValueError(f'unknown native join tree subcase: {subcase}')

@@ -1278,7 +1278,7 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands)-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        self.assertEqual(set(selected['main']), set(commands)-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])
@@ -1302,10 +1302,10 @@ class Contracts(unittest.TestCase):
         self.assertEqual(runner.features_for(initialization, commands), set())
         tpcds_remote = runner.select_tests(commands, tiers, 'all', ['tpcds_remote'])
         self.assertEqual(tpcds_remote['auxiliary'], ['tpcds_remote'])
-        self.assertEqual(runner.features_for(tpcds_remote, commands), set())
+        self.assertEqual(runner.features_for(tpcds_remote, commands), {'pytest'})
         s3_cancel = runner.select_tests(commands, tiers, 'all', ['s3_cancel_remote'])
         self.assertEqual(s3_cancel['auxiliary'], ['s3_cancel_remote'])
-        self.assertEqual(runner.features_for(s3_cancel, commands), set())
+        self.assertEqual(runner.features_for(s3_cancel, commands), {'pytest'})
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['membership_remote'])['auxiliary'], ['membership_remote'])
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])['auxiliary'], ['scheduler_remote'])
         scheduler_remote = runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])
@@ -1642,6 +1642,37 @@ class Contracts(unittest.TestCase):
             self.assertEqual([r['status'] for r in actual], ['skipped', 'failed', 'not-run'])
             path.write_text('<truncated')
             self.assertEqual(runner.junit_results(path, 'main', ['missing'])[0]['status'], 'not-run')
+
+    def test_pytest_checkpoint_distinguishes_finished_interrupted_and_pending_cases(self):
+        from html_test_report import render
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            directory = output / 'pytest'
+            directory.mkdir()
+            checkpoint = directory / 'example.json'
+            checkpoint.write_text(json.dumps([
+                {'name': 'completed', 'status': 'passed', 'seconds': 0.1},
+                {'name': 'interrupted', 'status': 'running', 'seconds': 0.2},
+                {'name': 'pending', 'status': 'not-run', 'seconds': 0},
+            ]))
+            result = {'namespace': 'main', 'name': 'example', 'status': 'failed'}
+            runner.attach_pytest_cases(result, output)
+            self.assertEqual([case['status'] for case in result['case_results']], ['passed', 'failed', 'not-run'])
+            html = render({'status': 'failed', 'suite': 'e2e', 'commands': [],
+                           'selection': {'main': ['example']}, 'layers': {'example': 'e2e'},
+                           'results': [result]}, output)
+            self.assertIn('interrupted · 失败', html)
+            self.assertIn('pending · 未执行', html)
+            self.assertIn('pytest checkpoint', html)
+
+            checkpoint.unlink()
+            (directory / 'example.xml').write_text(
+                '<testsuites><testsuite><testcase name="broken" time="0.1">'
+                '<error message="fixture failed"/></testcase></testsuite></testsuites>')
+            runner.attach_pytest_cases(result, output)
+            self.assertEqual(result['case_results'][0]['detail'], 'fixture failed')
+            self.assertEqual(result['case_log_label'], 'pytest JUnit XML')
 
     def test_googletest_failure_is_visible_in_html(self):
         from html_test_report import render

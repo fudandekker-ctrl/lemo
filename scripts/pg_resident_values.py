@@ -2675,353 +2675,552 @@ def check_basic_select(query, root, client):
     (root / "basic-select-acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 
-def run_values(*, client, db, failed, literal, native_baseline, native_oracle, pin, query, root, typed):
-    check_basic_select(query, root, client)
-    check_basic_boolean_logic(query)
-    check_basic_typed_arithmetic(query, client)
-    check_basic_arithmetic_errors(client, query)
-    check_basic_typed_comparisons(query)
-    check_exact_numeric_comparisons(query)
-    check_float_special_values(query)
-    check_typed_null_expressions(query, client)
-    check_basic_conditionals(query)
-    check_array_membership_rejections(client, query)
-    check_typed_membership(query)
-    check_typed_extrema(query, client)
-    check_basic_text_functions(query, failed)
-    for codepoint in (-1, 0xD800, 0xDFFF, 0x110000):
-        sql = f"SELECT CHR((id+({codepoint - 1}))::INTEGER) FROM business.items WHERE id=1"
-        tags = []
-        rows, errors, _, _ = client.query(sql, command_tags=tags)
-        assert not rows and errors and not tags, (sql, rows, errors, tags)
-        assert "invalid utf8 codepoint" in errors[0]["M"].casefold(), (sql, errors)
-    assert query("SELECT CHR((id+64)::INTEGER) FROM business.items WHERE id=1") == [["A"]]
-    for expression in (
-        "SUBSTRING(label,'你')",
-        "SUBSTRING(label FROM '你')",
-        "SUBSTRING(label SIMILAR '你%' ESCAPE '#')",
-        r"SUBSTRING((CASE WHEN id=1 THEN BYTEA '\x00ff' END) FROM 1)",
-        r"SUBSTRING((CASE WHEN id=1 THEN BYTEA '\x00ff' END) FROM 1 FOR 1)",
-    ):
-        sql = f"SELECT {expression} FROM business.items WHERE id=1"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
-        assert not rows and description is None and not tags, (sql, rows, description, tags)
-    assert query("SELECT SUBSTRING(label FROM 1 FOR 1) FROM business.items WHERE id=1") == [["你"]]
-    for function in ("CHARACTER_LENGTH", "pg_catalog.CHARACTER_LENGTH"):
-        sql = f"SELECT {function}(label) FROM business.items WHERE id=1"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
-        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
-    assert query("SELECT CHAR_LENGTH(label) FROM business.items WHERE id=1") == [["2"]]
-    assert query("SELECT CHARACTER_LENGTH('你好😀'::TEXT)") == [["3"]]
-    for expression in (
-        "SUBSTRING('你😀'::TEXT, 1, -1)",
-        "SUBSTRING('你😀'::TEXT FROM 1 FOR -1)",
-        "SUBSTRING('你😀'::TEXT FOR -1)",
-    ):
-        sql = f"SELECT {expression}"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == ["22011"], (sql, errors)
-        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
-    assert query("SELECT SUBSTRING('你😀'::TEXT FOR 2)") == [["你😀"]]
-    for expression in (
-        "POSITION('好' IN label)",
-        r"POSITION(BYTEA '\xff' IN (CASE WHEN id=1 THEN BYTEA '\x00ff' END))",
-    ):
-        sql = f"SELECT {expression} FROM business.items WHERE id=1"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
-        assert not rows and description is None and not tags, (sql, rows, description, tags)
-    assert query("SELECT STRPOS(label,'好') FROM business.items WHERE id=1") == [["2"]]
-    check_basic_concat_arities(query, failed)
-    check_basic_concat_scalar_types(native_oracle)
-    check_basic_numeric_functions(native_oracle)
-    check_basic_numeric_overloads(query)
-    check_basic_unary_numeric_types(query)
-    check_ieee_math_domains(query)
-    check_basic_binary_numeric_types(query)
-    check_basic_rounding(query)
-    check_basic_aggregates(native_oracle, query)
-    for function in ("REGR_SLOPE", "REGR_INTERCEPT", "REGR_R2", "REGR_SXX", "REGR_SYY", "REGR_SXY"):
-        for window in ("", " OVER ()"):
-            sql = f"SELECT {function}(amount::double precision,user_id::double precision){window} FROM orders"
+def run_values(*, client, db, failed, literal, native_baseline, native_oracle, pin, query, root, typed, subcase=None):
+    def basic_select():
+        check_basic_select(query, root, client)
+
+    def boolean_logic():
+        check_basic_boolean_logic(query)
+
+    def typed_arithmetic():
+        check_basic_typed_arithmetic(query, client)
+
+    def arithmetic_errors():
+        check_basic_arithmetic_errors(client, query)
+
+    def typed_comparisons():
+        check_basic_typed_comparisons(query)
+
+    def exact_numeric_comparisons():
+        check_exact_numeric_comparisons(query)
+
+    def float_special_values():
+        check_float_special_values(query)
+
+    def typed_null_expressions():
+        check_typed_null_expressions(query, client)
+
+    def conditionals():
+        check_basic_conditionals(query)
+
+    def array_membership_rejections():
+        check_array_membership_rejections(client, query)
+
+    def typed_membership():
+        check_typed_membership(query)
+
+    def typed_extrema():
+        check_typed_extrema(query, client)
+
+    def text_functions():
+        check_basic_text_functions(query, failed)
+
+    def chr_unicode_bounds():
+        for codepoint in (-1, 0xD800, 0xDFFF, 0x110000):
+            sql = f"SELECT CHR((id+({codepoint - 1}))::INTEGER) FROM business.items WHERE id=1"
+            tags = []
+            rows, errors, _, _ = client.query(sql, command_tags=tags)
+            assert not rows and errors and not tags, (sql, rows, errors, tags)
+            assert "invalid utf8 codepoint" in errors[0]["M"].casefold(), (sql, errors)
+        assert query("SELECT CHR((id+64)::INTEGER) FROM business.items WHERE id=1") == [["A"]]
+
+    def substring_unsupported_forms():
+        for expression in (
+            "SUBSTRING(label,'你')",
+            "SUBSTRING(label FROM '你')",
+            "SUBSTRING(label SIMILAR '你%' ESCAPE '#')",
+            r"SUBSTRING((CASE WHEN id=1 THEN BYTEA '\x00ff' END) FROM 1)",
+            r"SUBSTRING((CASE WHEN id=1 THEN BYTEA '\x00ff' END) FROM 1 FOR 1)",
+        ):
+            sql = f"SELECT {expression} FROM business.items WHERE id=1"
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
             assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
             assert not rows and description is None and not tags, (sql, rows, description, tags)
-    assert query("SELECT COUNT(*) FROM orders WHERE user_id<3") == [["3"]]
-    check_basic_aggregate_modifiers(query)
-    for expression in (
-        "COUNT(user_id ORDER BY user_id)",
-        "SUM(user_id ORDER BY user_id)",
-        "MIN(user_id ORDER BY user_id)",
-        "AVG(user_id ORDER BY user_id DESC)",
-        "MAX(user_id ORDER BY user_id DESC NULLS LAST)",
-    ):
-        sql = f"SELECT {expression} FROM orders WHERE user_id<3"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
-        assert not rows and description is None and not tags, (sql, rows, description, tags)
-    assert query("SELECT SUM(user_id) FROM orders WHERE user_id<3") == [["3"]]
-    check_statistical_aggregate_modifiers(native_oracle)
-    for function, expected in (
-        ("STDDEV_SAMP", "1"), ("STDDEV", "1"), ("VAR_SAMP", "1"), ("VARIANCE", "1"),
-        ("STDDEV_POP", "0.816496580927726"), ("VAR_POP", "0.666666666666667"),
-    ):
-        for input_type in ("SMALLINT", "INTEGER", "BIGINT", "NUMERIC(6,2)", "REAL", "DOUBLE PRECISION"):
-            source = f"(VALUES (1::{input_type}),(2::{input_type}),(3::{input_type}),(NULL::{input_type})) AS v(x)"
-            sql = f"SELECT {function}(x) FROM {source}"
-            rows, errors, description, _ = client.query(sql)
-            assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
-            assert abs(Decimal(rows[0][0]) - Decimal(expected)) < Decimal("1e-12"), (sql, rows, expected)
-            field_end = description.index(b'\0', 2)
-            assert struct.unpack_from("!I", description, field_end + 7)[0] == 701, (sql, description)
-    check_basic_statistical_sample_sizes(query, client)
-    pair_functions = (
-        ("COVAR_SAMP", 701), ("COVAR_POP", 701), ("CORR", 701),
-        ("REGR_AVGX", 701), ("REGR_AVGY", 701), ("REGR_COUNT", 20),
-    )
-    for pair_source, expected_values in (
-        ("(VALUES (2::REAL,5::INTEGER),(4,9),(NULL,7),(3,NULL)) AS v(y,x)", ("4", "2", "1", "7", "3", "2")),
-        ("(VALUES (0.5::NUMERIC(4,1),5::BIGINT),(1.5,9),(NULL,7),(3.5,NULL)) AS v(y,x)",
-         ("2", "1", "1", "7", "1", "2")),
-    ):
-        for (function, oid), expected in zip(pair_functions, expected_values, strict=True):
-            sql = f"SELECT {function}(y,x) FROM {pair_source}"
-            rows, errors, description, _ = client.query(sql)
-            assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
-            assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
-            field_end = description.index(b'\0', 2)
-            assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
-    check_basic_typed_aggregates(client)
-    check_basic_non_numeric_aggregates(query, client)
-    check_basic_temporal_extract(query, failed)
-    for field, source, expected, oid in (
-        ("YEAR", "day", "2026", 23),
-        ("EPOCH", "TIME '00:00:00.125'", "0.125", 701),
-        ("EPOCH", "TIMESTAMP '1970-01-01 00:00:00.125'", "0.125", 701),
-        ("EPOCH", "TIME '23:59:59.999999'", "86399.999999", 701),
-        ("EPOCH", "TIMESTAMP '1969-12-31 23:59:59.999999'", "-0.000001", 701),
-    ):
-        argument = f"CASE WHEN label IS NOT NULL THEN {source} END"
-        for expression in (
-            f"EXTRACT({field} FROM {argument})",
-            f"pg_catalog.extract('{field.lower()}', {argument})",
-        ):
-            sql = f"SELECT {expression} AS result FROM business.items WHERE id<2 ORDER BY id"
+        assert query("SELECT SUBSTRING(label FROM 1 FOR 1) FROM business.items WHERE id=1") == [["你"]]
+
+    def character_length_admission():
+        for function in ("CHARACTER_LENGTH", "pg_catalog.CHARACTER_LENGTH"):
+            sql = f"SELECT {function}(label) FROM business.items WHERE id=1"
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
-            assert not errors and len(rows) == 2 and rows[0] == [None], (sql, rows, errors)
-            assert len(rows[1]) == 1 and Decimal(rows[1][0]) == Decimal(expected), (sql, rows, expected)
-            assert tags == ["SELECT 2"], (sql, tags)
-            field_end = description.index(b"\0", 2)
-            assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
-    check_basic_prepared_statement(query, failed)
-    for sql in [
-        "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
-        "SELECT id,LOWER('AbCÉ') AS constant,LOWER(CONCAT('AbCÉ',SUBSTRING(label,1,0))) AS value FROM business.items WHERE id=1",
-        "SELECT id,LOWER(label) AS x FROM business.items WHERE id<3 ORDER BY id",
-        "SELECT id,ROUND(price) AS x,ROUND(price,1) AS y,ROUND(price,-1) AS z FROM business.money ORDER BY id",
-        "SELECT value,ROUND(value) AS x FROM business.floating ORDER BY value NULLS FIRST",
-        "SELECT user_id,ROUND(user_id) AS x,ROUND(user_id,-1) AS y FROM orders WHERE user_id<12 ORDER BY user_id",
-    ]:
-        oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
-        floating=[str(d[1])=='DOUBLE' for d in oracle.description]
-        expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
-        actual=query(sql)
-        assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
-    for sql in [
-        "SELECT DISTINCT label FROM business.items ORDER BY label NULLS FIRST",
-        "SELECT DISTINCT active,label FROM business.items ORDER BY active NULLS FIRST,label NULLS FIRST",
-        "SELECT DISTINCT price FROM business.money WHERE id<0 ORDER BY price",
-        "SELECT DISTINCT x FROM (SELECT user_id AS x FROM orders WHERE user_id<3 UNION ALL SELECT user_id FROM orders WHERE user_id<3) s ORDER BY x DESC LIMIT 2 OFFSET 1",
-        "SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY user_id ORDER BY n",
-        "SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY user_id",
-        "SELECT user_id AS x FROM orders WHERE user_id<3 UNION SELECT user_id FROM orders WHERE user_id<3 ORDER BY x DESC LIMIT 2",
-        "SELECT label FROM business.items UNION SELECT label FROM business.items ORDER BY label NULLS FIRST",
-        "SELECT price AS x FROM business.money UNION SELECT amount AS x FROM orders WHERE user_id<3 ORDER BY x NULLS FIRST",
-        "SELECT id AS x FROM business.items WHERE id<3 UNION SELECT user_id FROM orders WHERE user_id<3 ORDER BY x",
-        "SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id WHERE (a.label='你好' AND a.label=b.label) OR (a.label='other' AND a.label=b.label) ORDER BY a.id",
-        "SELECT DISTINCT ROUND(price/3,1) AS n FROM business.money ORDER BY n NULLS FIRST",
-    ]:
-        oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values'))
-        floating=[str(d[1])=='DOUBLE' for d in oracle.description]
-        expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
-        actual=query(sql)
-        assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
-    round_error=native_baseline('SELECT ROUND(price,CAST(id AS INTEGER)) FROM business.money')
-    assert round_error['sqlstate']=='XX000' and round_error['message']=='must be a constant expression',round_error
-    assert query('SELECT DISTINCT ON (user_id) user_id,amount FROM orders ORDER BY user_id,amount LIMIT 3')==[['0',None],['1','1'],['2','2']]
-    assert query('SELECT ROUND(CAST(2.5 AS DOUBLE PRECISION)) AS constant,ROUND(value) AS value FROM business.floating ORDER BY value NULLS FIRST')==[['2',None],['2','-2'],['2','2']]
-    for sql in [
-        'SELECT COUNT(DISTINCT amount) AS ndv,COUNT(amount) AS n,STDDEV_SAMP(amount) AS sd,SUM(amount) AS total,AVG(amount) AS mean FROM orders WHERE user_id<8',
-        'SELECT COUNT(DISTINCT label) AS labels,COUNT(DISTINCT active) AS flags,COUNT(DISTINCT day) AS days FROM business.items',
-        'SELECT label,COUNT(DISTINCT amount) AS ndv,COUNT(DISTINCT id) AS ids,STDDEV_SAMP(amount) AS sd,COUNT(*) AS n FROM business.items GROUP BY label ORDER BY label NULLS FIRST',
-        'SELECT label,active,COUNT(DISTINCT amount) AS ndv,STDDEV_SAMP(amount) AS sd FROM business.items GROUP BY label,active HAVING COUNT(DISTINCT amount)>1 ORDER BY label NULLS FIRST,active NULLS FIRST',
-        'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd,COUNT(price) AS n FROM business.money',
-        'SELECT COUNT(DISTINCT value) AS ndv,STDDEV_SAMP(value) AS sd FROM business.floating',
-        'SELECT COUNT(DISTINCT wide) AS wide,COUNT(DISTINCT fraction) AS fraction FROM business.money',
-        'SELECT COUNT(DISTINCT CASE WHEN id=1 THEN wide ELSE CAST(99999999999999999999999999999999999998 AS NUMERIC(38,0)) END) AS exact_ndv FROM business.money',
-        'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id=3',
-        'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id=1',
-        'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id<0',
-        'SELECT COUNT(DISTINCT id/2) AS ndv,STDDEV_SAMP(price/2) AS sd FROM business.money',
-        'WITH s AS (SELECT user_id,amount FROM orders UNION ALL SELECT user_id,amount FROM orders) SELECT COUNT(DISTINCT amount) AS ndv,COUNT(amount) AS n,STDDEV_SAMP(amount) AS sd FROM s WHERE user_id<8',
-        'SELECT id,COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money GROUP BY id ORDER BY id DESC LIMIT 2',
-    ]:
-        oracle=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
-        floating=[str(d[1])=='DOUBLE' for d in oracle.description]
-        expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
-        # BOOLEAN grouping output uses PG wire text.
-        expected=[['t' if value=='True' else 'f' if value=='False' else value for value in row] for row in expected]
-        actual=query(sql)
-        assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
-    for sql in ['SELECT SUM(DISTINCT amount) FROM orders','SELECT STDDEV_SAMP(DISTINCT amount) FROM orders','SELECT COUNT(DISTINCT amount) FILTER (WHERE user_id<2) FROM orders']:
-        expected=db.execute(sql).fetchall();actual=query(sql)
-        assert len(actual)==len(expected) and all(all((v is None and reference is None) or (v is not None and reference is not None and math.isclose(float(v),float(reference),rel_tol=1e-9,abs_tol=1e-12)) for v,reference in zip(row,wanted)) for row,wanted in zip(actual,expected)),(sql,actual,expected)
-    for sql in ['SELECT COUNT(DISTINCT (user_id,amount)) FROM orders']:
-        _,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,errors)
-    for literal_value in ['NaN','Infinity']:
-        sql="SELECT STDDEV_SAMP(CASE WHEN id=1 THEN CAST('"+literal_value+"' AS DOUBLE PRECISION) ELSE price END) FROM business.money"
-        rows,errors,_,_=client.query(sql)
-        assert not errors and len(rows)==1 and math.isnan(float(rows[0][0])),(sql,rows,errors)
-    for sql in [
-        'SELECT AVG(price) AS price,AVG(fraction) AS fraction,AVG(wide) AS wide FROM business.money',
-        'SELECT a.id AS a,b.id AS b,a.price AS price,b.price AS other FROM business.money a CROSS JOIN business.money b ORDER BY a.id,b.id',
-        'SELECT a.id AS a,b.id AS b FROM business.money a JOIN business.money b ON a.price>b.price ORDER BY a.id,b.id',
-        'SELECT a.id AS a,b.id AS b FROM business.money a CROSS JOIN (SELECT id FROM business.money WHERE id<0) b ORDER BY a.id,b.id',
-        'SELECT a.id AS a,b.id AS b FROM (SELECT id FROM business.money WHERE id<0) a CROSS JOIN business.money b ORDER BY a.id,b.id',
-        'SELECT a.n AS n,b.mean AS mean FROM (SELECT COUNT(*) AS n FROM orders WHERE user_id<0) a CROSS JOIN (SELECT AVG(amount) AS mean FROM orders WHERE user_id<0) b',
-        'SELECT a.id AS a,b.id AS b FROM (SELECT id FROM business.money ORDER BY id DESC LIMIT 2) a CROSS JOIN (SELECT id FROM business.money ORDER BY id LIMIT 2) b ORDER BY a.id,b.id LIMIT 3',
-    ]:
-        oracle=db.execute(sql.replace('business.money','money').replace('business.date_values','date_values'))
-        floating=[str(d[1])=='DOUBLE' for d in oracle.description]
-        expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
-        actual=query(sql)
-        assert len(actual)==len(expected) and all(len(row)==len(want) and all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
-    query('PREPARE complete_agg(bigint) AS SELECT COUNT(DISTINCT amount),STDDEV_SAMP(amount) FROM orders WHERE user_id<$1')
-    assert query('EXECUTE complete_agg(2)')==[['1',None]]
-    assert query('EXECUTE complete_agg(0)')==[['0',None]]
-    query('DEALLOCATE complete_agg')
-    query('PREPARE scalar_round(integer) AS SELECT id,ROUND(price/1,$1) AS x FROM business.money ORDER BY id')
-    actual=query('EXECUTE scalar_round(0)')
-    expected=[['1','12'],['2','0'],['3',None]]
-    assert len(actual)==3 and all(a[0]==b[0] and equal_cell(a[1],b[1],True) for a,b in zip(actual,expected)),actual
-    assert query('EXECUTE scalar_round(NULL)')==[['1',None],['2',None],['3',None]]
-    query('DEALLOCATE scalar_round')
-    query('PREPARE union_bound(bigint) AS SELECT user_id AS x FROM orders WHERE user_id<$1 UNION ALL SELECT user_id FROM orders WHERE user_id<$1 ORDER BY x LIMIT 5')
-    assert query('EXECUTE union_bound(2)')==[['0'],['0'],['1'],['1']]
-    assert query('EXECUTE union_bound(1)')==[['0'],['0']]
-    query('DEALLOCATE union_bound')
-    for sql in ['SELECT user_id FROM orders INTERSECT SELECT user_id FROM orders','SELECT user_id FROM orders EXCEPT SELECT user_id FROM orders']:
-        expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
-        assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected)),sql
-    assert Counter(map(tuple,query('SELECT * FROM (SELECT row_number() OVER () AS n FROM orders) s')))==Counter((str(i),) for i in range(1,1001))
-    union_error=native_baseline('SELECT fraction AS x FROM business.money UNION ALL SELECT id FROM business.money')
-    assert union_error['sqlstate']=='XX000' and union_error['message']=='Could not cast value',union_error
-    sql='SELECT user_id FROM orders UNION ALL SELECT 1'
-    assert Counter(map(tuple,query(sql)))==Counter([(str(i),) for i in range(1000)]+[('1',)]),sql
-    q71_path=ROOT/'scripts/tpcds/queries/q71.sql';assert hashlib.sha256(q71_path.read_bytes()).hexdigest()==pin['query_sha256']['q71.sql']
-    q71=q71_path.read_text();expected_q71=[[str(v) for v in row] for row in db.execute(q71).fetchall()]
-    assert expected_q71==[['51','union_brand','8','15','42.25']],expected_q71
-    assert query(q71)==expected_q71
-    (root/'q71-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q71.sql'],'rows':expected_q71,'source_types':'original pinned schemas','workers':2,'partitions':3,'union_queries_owner':'pg_resident_relations'},indent=2)+'\n')
-    assert query('WITH s AS (SELECT user_id FROM orders WHERE user_id<3) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id')==[['0'],['1'],['2']]
-    assert query('WITH s AS MATERIALIZED (SELECT user_id FROM orders WHERE user_id<3) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id')==[['0'],['1'],['2']]
-    for sql in [
-        'WITH RECURSIVE s AS (SELECT user_id FROM orders UNION ALL SELECT user_id FROM s) SELECT * FROM s',
-        'SELECT * FROM orders a JOIN LATERAL (SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true',
-        'SELECT * FROM (SELECT user_id FROM orders WHERE false AND random()>0) s',
-    ]:
-        _,errors,_,_=client.query(sql)
-        assert errors and errors[0]['C']=='0A000',(sql,errors)
-    assert query("SELECT SUBSTRING(label,CAST(NULL AS INTEGER),2) AS missing_start,SUBSTRING(label,1,CAST(NULL AS INTEGER)) AS missing_length FROM business.items WHERE id=1")==[[None,None]]
-    assert query("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=0")==[[None]]
-    native_oracle("SELECT SUBSTRING(label,0,2) AS zero_start,SUBSTRING(label,-1,3) AS negative_start,SUBSTRING(label,-1) AS suffix FROM business.items WHERE id=1")
-    native_oracle("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=1")
-    for arguments in (", 2, -1", "FROM 2 FOR -1", "FOR -1"):
-        native_oracle(f"SELECT SUBSTRING(label || '😀' {arguments}) AS result FROM business.items WHERE id=1")
-    query("PREPARE scalar_membership(bigint,text) AS SELECT user_id,user_id IN (1,$1,NULL) AS member,CONCAT($2,NULL) AS joined FROM orders WHERE user_id<3 ORDER BY user_id")
-    assert query("EXECUTE scalar_membership(2,'x')")==[['0',None,'x'],['1','t','x'],['2','t','x']]
-    assert query("EXECUTE scalar_membership(NULL,NULL)")==[['0',None,''],['1','t',''],['2',None,'']]
-    query('DEALLOCATE scalar_membership')
-    slice_sql = "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id"
-    for clause, sqlstate in (
-        ("LIMIT -1", "2201W"),
-        ("FETCH FIRST (-1) ROWS ONLY", "2201W"),
-        ("OFFSET -1", "2201X"),
-    ):
-        sql = f"{slice_sql} {clause}"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
-        assert not rows and description is None and not tags, (sql, rows, description, tags)
-    assert query(slice_sql) == [["0"], ["1"], ["2"]]
+            assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        assert query("SELECT CHAR_LENGTH(label) FROM business.items WHERE id=1") == [["2"]]
+        assert query("SELECT CHARACTER_LENGTH('你好😀'::TEXT)") == [["3"]]
 
-    query('PREPARE operator_limit(bigint) AS SELECT user_id FROM orders WHERE user_id>995 ORDER BY user_id DESC LIMIT $1 OFFSET 1')
-    assert query('EXECUTE operator_limit(2)')==[['998'],['997']]
-    assert query('EXECUTE operator_limit(0)')==[]
-    assert query('EXECUTE operator_limit(NULL)')==[['998'],['997'],['996']]
-    failed('EXECUTE operator_limit(-1)','2201W')
-    query('DEALLOCATE operator_limit')
-    query("PREPARE basic_page(bigint,bigint) AS "
-          "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id LIMIT $1 OFFSET $2")
-    try:
-        for arguments, expected in (
-            ("2,1", [["1"], ["2"]]),
-            ("2,NULL", [["0"], ["1"]]),
-            ("NULL,1", [["1"], ["2"]]),
-            ("NULL,NULL", [["0"], ["1"], ["2"]]),
-            ("1,0", [["0"]]),
-            ("1,3", []),
-            ("0,1", []),
+    def substring_negative_length():
+        for expression in (
+            "SUBSTRING('你😀'::TEXT, 1, -1)",
+            "SUBSTRING('你😀'::TEXT FROM 1 FOR -1)",
+            "SUBSTRING('你😀'::TEXT FOR -1)",
         ):
-            sql = f"EXECUTE basic_page({arguments})"
-            actual = query(sql)
-            assert actual == expected, (sql, actual, expected)
-        failed("EXECUTE basic_page(1,-1)", "2201X")
-        assert query("EXECUTE basic_page(1,0)") == [["0"]]
-    finally:
-        query("DEALLOCATE basic_page")
-    for ending, boundary in (("ONLY", [["2"]]), ("WITH TIES", [["2"], ["2"]])):
-        query(
-            "PREPARE basic_fetch(bigint,bigint) AS "
-            "SELECT x FROM (VALUES (1),(2),(2),(3)) v(x) ORDER BY x "
-            f"OFFSET $1 ROWS FETCH NEXT ($2) ROWS {ending}"
+            sql = f"SELECT {expression}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["22011"], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        assert query("SELECT SUBSTRING('你😀'::TEXT FOR 2)") == [["你😀"]]
+
+    def position_binding():
+        for expression in (
+            "POSITION('好' IN label)",
+            r"POSITION(BYTEA '\xff' IN (CASE WHEN id=1 THEN BYTEA '\x00ff' END))",
+        ):
+            sql = f"SELECT {expression} FROM business.items WHERE id=1"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+            assert not rows and description is None and not tags, (sql, rows, description, tags)
+        assert query("SELECT STRPOS(label,'好') FROM business.items WHERE id=1") == [["2"]]
+
+    def concat_arities():
+        check_basic_concat_arities(query, failed)
+
+    def concat_scalar_types():
+        check_basic_concat_scalar_types(native_oracle)
+
+    def numeric_functions():
+        check_basic_numeric_functions(native_oracle)
+
+    def numeric_overloads():
+        check_basic_numeric_overloads(query)
+
+    def unary_numeric_types():
+        check_basic_unary_numeric_types(query)
+
+    def ieee_math_domains():
+        check_ieee_math_domains(query)
+
+    def binary_numeric_types():
+        check_basic_binary_numeric_types(query)
+
+    def rounding():
+        check_basic_rounding(query)
+
+    def basic_aggregates():
+        check_basic_aggregates(native_oracle, query)
+
+    def unsupported_regression_operations():
+        for function in ("REGR_SLOPE", "REGR_INTERCEPT", "REGR_R2", "REGR_SXX", "REGR_SYY", "REGR_SXY"):
+            for window in ("", " OVER ()"):
+                sql = f"SELECT {function}(amount::double precision,user_id::double precision){window} FROM orders"
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+                assert not rows and description is None and not tags, (sql, rows, description, tags)
+        assert query("SELECT COUNT(*) FROM orders WHERE user_id<3") == [["3"]]
+
+    def aggregate_modifiers():
+        check_basic_aggregate_modifiers(query)
+
+    def ordered_aggregate_rejection():
+        for expression in (
+            "COUNT(user_id ORDER BY user_id)",
+            "SUM(user_id ORDER BY user_id)",
+            "MIN(user_id ORDER BY user_id)",
+            "AVG(user_id ORDER BY user_id DESC)",
+            "MAX(user_id ORDER BY user_id DESC NULLS LAST)",
+        ):
+            sql = f"SELECT {expression} FROM orders WHERE user_id<3"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+            assert not rows and description is None and not tags, (sql, rows, description, tags)
+        assert query("SELECT SUM(user_id) FROM orders WHERE user_id<3") == [["3"]]
+
+    def statistical_modifiers():
+        check_statistical_aggregate_modifiers(native_oracle)
+
+    def variance_numeric_input_types():
+        for function, expected in (
+            ("STDDEV_SAMP", "1"), ("STDDEV", "1"), ("VAR_SAMP", "1"), ("VARIANCE", "1"),
+            ("STDDEV_POP", "0.816496580927726"), ("VAR_POP", "0.666666666666667"),
+        ):
+            for input_type in ("SMALLINT", "INTEGER", "BIGINT", "NUMERIC(6,2)", "REAL", "DOUBLE PRECISION"):
+                source = f"(VALUES (1::{input_type}),(2::{input_type}),(3::{input_type}),(NULL::{input_type})) AS v(x)"
+                sql = f"SELECT {function}(x) FROM {source}"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
+                assert abs(Decimal(rows[0][0]) - Decimal(expected)) < Decimal("1e-12"), (sql, rows, expected)
+                field_end = description.index(b'\0', 2)
+                assert struct.unpack_from("!I", description, field_end + 7)[0] == 701, (sql, description)
+
+    def small_sample_sizes():
+        check_basic_statistical_sample_sizes(query, client)
+
+    def paired_aggregate_types():
+        pair_functions = (
+            ("COVAR_SAMP", 701), ("COVAR_POP", 701), ("CORR", 701),
+            ("REGR_AVGX", 701), ("REGR_AVGY", 701), ("REGR_COUNT", 20),
         )
+        for pair_source, expected_values in (
+            ("(VALUES (2::REAL,5::INTEGER),(4,9),(NULL,7),(3,NULL)) AS v(y,x)", ("4", "2", "1", "7", "3", "2")),
+            ("(VALUES (0.5::NUMERIC(4,1),5::BIGINT),(1.5,9),(NULL,7),(3.5,NULL)) AS v(y,x)",
+             ("2", "1", "1", "7", "1", "2")),
+        ):
+            for (function, oid), expected in zip(pair_functions, expected_values, strict=True):
+                sql = f"SELECT {function}(y,x) FROM {pair_source}"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
+                assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
+                field_end = description.index(b'\0', 2)
+                assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
+
+    def typed_aggregates():
+        check_basic_typed_aggregates(client)
+
+    def non_numeric_aggregates():
+        check_basic_non_numeric_aggregates(query, client)
+
+    def temporal_extract():
+        check_basic_temporal_extract(query, failed)
+
+    def extract_null_rows_and_result_types():
+        for field, source, expected, oid in (
+            ("YEAR", "day", "2026", 23),
+            ("EPOCH", "TIME '00:00:00.125'", "0.125", 701),
+            ("EPOCH", "TIMESTAMP '1970-01-01 00:00:00.125'", "0.125", 701),
+            ("EPOCH", "TIME '23:59:59.999999'", "86399.999999", 701),
+            ("EPOCH", "TIMESTAMP '1969-12-31 23:59:59.999999'", "-0.000001", 701),
+        ):
+            argument = f"CASE WHEN label IS NOT NULL THEN {source} END"
+            for expression in (
+                f"EXTRACT({field} FROM {argument})",
+                f"pg_catalog.extract('{field.lower()}', {argument})",
+            ):
+                sql = f"SELECT {expression} AS result FROM business.items WHERE id<2 ORDER BY id"
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert not errors and len(rows) == 2 and rows[0] == [None], (sql, rows, errors)
+                assert len(rows[1]) == 1 and Decimal(rows[1][0]) == Decimal(expected), (sql, rows, expected)
+                assert tags == ["SELECT 2"], (sql, tags)
+                field_end = description.index(b"\0", 2)
+                assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
+
+    def prepared_statement_lifecycle():
+        check_basic_prepared_statement(query, failed)
+
+    def text_and_rounding_columns():
+        for sql in [
+            "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
+            "SELECT id,LOWER('AbCÉ') AS constant,LOWER(CONCAT('AbCÉ',SUBSTRING(label,1,0))) AS value FROM business.items WHERE id=1",
+            "SELECT id,LOWER(label) AS x FROM business.items WHERE id<3 ORDER BY id",
+            "SELECT id,ROUND(price) AS x,ROUND(price,1) AS y,ROUND(price,-1) AS z FROM business.money ORDER BY id",
+            "SELECT value,ROUND(value) AS x FROM business.floating ORDER BY value NULLS FIRST",
+            "SELECT user_id,ROUND(user_id) AS x,ROUND(user_id,-1) AS y FROM orders WHERE user_id<12 ORDER BY user_id",
+        ]:
+            oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+
+    def distinct_and_union_queries():
+        for sql in [
+            "SELECT DISTINCT label FROM business.items ORDER BY label NULLS FIRST",
+            "SELECT DISTINCT active,label FROM business.items ORDER BY active NULLS FIRST,label NULLS FIRST",
+            "SELECT DISTINCT price FROM business.money WHERE id<0 ORDER BY price",
+            "SELECT DISTINCT x FROM (SELECT user_id AS x FROM orders WHERE user_id<3 UNION ALL SELECT user_id FROM orders WHERE user_id<3) s ORDER BY x DESC LIMIT 2 OFFSET 1",
+            "SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY user_id ORDER BY n",
+            "SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY user_id",
+            "SELECT user_id AS x FROM orders WHERE user_id<3 UNION SELECT user_id FROM orders WHERE user_id<3 ORDER BY x DESC LIMIT 2",
+            "SELECT label FROM business.items UNION SELECT label FROM business.items ORDER BY label NULLS FIRST",
+            "SELECT price AS x FROM business.money UNION SELECT amount AS x FROM orders WHERE user_id<3 ORDER BY x NULLS FIRST",
+            "SELECT id AS x FROM business.items WHERE id<3 UNION SELECT user_id FROM orders WHERE user_id<3 ORDER BY x",
+            "SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id WHERE (a.label='你好' AND a.label=b.label) OR (a.label='other' AND a.label=b.label) ORDER BY a.id",
+            "SELECT DISTINCT ROUND(price/3,1) AS n FROM business.money ORDER BY n NULLS FIRST",
+        ]:
+            oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+
+    def round_requires_constant_scale():
+        round_error=native_baseline('SELECT ROUND(price,CAST(id AS INTEGER)) FROM business.money')
+        assert round_error['sqlstate']=='XX000' and round_error['message']=='must be a constant expression',round_error
+
+    def distinct_on():
+        assert query('SELECT DISTINCT ON (user_id) user_id,amount FROM orders ORDER BY user_id,amount LIMIT 3')==[['0',None],['1','1'],['2','2']]
+
+    def float_rounding_ties():
+        assert query('SELECT ROUND(CAST(2.5 AS DOUBLE PRECISION)) AS constant,ROUND(value) AS value FROM business.floating ORDER BY value NULLS FIRST')==[['2',None],['2','-2'],['2','2']]
+
+    def distinct_distributed_aggregates():
+        for sql in [
+            'SELECT COUNT(DISTINCT amount) AS ndv,COUNT(amount) AS n,STDDEV_SAMP(amount) AS sd,SUM(amount) AS total,AVG(amount) AS mean FROM orders WHERE user_id<8',
+            'SELECT COUNT(DISTINCT label) AS labels,COUNT(DISTINCT active) AS flags,COUNT(DISTINCT day) AS days FROM business.items',
+            'SELECT label,COUNT(DISTINCT amount) AS ndv,COUNT(DISTINCT id) AS ids,STDDEV_SAMP(amount) AS sd,COUNT(*) AS n FROM business.items GROUP BY label ORDER BY label NULLS FIRST',
+            'SELECT label,active,COUNT(DISTINCT amount) AS ndv,STDDEV_SAMP(amount) AS sd FROM business.items GROUP BY label,active HAVING COUNT(DISTINCT amount)>1 ORDER BY label NULLS FIRST,active NULLS FIRST',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd,COUNT(price) AS n FROM business.money',
+            'SELECT COUNT(DISTINCT value) AS ndv,STDDEV_SAMP(value) AS sd FROM business.floating',
+            'SELECT COUNT(DISTINCT wide) AS wide,COUNT(DISTINCT fraction) AS fraction FROM business.money',
+            'SELECT COUNT(DISTINCT CASE WHEN id=1 THEN wide ELSE CAST(99999999999999999999999999999999999998 AS NUMERIC(38,0)) END) AS exact_ndv FROM business.money',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id=3',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id=1',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id<0',
+            'SELECT COUNT(DISTINCT id/2) AS ndv,STDDEV_SAMP(price/2) AS sd FROM business.money',
+            'WITH s AS (SELECT user_id,amount FROM orders UNION ALL SELECT user_id,amount FROM orders) SELECT COUNT(DISTINCT amount) AS ndv,COUNT(amount) AS n,STDDEV_SAMP(amount) AS sd FROM s WHERE user_id<8',
+            'SELECT id,COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money GROUP BY id ORDER BY id DESC LIMIT 2',
+        ]:
+            oracle=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            # BOOLEAN grouping output uses PG wire text.
+            expected=[['t' if value=='True' else 'f' if value=='False' else value for value in row] for row in expected]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+
+    def filtered_and_distinct_aggregates():
+        for sql in ['SELECT SUM(DISTINCT amount) FROM orders','SELECT STDDEV_SAMP(DISTINCT amount) FROM orders','SELECT COUNT(DISTINCT amount) FILTER (WHERE user_id<2) FROM orders']:
+            expected=db.execute(sql).fetchall();actual=query(sql)
+            assert len(actual)==len(expected) and all(all((v is None and reference is None) or (v is not None and reference is not None and math.isclose(float(v),float(reference),rel_tol=1e-9,abs_tol=1e-12)) for v,reference in zip(row,wanted)) for row,wanted in zip(actual,expected)),(sql,actual,expected)
+
+    def distinct_tuple_rejection():
+        for sql in ['SELECT COUNT(DISTINCT (user_id,amount)) FROM orders']:
+            _,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,errors)
+
+    def statistical_nan_and_infinity():
+        for literal_value in ['NaN','Infinity']:
+            sql="SELECT STDDEV_SAMP(CASE WHEN id=1 THEN CAST('"+literal_value+"' AS DOUBLE PRECISION) ELSE price END) FROM business.money"
+            rows,errors,_,_=client.query(sql)
+            assert not errors and len(rows)==1 and math.isnan(float(rows[0][0])),(sql,rows,errors)
+
+    def aggregate_and_join_boundaries():
+        for sql in [
+            'SELECT AVG(price) AS price,AVG(fraction) AS fraction,AVG(wide) AS wide FROM business.money',
+            'SELECT a.id AS a,b.id AS b,a.price AS price,b.price AS other FROM business.money a CROSS JOIN business.money b ORDER BY a.id,b.id',
+            'SELECT a.id AS a,b.id AS b FROM business.money a JOIN business.money b ON a.price>b.price ORDER BY a.id,b.id',
+            'SELECT a.id AS a,b.id AS b FROM business.money a CROSS JOIN (SELECT id FROM business.money WHERE id<0) b ORDER BY a.id,b.id',
+            'SELECT a.id AS a,b.id AS b FROM (SELECT id FROM business.money WHERE id<0) a CROSS JOIN business.money b ORDER BY a.id,b.id',
+            'SELECT a.n AS n,b.mean AS mean FROM (SELECT COUNT(*) AS n FROM orders WHERE user_id<0) a CROSS JOIN (SELECT AVG(amount) AS mean FROM orders WHERE user_id<0) b',
+            'SELECT a.id AS a,b.id AS b FROM (SELECT id FROM business.money ORDER BY id DESC LIMIT 2) a CROSS JOIN (SELECT id FROM business.money ORDER BY id LIMIT 2) b ORDER BY a.id,b.id LIMIT 3',
+        ]:
+            oracle=db.execute(sql.replace('business.money','money').replace('business.date_values','date_values'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(len(row)==len(want) and all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+
+    def prepared_distinct_aggregate():
+        query('PREPARE complete_agg(bigint) AS SELECT COUNT(DISTINCT amount),STDDEV_SAMP(amount) FROM orders WHERE user_id<$1')
+        assert query('EXECUTE complete_agg(2)')==[['1',None]]
+        assert query('EXECUTE complete_agg(0)')==[['0',None]]
+        query('DEALLOCATE complete_agg')
+
+    def prepared_rounding_scale():
+        query('PREPARE scalar_round(integer) AS SELECT id,ROUND(price/1,$1) AS x FROM business.money ORDER BY id')
+        actual=query('EXECUTE scalar_round(0)')
+        expected=[['1','12'],['2','0'],['3',None]]
+        assert len(actual)==3 and all(a[0]==b[0] and equal_cell(a[1],b[1],True) for a,b in zip(actual,expected)),actual
+        assert query('EXECUTE scalar_round(NULL)')==[['1',None],['2',None],['3',None]]
+        query('DEALLOCATE scalar_round')
+
+    def prepared_union_with_limit():
+        query('PREPARE union_bound(bigint) AS SELECT user_id AS x FROM orders WHERE user_id<$1 UNION ALL SELECT user_id FROM orders WHERE user_id<$1 ORDER BY x LIMIT 5')
+        assert query('EXECUTE union_bound(2)')==[['0'],['0'],['1'],['1']]
+        assert query('EXECUTE union_bound(1)')==[['0'],['0']]
+        query('DEALLOCATE union_bound')
+
+    def intersection_and_difference():
+        for sql in ['SELECT user_id FROM orders INTERSECT SELECT user_id FROM orders','SELECT user_id FROM orders EXCEPT SELECT user_id FROM orders']:
+            expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
+            assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected)),sql
+
+    def full_row_number_domain():
+        assert Counter(map(tuple,query('SELECT * FROM (SELECT row_number() OVER () AS n FROM orders) s')))==Counter((str(i),) for i in range(1,1001))
+
+    def union_incompatible_cast():
+        union_error=native_baseline('SELECT fraction AS x FROM business.money UNION ALL SELECT id FROM business.money')
+        assert union_error['sqlstate']=='XX000' and union_error['message']=='Could not cast value',union_error
+
+    def union_all_multiset():
+        sql='SELECT user_id FROM orders UNION ALL SELECT 1'
+        assert Counter(map(tuple,query(sql)))==Counter([(str(i),) for i in range(1000)]+[('1',)]),sql
+
+    def pinned_q71():
+        q71_path=ROOT/'scripts/tpcds/queries/q71.sql';assert hashlib.sha256(q71_path.read_bytes()).hexdigest()==pin['query_sha256']['q71.sql']
+        q71=q71_path.read_text();expected_q71=[[str(v) for v in row] for row in db.execute(q71).fetchall()]
+        assert expected_q71==[['51','union_brand','8','15','42.25']],expected_q71
+        assert query(q71)==expected_q71
+        (root/'q71-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q71.sql'],'rows':expected_q71,'source_types':'original pinned schemas','workers':2,'partitions':3,'union_queries_owner':'pg_resident_relations'},indent=2)+'\n')
+
+    def shared_and_unsupported_subqueries():
+        assert query('WITH s AS (SELECT user_id FROM orders WHERE user_id<3) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id')==[['0'],['1'],['2']]
+        assert query('WITH s AS MATERIALIZED (SELECT user_id FROM orders WHERE user_id<3) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id')==[['0'],['1'],['2']]
+        for sql in [
+            'WITH RECURSIVE s AS (SELECT user_id FROM orders UNION ALL SELECT user_id FROM s) SELECT * FROM s',
+            'SELECT * FROM orders a JOIN LATERAL (SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true',
+            'SELECT * FROM (SELECT user_id FROM orders WHERE false AND random()>0) s',
+        ]:
+            _,errors,_,_=client.query(sql)
+            assert errors and errors[0]['C']=='0A000',(sql,errors)
+
+    def substring_bounds_and_nulls():
+        assert query("SELECT SUBSTRING(label,CAST(NULL AS INTEGER),2) AS missing_start,SUBSTRING(label,1,CAST(NULL AS INTEGER)) AS missing_length FROM business.items WHERE id=1")==[[None,None]]
+        assert query("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=0")==[[None]]
+        native_oracle("SELECT SUBSTRING(label,0,2) AS zero_start,SUBSTRING(label,-1,3) AS negative_start,SUBSTRING(label,-1) AS suffix FROM business.items WHERE id=1")
+        native_oracle("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=1")
+        for arguments in (", 2, -1", "FROM 2 FOR -1", "FOR -1"):
+            native_oracle(f"SELECT SUBSTRING(label || '😀' {arguments}) AS result FROM business.items WHERE id=1")
+
+    def prepared_membership():
+        query("PREPARE scalar_membership(bigint,text) AS SELECT user_id,user_id IN (1,$1,NULL) AS member,CONCAT($2,NULL) AS joined FROM orders WHERE user_id<3 ORDER BY user_id")
+        assert query("EXECUTE scalar_membership(2,'x')")==[['0',None,'x'],['1','t','x'],['2','t','x']]
+        assert query("EXECUTE scalar_membership(NULL,NULL)")==[['0',None,''],['1','t',''],['2',None,'']]
+        query('DEALLOCATE scalar_membership')
+
+    def negative_limit_and_offset():
+        slice_sql = "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id"
+        for clause, sqlstate in (
+            ("LIMIT -1", "2201W"),
+            ("FETCH FIRST (-1) ROWS ONLY", "2201W"),
+            ("OFFSET -1", "2201X"),
+        ):
+            sql = f"{slice_sql} {clause}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
+            assert not rows and description is None and not tags, (sql, rows, description, tags)
+        assert query(slice_sql) == [["0"], ["1"], ["2"]]
+
+    def prepared_operator_limit():
+        query('PREPARE operator_limit(bigint) AS SELECT user_id FROM orders WHERE user_id>995 ORDER BY user_id DESC LIMIT $1 OFFSET 1')
+        assert query('EXECUTE operator_limit(2)')==[['998'],['997']]
+        assert query('EXECUTE operator_limit(0)')==[]
+        assert query('EXECUTE operator_limit(NULL)')==[['998'],['997'],['996']]
+        failed('EXECUTE operator_limit(-1)','2201W')
+        query('DEALLOCATE operator_limit')
+
+    def prepared_page_bounds():
+        query("PREPARE basic_page(bigint,bigint) AS "
+              "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id LIMIT $1 OFFSET $2")
         try:
             for arguments, expected in (
-                ("1,1", boundary),
-                ("1,0", []),
-                ("1,NULL", [["2"], ["2"], ["3"]]),
-                ("NULL,1", [["1"]]),
-                ("4,1", []),
+                ("2,1", [["1"], ["2"]]),
+                ("2,NULL", [["0"], ["1"]]),
+                ("NULL,1", [["1"], ["2"]]),
+                ("NULL,NULL", [["0"], ["1"], ["2"]]),
+                ("1,0", [["0"]]),
+                ("1,3", []),
+                ("0,1", []),
             ):
-                sql = f"EXECUTE basic_fetch({arguments})"
-                assert query(sql) == expected, (sql, expected)
-            failed("EXECUTE basic_fetch(0,-1)", "2201W")
-            failed("EXECUTE basic_fetch(-1,1)", "2201X")
-            assert query("EXECUTE basic_fetch(1,1)") == boundary
+                sql = f"EXECUTE basic_page({arguments})"
+                actual = query(sql)
+                assert actual == expected, (sql, actual, expected)
+            failed("EXECUTE basic_page(1,-1)", "2201X")
+            assert query("EXECUTE basic_page(1,0)") == [["0"]]
         finally:
-            query("DEALLOCATE basic_fetch")
-    query('PREPARE derived_limit(bigint,bigint) AS WITH s AS (SELECT user_id,amount/3 AS x FROM orders WHERE user_id<$1 ORDER BY user_id DESC LIMIT $2 OFFSET 1) SELECT user_id,x FROM s ORDER BY user_id')
-    assert query('EXECUTE derived_limit(4,2)')==[['1',str(1/3)],['2',str(2/3)]]
-    assert query('EXECUTE derived_limit(4,0)')==[]
-    assert query('EXECUTE derived_limit(NULL,2)')==[]
-    query('DEALLOCATE derived_limit')
-    # PG can satisfy ordering through sorted aggregation or MergeJoin.
-    # C++ retains its own algorithms and must sort before the inner LIMIT.
-    query('SET enable_hashagg=off; SET enable_hashjoin=off; SET enable_nestloop=off')
-    for sql in [
-        'SELECT s.user_id,s.n FROM (SELECT user_id,COUNT(*) AS n FROM orders GROUP BY user_id ORDER BY user_id LIMIT 5 OFFSET 2) s ORDER BY user_id DESC',
-        'SELECT s.user_id FROM (SELECT a.user_id FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<8 ORDER BY a.user_id LIMIT 3 OFFSET 1) s ORDER BY user_id DESC',
-    ]:
-        expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
-        assert query(sql)==expected,sql
-    query('RESET enable_hashagg; RESET enable_hashjoin; RESET enable_nestloop')
+            query("DEALLOCATE basic_page")
+
+    def fetch_with_ties():
+        for ending, boundary in (("ONLY", [["2"]]), ("WITH TIES", [["2"], ["2"]])):
+            query(
+                "PREPARE basic_fetch(bigint,bigint) AS "
+                "SELECT x FROM (VALUES (1),(2),(2),(3)) v(x) ORDER BY x "
+                f"OFFSET $1 ROWS FETCH NEXT ($2) ROWS {ending}"
+            )
+            try:
+                for arguments, expected in (
+                    ("1,1", boundary),
+                    ("1,0", []),
+                    ("1,NULL", [["2"], ["2"], ["3"]]),
+                    ("NULL,1", [["1"]]),
+                    ("4,1", []),
+                ):
+                    sql = f"EXECUTE basic_fetch({arguments})"
+                    assert query(sql) == expected, (sql, expected)
+                failed("EXECUTE basic_fetch(0,-1)", "2201W")
+                failed("EXECUTE basic_fetch(-1,1)", "2201X")
+                assert query("EXECUTE basic_fetch(1,1)") == boundary
+            finally:
+                query("DEALLOCATE basic_fetch")
+
+    def prepared_derived_limit():
+        query('PREPARE derived_limit(bigint,bigint) AS WITH s AS (SELECT user_id,amount/3 AS x FROM orders WHERE user_id<$1 ORDER BY user_id DESC LIMIT $2 OFFSET 1) SELECT user_id,x FROM s ORDER BY user_id')
+        assert query('EXECUTE derived_limit(4,2)')==[['1',str(1/3)],['2',str(2/3)]]
+        assert query('EXECUTE derived_limit(4,0)')==[]
+        assert query('EXECUTE derived_limit(NULL,2)')==[]
+        query('DEALLOCATE derived_limit')
+
+    def alternate_pg_plan_shapes():
+        query('SET enable_hashagg=off; SET enable_hashjoin=off; SET enable_nestloop=off')
+        for sql in [
+            'SELECT s.user_id,s.n FROM (SELECT user_id,COUNT(*) AS n FROM orders GROUP BY user_id ORDER BY user_id LIMIT 5 OFFSET 2) s ORDER BY user_id DESC',
+            'SELECT s.user_id FROM (SELECT a.user_id FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<8 ORDER BY a.user_id LIMIT 3 OFFSET 1) s ORDER BY user_id DESC',
+        ]:
+            expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
+            assert query(sql)==expected,sql
+        query('RESET enable_hashagg; RESET enable_hashjoin; RESET enable_nestloop')
+
+    checks = {
+        'basic_select': basic_select,
+        'boolean_logic': boolean_logic,
+        'typed_arithmetic': typed_arithmetic,
+        'arithmetic_errors': arithmetic_errors,
+        'typed_comparisons': typed_comparisons,
+        'exact_numeric_comparisons': exact_numeric_comparisons,
+        'float_special_values': float_special_values,
+        'typed_null_expressions': typed_null_expressions,
+        'conditionals': conditionals,
+        'array_membership_rejections': array_membership_rejections,
+        'typed_membership': typed_membership,
+        'typed_extrema': typed_extrema,
+        'text_functions': text_functions,
+        'chr_unicode_bounds': chr_unicode_bounds,
+        'substring_unsupported_forms': substring_unsupported_forms,
+        'character_length_admission': character_length_admission,
+        'substring_negative_length': substring_negative_length,
+        'position_binding': position_binding,
+        'concat_arities': concat_arities,
+        'concat_scalar_types': concat_scalar_types,
+        'numeric_functions': numeric_functions,
+        'numeric_overloads': numeric_overloads,
+        'unary_numeric_types': unary_numeric_types,
+        'ieee_math_domains': ieee_math_domains,
+        'binary_numeric_types': binary_numeric_types,
+        'rounding': rounding,
+        'basic_aggregates': basic_aggregates,
+        'unsupported_regression_operations': unsupported_regression_operations,
+        'aggregate_modifiers': aggregate_modifiers,
+        'ordered_aggregate_rejection': ordered_aggregate_rejection,
+        'statistical_modifiers': statistical_modifiers,
+        'variance_numeric_input_types': variance_numeric_input_types,
+        'small_sample_sizes': small_sample_sizes,
+        'paired_aggregate_types': paired_aggregate_types,
+        'typed_aggregates': typed_aggregates,
+        'non_numeric_aggregates': non_numeric_aggregates,
+        'temporal_extract': temporal_extract,
+        'extract_null_rows_and_result_types': extract_null_rows_and_result_types,
+        'prepared_statement_lifecycle': prepared_statement_lifecycle,
+        'text_and_rounding_columns': text_and_rounding_columns,
+        'distinct_and_union_queries': distinct_and_union_queries,
+        'round_requires_constant_scale': round_requires_constant_scale,
+        'distinct_on': distinct_on,
+        'float_rounding_ties': float_rounding_ties,
+        'distinct_distributed_aggregates': distinct_distributed_aggregates,
+        'filtered_and_distinct_aggregates': filtered_and_distinct_aggregates,
+        'distinct_tuple_rejection': distinct_tuple_rejection,
+        'statistical_nan_and_infinity': statistical_nan_and_infinity,
+        'aggregate_and_join_boundaries': aggregate_and_join_boundaries,
+        'prepared_distinct_aggregate': prepared_distinct_aggregate,
+        'prepared_rounding_scale': prepared_rounding_scale,
+        'prepared_union_with_limit': prepared_union_with_limit,
+        'intersection_and_difference': intersection_and_difference,
+        'full_row_number_domain': full_row_number_domain,
+        'union_incompatible_cast': union_incompatible_cast,
+        'union_all_multiset': union_all_multiset,
+        'pinned_q71': pinned_q71,
+        'shared_and_unsupported_subqueries': shared_and_unsupported_subqueries,
+        'substring_bounds_and_nulls': substring_bounds_and_nulls,
+        'prepared_membership': prepared_membership,
+        'negative_limit_and_offset': negative_limit_and_offset,
+        'prepared_operator_limit': prepared_operator_limit,
+        'prepared_page_bounds': prepared_page_bounds,
+        'fetch_with_ties': fetch_with_ties,
+        'prepared_derived_limit': prepared_derived_limit,
+        'alternate_pg_plan_shapes': alternate_pg_plan_shapes,
+    }
+    for check in (subcase,) if subcase else checks:
+        checks[check]()

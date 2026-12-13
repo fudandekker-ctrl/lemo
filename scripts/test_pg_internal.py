@@ -70,13 +70,44 @@ class TaggedClient(Client):
                 return rows, errors, description, kind
 
 
+WRITE_CASES = (
+    'grouped_source_reads',
+    'explain_is_read_only',
+    'write_probe_and_describe',
+    'publish_and_readback',
+    'prepared_write_operation_identity',
+    'limit_zero_publication',
+    'portal_reexecute_commits_once',
+    'join_source_publication',
+    'join_overflow_preserves_snapshot',
+    'scalar_overflow_preserves_snapshot',
+    'self_insert_reads_pinned_input',
+    'source_planning_and_worker_usage',
+    'unsupported_write_syntax',
+    'constraint_and_trigger_rejection',
+    'explicit_transaction_rejection',
+    'writer_and_reader_permissions',
+    'lost_submit_keeps_durable_identity',
+    'lost_wait_reply',
+    'lost_write_result_reply',
+    'catalog_commit_reply_loss',
+    'cancel_without_workers',
+    'cancel_after_pointer_commit',
+    'backend_death_after_pointer_commit',
+    'native_read_result_types',
+)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('binary', type=Path)
     p.add_argument('deps', type=Path)
     p.add_argument('module', type=Path)
     p.add_argument('--native-planning', action='store_true')
+    p.add_argument('--case', choices=WRITE_CASES)
     a = p.parse_args()
+    if a.case == 'native_read_result_types' and not a.native_planning:
+        p.error('native_read_result_types requires --native-planning')
     assert os.environ.get('LEMO_PRIVATE_PG_DEBUG') != '1'
     binary, deps, module = a.binary.resolve(), a.deps.resolve(), a.module.resolve()
     root = Path(tempfile.mkdtemp(prefix='pg-internal-', dir=ROOT / 'runs'))
@@ -236,19 +267,6 @@ def main():
                 raise AssertionError('query consumption cleanup did not finish')
 
             query('SET lemo.query_result_batch_rows=1')
-            assert Counter(map(tuple, query('SELECT user_id,SUM(amount) FROM business.input GROUP BY user_id'))) == Counter([
-                ('1', '10'), ('2', None), (None, '30')])
-            grouped_join = ('SELECT l.user_id,COUNT(*) FROM business.input l '
-                            'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id')
-            with duckdb.connect() as reference:
-                reference.execute('CREATE SCHEMA business')
-                paths = [str(source), str(source_second)]
-                reference.execute('CREATE TABLE business.input AS SELECT * FROM read_parquet(?)', [paths])
-                reference.execute('CREATE VIEW business.other AS SELECT * FROM business.input')
-                expected_join = Counter((str(key), str(count)) for key, count in
-                                        reference.execute(grouped_join).fetchall())
-            actual_join = Counter(map(tuple, query(grouped_join)))
-            assert actual_join == expected_join, (grouped_join, actual_join, expected_join)
             def check_native_read_types():
                 sum_sql = 'SELECT SUM(amount)+1 FROM business.input'
                 rows, errors, description, _ = client.query(sum_sql)
@@ -273,355 +291,433 @@ def main():
                     ('1', '11'), (None, '31')])
             insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
             show_write_operation = 'SHOW lemo.session_last_write_operation'
-            assert query(show_write_operation) == [['']]
-            # EXPLAIN plans the current INSERT input without publishing a write.
-            before_explain = head()
-            explain = json.loads(query('EXPLAIN (FORMAT JSON) ' + insert)[0][0])[0]
-            assert explain['Planning Path'] == 'native', explain
-            assert explain['Planning Scope'] == 'INSERT source query', explain
-            assert 'planning_path native' in explain['Distributed Plan'] and 'stage ' in explain['Distributed Plan'], explain
-            assert head() == before_explain
-            empty_registry()
-            failed('EXPLAIN ANALYZE ' + insert, '0A000')
-            assert head() == before_explain
-            probe = root / 'portal-probe'
-            probe.mkdir()
-            shutil.copy2(ROOT / 'modules/frontend/postgres/tests/pg_portal_probe.c', probe / 'lemo_portal_probe.c')
-            (probe / 'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
-            run(['make', '-C', probe, 'PG_CONFIG=' + str(deps / 'install/bin/pg_config')])
-            quote = lambda value: "'" + str(value).replace("'", "''") + "'"
-            query('CREATE FUNCTION pg_catalog.lemo_insert_probe(text,boolean) RETURNS boolean AS ' +
-                  quote(probe / 'lemo_portal_probe') + ",'lemo_portal_probe' LANGUAGE C STRICT")
-            assert query('SELECT pg_catalog.lemo_insert_probe(' + quote(insert) + ',false)') == [['t']]
-            query('DROP FUNCTION pg_catalog.lemo_insert_probe(text,boolean)')
-            assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
-            revision = head()
-            query('EXPLAIN ' + insert)
-            assert head() == revision
-            failed('EXPLAIN ANALYZE ' + insert, '0A000')
-            # Bind/Describe a write Portal, then close it: no Task or transaction.
-            client.socket.sendall(packet(b'P', b'pending\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
-                                  packet(b'B', b'pending_portal\0pending\0' + struct.pack('!HHH', 0, 0, 0)) +
-                                  packet(b'D', b'Ppending_portal\0') + packet(b'S'))
-            rows, errors, description, _ = client.read_until(b'Z')
-            assert not errors and not rows and description is None, errors
-            assert head() == revision
-            empty_registry()
-            client.socket.sendall(packet(b'C', b'Ppending_portal\0') + packet(b'S'))
-            client.read_until(b'Z')
-            assert query(show_write_operation) == [['']]
-            query(insert)
-            assert client.tags == ['INSERT 0 3'], client.tags
-            first_operation = query(show_write_operation)[0][0]
-            assert first_operation.startswith('pg-'), first_operation
-            # The production compiler must produce the Spark
-            # compiler and complete its native table action before TM commit.
-            assert_native_table_handoff(root / 'master')
-            assert query('SHOW lemo.session_last_query_id')[0][0].startswith('q-')
-            assert head() == revision + 1 and oracle() == source_bag
-            assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
-            assert query(show_write_operation) == [[first_operation]]
-            # Re-executing a prepared statement is a new operation; same Portal Execute is not.
-            query('PREPARE filtered(bigint) AS ' + insert + ' WHERE user_id>$1')
-            query('EXECUTE filtered(1)')
-            assert client.tags == ['INSERT 0 1']
-            next_operation = query(show_write_operation)[0][0]
-            assert next_operation.startswith('pg-') and next_operation != first_operation, next_operation
-            expected = source_bag + Counter([(2, None)])
-            assert oracle() == expected
-            query('EXECUTE filtered(100)')
-            assert client.tags == ['INSERT 0 0'] and oracle() == expected
-            # LIMIT 0 can lower to an empty RDD with no input partitions.
-            before_empty = head()
-            before_files = set(snapshot_files())
-            rows, errors, _, _ = client.query(insert + ' LIMIT 0')
-            empty_registry()
-            assert oracle() == expected
-            if errors:
-                assert head() == before_empty, (before_empty, head(), errors)
-            assert not errors and not rows and client.tags == ['INSERT 0 0'], (rows, errors, client.tags)
-            assert head() == before_empty + 1, (before_empty, head())
-            after_files = set(snapshot_files())
-            new_files = after_files - before_files
-            assert before_files <= after_files and len(new_files) == 1, (before_files, after_files)
-            assert pq.ParquetFile(next(iter(new_files))).metadata.num_rows == 0, new_files
-            print('PASS native internal INSERT LIMIT 0, empty result and catalog commit', flush=True)
-            # Submit has no replayable client query ID. Lose its response only
-            # after durable publication, then verify the unknown outcome by operation.
-            before = head()
-            def committed_submit():
-                deadline = time.monotonic() + 10
-                while head() == before:
-                    assert time.monotonic() < deadline, 'accepted write did not publish'
-                    time.sleep(.02)
-                assert head() == before + 1
-            with master_proxy.lock:
-                master_proxy.callback_kind = 'submit_write_plan'
-                master_proxy.callback = committed_submit
-            mark = master_proxy.arm('submit_write_plan')
-            failed(insert, '08007')
-            operation = query('SHOW lemo.session_last_write_operation')[0][0]
-            assert operation.startswith('pg-')
-            empty_registry()
-            assert len(master_proxy.matching(mark, 'submit_write_plan')) == 1
-            assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
-            expected += source_bag
-            assert head() == before + 1 and oracle() == expected
-            for command in ['wait_query', 'write_result']:
-                master_proxy.drops[command] = 1
+
+            expected = Counter()
+
+            if a.case in (None, 'grouped_source_reads'):
+                assert Counter(map(tuple, query('SELECT user_id,SUM(amount) FROM business.input GROUP BY user_id'))) == Counter([
+                    ('1', '10'), ('2', None), (None, '30')])
+                grouped_join = ('SELECT l.user_id,COUNT(*) FROM business.input l '
+                                'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id')
+                with duckdb.connect() as reference:
+                    reference.execute('CREATE SCHEMA business')
+                    paths = [str(source), str(source_second)]
+                    reference.execute('CREATE TABLE business.input AS SELECT * FROM read_parquet(?)', [paths])
+                    reference.execute('CREATE VIEW business.other AS SELECT * FROM business.input')
+                    expected_join = Counter((str(key), str(count)) for key, count in
+                                            reference.execute(grouped_join).fetchall())
+                actual_join = Counter(map(tuple, query(grouped_join)))
+                assert actual_join == expected_join, (grouped_join, actual_join, expected_join)
+
+            if a.case in (None, 'explain_is_read_only'):
+                assert query(show_write_operation) == [['']]
+                # EXPLAIN plans the current INSERT input without publishing a write.
+                before_explain = head()
+                explain = json.loads(query('EXPLAIN (FORMAT JSON) ' + insert)[0][0])[0]
+                assert explain['Planning Path'] == 'native', explain
+                assert explain['Planning Scope'] == 'INSERT source query', explain
+                assert 'planning_path native' in explain['Distributed Plan'] and 'stage ' in explain['Distributed Plan'], explain
+                assert head() == before_explain
+                empty_registry()
+                failed('EXPLAIN ANALYZE ' + insert, '0A000')
+                assert head() == before_explain
+
+            if a.case in (None, 'write_probe_and_describe'):
+                probe = root / 'portal-probe'
+                probe.mkdir()
+                shutil.copy2(ROOT / 'modules/frontend/postgres/tests/pg_portal_probe.c', probe / 'lemo_portal_probe.c')
+                (probe / 'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
+                run(['make', '-C', probe, 'PG_CONFIG=' + str(deps / 'install/bin/pg_config')])
+                quote = lambda value: "'" + str(value).replace("'", "''") + "'"
+                query('CREATE FUNCTION pg_catalog.lemo_insert_probe(text,boolean) RETURNS boolean AS ' +
+                      quote(probe / 'lemo_portal_probe') + ",'lemo_portal_probe' LANGUAGE C STRICT")
+                assert query('SELECT pg_catalog.lemo_insert_probe(' + quote(insert) + ',false)') == [['t']]
+                query('DROP FUNCTION pg_catalog.lemo_insert_probe(text,boolean)')
+                assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
+                revision = head()
+                query('EXPLAIN ' + insert)
+                assert head() == revision
+                failed('EXPLAIN ANALYZE ' + insert, '0A000')
+                # Bind/Describe a write Portal, then close it: no Task or transaction.
+                client.socket.sendall(packet(b'P', b'pending\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
+                                      packet(b'B', b'pending_portal\0pending\0' + struct.pack('!HHH', 0, 0, 0)) +
+                                      packet(b'D', b'Ppending_portal\0') + packet(b'S'))
+                rows, errors, description, _ = client.read_until(b'Z')
+                assert not errors and not rows and description is None, errors
+                assert head() == revision
+                empty_registry()
+                client.socket.sendall(packet(b'C', b'Ppending_portal\0') + packet(b'S'))
+                client.read_until(b'Z')
+                assert query(show_write_operation) == [['']]
+
+            if a.case in (None, 'publish_and_readback'):
+                if a.case:
+                    revision = head()
+                query(insert)
+                assert client.tags == ['INSERT 0 3'], client.tags
+                first_operation = query(show_write_operation)[0][0]
+                assert first_operation.startswith('pg-'), first_operation
+                # The production compiler must produce the Spark
+                # compiler and complete its native table action before TM commit.
+                assert_native_table_handoff(root / 'master')
+                assert query('SHOW lemo.session_last_query_id')[0][0].startswith('q-')
+                assert head() == revision + 1 and oracle() == source_bag
+                assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
+                assert query(show_write_operation) == [[first_operation]]
+                expected = source_bag.copy()
+
+            if a.case in (None, 'prepared_write_operation_identity'):
+                if a.case:
+                    query(insert)
+                    first_operation = query(show_write_operation)[0][0]
+                query('PREPARE filtered(bigint) AS ' + insert + ' WHERE user_id>$1')
+                query('EXECUTE filtered(1)')
+                assert client.tags == ['INSERT 0 1']
+                next_operation = query(show_write_operation)[0][0]
+                assert next_operation.startswith('pg-') and next_operation != first_operation, next_operation
+                expected = source_bag + Counter([(2, None)])
+                assert oracle() == expected
+                query('EXECUTE filtered(100)')
+                assert client.tags == ['INSERT 0 0'] and oracle() == expected
+
+            if a.case in (None, 'limit_zero_publication'):
+                before_empty = head()
+                before_files = set(snapshot_files())
+                rows, errors, _, _ = client.query(insert + ' LIMIT 0')
+                empty_registry()
+                assert oracle() == expected
+                if errors:
+                    assert head() == before_empty, (before_empty, head(), errors)
+                assert not errors and not rows and client.tags == ['INSERT 0 0'], (rows, errors, client.tags)
+                assert head() == before_empty + 1, (before_empty, head())
+                after_files = set(snapshot_files())
+                new_files = after_files - before_files
+                assert before_files <= after_files and len(new_files) == 1, (before_files, after_files)
+                assert pq.ParquetFile(next(iter(new_files))).metadata.num_rows == 0, new_files
+                print('PASS native internal INSERT LIMIT 0, empty result and catalog commit', flush=True)
+
+            if a.case in (None, 'lost_submit_keeps_durable_identity'):
+                before = head()
+                def committed_submit():
+                    deadline = time.monotonic() + 10
+                    while head() == before:
+                        assert time.monotonic() < deadline, 'accepted write did not publish'
+                        time.sleep(.02)
+                    assert head() == before + 1
+                with master_proxy.lock:
+                    master_proxy.callback_kind = 'submit_write_plan'
+                    master_proxy.callback = committed_submit
+                mark = master_proxy.arm('submit_write_plan')
+                failed(insert, '08007')
+                operation = query('SHOW lemo.session_last_write_operation')[0][0]
+                assert operation.startswith('pg-')
+                empty_registry()
+                assert len(master_proxy.matching(mark, 'submit_write_plan')) == 1
+                assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
+                expected += source_bag
+                assert head() == before + 1 and oracle() == expected
+
+            if a.case in (None, 'lost_wait_reply', 'lost_write_result_reply'):
+                replies = {'lost_wait_reply': 'wait_query', 'lost_write_result_reply': 'write_result'}
+                commands = (replies[a.case],) if a.case else replies.values()
+                for command in commands:
+                    master_proxy.drops[command] = 1
+                    before = head()
+                    query(insert)
+                    assert client.tags == ['INSERT 0 3']
+                    assert head() == before + 1
+                    expected += source_bag
+                    assert oracle() == expected
+
+            if a.case in (None, 'catalog_commit_reply_loss'):
+                native_proxy.dropped = False
                 before = head()
                 query(insert)
-                assert client.tags == ['INSERT 0 3']
-                assert head() == before + 1
+                assert native_proxy.dropped and head() == before + 1
                 expected += source_bag
                 assert oracle() == expected
-            native_proxy.dropped = False
-            before = head()
-            query(insert)
-            assert native_proxy.dropped and head() == before + 1
-            expected += source_bag
-            assert oracle() == expected
-            joined_input = ('SELECT l.user_id,r.amount FROM business.input l '
-                            'INNER JOIN business.other r ON l.user_id=r.user_id')
-            assert Counter(map(tuple, query(joined_input))) == Counter([('1', '10'), ('2', None)])
-            print('PASS native internal INSERT JOIN source as standalone SELECT', flush=True)
-            before = head()
-            joined_rows, joined_errors, _, _ = client.query('INSERT INTO business.orders ' + joined_input)
-            if joined_errors:
+
+            if a.case in (None, 'join_source_publication'):
+                joined_input = ('SELECT l.user_id,r.amount FROM business.input l '
+                                'INNER JOIN business.other r ON l.user_id=r.user_id')
+                assert Counter(map(tuple, query(joined_input))) == Counter([('1', '10'), ('2', None)])
+                print('PASS native internal INSERT JOIN source as standalone SELECT', flush=True)
+                before = head()
+                joined_rows, joined_errors, _, _ = client.query('INSERT INTO business.orders ' + joined_input)
+                if joined_errors:
+                    empty_registry()
+                    assert head() == before and oracle() == expected, joined_errors
+                assert not joined_errors and not joined_rows, (joined_rows, joined_errors)
+                assert client.tags == ['INSERT 0 2']
+                expected += Counter([(1, 10), (2, None)])
+                assert head() == before + 1 and oracle() == expected
+                print('PASS native internal INSERT JOIN commits two rows and one table version', flush=True)
+
+            if a.case in (None, 'join_overflow_preserves_snapshot'):
+                if a.case:
+                    joined_input = ('SELECT l.user_id,r.amount FROM business.input l '
+                                    'INNER JOIN business.other r ON l.user_id=r.user_id')
+                before = head()
+                failing_join = joined_input.replace('r.amount', 'r.amount+9223372036854775807::bigint', 1)
+                rows, errors, _, _ = client.query('INSERT INTO business.orders ' + failing_join)
+                assert not rows and len(errors) == 1 and 'overflow' in errors[0]['M'].lower(), (rows, errors)
                 empty_registry()
-                assert head() == before and oracle() == expected, joined_errors
-            assert not joined_errors and not joined_rows, (joined_rows, joined_errors)
-            assert client.tags == ['INSERT 0 2']
-            expected += Counter([(1, 10), (2, None)])
-            assert head() == before + 1 and oracle() == expected
-            print('PASS native internal INSERT JOIN commits two rows and one table version', flush=True)
-            before = head()
-            failing_join = joined_input.replace('r.amount', 'r.amount+9223372036854775807::bigint', 1)
-            rows, errors, _, _ = client.query('INSERT INTO business.orders ' + failing_join)
-            assert not rows and len(errors) == 1 and 'overflow' in errors[0]['M'].lower(), (rows, errors)
-            empty_registry()
-            assert head() == before and oracle() == expected
-            print('PASS native internal INSERT JOIN failure leaves the table unchanged', flush=True)
-            before = head()
-            rows, errors, _, _ = client.query(
-                'INSERT INTO business.orders SELECT user_id, '
-                'CASE WHEN user_id=1 THEN amount+9223372036854775807::bigint ELSE amount END '
-                'FROM business.input')
-            assert not rows and len(errors) == 1 and 'overflow' in errors[0]['M'].lower(), (rows, errors)
-            empty_registry()
-            assert head() == before and oracle() == expected
-            self_input = Counter({pair: count for pair, count in expected.items() if pair[0] == 1})
-            query('INSERT INTO business.orders SELECT user_id,amount FROM business.orders WHERE user_id=1')
-            assert client.tags == ['INSERT 0 ' + str(sum(self_input.values()))]
-            expected += self_input
-            assert oracle() == expected
-            # A write ignores row-fetch limits, completes once, and replays the same Portal safely.
-            before = head()
-            client.socket.sendall(packet(b'P', b'once\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
-                                  packet(b'B', b'once_portal\0once\0' + struct.pack('!HHH', 0, 0, 0)) +
-                                  packet(b'E', b'once_portal\0' + struct.pack('!I', 1)) + packet(b'H'))
-            rows, errors, _, terminal = client.read_until(b's')
-            assert not errors and not rows and terminal == b'C' and client.tags == ['INSERT 0 3'], (errors, terminal, client.tags)
-            assert head() == before + 1
-            client.socket.sendall(packet(b'E', b'once_portal\0' + struct.pack('!I', 0)) + packet(b'H'))
-            _, errors, _, terminal = client.read_until(b's')
-            assert not errors and terminal == b'C' and head() == before + 1, (errors, terminal)
-            client.socket.sendall(packet(b'S'))
-            client.read_until(b'Z')
-            expected += source_bag
-            assert oracle() == expected
-            revision = head()
-            failed(insert + '; SELECT 1', '25006')
-            assert head() == revision
-            for clause in ('OVERRIDING SYSTEM VALUE', 'OVERRIDING USER VALUE'):
-                sql = insert.replace(' SELECT ', f' {clause} SELECT ', 1)
-                failed(sql, '0A000')
-                assert head() == revision and oracle() == expected, sql
-            for clause in (
-                'RETURNING *',
-                'WHERE FALSE RETURNING *',
-                'RETURNING user_id',
-                'RETURNING amount + 1 AS next_amount',
-                'ON CONFLICT DO NOTHING',
-                'ON CONFLICT (user_id) DO NOTHING',
-                'ON CONFLICT (user_id) DO UPDATE SET amount = EXCLUDED.amount',
-            ):
-                sql = f'{insert} {clause}'
-                rows, errors, description, _ = client.query(sql)
-                assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-                assert not rows and description is None and client.tags == [], (sql, rows, client.tags)
-                assert head() == revision and oracle() == expected, sql
-            for sql in ['INSERT INTO business.orders VALUES (1,2)',
-                        'UPDATE business.orders SET amount=1', 'DELETE FROM business.orders',
-                        'INSERT INTO business.input SELECT user_id,amount FROM business.orders']:
-                failed(sql, '0A000')
+                assert head() == before and oracle() == expected
+                print('PASS native internal INSERT JOIN failure leaves the table unchanged', flush=True)
+
+            if a.case in (None, 'scalar_overflow_preserves_snapshot'):
+                before = head()
+                rows, errors, _, _ = client.query(
+                    'INSERT INTO business.orders SELECT user_id, '
+                    'CASE WHEN user_id=1 THEN amount+9223372036854775807::bigint ELSE amount END '
+                    'FROM business.input')
+                assert not rows and len(errors) == 1 and 'overflow' in errors[0]['M'].lower(), (rows, errors)
+                empty_registry()
+                assert head() == before and oracle() == expected
+
+            if a.case in (None, 'self_insert_reads_pinned_input'):
+                if a.case:
+                    query(insert)
+                    expected = source_bag.copy()
+                self_input = Counter({pair: count for pair, count in expected.items() if pair[0] == 1})
+                query('INSERT INTO business.orders SELECT user_id,amount FROM business.orders WHERE user_id=1')
+                assert client.tags == ['INSERT 0 ' + str(sum(self_input.values()))]
+                expected += self_input
+                assert oracle() == expected
+
+            if a.case in (None, 'portal_reexecute_commits_once'):
+                before = head()
+                client.socket.sendall(packet(b'P', b'once\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
+                                      packet(b'B', b'once_portal\0once\0' + struct.pack('!HHH', 0, 0, 0)) +
+                                      packet(b'E', b'once_portal\0' + struct.pack('!I', 1)) + packet(b'H'))
+                rows, errors, _, terminal = client.read_until(b's')
+                assert not errors and not rows and terminal == b'C' and client.tags == ['INSERT 0 3'], (errors, terminal, client.tags)
+                assert head() == before + 1
+                client.socket.sendall(packet(b'E', b'once_portal\0' + struct.pack('!I', 0)) + packet(b'H'))
+                _, errors, _, terminal = client.read_until(b's')
+                assert not errors and terminal == b'C' and head() == before + 1, (errors, terminal)
+                client.socket.sendall(packet(b'S'))
+                client.read_until(b'Z')
+                expected += source_bag
+                assert oracle() == expected
+
+            if a.case in (None, 'unsupported_write_syntax'):
+                revision = head()
+                failed(insert + '; SELECT 1', '25006')
                 assert head() == revision
-            query('ALTER FOREIGN TABLE business.orders ADD CONSTRAINT positive_amount CHECK (amount>0)')
-            failed(insert, '0A000')
-            query('ALTER FOREIGN TABLE business.orders DROP CONSTRAINT positive_amount')
-            query("CREATE FUNCTION public.reject_native_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'must never run'; END $$")
-            query('CREATE TRIGGER native_guard BEFORE INSERT ON business.orders FOR EACH ROW EXECUTE FUNCTION public.reject_native_trigger()')
-            failed(insert, '0A000')
-            query('DROP TRIGGER native_guard ON business.orders; DROP FUNCTION public.reject_native_trigger()')
-            assert head() == revision
-            for begin in ['BEGIN', 'BEGIN READ ONLY']:
-                query(begin)
-                failed(insert, '25006')
-                query('ROLLBACK')
+                for clause in ('OVERRIDING SYSTEM VALUE', 'OVERRIDING USER VALUE'):
+                    sql = insert.replace(' SELECT ', f' {clause} SELECT ', 1)
+                    failed(sql, '0A000')
+                    assert head() == revision and oracle() == expected, sql
+                for clause in (
+                    'RETURNING *',
+                    'WHERE FALSE RETURNING *',
+                    'RETURNING user_id',
+                    'RETURNING amount + 1 AS next_amount',
+                    'ON CONFLICT DO NOTHING',
+                    'ON CONFLICT (user_id) DO NOTHING',
+                    'ON CONFLICT (user_id) DO UPDATE SET amount = EXCLUDED.amount',
+                ):
+                    sql = f'{insert} {clause}'
+                    rows, errors, description, _ = client.query(sql)
+                    assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+                    assert not rows and description is None and client.tags == [], (sql, rows, client.tags)
+                    assert head() == revision and oracle() == expected, sql
+                for sql in ['INSERT INTO business.orders VALUES (1,2)',
+                            'UPDATE business.orders SET amount=1', 'DELETE FROM business.orders',
+                            'INSERT INTO business.input SELECT user_id,amount FROM business.orders']:
+                    failed(sql, '0A000')
+                    assert head() == revision
+
+            if a.case in (None, 'constraint_and_trigger_rejection'):
+                if a.case:
+                    revision = head()
+                query('ALTER FOREIGN TABLE business.orders ADD CONSTRAINT positive_amount CHECK (amount>0)')
+                failed(insert, '0A000')
+                query('ALTER FOREIGN TABLE business.orders DROP CONSTRAINT positive_amount')
+                query("CREATE FUNCTION public.reject_native_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'must never run'; END $$")
+                query('CREATE TRIGGER native_guard BEFORE INSERT ON business.orders FOR EACH ROW EXECUTE FUNCTION public.reject_native_trigger()')
+                failed(insert, '0A000')
+                query('DROP TRIGGER native_guard ON business.orders; DROP FUNCTION public.reject_native_trigger()')
                 assert head() == revision
-            query('CREATE ROLE native_writer; CREATE ROLE native_reader')
-            query('GRANT USAGE ON SCHEMA business TO native_writer,native_reader')
-            query('GRANT SELECT ON business.input TO native_writer,native_reader')
-            query('GRANT SELECT ON business.orders TO native_reader')
-            query('GRANT INSERT ON business.orders TO native_writer')
-            query('SET ROLE native_reader')
-            failed(insert, '42501')
-            assert client.tags == [], (insert, client.tags)
-            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
-            query('RESET ROLE; SET ROLE native_writer')
-            query(insert)
-            assert client.tags == ['INSERT 0 3']
-            expected += source_bag
-            query('PREPARE revoked AS ' + insert)
-            query('RESET ROLE; REVOKE INSERT ON business.orders FROM native_writer; SET ROLE native_writer')
-            failed('EXECUTE revoked', '42501')
-            assert client.tags == [], ('EXECUTE revoked', client.tags)
-            query('RESET ROLE')
-            assert oracle() == expected
-            acl_head = head()
-            acl_insert = ('INSERT INTO business.orders (user_id,amount) '
-                          'SELECT user_id,amount FROM business.input WHERE user_id>100')
-            query('GRANT INSERT (user_id) ON business.orders TO native_writer')
-            query('SET ROLE native_writer')
-            failed(acl_insert, '42501')
-            assert client.tags == [], (acl_insert, client.tags)
-            assert head() == acl_head
-            query('RESET ROLE; GRANT INSERT (amount) ON business.orders TO native_writer')
-            query('SET ROLE native_writer')
-            query(acl_insert)
-            assert client.tags == ['INSERT 0 0'], client.tags
-            acl_head = head()
-            query('RESET ROLE; REVOKE SELECT ON business.input FROM native_writer')
-            query('SET ROLE native_writer')
-            failed(acl_insert, '42501')
-            assert client.tags == [], (acl_insert, client.tags)
-            query('RESET ROLE')
-            assert head() == acl_head and oracle() == expected
-            # These source queries need real planning Jobs before the table
-            # action: Range sampling and an independently executed scalar.
-            query(insert + ' ORDER BY amount NULLS LAST,user_id NULLS LAST')
-            assert client.tags == ['INSERT 0 3']
-            expected += source_bag
-            query('INSERT INTO business.orders SELECT user_id,(SELECT MAX(amount) FROM business.input) '
-                  'FROM business.input WHERE user_id=1')
-            assert client.tags == ['INSERT 0 1']
-            expected += Counter([(1, 30)])
-            assert oracle() == expected
-            empty_registry()
-            # Native PG, table publication and Shuffle must actually use both
-            # independent Workers, rather than merely registering a spare one.
-            worker_stats = {ep: json.loads(run([binary, 'worker-stats', ep]))
-                            for ep in (worker_endpoint, second_endpoint)}
-            for ep, counters in worker_stats.items():
-                assert all(counters[key] > 0 for key in
-                           ('executions', 'bytes_sent')), (ep, counters)
-            # Query cleanup and the latest heartbeat inventory are independent.
-            # Require both Workers to converge, rather than treating a stale
-            # activity snapshot as an immediate resource leak.
-            for _ in range(350):
-                members = [shlex.split(row) for row in
-                           run([binary, 'cluster-members', endpoint]).splitlines()[1:]]
-                if len(members) == 2 and all(fields[4] == 'alive' and fields[8:10] == ['0', '0']
-                                             for fields in members):
-                    break
-                time.sleep(.02)
-            else:
-                raise AssertionError(('Worker occupancy did not drain', members))
-            (root / 'multiprocess.json').write_text(json.dumps({
-                'topology': 'single_host_loopback', 'physical_multi_host': False,
-                'native_planning': a.native_planning,
-                'worker_pids': [worker.pid, second_worker.pid],
-                'worker_directories': [str(root / 'worker'), str(root / 'worker-second')],
-                'worker_stats': worker_stats,
-                'checks': ['native PG reads and INSERT SELECT', 'NULL and duplicate bag oracle',
-                           'both Workers execute and fetch source/exchange files',
-                           'table read after commit', 'empty query registry and zero reservations'],
-                'limitations': ['shared host and filesystem; no OS access isolation',
-                                'exchange_bytes measures logical consumption, not peer-only wire bytes']
-            }, indent=2) + '\n')
-            # Cancel while no Worker is available: no table publication.
-            second_worker.kill()
-            second_worker.wait(timeout=10)
-            worker.kill()
-            worker.wait(timeout=10)
-            time.sleep(.15)
-            before = head()
-            accepted, release = threading.Event(), threading.Event()
-            def hold_submit():
-                accepted.set()
-                assert release.wait(10), 'write cancellation fixture did not release Submit'
-            with master_proxy.lock:
-                master_proxy.callback_kind = 'submit_write_plan'
-                master_proxy.callback = hold_submit
-            client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
-            assert accepted.wait(10), 'write did not reach accepted remote Submit'
-            try:
+
+            if a.case in (None, 'explicit_transaction_rejection'):
+                if a.case:
+                    revision = head()
+                for begin in ['BEGIN', 'BEGIN READ ONLY']:
+                    query(begin)
+                    failed(insert, '25006')
+                    query('ROLLBACK')
+                    assert head() == revision
+
+            if a.case in (None, 'writer_and_reader_permissions'):
+                query('CREATE ROLE native_writer; CREATE ROLE native_reader')
+                query('GRANT USAGE ON SCHEMA business TO native_writer,native_reader')
+                query('GRANT SELECT ON business.input TO native_writer,native_reader')
+                query('GRANT SELECT ON business.orders TO native_reader')
+                query('GRANT INSERT ON business.orders TO native_writer')
+                query('SET ROLE native_reader')
+                failed(insert, '42501')
+                assert client.tags == [], (insert, client.tags)
+                assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+                query('RESET ROLE; SET ROLE native_writer')
+                query(insert)
+                assert client.tags == ['INSERT 0 3']
+                expected += source_bag
+                query('PREPARE revoked AS ' + insert)
+                query('RESET ROLE; REVOKE INSERT ON business.orders FROM native_writer; SET ROLE native_writer')
+                failed('EXECUTE revoked', '42501')
+                assert client.tags == [], ('EXECUTE revoked', client.tags)
+                query('RESET ROLE')
+                assert oracle() == expected
+                acl_head = head()
+                acl_insert = ('INSERT INTO business.orders (user_id,amount) '
+                              'SELECT user_id,amount FROM business.input WHERE user_id>100')
+                query('GRANT INSERT (user_id) ON business.orders TO native_writer')
+                query('SET ROLE native_writer')
+                failed(acl_insert, '42501')
+                assert client.tags == [], (acl_insert, client.tags)
+                assert head() == acl_head
+                query('RESET ROLE; GRANT INSERT (amount) ON business.orders TO native_writer')
+                query('SET ROLE native_writer')
+                query(acl_insert)
+                assert client.tags == ['INSERT 0 0'], client.tags
+                acl_head = head()
+                query('RESET ROLE; REVOKE SELECT ON business.input FROM native_writer')
+                query('SET ROLE native_writer')
+                failed(acl_insert, '42501')
+                assert client.tags == [], (acl_insert, client.tags)
+                query('RESET ROLE')
+                assert head() == acl_head and oracle() == expected
+
+            if a.case in (None, 'source_planning_and_worker_usage'):
+                if a.case:
+                    # Drive a real shuffle before checking both Workers' transfer counters.
+                    distribution = query(
+                        'SELECT l.user_id,COUNT(*) FROM business.input l '
+                        'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id')
+                    assert Counter(map(tuple, distribution)) == Counter([('1', '1'), ('2', '1')])
+                query(insert + ' ORDER BY amount NULLS LAST,user_id NULLS LAST')
+                assert client.tags == ['INSERT 0 3']
+                expected += source_bag
+                query('INSERT INTO business.orders SELECT user_id,(SELECT MAX(amount) FROM business.input) '
+                      'FROM business.input WHERE user_id=1')
+                assert client.tags == ['INSERT 0 1']
+                expected += Counter([(1, 30)])
+                assert oracle() == expected
+                empty_registry()
+                # Native PG, table publication and Shuffle must actually use both
+                # independent Workers, rather than merely registering a spare one.
+                worker_stats = {ep: json.loads(run([binary, 'worker-stats', ep]))
+                                for ep in (worker_endpoint, second_endpoint)}
+                for ep, counters in worker_stats.items():
+                    assert all(counters[key] > 0 for key in
+                               ('executions', 'bytes_sent')), (ep, counters)
+                # Query cleanup and the latest heartbeat inventory are independent.
+                # Require both Workers to converge, rather than treating a stale
+                # activity snapshot as an immediate resource leak.
+                for _ in range(350):
+                    members = [shlex.split(row) for row in
+                               run([binary, 'cluster-members', endpoint]).splitlines()[1:]]
+                    if len(members) == 2 and all(fields[4] == 'alive' and fields[8:10] == ['0', '0']
+                                                 for fields in members):
+                        break
+                    time.sleep(.02)
+                else:
+                    raise AssertionError(('Worker occupancy did not drain', members))
+                (root / 'multiprocess.json').write_text(json.dumps({
+                    'topology': 'single_host_loopback', 'physical_multi_host': False,
+                    'native_planning': a.native_planning,
+                    'worker_pids': [worker.pid, second_worker.pid],
+                    'worker_directories': [str(root / 'worker'), str(root / 'worker-second')],
+                    'worker_stats': worker_stats,
+                    'checks': ['native PG reads and INSERT SELECT', 'NULL and duplicate bag oracle',
+                               'both Workers execute and fetch source/exchange files',
+                               'table read after commit', 'empty query registry and zero reservations'],
+                    'limitations': ['shared host and filesystem; no OS access isolation',
+                                    'exchange_bytes measures logical consumption, not peer-only wire bytes']
+                }, indent=2) + '\n')
+
+            if a.case in (None, 'cancel_without_workers'):
+                second_worker.kill()
+                second_worker.wait(timeout=10)
+                worker.kill()
+                worker.wait(timeout=10)
+                time.sleep(.15)
+                before = head()
+                accepted, release = threading.Event(), threading.Event()
+                def hold_submit():
+                    accepted.set()
+                    assert release.wait(10), 'write cancellation fixture did not release Submit'
+                with master_proxy.lock:
+                    master_proxy.callback_kind = 'submit_write_plan'
+                    master_proxy.callback = hold_submit
+                client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+                assert accepted.wait(10), 'write did not reach accepted remote Submit'
+                try:
+                    client.cancel()
+                    _, errors, _, _ = client.read_until(b'Z')
+                finally:
+                    release.set()
+                assert errors and errors[0]['C'] == '08007', errors
+                assert query('SHOW lemo.session_last_write_operation')[0][0].startswith('pg-')
+                empty_registry()
+                assert head() == before and oracle() == expected
+                worker, _ = start([binary, 'worker', endpoint, '127.0.0.1:0', root / 'replacement'], 'worker')
+
+            if a.case in (None, 'cancel_after_pointer_commit'):
+                before = head()
+                native_proxy.dropped = False
+                native_proxy.hold_reply = True
+                client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+                assert native_proxy.reply_ready.wait(20), 'native INSERT did not reach durable publication'
+                assert head() == before + 1
                 client.cancel()
                 _, errors, _, _ = client.read_until(b'Z')
-            finally:
-                release.set()
-            assert errors and errors[0]['C'] == '08007', errors
-            assert query('SHOW lemo.session_last_write_operation')[0][0].startswith('pg-')
-            empty_registry()
-            assert head() == before and oracle() == expected
-            worker, _ = start([binary, 'worker', endpoint, '127.0.0.1:0', root / 'replacement'], 'worker')
-            # Cancel after the native pointer commit: preserve the commit and expose its identity.
-            native_proxy.dropped = False
-            native_proxy.hold_reply = True
-            client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
-            assert native_proxy.reply_ready.wait(20), 'native INSERT did not reach durable publication'
-            assert head() == before + 1
-            client.cancel()
-            _, errors, _, _ = client.read_until(b'Z')
-            assert errors and errors[0]['C'] == '08007' and 'operation=' in errors[0]['M'], errors
-            operation = query('SHOW lemo.session_last_write_operation')[0][0]
-            native_proxy.release_reply.set()
-            assert native_proxy.reply_released.wait(5)
-            empty_registry()
-            expected += source_bag
-            assert head() == before + 1 and oracle() == expected
-            assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
-            # Backend SIGKILL after native commit: the durable operation survives PG restart and lease cleanup.
-            native_proxy.reply_ready.clear()
-            native_proxy.reply_released.clear()
-            native_proxy.release_reply.clear()
-            native_proxy.dropped = False
-            before = head()
-            client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
-            assert native_proxy.reply_ready.wait(20)
-            assert head() == before + 1
-            os.kill(client.key[0], signal.SIGKILL)
-            client.socket.close()
-            client = None
-            native_proxy.release_reply.set()
-            assert native_proxy.reply_released.wait(5)
-            empty_registry()
-            expected += source_bag
-            assert head() == before + 1 and oracle() == expected
-            deadline = time.monotonic() + 15
-            while client is None:
-                try:
-                    client = connect_client()
-                except (OSError, RuntimeError):
-                    assert time.monotonic() < deadline, 'PG did not recover after backend SIGKILL'
-                    time.sleep(.05)
-            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+                assert errors and errors[0]['C'] == '08007' and 'operation=' in errors[0]['M'], errors
+                operation = query('SHOW lemo.session_last_write_operation')[0][0]
+                native_proxy.release_reply.set()
+                assert native_proxy.reply_released.wait(5)
+                empty_registry()
+                expected += source_bag
+                assert head() == before + 1 and oracle() == expected
+                assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
+
+            if a.case in (None, 'backend_death_after_pointer_commit'):
+                native_proxy.hold_reply = True
+                native_proxy.reply_ready.clear()
+                native_proxy.reply_released.clear()
+                native_proxy.release_reply.clear()
+                native_proxy.dropped = False
+                before = head()
+                client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+                assert native_proxy.reply_ready.wait(20)
+                assert head() == before + 1
+                os.kill(client.key[0], signal.SIGKILL)
+                client.socket.close()
+                client = None
+                native_proxy.release_reply.set()
+                assert native_proxy.reply_released.wait(5)
+                empty_registry()
+                expected += source_bag
+                assert head() == before + 1 and oracle() == expected
+                deadline = time.monotonic() + 15
+                while client is None:
+                    try:
+                        client = connect_client()
+                    except (OSError, RuntimeError):
+                        assert time.monotonic() < deadline, 'PG did not recover after backend SIGKILL'
+                        time.sleep(.05)
+                assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+
             stats = query('SELECT pg_catalog.lemo_execution_stats()')[0][0]
             assert 'executor_entries=0' in stats and 'custom_scan_plans=0' in stats, stats
             assert not master_proxy.errors, master_proxy.errors
-            if a.native_planning:
+
+            if a.native_planning and a.case in (None, 'native_read_result_types'):
                 check_native_read_types()
-            print('PASS resident native reads/INSERT, command counts, parameters, ACL, replay, cancellation and unknown confirmation')
+
+            print('PASS resident PG write scenario', a.case or 'complete workflow', root)
     finally:
         body_ok = sys.exc_info()[0] is None
         if client:

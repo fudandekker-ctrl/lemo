@@ -16,7 +16,12 @@ import pyarrow.parquet as pq
 
 
 def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, env, service, start, run, object_path,
-             expected, before_drop=None, after_recreate=None, read_recovery=None):
+             expected, before_drop=None, after_recreate=None, read_recovery=None, *, case=None):
+    if case not in (None, 'snapshot_expiration_gc', 'table_drop_and_recreate', 'read_restart_gc'):
+        raise ValueError(f'Unknown Iceberg GC case: {case}')
+    if case == 'read_restart_gc' and read_recovery is None:
+        raise ValueError('Read restart GC requires a real WebHDFS reader')
+
     table = '"local" "default" "gc_orders"'
     original_source = source
     source = root / 'gc-input.parquet'
@@ -116,181 +121,188 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         process.terminate()
         process.wait(timeout=10)
     run([binary, 'metadata-create', endpoint, 'local.default.gc_orders', 'gc-create', schema])
-    a, a_receipt, a_metadata, a_data = write('gc-a', file_count=1 if fixture else 31)
-    held = shlex.split(rpc('begin-read ' + table + ' "gc-long-read" 0'))
-    revision = int(held[8])
-    if not fixture:
-        protected_data = sorted(Path(a_data).parent.glob('*.parquet'))
-        assert len(protected_data) == 31
-        rpc('begin-read ' + table + ' "gc-page-read" 0')
-    _, _, _, b_data = write('gc-b')
-    if not fixture:
-        _, _, _, later_data = write('gc-b2')
-        assert str(protected_data[-1]) < b_data < later_data
-    # A real admitted write retains its old base until it reaches a durable terminal state.
-    pending = a.replace('"gc-a" "gc-a-query"', '"gc-pending" "gc-pending-query"').replace(json.dumps(shlex.split(a)[6]), json.dumps(head()))
-    rpc('begin ' + pending)
-    c_request, c_receipt, c_metadata, c_data = write('gc-c', True)
-    stale_overwrite, aborted_data = write('gc-stale-overwrite', True, seal_only=True)
-    duplicate = subprocess.run([str(binary), 'metadata-create', endpoint, 'local.default.gc_orders', 'gc-duplicate-create', str(schema)], capture_output=True, timeout=40)
-    assert duplicate.returncode, 'duplicate table creation unexpectedly succeeded'
-    before = head()
-    cutoff = int(time.time() * 1000) + 10000
-    preview = shlex.split(rpc(f'preview-expiration {table} {cutoff} 1'))
-    assert preview[0] == before and int(preview[1]) == (2 if fixture else 3), preview
-    if fixture:
-        old_table = StaticTable.from_metadata(a_metadata)
-        old_manifest = old_table.current_snapshot().manifests(old_table.io)[0].manifest_path
-        fixture.fail_status_path = urllib.parse.urlsplit(old_manifest).path
-    # Crash the service immediately after durable CAS: candidates must already be recoverable.
-    stop(service)
-    fault, peer = start([metadata.parent / 'metadata_fault_worker', store, 'after'], 'metadata', env)
-    operation = f'expire {table} "gc-expire" {json.dumps(before)} {cutoff} 1 2'
-    try:
-        rpc(operation, peer)
-    except AssertionError:
-        pass  # The fault may win the enqueue response race.
-    assert fault.wait(timeout=10) == 74, 'publication crash was not reached'
-    assert exists(a_data) and exists(b_data), 'unknown publication deleted protected files'
-    if fixture:
-        assert fixture.fail_status_path is None and fixture.failed_status_paths, 'expired-manifest planning failure was not injected'
-        with sqlite3.connect(store / 'catalog.db') as db:
-            attempts = db.execute("SELECT count(*) FROM ice_objects WHERE operation='gc-expire' AND path LIKE '%.metadata.json'").fetchone()[0]
-        assert attempts >= 2, 'an incomplete expired-manifest scan was published instead of retried'
-    service, _ = start([metadata, endpoint, store], 'metadata', env)
-    wait_state('gc-expire', {'published'})
-    expired_head = head()
-    assert expired_head != before
-    assert StaticTable.from_metadata(expired_head).current_snapshot().snapshot_id == \
-        StaticTable.from_metadata(before).current_snapshot().snapshot_id
-    fail('commit ' + stale_overwrite, 'overwrite conflict: base head changed')
-    assert head() == expired_head
-    with sqlite3.connect(store / 'catalog.db') as db:
-        assert not db.execute("SELECT 1 FROM ice_commits WHERE operation='gc-stale-overwrite'").fetchone()
     real_delete_gate = fixture is not None and hasattr(fixture, 'pause_delete_path')
-    if real_delete_gate:
-        fixture.pause_delete_path = urllib.parse.urlsplit(aborted_data).path
-    try:
-        rpc('abort ' + stale_overwrite)
-        if real_delete_gate:
-            assert fixture.delete_entered.wait(10), 'aborted-file GC did not reach HDFS DELETE'
-            service.kill()
-            service.wait(timeout=10)
-            with sqlite3.connect(store / 'catalog.db') as db:
-                assert db.execute('SELECT done FROM ice_aborted_gc WHERE path=?', (aborted_data,)).fetchone() == (0,)
-    finally:
-        if real_delete_gate:
-            fixture.pause_delete_path = None
-            fixture.delete_release.set()
-    if real_delete_gate:
-        service, _ = start([metadata, endpoint, store], 'metadata', env)
-    deadline = time.monotonic() + 10
-    while True:
-        with sqlite3.connect(store / 'catalog.db') as db:
-            collected = db.execute('SELECT done FROM ice_aborted_gc WHERE path=?', (aborted_data,)).fetchone()
-        if collected == (1,):
-            break
-        assert time.monotonic() < deadline, 'aborted overwrite file cleanup did not converge'
-        time.sleep(.05)
-    assert not exists(aborted_data), 'aborted overwrite file remained after cleanup'
-    deadline = time.monotonic() + 10
-    while True:
-        with sqlite3.connect(store / 'catalog.db') as db:
-            progress = db.execute("SELECT count(*) FROM ice_gc_items WHERE operation='gc-expire' AND done=1").fetchone()[0]
-        if progress:
-            break
-        assert time.monotonic() < deadline, ('GC made no progress around protected files', status('gc-expire'))
-        time.sleep(.05)
-    fail(f'begin-read {table} "gc-late-reader" {revision}', 'expired')
-    assert shlex.split(rpc('begin-read ' + table + ' "gc-long-read" 0')) == held
-    rpc('commit-read ' + table + ' "gc-long-read"')
-    assert exists(a_data) and exists(b_data), 'in-flight write lost its base files'
-    # A second restart must retain the same published plan and protection roots.
-    stop(service)
-    service, _ = start([metadata, endpoint, store], 'metadata', env)
-    wait_state('gc-expire', {'published'})
-    if fixture:
-        fixture.fail_after_delete = True
-        if real_delete_gate:
-            fixture.pause_gc_path = inode_alias(a_data)
-            fixture.pause_gc_operation = 'GETFILESTATUS'
-        else:
-            fixture.pause_gc_path = urllib.parse.urlsplit(a_data).path
-    else:
-        # Thirty-one files remain pinned by a read. Corrupt the next file
-        # while the admitted write still protects it in this local fixture.
-        failed_candidate = Path(b_data)
-        original = failed_candidate.with_suffix('.gc-test-backup')
-        contents = failed_candidate.read_bytes()
-        failed_candidate.rename(original)
-        failed_candidate.write_bytes(contents[:-1] + bytes([contents[-1] ^ 1]))
-    rpc('abort ' + pending)
-    if fixture:
-        try:
-            assert fixture.gc_read_entered.wait(10), 'GC data verification never reached isolation gate'
-            # A blocked background identity check may not hold the foreground HDFS
-            # connection lock. Two seconds is below the ten-second fault gate.
-            commands = [[str(binary), 'metadata-describe', endpoint, 'local.default.gc_orders'],
-                        [str(binary), 'metadata-rpc', endpoint, f'preview-expiration {table} {cutoff} 1']]
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                replies = list(pool.map(lambda command: subprocess.run(command, capture_output=True, timeout=2), commands))
-            assert all(reply.returncode == 0 for reply in replies), [reply.stderr for reply in replies]
-        finally:
-            fixture.gc_read_release.set()
-    else:
-        def gc_progress(db):
-            return dict(db.execute("SELECT path, done FROM ice_gc_items WHERE operation='gc-expire' "
-                                   "AND metadata=?", (expired_head,)))
-
-        deadline = time.monotonic() + 10
-        expected_pending = [str(path) for path in protected_data] + [b_data]
-        with sqlite3.connect(store / 'catalog.db') as db:
-            while True:
-                state, _, error = status('gc-expire')
-                assert state == 'published' and failed_candidate.is_file(), (state, error)
-                progress = gc_progress(db)
-                if progress.get(later_data) == 1 and b_data in error and 'GC object identity changed' in error:
-                    break
-                assert time.monotonic() < deadline, ('GC stalled before a later page', error, progress)
-                time.sleep(.05)
-        assert not exists(later_data) and all(path.is_file() for path in protected_data)
+    if case in (None, 'snapshot_expiration_gc'):
+        a, a_receipt, a_metadata, a_data = write('gc-a', file_count=1 if fixture else 31)
+        held = shlex.split(rpc('begin-read ' + table + ' "gc-long-read" 0'))
+        revision = int(held[8])
+        if not fixture:
+            protected_data = sorted(Path(a_data).parent.glob('*.parquet'))
+            assert len(protected_data) == 31
+            rpc('begin-read ' + table + ' "gc-page-read" 0')
+        _, _, _, b_data = write('gc-b')
+        if not fixture:
+            _, _, _, later_data = write('gc-b2')
+            assert str(protected_data[-1]) < b_data < later_data
+        # A real admitted write retains its old base until it reaches a durable terminal state.
+        pending = a.replace('"gc-a" "gc-a-query"', '"gc-pending" "gc-pending-query"').replace(json.dumps(shlex.split(a)[6]), json.dumps(head()))
+        rpc('begin ' + pending)
+        c_request, c_receipt, c_metadata, c_data = write('gc-c', True)
+        stale_overwrite, aborted_data = write('gc-stale-overwrite', True, seal_only=True)
+        duplicate = subprocess.run([str(binary), 'metadata-create', endpoint, 'local.default.gc_orders', 'gc-duplicate-create', str(schema)], capture_output=True, timeout=40)
+        assert duplicate.returncode, 'duplicate table creation unexpectedly succeeded'
+        before = head()
+        cutoff = int(time.time() * 1000) + 10000
+        preview = shlex.split(rpc(f'preview-expiration {table} {cutoff} 1'))
+        assert preview[0] == before and int(preview[1]) == (2 if fixture else 3), preview
+        if fixture:
+            old_table = StaticTable.from_metadata(a_metadata)
+            old_manifest = old_table.current_snapshot().manifests(old_table.io)[0].manifest_path
+            fixture.fail_status_path = urllib.parse.urlsplit(old_manifest).path
+        # Crash the service immediately after durable CAS: candidates must already be recoverable.
         stop(service)
-        with sqlite3.connect(store / 'catalog.db') as db:
-            saved = db.execute("SELECT state, error FROM ice_maintenance WHERE operation='gc-expire'").fetchone()
-            assert saved == ('published', error), ('GC error was not durable', saved)
-            progress = gc_progress(db)
-            assert progress[later_data] == 1 and all(progress[path] == 0 for path in expected_pending)
-            assert db.execute("SELECT path FROM ice_gc_progress WHERE operation='gc-expire' AND metadata=?",
-                              (expired_head,)).fetchone(), 'GC page cursor was not durable'
+        fault, peer = start([metadata.parent / 'metadata_fault_worker', store, 'after'], 'metadata', env)
+        operation = f'expire {table} "gc-expire" {json.dumps(before)} {cutoff} 1 2'
+        try:
+            rpc(operation, peer)
+        except AssertionError:
+            pass  # The fault may win the enqueue response race.
+        assert fault.wait(timeout=10) == 74, 'publication crash was not reached'
+        assert exists(a_data) and exists(b_data), 'unknown publication deleted protected files'
+        if fixture:
+            assert fixture.fail_status_path is None and fixture.failed_status_paths, 'expired-manifest planning failure was not injected'
+            with sqlite3.connect(store / 'catalog.db') as db:
+                attempts = db.execute("SELECT count(*) FROM ice_objects WHERE operation='gc-expire' AND path LIKE '%.metadata.json'").fetchone()[0]
+            assert attempts >= 2, 'an incomplete expired-manifest scan was published instead of retried'
         service, _ = start([metadata, endpoint, store], 'metadata', env)
-        state, _, error = status('gc-expire')
-        assert state == 'published' and b_data in error and 'GC object identity changed' in error
-        assert failed_candidate.is_file() and not exists(later_data) and all(path.is_file() for path in protected_data)
-        original.replace(failed_candidate)
-        rpc('commit-read ' + table + ' "gc-page-read"')
-    wait_state('gc-expire', {'done'})
-    assert not exists(a_data) and not exists(b_data), 'unreachable committed data retained'
-    if not fixture:
-        assert not any(path.exists() for path in protected_data), 'previously protected files were not revisited'
+        wait_state('gc-expire', {'published'})
+        expired_head = head()
+        assert expired_head != before
+        assert StaticTable.from_metadata(expired_head).current_snapshot().snapshot_id == \
+            StaticTable.from_metadata(before).current_snapshot().snapshot_id
+        fail('commit ' + stale_overwrite, 'overwrite conflict: base head changed')
+        assert head() == expired_head
         with sqlite3.connect(store / 'catalog.db') as db:
-            assert not db.execute("SELECT 1 FROM ice_gc_progress WHERE operation='gc-expire'").fetchone()
-    assert not exists(a_metadata), 'retired unlogged metadata JSON retained'
-    assert rpc('commit ' + a) == a_receipt, 'historical JSON deletion broke original receipt'
-    rows = StaticTable.from_metadata(head()).scan().to_arrow().to_pylist()
-    assert Counter((r['user_id'], r['amount']) for r in rows) == expected
-    if fixture:
-        assert not fixture.fail_after_delete, 'lost DELETE acknowledgement was not injected'
-    assert status('gc-expire')[0] == 'done'
-    fail(operation.replace(f'{cutoff} 1 2', f'{cutoff} 2 2'))
-    (root / 'gc-result.json').write_text(json.dumps({'status': 'passed', 'native_expiration': True,
-        'active_read_and_write_protection': True, 'crash_after_publication_recovered': True,
-        'restart_idempotent': True, 'old_receipt_without_json': True,
-        'single_file_failure_isolated': not fixture, 'gc_rotates_past_protected_page': not fixture,
-        'lost_delete_reply': bool(fixture)}, indent=2) + '\n')
+            assert not db.execute("SELECT 1 FROM ice_commits WHERE operation='gc-stale-overwrite'").fetchone()
+        if real_delete_gate:
+            fixture.pause_delete_path = urllib.parse.urlsplit(aborted_data).path
+        try:
+            rpc('abort ' + stale_overwrite)
+            if real_delete_gate:
+                assert fixture.delete_entered.wait(10), 'aborted-file GC did not reach HDFS DELETE'
+                service.kill()
+                service.wait(timeout=10)
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    assert db.execute('SELECT done FROM ice_aborted_gc WHERE path=?', (aborted_data,)).fetchone() == (0,)
+        finally:
+            if real_delete_gate:
+                fixture.pause_delete_path = None
+                fixture.delete_release.set()
+        if real_delete_gate:
+            service, _ = start([metadata, endpoint, store], 'metadata', env)
+        deadline = time.monotonic() + 10
+        while True:
+            with sqlite3.connect(store / 'catalog.db') as db:
+                collected = db.execute('SELECT done FROM ice_aborted_gc WHERE path=?', (aborted_data,)).fetchone()
+            if collected == (1,):
+                break
+            assert time.monotonic() < deadline, 'aborted overwrite file cleanup did not converge'
+            time.sleep(.05)
+        assert not exists(aborted_data), 'aborted overwrite file remained after cleanup'
+        deadline = time.monotonic() + 10
+        while True:
+            with sqlite3.connect(store / 'catalog.db') as db:
+                progress = db.execute("SELECT count(*) FROM ice_gc_items WHERE operation='gc-expire' AND done=1").fetchone()[0]
+            if progress:
+                break
+            assert time.monotonic() < deadline, ('GC made no progress around protected files', status('gc-expire'))
+            time.sleep(.05)
+        fail(f'begin-read {table} "gc-late-reader" {revision}', 'expired')
+        assert shlex.split(rpc('begin-read ' + table + ' "gc-long-read" 0')) == held
+        rpc('commit-read ' + table + ' "gc-long-read"')
+        assert exists(a_data) and exists(b_data), 'in-flight write lost its base files'
+        # A second restart must retain the same published plan and protection roots.
+        stop(service)
+        service, _ = start([metadata, endpoint, store], 'metadata', env)
+        wait_state('gc-expire', {'published'})
+        if fixture:
+            fixture.fail_after_delete = True
+            if real_delete_gate:
+                fixture.pause_gc_path = inode_alias(a_data)
+                fixture.pause_gc_operation = 'GETFILESTATUS'
+            else:
+                fixture.pause_gc_path = urllib.parse.urlsplit(a_data).path
+        else:
+            # Thirty-one files remain pinned by a read. Corrupt the next file
+            # while the admitted write still protects it in this local fixture.
+            failed_candidate = Path(b_data)
+            original = failed_candidate.with_suffix('.gc-test-backup')
+            contents = failed_candidate.read_bytes()
+            failed_candidate.rename(original)
+            failed_candidate.write_bytes(contents[:-1] + bytes([contents[-1] ^ 1]))
+        rpc('abort ' + pending)
+        if fixture:
+            try:
+                assert fixture.gc_read_entered.wait(10), 'GC data verification never reached isolation gate'
+                # A blocked background identity check may not hold the foreground HDFS
+                # connection lock. Two seconds is below the ten-second fault gate.
+                commands = [[str(binary), 'metadata-describe', endpoint, 'local.default.gc_orders'],
+                            [str(binary), 'metadata-rpc', endpoint, f'preview-expiration {table} {cutoff} 1']]
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    replies = list(pool.map(lambda command: subprocess.run(command, capture_output=True, timeout=2), commands))
+                assert all(reply.returncode == 0 for reply in replies), [reply.stderr for reply in replies]
+            finally:
+                fixture.gc_read_release.set()
+        else:
+            def gc_progress(db):
+                return dict(db.execute("SELECT path, done FROM ice_gc_items WHERE operation='gc-expire' "
+                                       "AND metadata=?", (expired_head,)))
+
+            deadline = time.monotonic() + 10
+            expected_pending = [str(path) for path in protected_data] + [b_data]
+            with sqlite3.connect(store / 'catalog.db') as db:
+                while True:
+                    state, _, error = status('gc-expire')
+                    assert state == 'published' and failed_candidate.is_file(), (state, error)
+                    progress = gc_progress(db)
+                    if progress.get(later_data) == 1 and b_data in error and 'GC object identity changed' in error:
+                        break
+                    assert time.monotonic() < deadline, ('GC stalled before a later page', error, progress)
+                    time.sleep(.05)
+            assert not exists(later_data) and all(path.is_file() for path in protected_data)
+            stop(service)
+            with sqlite3.connect(store / 'catalog.db') as db:
+                saved = db.execute("SELECT state, error FROM ice_maintenance WHERE operation='gc-expire'").fetchone()
+                assert saved == ('published', error), ('GC error was not durable', saved)
+                progress = gc_progress(db)
+                assert progress[later_data] == 1 and all(progress[path] == 0 for path in expected_pending)
+                assert db.execute("SELECT path FROM ice_gc_progress WHERE operation='gc-expire' AND metadata=?",
+                                  (expired_head,)).fetchone(), 'GC page cursor was not durable'
+            service, _ = start([metadata, endpoint, store], 'metadata', env)
+            state, _, error = status('gc-expire')
+            assert state == 'published' and b_data in error and 'GC object identity changed' in error
+            assert failed_candidate.is_file() and not exists(later_data) and all(path.is_file() for path in protected_data)
+            original.replace(failed_candidate)
+            rpc('commit-read ' + table + ' "gc-page-read"')
+        wait_state('gc-expire', {'done'})
+        assert not exists(a_data) and not exists(b_data), 'unreachable committed data retained'
+        if not fixture:
+            assert not any(path.exists() for path in protected_data), 'previously protected files were not revisited'
+            with sqlite3.connect(store / 'catalog.db') as db:
+                assert not db.execute("SELECT 1 FROM ice_gc_progress WHERE operation='gc-expire'").fetchone()
+        assert not exists(a_metadata), 'retired unlogged metadata JSON retained'
+        assert rpc('commit ' + a) == a_receipt, 'historical JSON deletion broke original receipt'
+        rows = StaticTable.from_metadata(head()).scan().to_arrow().to_pylist()
+        assert Counter((r['user_id'], r['amount']) for r in rows) == expected
+        if fixture:
+            assert not fixture.fail_after_delete, 'lost DELETE acknowledgement was not injected'
+        assert status('gc-expire')[0] == 'done'
+        fail(operation.replace(f'{cutoff} 1 2', f'{cutoff} 2 2'))
+        (root / 'gc-result.json').write_text(json.dumps({'status': 'passed', 'native_expiration': True,
+            'active_read_and_write_protection': True, 'crash_after_publication_recovered': True,
+            'restart_idempotent': True, 'old_receipt_without_json': True,
+            'single_file_failure_isolated': not fixture, 'gc_rotates_past_protected_page': not fixture,
+            'lost_delete_reply': bool(fixture)}, indent=2) + '\n')
+        if case is not None:
+            return service
+    else:
+        c_request, c_receipt, c_metadata, c_data = write('gc-c')
     if read_recovery:
         c_request, c_receipt, c_metadata, c_data = read_recovery(
             rpc=rpc, table=table, old_metadata=head(), old_data=c_data, exists=exists,
             publish_replacement=lambda: write('gc-read-replacement', True))
+        if case == 'read_restart_gc':
+            return service
     # Drop the actual data-bearing table after its earlier expiration has finished.
     description = shlex.split(run([binary, 'metadata-describe', endpoint, 'local.default.gc_orders']))
     old_id, old_head = description[3], description[6]
