@@ -130,6 +130,10 @@ Resident 的条件表达式/DECIMAL 聚合、ANY/ALL 量化子查询、GROUPS/EX
 
 额外的 Resident 普通查询、Describe、参数、Join USING、DISTINCT ON、排名、decimal、来源固定的前端边界、扩展描述符与 PG oracle 子查询也按逐 case 准入表共享。新增 ID 集中在 `SHARED_RESIDENT_READ_CASES`，未列出的别名和未来 case 不自动进入；断言集中在 [额外只读 helper](../../scripts/pg_resident_additional_read_cases.py)，独立路径调用同一段原断言。PG oracle 沿用新参考连接及临时表隔离；原三/五分区设置留在原归属位置，不统一覆盖。读取宿主不会复用修改授权、来源映射、公共对象定义或杀进程的场景。普通 window/relation/value 入口保留环境结束时的 peer Worker drain；case 连接关闭负责会话设置复位。独立完整工作流继续保留 Q96 参考结果及 extension/UDF 的闭包交接；backend 重连显式更新调用方连接引用。
 
+Resident 专项读取也沿同一宿主接入：分布式生成/Limit/Order/TopN/聚合/子查询/集合/全局与分区窗口、优化器和统计选项、AQE Portal、惰性聚合需求、窗口初始化及日历参数场景，保留原开关组合、输入规模和运行计划断言。CLI 策略服务仍按 case 创建、观察后释放；服务日志目录与 case 证据目录明确区分，避免拿到别项的日志或错查空目录。aggregate-demand 的环境停止动作由独立路径回调或共享环境总收尾负责，不在共享 case 内关闭 PG。生成器的已见 Stage 集合按 case 初始化，不依赖别的分支先赋值。
+
+GUC 五项复用原单 Worker 的早期会话夹具，不为了接入宿主继续执行后面的来源绑定。事务链的两个 oracle case 使用独立配置身份，只给这两个 case 准备同一 PG oracle 服务，逐项新参考连接并重做原参考断言；其他生命周期场景不附带该服务。普通局部 view/schema/procedure、扩展 handler 与来源 DDL 复位场景使用原清理断言，前后核对 [PG 目录基线](../../scripts/resident_fixture_state.py)；ACL 通过 PostgreSQL 默认权限及 JSON 元素排序比较语义，角色、对象身份、定义及映射不能跨 case 改变。SQL UDF 每项仍准备并检验原定义，关闭 case 连接后仅删除明确列出的夹具函数/sequence，再核对基线；不重写公共对象、绕过依赖或用 CASCADE 隐藏污染。失败或清理/基线未知时停止共享，未准入的 ACL、取消、进程故障、冷启动及动态 probe 编译场景继续独立。
+
 Resident Catalog 的 `row_description`、`projection_aliases`、`bound_column_reads`、`compiled_source_identity` 四个只读 case 也按同一所有权模型共享准备，调用与独立路径相同的 [Catalog 只读断言](../../scripts/pg_catalog_read_cases.py)。每项新建 PG 连接，保留原结果批次配置，前后核对固定 Iceberg 快照、代理故障状态、服务存活与查询/Worker 排空；推进快照、改变映射和响应丢失场景继续独立。
 
 基础整数、时间、时间戳、BLOB 与 UUID 的普通类型 case 使用相同只读 helper；来源映射修改和单独注册的协议专项继续独立。Resident 会话组准入原 77 项 `check_session_behavior` 检查，以及逐项列出的 270 项协议、事务、参数、Explain 和 cursor 检查；每项新连接，DuckDB 固定视图只准备一次，逐项新建 cursor。生命周期 helper 区分服务真实目录与 case 证据目录，Explain 无派发检查仍读取真实 Master 日志；对象/授权修改、动态 probe 编译、取消和进程故障继续独立。

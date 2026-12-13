@@ -93,10 +93,14 @@ def shared_command(command):
             return None
         return tuple(args[:-2]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident.py').resolve():
-        from resident_shared_cases import can_share_native_case
+        from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES
+        if len(args) == 7 and args[5] == '--subcase' and args[6] in SHARED_SESSION_GUCS:
+            return tuple([*args[:5], '--shared-session-gucs']), args[6]
         if (len(args) != 9 or args[5] != '--case' or args[7] != '--subcase'
                 or not can_share_native_case(args[6], args[8])):
             return None
+        if args[6] == 'resident-lifecycle' and args[-1] in SHARED_CHAIN_CASES:
+            return tuple([*args[:-2], '--shared-chain-oracle']), args[-1]
         return tuple(args[:-2]), args[-1]
     if len(args) < 8 or script != Path(__file__).with_name('test_pg_iceberg.py').resolve():
         return None

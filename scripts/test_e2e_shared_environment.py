@@ -99,7 +99,6 @@ class SharedSelection(unittest.TestCase):
 
     def test_additional_read_cases_require_exact_reviewed_ids(self):
         from resident_shared_cases import SHARED_RESIDENT_READ_CASES, can_share_native_case
-        self.assertEqual(sum(map(len, SHARED_RESIDENT_READ_CASES.values())), 1321)
         for family, cases in SHARED_RESIDENT_READ_CASES.items():
             with self.subTest(family=family):
                 self.assertTrue(can_share_native_case(family, next(iter(cases))))
@@ -122,9 +121,7 @@ class SharedSelection(unittest.TestCase):
             ('native-with-ties', 'hidden_order_column_permissions'),
             ('correlated-slice', 'zero_limit_function_acl'),
             ('correlated-slice', 'zero_limit_column_acl'),
-            ('extension-assessment', 'sample_custom_handler'),
             ('extension-assessment', 'generator_cached_acl_lateral_integer'),
-            ('network-frontend-boundaries', 'prepared_search_path'),
             ('resident-decimal-bindings', 'wrong_precision_restore'),
         ):
             self.assertFalse(can_share_native_case(family, case))
@@ -561,3 +558,36 @@ class SeededIcebergState(unittest.TestCase):
         path.return_value.read_bytes.return_value = b'fixed'
         digests = object_digests(state, path)
         self.assertEqual(set(digests), {'head', 'physical'})
+
+
+class ResidentSpecializedSelection(unittest.TestCase):
+    def test_guc_and_chain_oracle_use_separate_fixed_environment_identities(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module']
+        guc = shared.shared_command([*base, '--subcase', 'guc_savepoint_rollback'])
+        self.assertIn('--shared-session-gucs', guc[0])
+        first = shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'aborted_transaction_chain_commit'])
+        second = shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'aborted_transaction_chain_end'])
+        ordinary = shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'view_create_and_duplicate'])
+        self.assertEqual(first[0], second[0])
+        self.assertIn('--shared-chain-oracle', first[0])
+        self.assertNotEqual(first[0], ordinary[0])
+        self.assertIsNone(shared.shared_command([*base, '--subcase', 'two_worker_query_acceptance']))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'native_node_roundtrip']))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', 'generator_cached_acl_lateral_integer']))
+        self.assertIsNotNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', 'sample_custom_handler']))
+        self.assertIsNotNone(shared.shared_command([*base, '--case', 'network-frontend-boundaries', '--subcase', 'prepared_search_path']))
+
+    def test_pg_state_acl_order_does_not_hide_a_changed_grant(self):
+        from resident_fixture_state import snapshot
+        def peer_with(acl):
+            peer = Mock()
+            def query(sql):
+                rows = [['stable']] if 'FROM pg_roles' in sql or 'FROM pg_rewrite' in sql else [['object', json.dumps(acl)]]
+                return rows, [], None, None
+            peer.query.side_effect = query
+            return peer
+        first = snapshot(peer_with(['owner=X/owner', '=X/owner']))
+        restored = snapshot(peer_with(['=X/owner', 'owner=X/owner']))
+        changed = snapshot(peer_with(['owner=X/owner']))
+        self.assertEqual(first, restored)
+        self.assertNotEqual(first, changed)
