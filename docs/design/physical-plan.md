@@ -339,7 +339,7 @@ SparkPlanner 选择分布式物理实现，QueryExecution 的准备规则满足�
 |---|---|
 | 输入分布/排序与输出属性 | Spark 算子分别声明要求及输出事实；本项目已具备对应接口，保留 Visitor，不做类层次重写 |
 | Hash 复用开关 | 属性始终推导，独立策略资格控制是否保留额外 Exchange；关闭复用不清空真实输出事实 |
-| 广播连接 | Spark 保留 streamed 属性，并可扩展 Inner 等值键；输出属性保留 probe 侧事实；省 Exchange 的输出选择仍限非 FULL 的既有单键证明，不实现 build 等值扩展或复合 Broadcast 输出沿用 |
+| 广播连接 | Spark 保留 streamed 分布，并可扩展 Inner 的等值键。本项目沿用通过原生片段和执行计划复核的直接 probe 列，包括 Task124 的复合键 Broadcast。省略 Exchange 要求实际 Hash 键及其桶归属满足下游要求。 |
 | Filter/Project 与 Shared | 已有直接 ValueId/类型/比较语义校验及共享槽位重绑；共享证明边界和备选键完整重映射仍单独处理 |
 | Hash Join | 支持受证明的有序元组布局；Inner 保留两侧独立候选，Left/Right 及对应 Semi/Anti 仅保留合法侧，FULL 不推导多分区 Hash；不凭连接名增加证明 |
 | Sort / Limit / TopN | 当前全局实现沿 Single 或显式 Range 路径；局部 Sort 尚未普遍传递 Hash。这是后续属性/原生证明核对项，不在本次顺带扩展 |

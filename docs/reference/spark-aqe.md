@@ -103,6 +103,8 @@ Spark 规划入口将 master 的 AQE 总开关与 coalesce 开关分别冻结到
 
 native batch preparation 的通用 `adaptive_execution` 仍关闭：该通用 wrapper 尚不具备本项目执行适配；这里在同一 application 的真实 QueryExecution/RDD 和原 EP 上装配已有专用 Result action，不打开抽象 wrapper。默认 SparkPlanner 按固定源顺序先装入已有 LogicalQueryStageStrategy，使物化后 LP 中的 LogicalQueryStage 能保留其真实 PP 再规划。普通扫描、全局聚合及其他未资格形状保留各自现有执行路径。此接线不承诺完整广播、skew、DPP 或计算结构变更的重规划。
 
+同一 PG 入口也允许终端 `ShuffledHashJoin` 的两个普通 requirements Hash 读取联合合并。三个 Stage 的初始图须认证两个独立生产者及对齐的多桶输入，结果端只登记 source 控制器权限。固定 Spark 4.0.1 的 [`CoalesceShufflePartitions.collectCoalesceGroups`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) 将要求分区兼容的子树放在同一组。Lemo 逐端口核对 Spark 选定的相同完整 reducer 区间、map 覆盖及两侧发布代次，沿用同一提交围栏与回执。关闭 AQE 或合并时继续使用原 reducer 布局。此处仅适用于直连双 Hash 的现有 SHJ 结果计算。
+
 `adaptive_source_revision` 仅在原 Coordinator 已安装 source 候选并完成回执后记录，包含 `stage_id/tasks_before/tasks_after`；日志不成为安装或恢复权威。具名 PG 场景 `spark-aqe`、`spark-aqe-off`、`spark-aqe-coalesce-off` 核对真实 Portal、三份固定文件 occurrence、COUNT 及 BIGINT 输入 SUM/MIN/MAX 的单独与混合聚合、全 NULL 分组、空输入、重复值完整行袋、选中 Task 域和 source 安装事件；运行证据须以实际报告为准。下文较早切片中的默认关闭及未验证结论仅对应各自快照。
 
 PG LP 转换后的 Aggregate 与结果槽使用 DuckDB 实际绑定的返回类型，PG 临时聚合返回描述不决定内部计算类型。整数 SUM 保持 `HUGEINT` 计算与状态；派生输入与其字段引用继承子 LP 的真实类型，仅在最外层公开结果投影复用已有 `HUGEINT` → 有界 `NUMERIC` / `DECIMAL(38,0)` 导出桥，其他公共类型不一致仍拒绝。该桥不代表完整 HUGEINT 公共输出域已支持；HUGEINT 集合分支尚未接入原生公共类型绑定，保持明确拒绝。Cast 若被优化器合入 Aggregate 结果表达式，其校验通过真实类型探针重绑定，并递归验证原聚合；不把未提取的 AggregateExpression 交给局部标量编译器。PG 场景同时核对 NUMERIC/BIGINT 返回 OID。

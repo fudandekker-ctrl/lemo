@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/spark_task/completed_subquery.hpp"
@@ -250,8 +251,8 @@ std::vector<NativeTopNKey> NativeRangeShuffleBinding::keys() const {
         const auto ordinal=binding->input_ordinals().at(i);
         require(ordinal && *ordinal<layout->business_to_storage().size(),"Range key no longer names its original child occurrence");
         const auto storage=layout->business_to_storage().at(*ordinal);
-        require(!native_value_codec_type(layout->business_attributes().at(*ordinal)->data_type()) &&
-            native_range_type(layout->business_attributes().at(*ordinal)->data_type()),"Range key comparison is unsupported");
+        require(native_range_type(layout->business_attributes().at(*ordinal)->data_type()),
+            "Range key comparison is unsupported");
         result.push_back({storage,!orders[i]->direction().is_ascending(),orders[i]->null_ordering().is_nulls_first()});
     }
     return result;
@@ -1000,8 +1001,6 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             "native aggregate grouping differs from actual input occurrence");
         const auto type=key->data_type();const auto annotations=key->type_annotations();
         require(native_join_hash_type(type,true) && !type.HasAlias() &&
-            ((type.id()!=d::LogicalTypeId::UUID && type.id()!=d::LogicalTypeId::TIMESTAMP_TZ) ||
-             !request.aggregate_expressions.empty()) &&
             (!annotations || (annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null())),
             "native aggregate grouping is outside the qualified scalar domain");
         auto prepared=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(type,0));
@@ -1459,11 +1458,13 @@ void metadata(const e::window::WindowExec &node) {
         const auto rank=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
         const auto navigation=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
+        const auto runtime=e::CurrentAccess::get().cast<const c::BoundValueWindow>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
         require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
             ((rank && rank->binding_matches_input() && !node.order_spec().empty() && rank->accepts_frame(*frame)) ||
              (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
+             (runtime && runtime->function_name()!="ntile" && runtime->check_input_data_types().is_success()) ||
              (navigation && navigation->binding_matches_input() && !node.order_spec().empty() && navigation->accepts_frame(*frame)) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                 !aggregate->is_distinct())),
@@ -1520,7 +1521,7 @@ c::SortOrder::Ordering window_orders(d::Connection &connection,const e::window::
 template <class Node>
 NativeHashShuffleBinding::Ptr complete_window_parent_scope(const Node &node,
         const NativeBatchPlanningRDD &parent, NativeRDDOutputLayout::Ptr layout,
-        NativeHashShuffleBinding::Ptr sealed_hash={}) {
+        NativeHashShuffleBinding::Ptr sealed_hash={}, bool global_ntile=false) {
     auto access=e::CurrentAccess::get();
     const auto sorted=dynamic_cast<const NativeNarrowPlanningRDD *>(&parent);
     const auto sort=c::CurrentAccess::get().cast<const e::SortExec>(parent.region());
@@ -1531,7 +1532,9 @@ NativeHashShuffleBinding::Ptr complete_window_parent_scope(const Node &node,
     }
     const auto shuffle=sorted && sort?c::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent()):
         e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
-    if(shuffle && !sort->global() && (node.partition_spec().empty() || shuffle->hash_binding())) {
+    require(!global_ntile || (shuffle && sort->global() && shuffle->range_binding()),
+        "Global NTILE requires its actual complete Range Shuffle");
+    if(shuffle && (global_ntile || !sort->global()) && (node.partition_spec().empty() || shuffle->hash_binding())) {
         const auto exchange=c::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle ? shuffle->region() : e::SparkPlan::Ptr{});
         require(shuffle && exchange && !shuffle->collect_origin() && !shuffle->take_ordered_origin() &&
             parent.context()==shuffle->context() && parent.services()==shuffle->services(),
@@ -1553,7 +1556,18 @@ NativeHashShuffleBinding::Ptr complete_window_parent_scope(const Node &node,
                 dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
                 "native Window requires matching complete ordinary bucket indices");
         }
-        if(node.partition_spec().empty()) {
+        if (global_ntile) {
+            const auto binding=shuffle->range_binding();
+            binding->validate();
+            require(binding->actual()->fast_equals(*exchange) &&
+                binding->parent()->native_core()==shuffle->parent()->native_core() &&
+                binding->partitioner().num_partitions()==int32_t(parts->size()),
+                "Global NTILE changed its prepared Range producer");
+            const auto order=node.order_spec(), actual_order=sort->sort_order();
+            require(order.size()==actual_order.size(),"Global NTILE Range order width differs");
+            for (size_t i=0;i<order.size();++i)
+                require(order[i]->fast_equals(*actual_order[i]),"Global NTILE Range order differs");
+        } else if(node.partition_spec().empty()) {
             require(exchange->output_partitioning()->num_partitions()==1 &&
                 parts->size()==1,
                 "native Window global ranking requires original Single Shuffle");
@@ -1597,6 +1611,8 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         const NativeBatchPlanningRDD &parent,NativeHashShuffleBinding::Ptr sealed_hash={}) {
     auto access=e::CurrentAccess::get();
     metadata(node);
+    require(!node.uses_global_ntile_phases() || !NativeWindowBinding::global_ntile_counts(node).empty(),
+        "Global NTILE phase selection requires a complete constant NTILE window");
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
         parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
         "native Window differs from its actual complete parent domain");
@@ -1606,6 +1622,7 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         require(parent.partitions()->at(i) && parent.partitions()->at(i)->index()==int32_t(i),
             "native Window parent has inconsistent actual partition indices");
     if(const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&parent)) {
+        require(!node.uses_global_ntile_phases(),"Global NTILE cannot consume truncated WindowGroupLimit input");
         candidate->validate();
         for(const auto &named:node.window_expressions()) {
             const auto alias=access.cast<const c::Alias>(named);
@@ -1645,7 +1662,7 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         }
         return candidate->hash_binding();
     }
-    return complete_window_parent_scope(node,parent,layout,sealed_hash);
+    return complete_window_parent_scope(node,parent,layout,sealed_hash,node.uses_global_ntile_phases());
 }
 } // namespace
 
@@ -1663,6 +1680,60 @@ NativeHashShuffleBinding::Ptr qualify_native_window_group_limit_input(
         require(parent.partitions()->at(i) && parent.partitions()->at(i)->index()==int32_t(i),
             "WindowGroupLimit Final has inconsistent actual partition indices");
     return complete_window_parent_scope(node,parent,layout,sealed_hash);
+}
+
+std::vector<uint32_t> NativeWindowBinding::global_ntile_counts(const e::window::WindowExec &node) {
+    const auto orders=node.order_spec();
+    const auto windows=node.window_expressions();
+    if (!node.child() || !node.partition_spec().empty() || orders.empty() || windows.empty()) return {};
+    auto access=e::CurrentAccess::get();
+    const auto attributes=node.child()->output();
+    const c::AttributeSeq input(attributes);
+    for (const auto &order:orders) {
+        const auto key=access.cast<const c::AttributeReference>(order->child());
+        const auto index=key?input.index_of(key->expr_id()):-1;
+        if (index<0 || !same_key_reference(*key,*attributes[size_t(index)])) return {};
+    }
+    std::vector<uint32_t> result;
+    result.reserve(windows.size());
+    for (const auto &named:windows) {
+        const auto alias=access.cast<const c::Alias>(named);
+        const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
+        const auto tile=expression?access.cast<const c::NTile>(expression->window_function()):nullptr;
+        if (!tile || !tile->binding_matches_input() || !expression->resolved()) return {};
+        const auto count=tile->definition()->bucket_count();
+        if (!count || *count<=0 || tile->definition()->uses_runtime_buckets()) return {};
+        const auto spec=expression->window_spec();
+        const auto frame=access.cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
+        const auto actual_order=spec->order_spec();
+        if (!frame || !tile->accepts_frame(*frame) || !spec->partition_spec().empty() ||
+            actual_order.size()!=orders.size()) return {};
+        for (size_t i=0;i<orders.size();++i)
+            if (!actual_order[i]->fast_equals(*orders[i])) return {};
+        result.push_back(uint32_t(*count));
+    }
+    return result;
+}
+
+bool NativeWindowBinding::global_ntile_order_matches(d::Connection &connection, const e::window::WindowExec &node,
+        const NativeRankContract &rank) {
+    const auto attributes=node.child()->output();
+    if (rank.data_columns!=attributes.size()) return false;
+    if (rank.role==NativeRankRole::Prefix) return rank.keys.empty() && rank.key_types.empty();
+    const auto orders=window_orders(connection,node);
+    if (rank.keys.size()!=orders.size() || rank.key_types.size()!=orders.size()) return false;
+    const c::AttributeSeq input(attributes);
+    auto access=e::CurrentAccess::get();
+    for (size_t i=0;i<orders.size();++i) {
+        const auto &order=orders[i];
+        const auto key=access.cast<const c::AttributeReference>(order->child());
+        if (!key) return false;
+        const auto ordinal=input.index_of(key->expr_id());
+        if (ordinal<0 || !(rank.keys[i]==NativeTopNKey{uint32_t(ordinal),
+                !order->direction().is_ascending(),order->null_ordering().is_nulls_first()}) ||
+            rank.key_types[i]!=native_physical::comparison(key->data_type()).domain) return false;
+    }
+    return true;
 }
 
 NativeWindowBinding::GCArgs NativeWindowBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,

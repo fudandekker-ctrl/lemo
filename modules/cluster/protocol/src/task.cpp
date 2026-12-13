@@ -104,7 +104,8 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
             std::all_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input) { return input.parquet_read_schema.empty(); }),
             "terminal Skew Join requires an isolated Result Task");
     if (protocol == 109) require(!spec.table_output, "Sample Task table writes are not qualified");
-    if (protocol == ordered_join_wide_payload_protocol || protocol == replicate_rows_wide_multiplier_protocol)
+    if (protocol == ordered_join_wide_payload_protocol || protocol == replicate_rows_wide_multiplier_protocol ||
+        protocol == composite_broadcast_lineage_protocol)
         require(!spec.table_output &&
             std::none_of(spec.output_ports.begin(), spec.output_ports.end(),
                 [](const auto &output) { return output.layout == OutputLayout::RoundRobin; }) &&
@@ -620,7 +621,9 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         !fragment.output_lineage.empty(),"Window lineage requires an isolated keyed Window");
     const bool inherited_join=fragment.format_version==60;
     const bool composite_join=(is_ordered_join_format(fragment.format_version)) || fragment.format_version==51 || inherited_join;
-    if(inherited_join) require(fragment.partitioning.scope==NativePartitionScope::HashJoin,"composite inherited domain requires Hash Join");
+    if(inherited_join) require(fragment.partitioning.scope==NativePartitionScope::HashJoin ||
+        (fragment.partitioning.scope==NativePartitionScope::BroadcastJoin && !fragment.output_lineage.empty()),
+        "composite inherited domain requires Hash Join or a visible Broadcast stream key");
     if(composite_join) require(fragment.sources.size()==2 && ((is_ordered_join_format(fragment.format_version))?fragment.partitioning.keys.size()>=2:fragment.partitioning.keys.size()>2) && fragment.partitioning.keys.size()<=max_entries &&
         fragment.partitioning.keys.size()%2==0 &&
         (fragment.partitioning.scope==NativePartitionScope::HashJoin || fragment.partitioning.scope==NativePartitionScope::BroadcastJoin) &&
@@ -669,7 +672,12 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
                 outputs.insert(lineage.output).second,"native lineage field/type mismatch");
         }
     }
-    require(!fragment.payload.empty() && fragment.payload.size() <= native_fragment_payload_limit(fragment.format_version), "native fragment payload limit");
+    const auto payload_limit = native_fragment_payload_limit(fragment.format_version);
+    if (fragment.payload.empty() || fragment.payload.size() > payload_limit) {
+        require(false, "native fragment payload limit (format " + std::to_string(fragment.format_version) +
+            ", scope " + std::to_string(static_cast<unsigned>(fragment.partitioning.scope)) +
+            ", bytes " + std::to_string(fragment.payload.size()) + ", limit " + std::to_string(payload_limit) + ")");
+    }
     require(fragment.sources.size() <= 128, "native source count limit");
     validate_storage_schema(fragment.output_schema);
     std::set<uint32_t> ports;
@@ -918,7 +926,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     if(fragment.format_version==64 || fragment.format_version==20 || fragment.format_version==34 || fragment.format_version==35 || fragment.format_version==53)require(!fragment.join_keys && !fragment.topn && !fragment.range && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.window_ranges && !fragment.window_values && !fragment.set_operations && (!fragment.any_join || fragment.format_version==64 || fragment.format_version==34 || fragment.format_version==35 || fragment.format_version==53) && !fragment.window && !fragment.window_frames && !fragment.composition && (fragment.format_version==64 || fragment.format_version==53 || fragment.state_codec==(fragment.format_version==35)), "non-equi Join requires clean graph");
     require((partition.scope==NativePartitionScope::BroadcastJoin || partition.scope==NativePartitionScope::PartitionedNestedLoopJoin)==bool(partition.broadcast),"native Broadcast identity/scope mismatch");
     if(partition.broadcast) {
-        require((((fragment.format_version==17 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56) || fragment.format_version==51) && fragment.join_keys) || fragment.format_version==64 || fragment.format_version==20 || fragment.format_version==34 || fragment.format_version==35 || fragment.format_version==53) && !fragment.topn && fragment.sources.size()==2 &&
+        require((((fragment.format_version==17 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56) || fragment.format_version==51 || fragment.format_version==60) && fragment.join_keys) || fragment.format_version==64 || fragment.format_version==20 || fragment.format_version==34 || fragment.format_version==35 || fragment.format_version==53) && !fragment.topn && fragment.sources.size()==2 &&
             partition.broadcast->build_port && partition.broadcast->probe_port && partition.broadcast->build_port!=partition.broadcast->probe_port,
             "invalid native Broadcast Join identity");
         for(const auto port:{partition.broadcast->build_port,partition.broadcast->probe_port})
@@ -1150,7 +1158,8 @@ static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const N
     if(fragment.format_version==63)return 74;
     if(fragment.format_version==62)return 73;
     if(fragment.format_version==61)return 72;
-    if(fragment.format_version==60)return 71;
+    if(fragment.format_version==60)
+        return fragment.partitioning.scope==NativePartitionScope::BroadcastJoin ? composite_broadcast_lineage_protocol : 71;
     if(fragment.format_version==59)return 70;
     if(fragment.format_version==58)return 69;
     if(fragment.format_version==57)return 68;
@@ -1237,6 +1246,8 @@ bool is_native_range_sample(const NativeTaskFragment &fragment) { return fragmen
 NativeTaskFragment make_native_range_sample(const NativeTaskFragment &input, const NativeRangeSampleSpec &sample, bool general) {
     require(!is_native_range_sample(input) && !is_native_range_map(input) && (general || (!is_native_region(input) && !is_native_tail(input))), "nested Range sample/region input is not supported");
     validate_native_task_fragment(input);
+    require(native_task_protocol(input)!=composite_broadcast_lineage_protocol,
+        "Range sample envelope cannot carry composite Broadcast lineage capability");
     if(general && is_native_region(input)) {
         const auto region=decode_native_region(input);
         require(region.outputs.size()==1 && region.outputs.front().port==0,
@@ -1335,6 +1346,8 @@ bool is_native_range_map(const NativeTaskFragment &fragment) { return fragment.f
 NativeTaskFragment make_native_range_map(const NativeTaskFragment &input,const NativeRangeMapSpec &map, bool general) {
     require(!is_native_range_sample(input) && !is_native_range_map(input) && (general || (!is_native_region(input) && !is_native_tail(input))),"nested Range map input is not supported");
     validate_native_task_fragment(input);
+    require(native_task_protocol(input)!=composite_broadcast_lineage_protocol,
+        "Range map envelope cannot carry composite Broadcast lineage capability");
     if(general && is_native_region(input)) {
         const auto region=decode_native_region(input);
         require(region.outputs.size()==1 && region.outputs.front().port==0,
@@ -1473,7 +1486,21 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
     }
     out<<"outputs "<<region.outputs.size()<<'\n';
     for(const auto &v:region.outputs)out<<v.port<<' '<<v.node<<'\n';
-    fragment.payload=out.str();validate_native_fragment_impl(fragment,false);
+    fragment.payload = out.str();
+    if (fragment.payload.size() > native_fragment_payload_limit(fragment.format_version)) {
+        std::string components;
+        for (size_t i = 0; i < std::min<size_t>(children.size(), 16); ++i) {
+            if (i != 0) components += ", ";
+            components += std::to_string(children[i]->fragment().format_version) + ":" +
+                std::to_string(children[i]->encoded_fragment().size());
+        }
+        if (children.size() > 16) components += ", ...";
+        require(false, "native fragment payload limit (format 26, bytes " +
+            std::to_string(fragment.payload.size()) + ", limit " +
+            std::to_string(native_fragment_payload_limit(fragment.format_version)) +
+            ", child formats and encoded sizes [" + components + "])");
+    }
+    validate_native_fragment_impl(fragment,false);
     std::ostringstream encoded;native_fragment(encoded,fragment);
     auto wire=encoded.str();require(wire.size()<=16*1024*1024 && wire.find('\0')==std::string::npos,"task base payload limit/NUL");
     std::vector<TaskMetricsBinding> metrics;
@@ -1507,7 +1534,8 @@ static uint32_t base_task_protocol(const TaskSpec &spec) {
     const auto protocol=spec.computation_base ? spec.computation_base->required_protocol() :
         (fragment?native_task_protocol(*fragment):0);
     if (is_terminal_skew_join_task_protocol(protocol) || protocol == ordered_outer_join_lineage_protocol ||
-        protocol == ordered_join_wide_payload_protocol || protocol == replicate_rows_wide_multiplier_protocol || protocol == 103) return protocol;
+        protocol == ordered_join_wide_payload_protocol || protocol == replicate_rows_wide_multiplier_protocol ||
+        protocol == composite_broadcast_lineage_protocol || protocol == 103) return protocol;
     if(protocol==86 || protocol==88 || protocol==90 || protocol==93 || (protocol==104 || protocol==105 || protocol==106 || protocol==107 || protocol==109 || protocol==ordered_inner_join_lineage_protocol || protocol==111 || protocol==112 || protocol==ordered_mark_join_protocol))return protocol;
     if (spec.table_output && !spec.table_output->upload_registry.empty())
         return spec.table_output->identity_partition_source ? 79 : 81;
@@ -1546,12 +1574,13 @@ uint32_t task_protocol_without_round_robin(const TaskSpec &spec) {
 }
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    const auto base = task_protocol_without_round_robin(spec);
+    if (base == composite_broadcast_lineage_protocol) return base;
     if (spec.table_output && spec.table_output->partition_spec) {
         const auto count = spec.table_output->partition_spec->additional_fields.size();
         if (count > 1) return counted_partition_spec_task_protocol;
         return count ? multi_field_partition_task_protocol : fixed_partition_spec_task_protocol;
     }
-    const auto base = task_protocol_without_round_robin(spec);
     if (!round_robin_task(spec)) return base;
     return base == ordered_outer_join_lineage_protocol ? ordered_outer_join_round_robin_protocol : round_robin_task_protocol;
 }
@@ -1838,7 +1867,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     }
     const auto storage_version = wire_version;
     bool versioned_storage = false;
-    if (storage_version == 109 || storage_version == ordered_inner_join_lineage_protocol || storage_version == 111 || storage_version == 112 || storage_version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(storage_version) || storage_version==ordered_outer_join_lineage_protocol || storage_version==ordered_join_wide_payload_protocol || storage_version==replicate_rows_wide_multiplier_protocol) {
+    if (storage_version == composite_broadcast_lineage_protocol || storage_version == 109 || storage_version == ordered_inner_join_lineage_protocol || storage_version == 111 || storage_version == 112 || storage_version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(storage_version) || storage_version==ordered_outer_join_lineage_protocol || storage_version==ordered_join_wide_payload_protocol || storage_version==replicate_rows_wide_multiplier_protocol) {
         const auto position = in.tellg(); std::string tag;
         require(bool(in >> tag), "missing versioned Task header");
         versioned_storage = tag == "storage_task_protocol";
@@ -1865,7 +1894,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         if(wire_version>=57) {
             field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);
             field(in,"computation_task_protocol");version=number(in,current_task_protocol);
-            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86 || version==87 || version==88 || version==89 || version==90 || version==91 || version==92 || version==93 || version==94 || version==95 || version==96 || version==97 || version==98 || version==99 || version==100 || version==101 || version==102 || version==104 || version==105 || version==106 || version==107 || version==109 || version==ordered_inner_join_lineage_protocol || version==111 || version==112 || version==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol || version==ordered_join_wide_payload_protocol || version==replicate_rows_wide_multiplier_protocol),"invalid wrapped Task protocol");
+            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86 || version==87 || version==88 || version==89 || version==90 || version==91 || version==92 || version==93 || version==94 || version==95 || version==96 || version==97 || version==98 || version==99 || version==100 || version==101 || version==102 || version==104 || version==105 || version==106 || version==107 || version==109 || version==ordered_inner_join_lineage_protocol || version==111 || version==112 || version==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol || version==ordered_join_wide_payload_protocol || version==replicate_rows_wide_multiplier_protocol || version==composite_broadcast_lineage_protocol),"invalid wrapped Task protocol");
         }
         if(wire_version==87 || wire_version==89 || wire_version==91 || wire_version==92) {
             std::string partition;require(bool(in>>partition) &&
@@ -1971,7 +2000,11 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require(fragment->format_version!=61 || version==72,"Window lineage requires Task72");
         if(version==71) require(computation_protocol==71 && (fragment->format_version==60 || is_native_region(*fragment)),"Task71 requires inherited composite Hash Join domain");
         require(computation_protocol!=71 || wire_version==71,"composite inherited wrapper requires Task71");
-        require(fragment->format_version!=60 || version==71,"composite inherited Join requires Task71");
+        require((version==composite_broadcast_lineage_protocol)==(computation_protocol==composite_broadcast_lineage_protocol) &&
+            (computation_protocol!=composite_broadcast_lineage_protocol || wire_version==composite_broadcast_lineage_protocol),
+            "composite Broadcast lineage requires its Task capability");
+        require(fragment->format_version!=60 || version==71 || version==composite_broadcast_lineage_protocol,
+            "composite inherited Join requires its Task capability");
         if(version==70) require(computation_protocol==70 && (fragment->format_version==59 || is_native_region(*fragment)),"Task70 requires composite Set");
         require(computation_protocol!=70 || wire_version==70,"composite Set wrapper requires Task70");
         require(fragment->format_version!=59 || version==70,"composite Set requires Task70");
@@ -2029,7 +2062,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
         require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
         const bool skip_legacy_version_mapping = version == 17 || version == 23 || version == 25 ||
-            (version >= 34 && version <= 77) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85 || version == 86 || version == 87 || version == 88 || version == 89 || version == 90 || version == 91 || version == 92 || version == 93 || version == 94 || version == 95 || version == 96 || version == 97 || version == 98 || version == 99 || version == 100 || version == 101 || version == 102 || version == 104 || version == 105 || version == 106 || version == 107 || version == 109 || version == ordered_inner_join_lineage_protocol || version == 111 || version == 112 || version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol || version==ordered_join_wide_payload_protocol || version==replicate_rows_wide_multiplier_protocol;
+            version == composite_broadcast_lineage_protocol || (version >= 34 && version <= 77) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85 || version == 86 || version == 87 || version == 88 || version == 89 || version == 90 || version == 91 || version == 92 || version == 93 || version == 94 || version == 95 || version == 96 || version == 97 || version == 98 || version == 99 || version == 100 || version == 101 || version == 102 || version == 104 || version == 105 || version == 106 || version == 107 || version == 109 || version == ordered_inner_join_lineage_protocol || version == 111 || version == 112 || version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol || version==ordered_join_wide_payload_protocol || version==replicate_rows_wide_multiplier_protocol;
         require(skip_legacy_version_mapping || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
         require(skip_legacy_version_mapping || version==computation_protocol, "native aggregate Task version mismatch");
 

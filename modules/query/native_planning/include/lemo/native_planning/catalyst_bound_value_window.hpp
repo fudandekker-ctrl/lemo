@@ -3,12 +3,8 @@
 #include "lemo/catalyst/expressions/window_functions.hpp"
 
 namespace lemo::catalyst {
-// PG 17.4 windowfuncs.c metadata, consumed by standard Window. Unlike
-// Spark's foldable-control NthValue/LeadLag, PG retains row-dependent
-// controls and evaluates a navigation default only outside the partition.
-// The adapter uses standard NthValue/Lead/Lag when literal controls suffice.
-// Runtime NTILE is bound independently by the native ranking provider.
-// Arguments stay inside the call; this descriptor contains no evaluator.
+// PG-owned arguments for the native DuckDB value window. Controls outside
+// the standard frozen domain stay in the call for DuckDB to evaluate.
 class BoundValueWindow final : public AggregateFunction, public AggregateWindowFunction {
     using Fields=PlanningFields<std::string,std::vector<cppgc::Member<const Expression>>>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };
@@ -32,6 +28,7 @@ public:
         : AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
     const std::string &function_name() const { return fields_.get<0>(); }
     PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<1>()); }
+    bool keeps_arguments_in_frame() const override { return true; }
     bool value_ignores_frame() const { return function_name()=="lead" || function_name()=="lag" || function_name()=="ntile"; }
     duckdb::LogicalType data_type() const override {
         return function_name()=="ntile"?duckdb::LogicalType::INTEGER:children()[0]->data_type();
@@ -71,11 +68,8 @@ public:
     std::string arg_string(int32_t) const override { return function_name(); }
     std::string code_arguments() const override { return quote_json(function_name()); }
     JsonFields json_fields() const override {
-        return {{"function",quote_json(function_name())},{"semanticSource",quote_json("postgresql-17.4")},
-            {"respectNulls","true"},{"valueIgnoresFrame",value_ignores_frame()?"true":"false"},
-            {"controlEvaluation",quote_json(function_name()=="ntile"?"until_partition_initialized":"current_row")},
-            {"nullControlReturnsNull","true"},{"navigationDefault",quote_json(function_name()=="lead" || function_name()=="lag"?"only_if_target_outside_partition":"not_applicable")},
-            {"valueEvaluation",quote_json(function_name()=="ntile"?"not_applicable":function_name()=="nth_value"?"target_frame_row":"target_partition_row")}};
+        return {{"function",quote_json(function_name())},{"semanticSource",quote_json("duckdb-2.0.0")},
+            {"respectNulls","true"},{"valueIgnoresFrame",value_ignores_frame()?"true":"false"}};
     }
 protected:
     Ptr copy_with_children(Children children) const override {

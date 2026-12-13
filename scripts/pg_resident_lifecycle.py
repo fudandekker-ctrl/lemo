@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import struct
+import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -415,7 +416,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             for value in (minimum, maximum):
                 query(f'SET {parameter}={value}')
                 assert query(show) == [[str(value)]], (parameter, value)
-            for value in (minimum - 1, maximum + 1, "'not_an_integer'", "'1.5'"):
+            # PostgreSQL rounds fractional GUC input before applying the integer bounds.
+            query(f"SET {parameter}='{minimum}.75'")
+            assert query(show) == [[str(minimum + 1)]], parameter
+            query(f'SET {parameter}={maximum}')
+            for value in (minimum - 1, maximum + 1, "'not_an_integer'", f"'{maximum}.75'"):
                 sql = f'SET {parameter}={value}'
                 tags = []
                 rows, errors, description, _ = client.query(sql, command_tags=tags)
@@ -665,6 +670,45 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert tags == ['CREATE VIEW'], tags
         failed(create_view, '42P07')
         assert query('SELECT order_key FROM public.basic_orders_view') == [['1']]
+        query('CREATE ROLE lemo_reader')
+        query('CREATE VIEW public.invoker_orders_view WITH (security_invoker = true) AS '
+              'SELECT user_id FROM business.orders WHERE user_id=1')
+        query('CREATE VIEW public.function_orders_view AS '
+              'SELECT abs(user_id) AS order_key FROM business.orders WHERE user_id=1')
+        try:
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader')
+            query('GRANT SELECT ON public.basic_orders_view, public.invoker_orders_view, '
+                  'public.function_orders_view TO lemo_reader')
+            query('SET ROLE lemo_reader')
+            try:
+                assert query('SELECT order_key FROM public.basic_orders_view') == [['1']]
+                assert query('SELECT order_key FROM public.function_orders_view') == [['1']]
+                failed('SELECT user_id FROM public.invoker_orders_view', '42501')
+            finally:
+                query('RESET ROLE')
+            query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
+            query('SET ROLE lemo_reader')
+            try:
+                assert query('SELECT user_id FROM public.invoker_orders_view') == [['1']]
+            finally:
+                query('RESET ROLE')
+            query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
+            query('REVOKE SELECT ON public.basic_orders_view FROM lemo_reader')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.abs(bigint) FROM PUBLIC')
+            query('SET ROLE lemo_reader')
+            try:
+                failed('SELECT order_key FROM public.basic_orders_view', '42501')
+                failed('SELECT user_id FROM public.invoker_orders_view', '42501')
+                failed('SELECT order_key FROM public.function_orders_view', '42501')
+                failed('SELECT order_key FROM (SELECT order_key FROM public.function_orders_view) nested', '42501')
+            finally:
+                query('RESET ROLE')
+                query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC')
+        finally:
+            query('DROP VIEW public.invoker_orders_view')
+            query('DROP VIEW public.function_orders_view')
+            query('DROP OWNED BY lemo_reader')
+            query('DROP ROLE lemo_reader')
         view_oid = "'public.basic_orders_view'::regclass"
         view_comment = f"SELECT pg_catalog.obj_description({view_oid}, 'pg_class')"
         column_comment = f"SELECT pg_catalog.col_description({view_oid}, 1)"
@@ -933,7 +977,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query(f'DROP VIEW {view_columns}')
 
     typed_view = 'public.basic_numeric_typmod_view'
-    query(f'CREATE VIEW {typed_view} AS SELECT 1.25::NUMERIC(12,2) AS amount')
+    typed_source = ' FROM business.orders WHERE user_id=1'
+    query(f'CREATE VIEW {typed_view} AS SELECT 1.25::NUMERIC(12,2) AS amount' + typed_source)
     try:
         metadata_sql = (
             "SELECT attrelid::text, pg_catalog.format_type(atttypid, atttypmod) "
@@ -942,11 +987,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         metadata = query(metadata_sql)
         assert len(metadata) == 1 and metadata[0][1] == 'numeric(12,2)', metadata
         for target in ('NUMERIC(13,2)', 'NUMERIC(12,3)', 'NUMERIC'):
-            sql = f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::{target} AS amount'
+            sql = f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::{target} AS amount' + typed_source
             failed(sql, '42P16')
             assert query(metadata_sql) == metadata, sql
             assert query(f'SELECT amount FROM {typed_view}') == [['1.25']], sql
-        query(f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::NUMERIC(12,2) AS amount')
+        query(f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::NUMERIC(12,2) AS amount' + typed_source)
         assert query(metadata_sql) == metadata
         assert query(f'SELECT amount FROM {typed_view}') == [['2.50']]
     finally:
@@ -1477,7 +1522,52 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(partition_setting) == original_partitions
         assert query(count_orders) == [['1000']]
         empty_registry()
-    for statement in ('COMMIT AND CHAIN', 'END AND CHAIN'):
+    chain_statements = ('COMMIT AND CHAIN', 'END AND CHAIN')
+    oracle_data = root / 'chain-oracle'
+    run([install/'bin/initdb', '-D', oracle_data, '-A', 'trust', '--no-locale', '--encoding=UTF8'])
+    with (root/'chain-oracle.log').open('w') as log:
+        oracle_process = subprocess.Popen(
+            [str(install/'bin/postgres'), '-D', str(oracle_data), '-k', str(sockets), '-p', '55440', '-h', ''],
+            stdout=log, stderr=log)
+    children.append(oracle_process)
+    deadline = time.monotonic() + 15
+    oracle_client = None
+    while oracle_client is None:
+        try:
+            oracle_client = Client(sockets/'.s.PGSQL.55440')
+        except OSError:
+            assert oracle_process.poll() is None and time.monotonic() < deadline, (root/'chain-oracle.log').read_text()
+            time.sleep(.02)
+    clients.append(oracle_client)
+    def oracle_query(sql):
+        rows, errors, _, _ = oracle_client.query(sql)
+        assert not errors, (sql, errors)
+        return rows
+    try:
+        assert oracle_query('SHOW shared_preload_libraries') == [['']]
+        chain_settings = {}
+        for statement in chain_statements:
+            oracle_query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+            try:
+                _, errors, _, _ = oracle_client.query('ROLLBACK TO SAVEPOINT missing_chain_point')
+                assert errors and errors[0]['C'] == '3B001', (statement, errors)
+                oracle_tags = []
+                rows, errors, description, _ = oracle_client.query(statement, command_tags=oracle_tags)
+                assert not rows and not errors and description is None and oracle_tags == ['ROLLBACK'], (
+                    statement, rows, errors, description, oracle_tags
+                )
+                chain_settings[statement] = tuple(oracle_query('SHOW '+setting)
+                    for setting in ('transaction_read_only', 'transaction_isolation'))
+            finally:
+                oracle_query('ROLLBACK')
+        (root/'aborted-chain-oracle.json').write_text(json.dumps(chain_settings, indent=2))
+    finally:
+        oracle_client.close()
+        clients.remove(oracle_client)
+        oracle_process.terminate()
+        oracle_process.wait(timeout=15)
+        children.remove(oracle_process)
+    for statement in chain_statements:
         query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
         try:
             query('SET SESSION lemo.query_partitions = 9')
@@ -1489,8 +1579,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 statement, rows, errors, description, tags
             )
             assert query(partition_setting) == original_partitions, statement
-            assert query('SHOW transaction_read_only') == [['on']], statement
-            assert query('SHOW transaction_isolation') == [['read committed']], statement
+            expected_read_only, expected_isolation = chain_settings[statement]
+            assert query('SHOW transaction_read_only') == expected_read_only, statement
+            assert query('SHOW transaction_isolation') == expected_isolation, statement
+            if expected_read_only == [['off']]:
+                failed(count_orders, '25006')
+                query('ROLLBACK AND CHAIN')
+                query('SET TRANSACTION READ ONLY')
             query('SAVEPOINT chained_after_failure')
             query('RELEASE SAVEPOINT chained_after_failure')
             assert query(count_orders) == [['1000']], statement
@@ -2075,8 +2170,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     )
     cursor_entry = query(cursor_catalog)
     assert len(cursor_entry) == 1, cursor_entry
-    name, holdable, binary, scrollable, statement, creation_time = cursor_entry[0]
-    assert (name, holdable, binary, scrollable) == ('fetch_syntax_cursor', 'f', 'f', 'f'), cursor_entry
+    name, holdable, is_binary, scrollable, statement, creation_time = cursor_entry[0]
+    assert (name, holdable, is_binary, scrollable) == ('fetch_syntax_cursor', 'f', 'f', 'f'), cursor_entry
     assert 'SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id' in statement, cursor_entry
     assert creation_time, cursor_entry
     for statement, expected in (
@@ -2128,7 +2223,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert description[2:end] == b"user_id", (statement, description)
         assert struct.unpack_from("!I", description, end + 7)[0] == 20, (statement, description)
     query('CLOSE fetch_syntax_cursor')
-    for requested in (3, 10, 9223372036854775807):
+    # PostgreSQL parses explicit FETCH and MOVE counts as signed integer tokens.
+    for requested in (3, 10, 2147483647):
         query(f'DECLARE bounded_fetch_cursor NO SCROLL {cursor_body}')
         sql = f'FETCH FORWARD {requested} FROM bounded_fetch_cursor'
         for expected in ([['0'], ['1'], ['2']], []):
@@ -2158,7 +2254,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     check_move('MOVE FORWARD 1 FROM moving_cursor', 1)
     assert query('FETCH NEXT FROM moving_cursor') == [['2']]
     assert query('FETCH NEXT FROM moving_cursor') == []
-    for requested in (2, 10, 9223372036854775807):
+    for requested in (2, 10, 2147483647):
         query(f'DECLARE bounded_move_cursor NO SCROLL {cursor_body}')
         assert query('FETCH NEXT FROM bounded_move_cursor') == [['0']]
         sql = f'MOVE FORWARD {requested} FROM bounded_move_cursor'

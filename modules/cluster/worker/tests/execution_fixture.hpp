@@ -41,14 +41,19 @@ inline lemo::Expression column(uint32_t input, const lemo::ColumnField &field) {
 }
 inline void write_native_query_fixture(lemo::NativeQuery query,const std::string &name,
     const lemo::TableDefinition &fixed,const std::filesystem::path &source,
-    const lemo::Schema &output_schema,const std::filesystem::path &output) {
+    const lemo::Schema &output_schema,const std::filesystem::path &output,
+    const std::string &time_zone = {}) {
     using namespace lemo;
     query.native_blocks.at(query.native_root-1).output_schema=output_schema;
     const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
-        test::fixed_task_fragment(query,{{name,fixed}})));
+        test::fixed_task_fragment(query,{{name,fixed}},time_zone)));
     require(fragment.sources.size()==1,"native query fixture lost its single scan dependency");
     NativeFileInput input;input.port=fragment.sources.front().port;input.locations={source.string()};
-    const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+    const DuckDBPlan plan{[fragment,input,time_zone](duckdb::Connection &connection) {
+        if (!time_zone.empty()) {
+            const auto result = connection.Query("SET TimeZone = 'UTC'");
+            if (result->HasError()) throw std::invalid_argument(result->GetError());
+        }
         return restore_native_task(connection,fragment,{input});
     }};
     DuckDBExecutor executor(output.string()+".spill");

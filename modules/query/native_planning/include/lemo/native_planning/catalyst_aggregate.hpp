@@ -89,6 +89,7 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_la
 // Private Count(y,x,...) definition: its COUNTSTAR filter refers to every
 // argument slot. Window consumers evaluate those occurrences once beforehand.
 bool native_tuple_count(const catalyst::AggregateFunction &);
+bool native_regression_count(const catalyst::NativeAggregateFunction &);
 // Fixed regression states have source-defined merge semantics. Keep their
 // native floating-point order-dependence metadata; this is not a sort proof.
 bool native_regression_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);

@@ -45,6 +45,10 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 
 受限Spark聚合后继因此须在最终公开输出资格处拒绝需要private carrier转换的类型，中间state仍沿原codec；不能偷偷cast SUM或把UUID作为整数结果交付。HUGEINT完整公开结果支持留本owner后续：应由原ResultDescriptor/stream扩展明确native逻辑类型、载体、metadata复验与错误/取消交接，核对PG Describe/结果类型及恢复；必要公共协议变化另行讨论。该待办尚未实现，不扩展为现有旧链全部SUM行为结论，也不因本地batch state测试关闭。
 
+有界标量子查询可在内部准备动作中读取单列 HUGEINT。实际 CollectLimit 最多交付两行及一个结果文件，读取方使用同一文件的原生类型元数据校验已有原生列适配，再把原生批次交给标量收集器。零行及多行仍按原有标量合同处理。公开 PG 输出继续通过已绑定的公开类型转换。
+
+去关联的整数 SUM 可以经已有 Broadcast 准备动作传递 HUGEINT。准备动作在提交前将临时结果改成实际 Broadcast Exchange 并重新验证。消费方沿现有原生列适配校验文件类型与槽位，公开投影使用既有 NUMERIC 表示。
+
 ## 验证入口与限制
 
 结果发布、消费、保留及重开由 `result_retention`、`worker_output_contract`、`worker_result_store`、`result_cursor`、`hdfs_result_contract`、`s3_write`、`hdfs_transport` 及 PG 对应入口分层覆盖。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。

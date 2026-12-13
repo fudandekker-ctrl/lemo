@@ -20,7 +20,7 @@ from pyiceberg.types import (
 
 def exercise(binary, endpoint, store, root, schema, run, query, client, new_client, faults,
              restart_pg, restart_metadata, restart_master, reads_drained):
-    def rows(sql, args=()):
+    def catalog_rows(sql, args=()):
         with sqlite3.connect(store / 'catalog.db') as db:
             return db.execute(sql, args).fetchall()
 
@@ -35,7 +35,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert errors and errors[0]['C'] == code, (sql, errors)
 
     def latest(name):
-        return rows("SELECT c.operation,c.acknowledged,o.state FROM ice_schema_clients c JOIN ice_operations o "
+        return catalog_rows("SELECT c.operation,c.acknowledged,o.state FROM ice_schema_clients c JOIN ice_operations o "
                     "ON c.catalog=o.catalog AND c.operation=o.operation WHERE c.base='create' AND o.name=? "
                     "ORDER BY c.rowid DESC LIMIT 1", (name,))[0]
 
@@ -43,7 +43,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         wait_for(lambda: latest(name)[1:] == (1, state), (name, state, 'CREATE did not converge'))
 
     def table(name):
-        return rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
+        return catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
 
     query('CREATE SCHEMA created')
     query('CREATE SCHEMA created_peer')
@@ -53,7 +53,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert client.tags == ['CREATE TABLE'], (target, client.tags)
         query(f'INSERT INTO {target} SELECT user_id FROM business.input WHERE user_id={key}')
         assert client.tags == ['INSERT 0 1'], (target, client.tags)
-    peer_table = rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'")
+    peer_table = catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'")
     local_table = table('same_name')
     assert len(peer_table) == len(local_table) == 1 and local_table[0][0] != peer_table[0][0]
     assert query("SELECT 'created.same_name'::regclass::oid <> 'created_peer.same_name'::regclass::oid") == [['t']]
@@ -66,12 +66,12 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert query('SELECT user_id FROM created_peer.same_name ORDER BY user_id') == [['1'], ['2']]
         assert query('SELECT user_id FROM created.same_name') == [['1']]
         assert table('same_name') == local_table
-        peer_table = rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'")
+        peer_table = catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'")
         query('SET search_path TO created,created_peer')
         query('INSERT INTO same_name SELECT user_id FROM business.input WHERE user_id=2')
         assert client.tags == ['INSERT 0 1'], client.tags
         assert query('SELECT user_id FROM created.same_name ORDER BY user_id') == [['1'], ['2']]
-        assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
+        assert catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
         assert query("SELECT to_regclass('same_name') = 'created.same_name'::regclass") == [['t']]
         query('DROP TABLE same_name')
         assert client.tags == ['DROP TABLE'], client.tags
@@ -79,7 +79,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert query("SELECT to_regclass('created.same_name') IS NULL") == [['t']]
         assert query("SELECT to_regclass('same_name') = 'created_peer.same_name'::regclass") == [['t']]
         assert query('SELECT user_id FROM same_name ORDER BY user_id') == [['1'], ['2']]
-        assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
+        assert catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
         assert query('SELECT user_id FROM created_peer.same_name ORDER BY user_id') == [['1'], ['2']]
     finally:
         query('RESET search_path')
@@ -140,7 +140,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     alias_insert = (
         "INSERT INTO created.basic_column_types AS target "
         "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
-        "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1"
+        "CAST(-12.34 AS NUMERIC(12,2)) FROM business.input WHERE user_id=1"
     )
     rows, errors, description, _ = client.query(alias_insert)
     assert not errors and rows == [] and description is None, (alias_insert, rows, errors, description)
@@ -237,7 +237,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
     uuid = UUID('00112233-4455-6677-8899-aabbccddeeff')
     insert = 'INSERT INTO created.additional_column_types SELECT '
-    query(insert + "32767::SMALLINT::INTEGER, 1.25::REAL, -2.5::DOUBLE PRECISION, '\\x00ff'::BYTEA, "
+    query(insert + "32767::SMALLINT::INTEGER, 1.25::REAL, CAST(-2.5 AS DOUBLE PRECISION), '\\x00ff'::BYTEA, "
           "TIME '12:34:56.000001', TIMESTAMP '2024-02-29 12:34:56.123456', "
           f"TIMESTAMPTZ '2024-02-29 18:04:56.123456+05:30', '{uuid}'::UUID "
           'FROM business.input WHERE user_id=1')
@@ -433,7 +433,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         result, errors, description, _ = client.query(sql)
         assert [error['C'] for error in errors] == [state], (sql, errors)
         assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
-        assert not rows("SELECT table_id FROM ice_tables WHERE name='unmapped'"), sql
+        assert not catalog_rows("SELECT table_id FROM ice_tables WHERE name='unmapped'"), sql
     assert query("SELECT to_regclass('business.unmapped') IS NULL") == [['t']]
     assert query("SELECT to_regnamespace('absent_create_schema') IS NULL") == [['t']]
     for definition, state in (
@@ -602,7 +602,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     wait_done('retired', 'committed')
     assert query("SELECT to_regclass('created.retired') IS NULL") == [['t']]
     assert table('retired') == replacement
-    wait_for(lambda: rows("SELECT state FROM ice_drops WHERE table_id=?", (old_id,)) == [('done',)],
+    wait_for(lambda: catalog_rows("SELECT state FROM ice_drops WHERE table_id=?", (old_id,)) == [('done',)],
              'dynamic DROP did not finish GC after same-name CREATE')
     reads_drained()
     (root / 'sql-create-result.json').write_text(json.dumps({

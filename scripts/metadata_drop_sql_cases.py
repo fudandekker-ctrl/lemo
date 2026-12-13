@@ -107,24 +107,24 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
     query('BEGIN')
     failed(drop, '25001')
     query('ROLLBACK')
-    query('CREATE TABLE public.drop_local_control (id integer)')
+    query('CREATE VIEW public.drop_local_control AS SELECT 1::integer AS id WHERE false')
     try:
         for sql in ('DROP TABLE ' + relation + ' CASCADE',
                     'DROP TABLE IF EXISTS ' + relation,
                     'DROP TABLE ' + relation + ', public.drop_local_control',
                     'DROP TABLE public.drop_local_control, ' + relation):
-            rows, errors, description, _ = client.query(sql)
+            result_rows, errors, description, _ = client.query(sql)
             assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-            assert rows == [] and description is None and client.tags == [], (
-                sql, rows, description, client.tags,
+            assert result_rows == [] and description is None and client.tags == [], (
+                sql, result_rows, description, client.tags,
             )
             assert query('EXECUTE drop_plan') == [['3']], sql
-            assert query('SELECT COUNT(*) FROM public.drop_local_control') == [['0']], sql
+            assert query("SELECT to_regclass('public.drop_local_control') IS NOT NULL") == [['t']], sql
             assert rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'") == [
                 (first_id, first_head)
             ], sql
     finally:
-        query('DROP TABLE IF EXISTS public.drop_local_control')
+        query('DROP VIEW IF EXISTS public.drop_local_control')
 
     client.socket.sendall(packet(b'P', ('drop_stmt\0SELECT user_id FROM ' + relation + '\0').encode() + struct.pack('!H', 0)) +
                           packet(b'B', b'drop_portal\0drop_stmt\0' + struct.pack('!HHH', 0, 0, 0)) +

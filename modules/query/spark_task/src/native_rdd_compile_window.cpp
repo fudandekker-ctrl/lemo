@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/catalyst/expressions/nth_value.hpp"
 #include "native_rdd_compile_internal.hpp"
@@ -115,11 +116,13 @@ void metadata(const e::window::WindowExec &node) {
         const auto rank=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
         const auto navigation=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
+        const auto runtime=e::CurrentAccess::get().cast<const c::BoundValueWindow>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
         require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
             ((rank && rank->binding_matches_input() && !node.order_spec().empty() && rank->accepts_frame(*frame)) ||
              (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
+             (runtime && runtime->function_name()!="ntile" && runtime->check_input_data_types().is_success()) ||
              (navigation && navigation->binding_matches_input() && !node.order_spec().empty() && navigation->accepts_frame(*frame)) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                 !aggregate->is_distinct())),
@@ -134,6 +137,7 @@ void metadata(const e::window::WindowExec &node) {
 d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connection,
         const e::window::WindowExec &node, d::unique_ptr<d::LogicalOperator> child, d::TableIndex index,
         std::optional<d::TableIndex> zero_input_projection,std::optional<d::TableIndex> value_input_projection) {
+    require(!node.uses_global_ntile_phases(),"Global NTILE must compile through its complete GlobalRank phase graph");
     metadata(node);
     require(bool(child),"native Window requires its actual native child");
     child->ResolveOperatorTypes();
@@ -168,6 +172,8 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
             value_slots.push_back({});
             const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
             if(!aggregate || !native_tuple_count(*aggregate->aggregate_function()))continue;
+            // Filtered tuple arguments stay in the window's guarded predicate.
+            if (aggregate->filter()) continue;
             // Source Window input projection evaluates every argument
             // occurrence. The COUNTSTAR filter then reads these slots rather
             // than short-circuiting or repeating observable user expressions.

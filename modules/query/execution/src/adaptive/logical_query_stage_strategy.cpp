@@ -19,6 +19,16 @@ LogicalQueryStageStrategy::Candidates LogicalQueryStageStrategy::apply(const c::
     if (const auto join = access.cast<const c::Join>(plan)) {
         const bool left = is_broadcast_stage(join->left()), right = is_broadcast_stage(join->right());
         if (left || right) {
+            // A materialized build does not turn a nullable mark or scalar
+            // cardinality check into an ordinary hash join. Keep the complete
+            // original predicate and require the same right-side build.
+            if (access.cast<const c::NullableMarkJoin>(join->join_type()) ||
+                    access.cast<const c::LeftSingle>(join->join_type())) {
+                if (left || !right)
+                    throw InvalidAQEPlanException("Native mark or scalar join requires only a right broadcast stage", plan);
+                return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
+                    plan_later(join->left()), plan_later(join->right()), c::BuildRight, join->join_type(), join->condition())};
+            }
             const auto build = left ? c::BuildLeft : c::BuildRight;
             const joins::BroadcastHashJoinOptions options{fields_.get<2>()};
             if (const auto keys = c::ExtractEquiJoinKeys::unapply(*join, defaults())) {

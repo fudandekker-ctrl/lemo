@@ -41,6 +41,35 @@ struct PlanEqual {
 using Exchange = PlanningBorrow<const exchange::Exchange>;
 using Shuffle = PlanningBorrow<const exchange::ShuffleExchangeExec>;
 
+SparkPlan::Ptr cte_comparison_tree(PlanningOwnerAccess &access, const SparkPlan::Ptr &canonical) {
+    // Canonical parent expressions already address their inputs by ordinal.
+    // A nested materialized CTE occurrence may add only positional aliases.
+    // Ignore that view in the comparison while preserving the executable view.
+    if (const auto project = access.cast<const ProjectExec>(canonical);
+            project && project->get_tag_value(ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false)) {
+        const auto logical = project->logical_link();
+        const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(project->child());
+        const auto producer = shuffle ? shuffle->logical_link() : nullptr;
+        const auto id = logical ? logical->get_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID) : std::nullopt;
+        if (id && producer && producer->get_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID) == id) {
+            const auto projects = project->project_list();
+            const auto input = project->child()->output();
+            bool positional = projects.size() == input.size();
+            for (size_t i = 0; positional && i < projects.size(); ++i) {
+                const auto alias = access.cast<const c::Alias>(projects[i]);
+                const auto attribute = alias ? access.cast<const c::AttributeReference>(alias->child()) : nullptr;
+                positional = attribute && attribute->expr_id() == c::ExprId(static_cast<int64_t>(i)) &&
+                    attribute->data_type().EqualsIncludingCollation(input[i]->data_type()) &&
+                    c::same_type_annotations(attribute->type_annotations(), input[i]->type_annotations());
+            }
+            if (positional) return cte_comparison_tree(access, shuffle);
+        }
+    }
+    return canonical->map_children([&](const SparkPlan::Ptr &child) {
+        return cte_comparison_tree(access, child);
+    });
+}
+
 SparkPlan::Ptr project_occurrence(PlanningOwnerAccess &access, Exchange producer, Exchange occurrence,
         c::LogicalPlan::Ptr logical) {
     const auto original = producer->output(), expected = occurrence->output();
@@ -145,13 +174,27 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                 const auto logical = occurrence->logical_link();
                 const auto id = logical ? logical->get_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID) : std::nullopt;
                 if (id) {
-                    const auto gather = access.cast<const c::Repartition>(logical);
-                    if (!gather || !gather->shuffle() || gather->num_partitions() != 1 ||
-                            !access.cast<const c::SinglePartition>(occurrence->output_partitioning()))
-                        throw std::invalid_argument("native CTE lost its materialized Gather boundary");
+                    const auto repartition = access.cast<const c::Repartition>(logical);
+                    const auto by_expression = access.cast<const c::RepartitionByExpression>(logical);
+                    const auto partitioning = occurrence->output_partitioning();
+                    const auto round_robin = access.cast<const c::RoundRobinPartitioning>(partitioning);
+                    const bool gather = repartition && repartition->shuffle() && repartition->num_partitions() == 1 &&
+                        access.cast<const c::SinglePartition>(partitioning);
+                    const bool partitioned = by_expression && round_robin &&
+                        occurrence->shuffle_origin() == exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE &&
+                        by_expression->partition_expressions().empty() && !by_expression->opt_num_partitions() &&
+                        !by_expression->opt_advisory_partition_size() &&
+                        round_robin->num_partitions() == by_expression->num_partitions() &&
+                        access.cast<const c::Union>(by_expression->child());
+                    if (!gather && !partitioned)
+                        throw std::invalid_argument("native CTE lost its materialized Shuffle boundary");
                     auto producer = cte_producers.emplace(*id, occurrence).first->second;
                     if (producer == occurrence) return node;
-                    if (!producer->canonicalized()->fast_equals(*occurrence->canonicalized()))
+                    const auto canonical_producer = producer->canonicalized();
+                    const auto canonical_occurrence = occurrence->canonicalized();
+                    if (!canonical_producer->fast_equals(*canonical_occurrence) &&
+                            !cte_comparison_tree(access, canonical_producer)->fast_equals(
+                                *cte_comparison_tree(access, canonical_occurrence)))
                         throw std::invalid_argument("native CTE definition changed between references");
                     auto view = project_occurrence(access, producer, occurrence, logical);
                     if (!view) throw std::invalid_argument("native CTE reference output differs from its producer");

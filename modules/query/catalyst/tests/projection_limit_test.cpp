@@ -89,6 +89,8 @@ void contracts() {
         auto volatile_alias = make<Alias>(make<Volatile>(a), "random");
         auto volatile_plan = make<Project>(Project::ProjectList{volatile_alias},input_limit);
         check(rule->apply(volatile_plan) == volatile_plan, "nondeterministic projection stays above both limit forms");
+        local->set_tag_value(PushProjectionThroughLimit::preserve_evaluation_boundary_tag,std::monostate{});
+        check(rule->apply(input) == input, "projection stays above a limit that owns an evaluation boundary");
     }
     auto standalone = make<Project>(columns,make<GlobalLimit>(ten,relation));
     check(rule->apply(standalone) == standalone, "standalone GlobalLimit is not matched by source");

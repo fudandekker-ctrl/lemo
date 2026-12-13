@@ -15,6 +15,7 @@
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
 #include "lemo/execution/adaptive/logical_query_stage_strategy.hpp"
 #include "lemo/execution/columnar/in_memory_scans.hpp"
@@ -541,6 +542,27 @@ void r_arrow_batch_strategy_contract() {
     const auto child = cast<e::PlanLater>(physical->child());
     check(child && child->plan() == input, "R Arrow map must defer its original input");
 }
+void folded_bigint_slice_counts() {
+    const auto input=make<c::OneRowRelation>();
+    const auto basic=make<e::BasicOperators>();
+    const auto special=make<e::SpecialLimits>();
+    const auto count=make<c::Literal>(duckdb::Value::BIGINT(2));
+    const auto limit=c::Limit::apply(count,input);
+    const auto global=cast<e::GlobalLimitExec>(basic->apply(limit).at(0));
+    check(global && global->limit()==2,"folded BIGINT Limit keeps its exact physical count");
+    const auto terminal=cast<e::CollectLimitExec>(special->apply(make<c::ReturnAnswer>(limit)).at(0));
+    check(terminal && terminal->limit()==2,"terminal folded BIGINT Limit keeps its exact count");
+    const auto skip=cast<e::GlobalLimitExec>(basic->apply(make<c::Offset>(count,input)).at(0));
+    check(skip && skip->limit()==-1 && skip->offset()==2,"folded BIGINT Offset keeps its exact skip");
+    const auto zero=make<c::Literal>(duckdb::Value::BIGINT(0));
+    const auto zero_offset=make<c::Offset>(zero,input);
+    check(cast<e::PlanLater>(basic->apply(zero_offset).at(0))->plan()==input &&
+        cast<e::PlanLater>(special->apply(make<c::ReturnAnswer>(zero_offset)).at(0))->plan()==input,
+        "folded zero BIGINT Offset leaves its actual input unchanged");
+    const auto too_wide=make<c::Literal>(duckdb::Value::BIGINT(int64_t{INT32_MAX}+1));
+    check(basic->apply(c::Limit::apply(too_wide,input)).empty() &&
+        basic->apply(make<c::Offset>(too_wide,input)).empty(),"physical slice nodes never narrow out-of-range BIGINT counts");
+}
 void cursor_lifetime() {
     e::PlanningHeapHost host;LifeCount life;
     auto cursor_root=host.export_root([&](e::PlanningOwnerAccess &){
@@ -558,4 +580,4 @@ void cursor_lifetime() {
 }
 
 }
-int main(){try{lemo::test::physical::owner_run([]{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();default_scan_planning();python_udtf_strategy_contract();python_batch_map_strategy_contract();r_arrow_batch_strategy_contract();});cursor_lifetime();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::test::physical::owner_run([]{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();default_scan_planning();python_udtf_strategy_contract();python_batch_map_strategy_contract();r_arrow_batch_strategy_contract();folded_bigint_slice_counts();});cursor_lifetime();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

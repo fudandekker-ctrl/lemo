@@ -36,6 +36,7 @@ public:
         connection_=std::make_unique<duckdb::Connection>(database);
     }
     duckdb::Connection &connection() {return *connection_;}
+    const std::filesystem::path &path() const {return path_;}
     duckdb::unique_ptr<duckdb::QueryResult> read() const {
         if(path_.empty())throw std::logic_error("sealed empty preparation has no result file");
         auto rows=connection_->Query("SELECT * FROM read_parquet("+sql_string(path_.string())+")");

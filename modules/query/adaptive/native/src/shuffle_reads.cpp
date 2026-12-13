@@ -573,7 +573,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         std::shared_ptr<const ExecutionPlanSnapshot> base, uint32_t stage_id,
         const Materialization &producer, const std::vector<uint32_t> &boundaries,
-        std::shared_ptr<const ExecutionPlanSnapshot> original) {
+        std::shared_ptr<const ExecutionPlanSnapshot> original, const Materialization *secondary) {
     require(bool(base), "source coalescing requires its actual EP base");
     if (!original) original = base;
     const auto &plan = base->plan();
@@ -587,6 +587,14 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
     require(sink != plan.stages.end(), "unknown source coalescing consumer");
     const bool intermediate = stage_id != plan.result_stage;
+    if (secondary) {
+        if (intermediate || secondary->statistics.stage_id == producer.statistics.stage_id) return {};
+        require(secondary->statistics.query_id == original->query() &&
+            secondary->statistics.plan_sha256 == original->sha256() && secondary->generation > 0,
+            "source coalescing uses another query/unversioned secondary producer");
+        require(encode_stage_statistics(summarize_materialized_stage(plan,*secondary)) ==
+            encode_stage_statistics(secondary->statistics), "source coalescing secondary statistics differ from selected blocks");
+    }
     if (intermediate && !sink->native_variants.empty()) return {};
     const auto region=base->task_base(stage_id,0)->region();
     const bool sort_final=intermediate && region && coalescible_sort_final_region(*region);
@@ -610,7 +618,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         }
     } else if (!sink->exchanges.empty()) return {};
     const auto &read = sink->shuffle_reads.front();
-    if (read.revision || read.inputs.size() != 1 || read.tasks.size() != sink->tasks.size() ||
+    if (read.revision || read.inputs.size() != (secondary ? 2u : 1u) || read.tasks.size() != sink->tasks.size() ||
             read.tasks.size() != read.buckets || read.boundaries.size() != read.tasks.size()+1) return {};
     if (intermediate && sink->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate)
         for (const auto &key:sink->native_fragment->partitioning.keys) if (key.port!=read.inputs[0].port) return {};
@@ -622,34 +630,47 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     // Prove the declared input really belongs to the supplied immutable source.
     const PlanShuffleDomains domains(plan);
     for (const auto &task : sink->tasks) {
-        if (task.input_ports.size() != 1 || task.input_ports[0].port != read.inputs[0].port ||
-                task.input_ports[0].kind != PartitionReadKind::Shuffle ||
-                task.input_ports[0].exchange != read.inputs[0].exchange) return {};
+        if (task.input_ports.size() != read.inputs.size()) return {};
         auto position = std::find(read.tasks.begin(),read.tasks.end(),task.id);
         require(position != read.tasks.end(),"source coalescing task outside declared reducer domain");
         const auto bucket = uint32_t(position-read.tasks.begin());
-        std::set<uint32_t> explicit_maps;
-        SharedShuffleCoverage coverage;
-        const PlanShuffleDomains::Domain *domain = nullptr;
-        bool shared = false, explicit_read = false;
-        for (const auto &input : task.inputs) {
-            require(input.producer && input.producer->stage_id == producer.statistics.stage_id &&
-                input.producer->partition == bucket,"source coalescing input differs from selected producer/reducer");
-            domain = &domains.domain(*input.producer);
-            require(domain->exchange == read.inputs[0].exchange,"source coalescing input changed Exchange");
-            if (input.shuffle) { domains.check(input); coverage.add(*domain,input,task.id); shared = true; }
-            else {
-                explicit_read = true;
-                require(explicit_maps.insert(input.producer->task_id).second,"duplicate source coalescing mapper");
+        std::set<uint32_t> stages;
+        for (const auto &port : task.input_ports) {
+            const auto expected = std::find_if(read.inputs.begin(),read.inputs.end(),[&](const auto &input) {
+                return input.port == port.port && input.exchange == port.exchange;
+            });
+            if (expected == read.inputs.end() || port.kind != PartitionReadKind::Shuffle) return {};
+            std::set<uint32_t> explicit_maps;
+            SharedShuffleCoverage coverage;
+            const PlanShuffleDomains::Domain *domain = nullptr;
+            bool shared = false, explicit_read = false;
+            for (const auto index : port.inputs) {
+                const auto &input = task.inputs.at(index);
+                require(input.producer && input.producer->partition == bucket,
+                    "source coalescing input differs from selected reducer");
+                const auto stage = input.producer->stage_id;
+                require(stage == producer.statistics.stage_id || (secondary && stage == secondary->statistics.stage_id),
+                    "source coalescing input differs from selected producer");
+                const auto &input_domain = domains.domain(*input.producer);
+                require(input_domain.exchange == port.exchange && (!domain || domain == &input_domain),
+                    "source coalescing input changed Exchange");
+                domain = &input_domain;
+                if (input.shuffle) { domains.check(input); coverage.add(*domain,input,task.id); shared = true; }
+                else {
+                    explicit_read = true;
+                    require(explicit_maps.insert(input.producer->task_id).second,"duplicate source coalescing mapper");
+                }
             }
+            if (!domain || (shared && explicit_read) || !stages.insert(task.inputs.at(port.inputs.front()).producer->stage_id).second) return {};
+            if (shared) { if (!coverage.complete(bucket,bucket+1,true)) return {}; }
+            else if (explicit_maps != std::set<uint32_t>(domain->maps->begin(),domain->maps->end())) return {};
         }
-        if (!domain || (shared && explicit_read)) return {};
-        if (shared) { if (!coverage.complete(bucket,bucket+1,true)) return {}; }
-        else if (explicit_maps != std::set<uint32_t>(domain->maps->begin(),domain->maps->end())) return {};
     }
     if (boundaries.size() == read.boundaries.size()) return {};
     AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
         producer.statistics.plan_sha256,producer.statistics.selected,{}};
+    if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,
+        secondary->generation,secondary->statistics.selected};
     result.consumer_stage = stage_id; result.revised_stages = {stage_id};
     auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
     auto &revised = updated.shuffle_reads.front();

@@ -174,7 +174,7 @@ c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &con
     return plan->transform_all_expressions_with_subqueries([&](const Expr &expression)->std::optional<Expr> {
         const auto frame=access.cast<const c::SpecifiedWindowFrame>(expression);
         if(!frame)return {};
-        const bool rows=frame->frame_type()==c::RowFrame;
+        const bool rows=!(frame->frame_type()==c::RangeFrame);
         const auto boundaries=frame->value_boundary();
         if(!rows && std::any_of(boundaries.begin(),boundaries.end(),
                 [](const auto &value){return !value->data_type().IsNumeric() && value->data_type()!=duckdb::LogicalType::INTERVAL;}))return {};
@@ -185,19 +185,24 @@ c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &con
         const auto check=frame->check_input_data_types();
         require(check.is_success() || check.message=="NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND",
             "native Window frame control has an invalid source structure or type");
-        const auto freeze=[&](const Expr &boundary)->Expr {
+        const auto freeze=[&](const Expr &boundary,bool start)->Expr {
             if(access.cast<const c::SpecialFrameBoundary>(boundary))return boundary;
             require(boundary->resolved() && boundary->foldable() && boundary->deterministic() &&
                 (rows?boundary->data_type()==duckdb::LogicalType::BIGINT:
                     (boundary->data_type().IsNumeric() || boundary->data_type()==duckdb::LogicalType::INTERVAL)),
                 "native Window frame control requires its bound foldable native type");
             if(access.cast<const c::Literal>(boundary)) {
-                require(rows?bool(native_row_window_offset(boundary)):bool(native_range_window_preceding(boundary)),"native Window frame literal must be in its non-NULL native domain");
+                require(rows?bool(native_frame_count_preceding(*frame,start)):bool(native_range_window_preceding(*frame,start)),
+                    "native Window frame literal must be in its native domain");
                 return boundary;
             }
+            if (frame->native_frame_direction(start)!=c::NativeFrameDirection::Infer &&
+                (rows ? native_frame_count_preceding(*frame,start) :
+                    (boundary->data_type()==duckdb::LogicalType::INTERVAL?native_range_window_preceding(*frame,start):std::optional<bool>{})))
+                return boundary; // Keep native initialization in its Window.
             auto value=compiler.evaluate_constant(boundary);
-            require(value.type().EqualsIncludingCollation(boundary->data_type()) && !value.IsNull(),
-                "native Window frame control must evaluate to its non-NULL native type");
+            require(value.type().EqualsIncludingCollation(boundary->data_type()) && (!rows || !value.IsNull()),
+                "native Window frame control must evaluate to its native type, with non-NULL ROWS");
             if(rows) {
                 const auto offset=value.GetValue<int64_t>();
                 require(offset>=std::numeric_limits<int32_t>::min() && offset<=std::numeric_limits<int32_t>::max(),
@@ -206,13 +211,13 @@ c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &con
             auto literal=c::CurrentOrigin::with_origin(boundary->origin(),[&] {
                 return c::NodeFactory<c::Literal>::make(access,std::move(value),boundary->type_annotations());
             });
-            require(rows || bool(native_range_window_preceding(literal)),
+            require(rows || bool(native_range_window_preceding(literal,start)),
                 "native RANGE frame constant lacks a fixed native direction");
             literal->copy_tags_from(*boundary);return literal;
         };
         // Preserve source occurrence order and cache only the identical frame
         // object shared by several WindowExpressions, not equal expressions.
-        auto lower=freeze(frame->lower());auto upper=freeze(frame->upper());
+        auto lower=freeze(frame->lower(),true);auto upper=freeze(frame->upper(),false);
         auto result=frame;
         if(lower!=frame->lower() || upper!=frame->upper())
             result=access.cast<const c::SpecifiedWindowFrame>(frame->with_new_children({lower,upper}));

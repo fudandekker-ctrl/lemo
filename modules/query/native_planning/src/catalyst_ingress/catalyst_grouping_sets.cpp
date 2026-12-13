@@ -117,21 +117,29 @@ LP seed_empty_grouping_sets(const c::Aggregate &aggregate, const c::Expand &expa
         "_grouping_live_input", d::LogicalType::BOOLEAN, false);
     for (auto &projection : projections) projection.push_back(c::Literal::true_literal());
     fields.push_back(marker);
-    c::LogicalPlan::Children branches{c::NodeFactory<c::Expand>::make(access, projections, fields, expand.child())};
+    const auto live = c::NodeFactory<c::Expand>::make(access, projections, fields, expand.child());
+    c::Expand::Projections seed_rows;
     for (size_t i = 0; i < sets.size(); ++i) {
         if (!sets[i].empty()) continue;
-        c::Project::ProjectList row;
+        c::Expression::Children row;
         for (size_t j = 0; j < fields.size(); ++j) {
             Expr value = c::Literal::false_literal();
             if (j < key_offset)
                 value = c::NodeFactory<c::Literal>::make(access, d::Value(fields[j]->data_type()), fields[j]->type_annotations());
             else if (j < projections[i].size() - 1)
                 value = projections[i][j];
-            row.push_back(c::NodeFactory<c::Alias>::make(access, value, fields[j]->name()));
+            row.push_back(value);
         }
-        branches.push_back(c::NodeFactory<c::Project>::make(access, std::move(row), c::NodeFactory<c::OneRowRelation>::make(access)));
+        seed_rows.push_back(std::move(row));
     }
-    auto united = c::NodeFactory<c::Union>::make(access, std::move(branches));
+    Attributes seed_fields;
+    for (size_t j = 0; j < fields.size(); ++j) {
+        auto field = access.cast<const c::Attribute>(fields[j]->new_instance());
+        seed_fields.push_back(j < key_offset ? field->with_nullability(true) : field);
+    }
+    const auto seed = c::NodeFactory<c::Expand>::make(access, std::move(seed_rows), std::move(seed_fields),
+        c::NodeFactory<c::OneRowRelation>::make(access));
+    const auto united = c::NodeFactory<c::Union>::make(access, live, seed);
     const auto input = united->output();
     const auto remap = [&](const Expr &expression) {
         return expression->transform_up([&](const Expr &value) -> std::optional<Expr> {

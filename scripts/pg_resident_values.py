@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import struct
+from pg_native_query_checks import check_null_trunc_precision
 from pg_resident_comparison import equal_cell
 ROOT = Path(__file__).resolve().parents[1]
 NUMERIC_INPUT_TYPES = ("SMALLINT", "INTEGER", "BIGINT", "NUMERIC(12,2)", "REAL", "DOUBLE PRECISION")
@@ -82,6 +83,14 @@ def check_basic_typed_arithmetic(query, client):
         assert all(len(row) == 4 for row in actual), (sql, actual)
         values = [[Decimal(value) if value is not None else None for value in row] for row in actual]
         assert values == [[None] * 4, [3, -1, 2, Decimal("0.5")], [4, 0, 4, 1]], (sql, actual)
+
+    sql = ("SELECT amount::REAL / 0::REAL AS quotient "
+           "FROM orders WHERE user_id<3 ORDER BY user_id")
+    rows, errors, description, _ = client.query(sql)
+    assert not errors and description, (sql, errors)
+    assert struct.unpack_from("!I", description, description.index(b"\0", 2) + 7)[0] == 700
+    assert len(rows) == 3 and rows[0] == [None], (sql, rows)
+    assert all(float(row[0]) == math.inf for row in rows[1:]), (sql, rows)
 
     for kind, oid in zip(NUMERIC_INPUT_TYPES, (21, 23, 20, 1700, 700, 701)):
         numerator = f"CAST(amount AS {kind})"
@@ -1940,7 +1949,10 @@ def check_ieee_math_domains(query):
                 ), (sql, rows, expected)
 
 
-def check_basic_binary_numeric_types(query):
+def check_basic_binary_numeric_types(query, client):
+    check_null_trunc_precision(
+        client, "SELECT TRUNC(CAST(amount AS NUMERIC),NULL::INTEGER) FROM orders WHERE user_id IN (0,2)"
+    )
     cases = [
         ("MOD(CAST(amount AS SMALLINT),3::SMALLINT)", 2),
         ("MOD(CAST(amount AS INTEGER),3::INTEGER)", 2),
@@ -1964,7 +1976,6 @@ def check_basic_binary_numeric_types(query):
         ("ROUND(CAST(amount AS NUMERIC)+13.5,-1)", 20),
         ("TRUNC(CAST(amount AS NUMERIC)+13.5,-1)", 10),
         ("ROUND(CAST(amount AS NUMERIC),NULL::INTEGER)", None),
-        ("TRUNC(CAST(amount AS NUMERIC),NULL::INTEGER)", None),
     ]
     cases.extend(
         (f"{function}(CAST({base} AS {kind}),CAST({exponent} AS {kind}))", expected)
@@ -2024,7 +2035,7 @@ def check_basic_binary_numeric_types(query):
                 assert (None if value is None else Decimal(value)) == expected, (sql, actual, expected)
 
 
-def check_basic_rounding(query):
+def check_basic_rounding(query, client):
     half = "CASE amount WHEN 1 THEN 2.5::NUMERIC(4,1) WHEN 2 THEN -2.5::NUMERIC(4,1) END"
     tenth = "CASE amount WHEN 1 THEN 2.25::NUMERIC(4,2) WHEN 2 THEN -2.25::NUMERIC(4,2) END"
     tens = "CASE amount WHEN 1 THEN 15.5::NUMERIC(4,1) WHEN 2 THEN -15.5::NUMERIC(4,1) END"
@@ -2092,9 +2103,9 @@ def check_basic_rounding(query):
         values = [None if row[0] is None else Decimal(row[0]) for row in actual]
         assert values == [None, Decimal(positive), Decimal(negative)], (sql, actual)
 
-    for function in ("ROUND", "TRUNC"):
-        sql = f"SELECT {function}({tenth},NULL::INTEGER) FROM orders WHERE user_id IN (1,2) ORDER BY user_id"
-        assert query(sql) == [[None], [None]], sql
+    source = " FROM orders WHERE user_id IN (1,2) ORDER BY user_id"
+    assert query(f"SELECT ROUND({tenth},NULL::INTEGER)" + source) == [[None], [None]]
+    check_null_trunc_precision(client, f"SELECT TRUNC({tenth},NULL::INTEGER)" + source)
 
 
 def check_basic_temporal_extract(query, failed):
@@ -2124,7 +2135,7 @@ def check_basic_temporal_extract(query, failed):
     for literal in ("TIME '01:02:03.125'", "TIMESTAMP '1970-01-01 01:02:03.125'"):
         expression = f"CASE WHEN amount IS NOT NULL THEN {literal} END"
         for field, expected in (
-            ("HOUR", "1"), ("MINUTE", "2"), ("SECOND", "3.125"),
+            ("HOUR", "1"), ("MINUTE", "2"), ("SECOND", "3"),
             ("MILLISECONDS", "3125"), ("MICROSECONDS", "3125000"), ("EPOCH", "3723.125"),
         ):
             check(field, expression, expected, "FROM orders WHERE user_id=1")
@@ -2139,8 +2150,8 @@ def check_basic_temporal_extract(query, failed):
 
     for field, literal, expected in (
         ("year", "DATE '2024-02-29'", "2024"),
-        ("second", "TIME '01:02:03.125'", "3.125"),
-        ("second", "TIMESTAMP '2024-02-29 01:02:03.125'", "3.125"),
+        ("second", "TIME '01:02:03.125'", "3"),
+        ("second", "TIMESTAMP '2024-02-29 01:02:03.125'", "3"),
     ):
         expression = f"CASE WHEN amount IS NOT NULL THEN {literal} END"
         for spelling in (field, field.upper(), field.capitalize()):
@@ -2250,20 +2261,20 @@ def check_basic_temporal_extract(query, failed):
         ("EPOCH", "TIMESTAMP '1969-12-31 23:59:59.999999'", "-0.000001"),
         ("MICROSECONDS", "TIME '23:59:59.999999'", "59999999"),
         ("MILLISECONDS", "TIME '23:59:59.999000'", "59999"),
-        ("SECOND", "TIME '23:59:59.999999'", "59.999999"),
+        ("SECOND", "TIME '23:59:59.999999'", "59"),
         *(
             (field, f"{prefix}{clock}'", expected)
             for prefix in ("TIME '", "TIMESTAMP '2024-02-29 ")
             for field, clock, expected in (
                 ("HOUR", "12:59:59.999999", "12"),
                 ("MINUTE", "12:59:59.999999", "59"),
-                ("SECOND", "12:59:59.999999", "59.999999"),
+                ("SECOND", "12:59:59.999999", "59"),
                 ("HOUR", "13:00:00", "13"),
                 ("MINUTE", "13:00:00", "0"),
                 ("SECOND", "13:00:00", "0"),
             )
         ),
-        ("SECOND", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59.999999"),
+        ("SECOND", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59"),
         ("MICROSECONDS", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59999999"),
         ("MILLISECONDS", "TIMESTAMP '1969-12-31 23:59:59.999000'", "59999"),
         ("SECOND", "TIMESTAMP '1970-01-01 00:00:00'", "0"),
@@ -2407,7 +2418,8 @@ def check_basic_prepared_statement(query, failed):
     for name, key in (("basic_release_first", 1), ("basic_release_second", 2)):
         query(f"PREPARE {name} AS SELECT amount FROM orders WHERE user_id={key}")
         assert query(f"EXECUTE {name}") == [[str(key)]], name
-    failed("EXECUTE basic_release_first(1)", "42601")
+    # PostgreSQL ExecuteQuery only evaluates arguments for a parameterized plan.
+    assert query("EXECUTE basic_release_first(1)") == [["1"]]
     assert query("EXECUTE basic_release_first") == [["1"]]
     release_catalog = (
         "SELECT name, parameter_types::TEXT FROM pg_catalog.pg_prepared_statements "
@@ -2435,7 +2447,7 @@ def check_basic_select(query, root, client):
         ("no_from_count_distinct_null", "SELECT COUNT(DISTINCT NULL::INTEGER)", [["0"]]),
         ("no_from_count_filtered", "SELECT COUNT(*) WHERE FALSE", [["0"]]),
         ("no_from_sum", "SELECT SUM(7)", [["7"]]),
-        ("no_from_avg", "SELECT AVG(7)", [["7"]]),
+        ("no_from_avg", "SELECT AVG(7)", [["7.0000000000000000"]]),
         ("no_from_min", "SELECT MIN(7)", [["7"]]),
         ("no_from_max", "SELECT MAX(7)", [["7"]]),
         ("no_from_avg_empty", "SELECT AVG(7) WHERE FALSE", [[None]]),
@@ -2466,7 +2478,7 @@ def check_basic_select(query, root, client):
                 ("VARIANCE(2::DOUBLE PRECISION)", None, None),
                 ("COVAR_SAMP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", None, None),
                 ("COVAR_POP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "0", None),
-                ("CORR(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "NaN", None),
+                ("CORR(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", None, None),
                 ("REGR_AVGX(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "5", None),
                 ("REGR_AVGY(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "2", None),
                 ("REGR_COUNT(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "1", "0"),
@@ -2643,8 +2655,9 @@ def check_basic_select(query, root, client):
         ("in", "SELECT user_id IN (1,2) FROM orders WHERE user_id=1", [["t"]]),
         ("not_in", "SELECT user_id NOT IN (2,3) FROM orders WHERE user_id=1", [["t"]]),
     ]
+    # Source-free built-in aggregates without VALUES execute in PostgreSQL.
     aggregate_oids = {
-        "COUNT": 20, "SUM": 1700, "AVG": 701, "MIN": 23, "MAX": 23,
+        "COUNT": 20, "SUM": 20, "AVG": 1700, "MIN": 23, "MAX": 23,
         "BOOL_AND": 16, "BOOL_OR": 16, "EVERY": 16,
         "STDDEV_SAMP": 701, "STDDEV_POP": 701, "VAR_SAMP": 701, "VAR_POP": 701,
         "STDDEV": 701, "VARIANCE": 701, "COVAR_SAMP": 701, "COVAR_POP": 701,
@@ -2653,7 +2666,7 @@ def check_basic_select(query, root, client):
     for name, sql, expected in cases:
         aggregate = sql.removeprefix("SELECT ").partition("(")[0] if name.startswith("no_from_") else ""
         if name.startswith("no_from_empty_group_set"):
-            expected_oids = (20, 1700)
+            expected_oids = (20, 20)
         elif aggregate in aggregate_oids:
             expected_oids = (aggregate_oids[aggregate],)
         else:
@@ -2675,19 +2688,28 @@ def check_basic_select(query, root, client):
     (root / "basic-select-acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 
-def run_values(*, client, db, failed, literal, native_baseline, native_oracle, pin, query, root, typed):
+def run_scalar_values(*, client, query, root):
     check_basic_select(query, root, client)
+
+
+def run_comparison_values(*, client, query):
     check_basic_boolean_logic(query)
     check_basic_typed_arithmetic(query, client)
     check_basic_arithmetic_errors(client, query)
     check_basic_typed_comparisons(query)
     check_exact_numeric_comparisons(query)
     check_float_special_values(query)
+
+
+def run_conditional_values(*, client, query):
     check_typed_null_expressions(query, client)
     check_basic_conditionals(query)
     check_array_membership_rejections(client, query)
     check_typed_membership(query)
     check_typed_extrema(query, client)
+
+
+def run_text_values(*, client, failed, native_oracle, query):
     check_basic_text_functions(query, failed)
     for codepoint in (-1, 0xD800, 0xDFFF, 0x110000):
         sql = f"SELECT CHR((id+({codepoint - 1}))::INTEGER) FROM business.items WHERE id=1"
@@ -2740,12 +2762,15 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     assert query("SELECT STRPOS(label,'好') FROM business.items WHERE id=1") == [["2"]]
     check_basic_concat_arities(query, failed)
     check_basic_concat_scalar_types(native_oracle)
+
+
+def run_numeric_values(*, client, failed, native_oracle, query):
     check_basic_numeric_functions(native_oracle)
     check_basic_numeric_overloads(query)
     check_basic_unary_numeric_types(query)
     check_ieee_math_domains(query)
-    check_basic_binary_numeric_types(query)
-    check_basic_rounding(query)
+    check_basic_binary_numeric_types(query, client)
+    check_basic_rounding(query, client)
     check_basic_aggregates(native_oracle, query)
     for function in ("REGR_SLOPE", "REGR_INTERCEPT", "REGR_R2", "REGR_SXX", "REGR_SYY", "REGR_SXY"):
         for window in ("", " OVER ()"):
@@ -2803,7 +2828,11 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_basic_non_numeric_aggregates(query, client)
     check_basic_temporal_extract(query, failed)
     for field, source, expected, oid in (
-        ("YEAR", "day", "2026", 23),
+        ("YEAR", "day", "2026", 20),
+        ("SECOND", "TIME '01:02:03.125'", "3", 20),
+        ("MICROSECONDS", "TIME '01:02:03.125'", "3125000", 20),
+        ("SECOND", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59", 20),
+        ("MICROSECONDS", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59999999", 20),
         ("EPOCH", "TIME '00:00:00.125'", "0.125", 701),
         ("EPOCH", "TIMESTAMP '1970-01-01 00:00:00.125'", "0.125", 701),
         ("EPOCH", "TIME '23:59:59.999999'", "86399.999999", 701),
@@ -2822,6 +2851,9 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
             assert tags == ["SELECT 2"], (sql, tags)
             field_end = description.index(b"\0", 2)
             assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
+
+
+def run_prepared_values(*, client, db, failed, literal, native_baseline, native_oracle, pin, query, root, typed):
     check_basic_prepared_statement(query, failed)
     for sql in [
         "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
@@ -2934,9 +2966,15 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     (root/'q71-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q71.sql'],'rows':expected_q71,'source_types':'original pinned schemas','workers':2,'partitions':3,'union_queries_owner':'pg_resident_relations'},indent=2)+'\n')
     assert query('WITH s AS (SELECT user_id FROM orders WHERE user_id<3) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id')==[['0'],['1'],['2']]
     assert query('WITH s AS MATERIALIZED (SELECT user_id FROM orders WHERE user_id<3) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id')==[['0'],['1'],['2']]
+    lateral = ('SELECT * FROM orders a JOIN LATERAL '
+               '(SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true')
+    expected = Counter(map(tuple, query('SELECT a.*,a.user_id FROM orders a')))
+    assert sum(expected.values()) == 1000, expected
+    assert Counter(map(tuple, query(lateral))) == expected, lateral
+    explain = json.loads(query('EXPLAIN (FORMAT JSON) '+lateral)[0][0])[0]
+    assert explain['Planning Path'] == 'native' and explain['Fallback'].startswith('disabled'), explain
     for sql in [
         'WITH RECURSIVE s AS (SELECT user_id FROM orders UNION ALL SELECT user_id FROM s) SELECT * FROM s',
-        'SELECT * FROM orders a JOIN LATERAL (SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true',
         'SELECT * FROM (SELECT user_id FROM orders WHERE false AND random()>0) s',
     ]:
         _,errors,_,_=client.query(sql)

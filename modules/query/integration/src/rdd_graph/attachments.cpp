@@ -8,12 +8,14 @@
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include "lemo/plan/broadcast_coverage.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/scalar_eval.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -187,7 +189,12 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         require(!referenced_computations.count(record.id), "a zero narrow domain cannot supply a real producer Task");
         return true;
     }),graph.computations.end());
-    const auto expected_materializations=job_shuffles.size()+job_broadcasts.size()+1;
+    const auto global_rank_materializations=std::count_if(graph.computations.begin(),graph.computations.end(),
+        [&](const auto &record) {
+            return record.request.kind==p::PhysicalNodeKind::GlobalRank && record.exchanges.empty() &&
+                record.id!=graph.execution.result_stage;
+        });
+    const auto expected_materializations=job_shuffles.size()+job_broadcasts.size()+1+global_rank_materializations;
     std::map<p::NodeId,uint32_t> computation_ids;
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
@@ -221,6 +228,36 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         auto analysis = analyze_physical_shuffle_reads(lowered.execution, stage);
         if (analysis.groups.size() != 1) continue;
         const auto &group = analysis.groups.front();
+        if (stage.id == lowered.execution.result_stage && group.inputs.size() == 2 &&
+                group.tasks.size() > 1 && group.tasks.size() == stage.tasks.size()) {
+            auto input = root;
+            auto access = e::CurrentAccess::get();
+            while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+                if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) break;
+                input = narrow->parent();
+            }
+            const auto join = access.cast<const NativeJoinPlanningRDD>(input);
+            if (join && access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) &&
+                    !join->computed_input(false) && !join->computed_input(true)) {
+                const auto left = join->left();
+                const auto right = join->right();
+                const auto matches = [&](const auto &reader) {
+                    return reader && reader->hash_binding() &&
+                        std::any_of(group.inputs.begin(),group.inputs.end(),[&](const auto &port) {
+                            const auto binding = actual_shuffle_bindings.find(port.exchange);
+                            return binding != actual_shuffle_bindings.end() && binding->second.reader == reader &&
+                                binding->second.buckets == group.buckets && !binding->second.exchange->advisory_partition_size() &&
+                                binding->second.exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS;
+                        });
+                };
+                if (left != right && matches(left) && matches(right)) {
+                    // The source controller jointly authenticates both selected reads.
+                    stage.shuffle_reads = std::move(analysis.groups);
+                    read_policy.source_groups.emplace(stage.id, stage.shuffle_reads);
+                }
+            }
+            continue;
+        }
         if (group.inputs.size() != 1 || group.tasks.size() < 2) continue;
         const auto exchange = group.inputs.front().exchange;
         const auto origin = shuffle_origins.find(exchange);

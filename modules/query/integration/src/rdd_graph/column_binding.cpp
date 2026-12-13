@@ -3,6 +3,11 @@
 #include "../native_rdd_execution_internal.hpp"
 #include "lemo/native_planning/state.hpp"
 namespace lemo::native_rdd_execution_detail {
+bool supports_direct_order_type(const duckdb::LogicalType &type) {
+    return !native_value_codec_type(type) || (!type.HasAlias() &&
+        (type.id()==duckdb::LogicalTypeId::HUGEINT || type.id()==duckdb::LogicalTypeId::UHUGEINT));
+}
+
 uint32_t sort_key_ordinal(const NativeSortBinding &certificate,size_t index,
         const e::SparkPlan::Attributes &input) {
     require(certificate.orders().size()==certificate.input_ordinals().size(),"native Sort certificate key dimensions differ");
@@ -15,8 +20,10 @@ uint32_t sort_key_ordinal(const NativeSortBinding &certificate,size_t index,
         order->native_binding() && order->binding_matches_input(),
         "native Sort EP requires certificate-bound AttributeReference order keys");
     const auto &binding=*order->native_binding();
+    const auto &type=binding.input_type;
     require(binding.input_type.EqualsIncludingCollation(input[*ordinal]->data_type()) &&
-        binding.prepared_type.EqualsIncludingCollation(binding.input_type) && !native_value_codec_type(binding.input_type),
+        binding.prepared_type.EqualsIncludingCollation(type) &&
+        supports_direct_order_type(type),
         "native Sort key preparation/storage family is outside the qualified direct scalar domain");
     return *ordinal;
 }
@@ -47,6 +54,15 @@ p::PhysicalColumn ColumnSemantics::describe_column(const c::AttributePtr &attrib
             "native aggregate column has no authenticated state binding");
         return p::PhysicalColumn{p::ValueId(0),attribute->name(),state->second->carrier_type(),attribute->nullable(),
             p::ValueRole::AggregateState,native_physical::comparison(attribute->data_type())};
+    }
+    if (!comparison.decoded_type && facts_.wide_union_values.count(attribute->expr_id())) {
+        require(attribute->data_type().EqualsIncludingCollation(duckdb::LogicalType::HUGEINT),
+            "native Union wide value changed its exact type");
+        comparison=native_physical::comparison(attribute->data_type());
+    }
+    if(comparison.decoded_type) {
+        return p::PhysicalColumn{p::ValueId(0),attribute->name(),native_boundary_storage_type(attribute->data_type()),
+            attribute->nullable(),p::ValueRole::NativeValue,std::move(comparison)};
     }
     return p::PhysicalColumn{p::ValueId(0),attribute->name(),attribute->data_type(),attribute->nullable(),
         p::ValueRole::Business,std::move(comparison)};

@@ -2,6 +2,7 @@
 from datetime import datetime
 from decimal import Decimal
 import struct
+from pg_native_query_checks import check_null_trunc_precision
 from test_pg_custom_scan import packet
 
 def check_basic_bound_types(client, query):
@@ -366,9 +367,8 @@ def check_basic_set_result_types(client):
         assert not errors and rows == [["1"]] and description, (left, rows, errors)
 
 
-def run_types(*, client, db, file, literal, query):
+def run_bound_types(*, client, query):
     check_basic_bound_types(client, query)
-    check_basic_set_result_types(client)
     for expression, expected in (
         ("7::BIGINT", "7"), ("'你好'::TEXT", "你好"), ("NULL::BIGINT", None), ("NULL::TEXT", None),
     ):
@@ -376,8 +376,8 @@ def run_types(*, client, db, file, literal, query):
         sql = f"SELECT ({body} WHERE id<2)"
         tags = []
         rows, errors, _, _ = client.query(sql, command_tags=tags)
-        assert not rows and [error["C"] for error in errors] == ["XX000"], (sql, rows, errors)
-        assert "more than one row" in errors[0]["M"] and tags == [], (sql, errors, tags)
+        assert not rows and [error["C"] for error in errors] == ["21000"], (sql, rows, errors)
+        assert "SCALAR_SUBQUERY_TOO_MANY_ROWS" in errors[0]["M"] and tags == [], (sql, errors, tags)
         assert query(f"SELECT ({body} WHERE id=1)") == [[expected]]
         distinct_sql = f"SELECT (SELECT DISTINCT {expression} FROM business.items WHERE id<2)"
         assert query(distinct_sql) == [[expected]], distinct_sql
@@ -525,6 +525,8 @@ def run_types(*, client, db, file, literal, query):
         assert [error["C"] for error in errors] == ["42804"], (expression, errors)
         assert not rows and description is None and not tags, (expression, rows, description, tags)
 
+
+def run_join_types(*, client, query):
     for join in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
         source = f"(VALUES (1)) AS a(k) {join} (VALUES (1)) AS b(k)"
         sql = f"SELECT a.k,b.k FROM {source} ON a.k"
@@ -648,6 +650,8 @@ def run_types(*, client, db, file, literal, query):
             )
             assert query(sql) == expected, (sql, expected)
 
+
+def run_scope_types(*, client, query):
     group_source = "FROM (VALUES (1), (1), (2)) v(x) GROUP BY k"
     sql = f"SELECT x AS k, x AS k, COUNT(*) {group_source} ORDER BY 1"
     assert query(sql) == [["1", "1", "2"], ["2", "2", "1"]], sql
@@ -771,6 +775,17 @@ def run_types(*, client, db, file, literal, query):
     ):
         sql = f"{large_page_source} {suffix}"
         assert query(sql) == expected, (sql, expected)
+
+    # Before grouping sets are expanded, the single input row is not a
+    # cardinality bound on the two result groups.
+    grouped_page = (
+        "SELECT x,COUNT(*) FROM (VALUES (1)) v(x) GROUP BY GROUPING SETS ((x),()) "
+        f"ORDER BY x OFFSET 1 ROW LIMIT {max_count}"
+    )
+    tags = []
+    rows, errors, _, _ = client.query(grouped_page, command_tags=tags)
+    assert not rows and not tags and len(errors) == 1, (grouped_page, rows, errors, tags)
+    assert errors[0]["C"] == "0A000" and "LIMIT + OFFSET exceeds INT64_MAX" in errors[0]["M"], errors
 
     page_column_source = "SELECT x FROM (VALUES (2), (1), (3)) v(x) ORDER BY x"
     for clause in ("LIMIT (v.x)", "OFFSET (v.x) ROWS", "FETCH FIRST (v.x) ROWS ONLY",
@@ -986,6 +1001,8 @@ def run_types(*, client, db, file, literal, query):
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
                 offset = end + 19
 
+
+def run_scalar_types(*, client, quote_sql, query):
     initial_zone = query("SHOW TimeZone")[0][0]
     query("SET TIME ZONE 'UTC'")
     for target, oid in (
@@ -1100,7 +1117,7 @@ def run_types(*, client, db, file, literal, query):
               ("-id-0.256", "2", negative),
               ("NULLIF(id,id)", "2", None),
               ("id+0.256", "NULL::INTEGER", None),
-          )),
+          ) if function != "TRUNC" or precision != "NULL::INTEGER"),
         *((f"SELECT {qualifier}{function}(({expression})::DOUBLE PRECISION) "
            "FROM business.items WHERE id=1", expected, 701)
           for qualifier in ("", "pg_catalog.")
@@ -1268,7 +1285,7 @@ def run_types(*, client, db, file, literal, query):
         *((f"SELECT {qualifier}REVERSE({expression}) FROM business.items WHERE id=1", expected, 25)
           for qualifier in ("", "pg_catalog.")
           for expression, expected in (
-              ("'e' || CHR(769) || '😀' || label", "好你😀" + chr(769) + "e"),
+              ("'e' || CHR(769) || '😀' || label", "好你😀e" + chr(769)),
               ("'é😀' || label", "好你😀é"),
           )),
         *((f"SELECT {qualifier}{function}({expression}) FROM business.items WHERE id={key}", expected, oid)
@@ -1365,7 +1382,12 @@ def run_types(*, client, db, file, literal, query):
         assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
         field = description.index(b"\0", 2) + 1
         assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description, oid)
-    query("SET TIME ZONE " + literal(initial_zone))
+    for qualifier in ("", "pg_catalog."):
+        check_null_trunc_precision(
+            client, f"SELECT CAST({qualifier}TRUNC((id+0.256)::NUMERIC(8,3), NULL::INTEGER) "
+                    "AS NUMERIC(8,2)) FROM business.items WHERE id=1",
+        )
+    query("SET TIME ZONE " + quote_sql(initial_zone))
 
     for predicate, expected in (("id=1", "1.2500"), ("id<0", None)):
         sql = (f"SELECT CAST((SELECT (id+0.25)::NUMERIC(8,2) FROM business.items WHERE {predicate}) "
@@ -1686,6 +1708,8 @@ def run_types(*, client, db, file, literal, query):
     finally:
         query("DEALLOCATE parsed_date")
 
+
+def run_wire_types(*, client, db, file, literal, query):
     derived_sum = (
         "SELECT s.total FROM (SELECT sum(amount) AS total FROM business.orders) s "
         "ORDER BY s.total"

@@ -118,7 +118,7 @@ Task 片段按 DuckDB `STATE_EXPORT` 模式与 `AGGREGATE_STATE` 返回类型识
 | 接缝 | 当前源码实现 | 资格及剩余范围 |
 |---|---|---|
 | 普通算术→冻结定义 | [Builder](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)接 Add/Subtract/Multiply 的完整左右子树及现有ABS定义；原BIGINT column-offset形状保留等价绑定。不限于单来源P/F、根Alias或WHERE操作数，真实作用域仍必要 | [原native binder](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)继续核对原始/准备后完整域、Literal上下文、精度、callback/快照、ANSI身份和当前环境；不按名字放行，不实现Legacy环绕或TRY |
-| 除法 | 有符号整型由现有BIGINT IntegralDivide与显式输入/输出Cast承接；DOUBLE由现有Divide承接 | IntegralDivide仍须error_on_division_by_zero=true；DOUBLE Divide按连接的实际DuckDB配置绑定，包含默认IEEE=true，并在恢复时核对冻结的配置；不改query或Task全局设置。Decimal除法、FLOAT返回及其他未认证域仍拒绝 |
+| 除法 | 有符号整型由现有BIGINT IntegralDivide与显式输入/输出Cast承接；FLOAT 与 DOUBLE 由同宽 Divide 承接 | IntegralDivide仍须error_on_division_by_zero=true；浮点 Divide 按连接的实际DuckDB配置绑定，包含默认IEEE=true，并在恢复时核对冻结的配置；不改query或Task全局设置。Decimal 除法及其他未认证域仍拒绝 |
 | 字面量/比较/日期类型 | Decimal/Double/DateLiteral按准确声明类型交DuckDB转换；常见timestamp/time/tz类型沿原Cast。异型比较只做原生TryBindComparison类型准备，必要转换成为可遍历永久Cast，随后原binding与Before/After重认证。DATE左操作数±准备好的INTEGER day复用原DateAdd/Sub | 未加入C++值比较/日期计算，不重解析业务SQL。无日期算法的14类role不能据此转为已实现；完整interval/时区运算与函数家族不扩大。非法type/precision/scale或失效定义保持拒绝 |
 | 分支/NULL/聚合/Join | 同一scalar构造路径允许算术嵌套于CASE/COALESCE/NULL测试、聚合参数/分组/HAVING和实际Join域；Analyzer/Before/After按真实子属性递归检查并恢复定义 | CASE/COALESCE仍要求PG已对齐分支类型；普通聚合和Join消费者仍受B01/B02的真实producer/状态/完整域资格。不能把非BOOLEAN值用作Filter |
 | 隐藏排序计算 | 已选计算表达式按实际Alias.child匹配；其它已准入隐藏计算键由原Project新增私有Alias，重复键共享一个实际输出，Sort消费槽后恢复原公开输出。原属性缺列及受控offset路径继续复用源helper | 不以单调性换原列，不更改SpecialLimits阈值/最终offset，不新增阶段/协议。DISTINCT排序仍须已选择相应表达式；一般Range输入域仍需已有sampling/Task资格，LP构造不代表所有来源组合已执行 |
@@ -3004,7 +3004,7 @@ RemoveLiteralFromGroupExpressions保留所有非foldable分组键；如果原本
 
 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实际核读 `Optimizer.scala:2258–2281` 的ConvertToLocalRelation、`analysis/UpdateAttributeNullability.scala:25–55`全文及默认LocalRelation early/late批次198–203、252–257。源ConvertToLocalRelationSuite.scala:40–109覆盖Project、Filter及SPARK-27798投影复用不能覆盖原输入；nullable规则注释的SPARK-13484/13801标签未在固定归档测试中找到，不声称已搬迁原同名suite。
 
-[ConvertToLocalRelation](../../modules/query/catalyst/include/lemo/catalyst/optimizer/convert_to_local_relation.hpp)保留普通down遍历及LOCAL_RELATION/ruleId剪枝，只折叠Project(LocalRelation)、Filter(LocalRelation)及Limit(IntegerLiteral,LocalRelation)。源hasUnevaluableExpr仍排除除AttributeReference以外的Unevaluable；普通held子查询不进入。输出属性、原行顺序、重复、NULL及is_streaming描述保持，未知原生提供者/求值失败明确传播，不把失败伪装为优化不适用，也不落回旧全局规划器。
+[ConvertToLocalRelation](../../modules/query/catalyst/include/lemo/catalyst/optimizer/convert_to_local_relation.hpp)保留普通down遍历及LOCAL_RELATION/ruleId剪枝，只折叠Project(LocalRelation)、Filter(LocalRelation)及Limit(IntegerLiteral,LocalRelation)。源hasUnevaluableExpr仍排除除AttributeReference以外的Unevaluable，普通held子查询不进入。输出属性、原行顺序、重复、NULL及is_streaming描述保持。优化期只试算一致且非易变的原生投影。DuckDB 执行错误 `INVALID_INPUT`、`OUT_OF_RANGE` 或 `CONVERSION` 使该次试算放弃物化，原 Project 留到执行阶段，临时批次随试算丢弃。投影绑定、严格投影求值、Filter 和 Limit 的错误沿各自调用路径传播。
 
 LocalRelationEvaluator是plans层的query-owned语义接口，真实[NativeLocalRelationEvaluator](../../modules/query/native_planning/include/lemo/native_planning/catalyst_local_relation.hpp)归既有native适配库。只处理已持有的LocalRelation原生集合，不收集分布式Relation或Shuffle输入。DuckDB ExpressionExecutor完成批量投影及BOOLEAN/NULL过滤，Native Slice完成Limit前缀，Native Copy和ColumnDataCollection拥有数据；没有GetValue逐行桥接、C++表达式计算或行codec。实际核读固定DuckDB PhysicalProjection::Execute、PhysicalFilter::ExecuteInternal和DataChunk::Copy/Slice；它们是相同原生批次计算职责的依据，不是声明已迁移完整Task物理执行器。
 
@@ -3871,6 +3871,8 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 | 表达式子计划 | 仅在CTE pattern存在时递归普通孩子；按PLAN_EXPRESSION和CTE共同pattern更新SubqueryExpression.plan，复用同一map，不在外层表达式重绑子查询输出 |
 | 缺失定义与合法性前提 | 缺id以map.at失败，无旧目录或旧全局规划回退；定义次序/引用宽度、名称作用域及唯一id的合法性仍由源前置Analyzer/CTE准备保障。规则不擅自拓扑排序，也不宣称覆盖所有坏schema/递归SQL输入 |
 
+原生读路径对显式 `MATERIALIZED`、确定性 `UNION ALL` 根及全有符号整数输出启用同一无键重分区，使用查询 SQLConf 的分区数。单分区预算和其他物化布局继续使用 Gather。物理复用按词法定义 ID、匹配的 Shuffle 路由和等价生产计划验证，读端按位置还原各自的输出身份。两条聚合支路共用一份生产结果，独立审查和本机 E2E 分别检查路由资格、非空与空输入的生产者及读者，以及完整行袋。
+
 [直接测试](../../modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp)消费真实规则：共享定义指针、依赖定义及一次降低、新map隔离、missing/未登记依赖失败、已有三类分区边界跳过、underSubquery、目标name/ExprId与重复输出、自连接更新、根Subquery和held Exists.plan。原最后Once组通过真实RuleExecutor消费：关闭可选InlineCTE并同时请求排除本规则时，Inline批次消失而最终降低保留；开启确定性内联则无需强制共享Shuffle。
 
 **物理交接证据限定到计划：** 新测试用原SparkPlanner/BasicOperators规划两个引用，得到两个查询并行度8的ShuffleExchange描述，再由原ReuseExchangeAndSubquery/canonicalization转为一个Exchange加一个ReusedExchangeExec。无key/None计数按源保留`REBALANCE_PARTITIONS_BY_NONE` origin，未变为固定1或SinglePartition；这里的8是计划属性，不是已执行8个Task或集群性能证明。关闭可选reuse仍保留合法两个Exchange。没有新的Gather、普通算子间强制物化或C++数据读写；实际Shuffle边界本来就是Spark所需的CTE复用机制。
@@ -4301,6 +4303,8 @@ native provider沿既有完整kind分派、FunctionBinder、原probes/normalize/
 
 
 DOUBLE Divide 的 native provider 按固定 DuckDB 2.0.0 `arithmetic.cpp::BindBinaryFloatingPoint` 消费连接的实际计算配置，不再要求关闭默认 IEEE。默认浮点除零的 Inf/NaN、NULL，以及显式关闭 IEEE 后的除零报错或 NULL，均由原生内核产生；不在 Lemo 中实现数值分支。定义身份冻结 `ieee_floating_point_ops` 和 `error_on_division_by_zero`，恢复先检查配置一致，再重绑并核对 snapshot/callbacks，配置改变须重新绑定。节点的 EvalMode 身份保持原样，计算语义采用 DuckDB，不据此声称 Spark ANSI 除零行为等价。IntegralDivide、Legacy/TRY、Decimal 和 interval 准入范围不因这一修复扩大。上游依据包含 `test/sql/function/operator/test_division_by_zero.test` 的默认 IEEE 与显式非 IEEE 场景；未运行上游套件。本项目断言覆盖默认普通值/Inf/NaN/NULL、非 IEEE 报错/NULL、配置漂移、相同输入不同配置的定义不等价、producer 销毁后恢复，以及实际 native Task 投影；源码断言与实际通过证据分别报告。
+
+PG 原生入口也接受声明为 REAL 的除法。两侧绑定为 FLOAT，固定 DuckDB 2.0.0 的 `OperatorFloatDivideFun` 选择 FLOAT/FLOAT 重载，返回 FLOAT。该重载沿用相同的 IEEE 与除零配置及恢复校验。
 
 2026-11-30 限定复验：`catalyst_division_type_coercion`、`catalyst_binary_arithmetic` 与 `catalyst_ansi_string_promotion_type_coercion` 的远端聚焦执行通过，报告分别为 `runs/remote-tests/20261130t050735z-8a2c970b/report.json` 和 `runs/remote-tests/20261130t050353z-8c264bb2/report.json`。同一实现的 SF10 Q2 单次 SQL 已越过旧 Divide 配置门禁，但在 optimizer before 校验 `WithCTE` 时拒绝，尚未派发 Task；DuckDB oracle 成功，因 Lemo 无结果而未比较。见 `runs/nightly/20261130t052122z-8787a25d/nightly.html`；CTE 执行剩余边界仍归 [LP-BOUND-16](planning-kernel.md#真实缺口与下一交付单元)。`catalyst_query_ingress` 夹具编译受既有无关 API 适配错误阻塞，不能把新增准入断言记为已运行；见 `runs/remote-tests/20261130t045556z-09aed738/report.json`。不据此声明 Q2 或完整 SQL 链路通过。
 

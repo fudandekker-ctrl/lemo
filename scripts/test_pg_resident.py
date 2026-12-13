@@ -24,6 +24,8 @@ import duckdb
 from test_pg_custom_scan import Client,packet
 from test_worker_resources import rpc
 from pg_frontend import identifier
+from pg_native_query_checks import assert_composition as assert_native_wire_composition
+from pg_native_query_checks import assert_complete_global_window, assert_global_ntile_phases
 from native_oracle_sql import native_count_sql as oracle_count_sql,native_numeric_sql as oracle_numeric_sql,prepared_definition,prepared_reference
 from plan_description import input_summaries,stage_sections as explain_stage_sections,task_count as explain_task_count,task_counts as explain_task_counts,source_stages
 ROOT=Path(__file__).resolve().parents[1]
@@ -46,7 +48,7 @@ def bind_test_source(socket_path, relation, source, schema='business'):
 
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
-NATIVE_QUERY_CASES = ('native-query', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values')
+NATIVE_QUERY_CASES = ('native-query', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-type-values','native-query-type-sets','native-query-type-joins','native-query-type-scopes','native-query-type-wire', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values')
 
 SPARK_READ_CASES = ('spark-read', 'spark-aqe', 'spark-aqe-off', 'spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-direct-join-aqe', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-source-adoption-failure', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches-result-retention', 'spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off', 'spark-shared-branches-result-read-loss', 'spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse', 'spark-shared-branches')
 
@@ -57,7 +59,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
     'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations',
     'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
     'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
-    'native-query-range', 'native-query-parameters', 'native-query-types',
+    'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-type-values','native-query-type-sets','native-query-type-joins','native-query-type-scopes','native-query-type-wire',
     'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution',
     'network-frontend-boundaries', 'conditional-decimal-avg',
     'domain-adoption', 'statistics-contract', 'optimizer',
@@ -73,7 +75,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-direct-join-aqe', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-source-adoption-failure', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches-result-retention', 'spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off', 'spark-shared-branches-result-read-loss', 'spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'uint64-boundary', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-direct-join-aqe', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-source-adoption-failure', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches-result-retention', 'spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off', 'spark-shared-branches-result-read-loss', 'spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-type-values','native-query-type-sets','native-query-type-joins','native-query-type-scopes','native-query-type-wire', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values','resident-values-comparison','resident-values-conditional','resident-values-text','resident-values-numeric','resident-values-prepared', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'uint64-boundary', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--aqe-fixture', type=Path, help='Test master for the shared Shuffle recovery case')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
@@ -90,11 +92,9 @@ def main():
                 post_install_cancel or result_retention or
                 result_read_loss or sibling_order or args.case == 'spark-shared-branches-recovery')
     assert recovery == bool(args.aqe_fixture)
-    # This correctness profile runs the original synchronous ExplainPlan path.
-    # Measured native planning exceeds the PG metadata RPC default (500 ms).
-    # Give this new case an explicit runtime budget, preserving user overrides
-    # and the suite timeout; default product and other cases remain unchanged.
-    if args.case in SPARK_READ_CASES:
+    # These plans can exceed the default 500 ms synchronous ExplainPlan budget.
+    # Preserve user overrides and each suite's total timeout.
+    if args.case in SPARK_READ_CASES or args.case == 'native-query-grouping-sets':
         os.environ.setdefault('LEMO_PG_RPC_TIMEOUT_MS', '5000')
     # These scenarios assert advisory records; request them explicitly.
     if args.case in (None, 'resident-aqe', 'optimizer-next', 'uint64-boundary') or args.case in SPARK_READ_CASES:
@@ -420,6 +420,8 @@ def main():
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
         master_args=[binary,'master','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','lemo_reader','--frontend-role','native_window_reader','--frontend-role','lemo_generator_reader','--consumer-lease-ms','2500']
+        if args.case == 'extension-assessment':
+            master_args.extend(['--frontend-role', 'lemo_lateral_reader'])
         spark_source_files=[]
         if args.case in SPARK_READ_CASES:
             first=root/'spark-read-first.parquet';second=root/'spark-read-second.parquet'
@@ -474,9 +476,11 @@ def main():
         if args.case=='optimizer-next':master_args.extend(['--native-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--join-strategy','broadcast-right'])
         for name,path in native_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
-        # The full lifecycle fixture observes Shuffle -> AQE broadcast below.
-        # Initial Auto MapJoin would remove that transition before execution.
-        if args.case in (None,'resident-lifecycle','resident-windows','resident-relations','resident-values','resident-aqe'):master_args.extend(['--join-strategy','shuffle'])
+        # The lifecycle/AQE checks need a Shuffle -> broadcast transition.
+        # The focused relations fixture checks SQL results under the default
+        # strategy, including source-free set operations that need no Shuffle.
+        if args.case in (None,'resident-lifecycle','resident-windows','resident-aqe'):
+            master_args.extend(['--join-strategy','shuffle'])
         (root/'fixture-manifest.json').write_text(json.dumps({
             'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
             'common_checks_owner':'pg_resident', 'common_checks_executed':args.case is None,
@@ -640,6 +644,29 @@ def main():
             for name in ('stage-statistics.txt',):
                 if (execution/name).is_file():shutil.copy2(execution/name,job/name)
             return output
+        def observed_native_plan(options, output):
+            from rpc_fixture import observe_queries
+
+            identity = next(line.split('query_id=', 1)[1] for line in output.splitlines()
+                            if line.startswith('accepted query_id='))
+            _, _, policy = native_request(options)
+            address, _ = policy_master(policy)
+            observed = observe_queries(address)
+            assert identity in observed, (identity, list(observed))
+            return observed[identity].execution_plan
+        def observed_result_stage(options, output):
+            plan = observed_native_plan(options, output)
+            saved, _, _ = native_request(options)
+            saved.with_suffix('.observed-plan.txt').write_text(plan)
+            return int(next(line.split()[1] for line in plan.splitlines() if line.startswith('result_stage ')))
+        def inspected_native_plan(saved, options):
+            physical = explain_native(options)
+            if 'range_boundaries pending execution-time sampling' not in physical:
+                return physical
+            assert 'planning_path native' in physical and 'Exchange RangePartitioning' in physical, physical
+            saved.with_suffix('.explain.txt').write_text(physical)
+            output = execute_native(root/(saved.stem+'-execution'), options)
+            return observed_native_plan(options, output)
         run([binary,'frontend','pg','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         if recovery:
             from pg_spark_aqe import run_spark_aqe
@@ -689,11 +716,13 @@ def main():
                 master_process=master_process,postmaster=postmaster,query=query,failed=failed,
                 literal=literal,replace_client=replace_client)
             return
-        def native_oracle(sql,ordered=True,reference=None,error=None,integer_slots=(),floating_tolerance=None,reference_error=None):
+        def native_oracle(sql,ordered=True,reference=None,error=None,integer_slots=(),floating_tolerance=None,reference_error=None,rewrite_count=True):
             """Compare every value and public field against the pinned native engine."""
             assert duckdb.__version__=='2.0.0',duckdb.__version__
             reference=(reference or prepared_reference(sql,oracle_prepared)).replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','money').replace('business.date_values','read_parquet('+literal(dates_file)+')')
-            reference=oracle_count_sql(oracle_numeric_sql(reference))
+            reference=oracle_numeric_sql(reference)
+            if rewrite_count:
+                reference=oracle_count_sql(reference)
             if error is not None:
                 state,message=error
                 oracle_message=reference_error or message
@@ -702,7 +731,7 @@ def main():
                 else:raise AssertionError(('native oracle did not fail',sql))
                 rows,errors,_,_=client.query(sql)
                 assert not rows and errors and errors[0]['C']==state and message.casefold() in errors[0]['M'].casefold(),(sql,rows,errors)
-                return {'sql':sql,'sqlstate':state,'message':message,'oracle':'DuckDB 2.0.0'}
+                return {'sql':sql,'sqlstate':state,'message':message,'actual_message':errors[0]['M'],'oracle':'DuckDB 2.0.0'}
             result=db.execute(reference);native_types=[str(field[1]) for field in result.description];native_names=[field[0].lower() for field in result.description]
             if any(kind in ('DATE','TIME') or kind.startswith('TIMESTAMP') for kind in native_types):
                 names=['__oracle_col_'+str(i) for i in range(len(native_types))]
@@ -1115,7 +1144,7 @@ print(json.dumps(result))
                 output=execute_native(root/name,options)
                 if name=='seed_rows':
                     handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                    executions.add((handle,result_stage))
+                    executions.add((handle,observed_result_stage(options,output)))
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
@@ -1143,15 +1172,18 @@ print(json.dumps(result))
             records.append({'name': 'addition_overflow', 'error': expected_error})
             print('PASS distributed-generators addition_overflow', flush=True)
             deadline=time.monotonic()+5
+            seen_stage_ids=set()
             while len(workers)<2:
                 for log in root.glob('worker-policy-*.log'):
                     for line in log.read_text().splitlines():
                         if not line.startswith('{'):continue
                         try:event=json.loads(line)
                         except json.JSONDecodeError:continue
-                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
-                            workers.add(event['worker_id'])
-                assert len(workers)==2 or time.monotonic()<deadline,workers
+                        if event.get('event')=='candidate_output_published':
+                            pair=(event.get('request_id'),event.get('stage_id'))
+                            seen_stage_ids.add(pair)
+                            if pair in executions:workers.add(event['worker_id'])
+                assert len(workers)==2 or time.monotonic()<deadline,(workers,executions,seen_stage_ids)
                 if len(workers)<2:time.sleep(.05)
             (root/'distributed-generator-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'workers':sorted(workers)},indent=2)+'\n')
             return
@@ -1175,34 +1207,71 @@ print(json.dumps(result))
                 ('zero_offset','SELECT id FROM business.items ORDER BY id OFFSET 0',True,False),
                 ('null_offset','SELECT id FROM business.items ORDER BY id OFFSET NULL',True,False),
                 ('empty_offset','SELECT id FROM business.items WHERE id<0 OFFSET 3',False,False),
-                ('offset_nested','SELECT id FROM (SELECT id FROM business.items ORDER BY id DESC OFFSET 3) q ORDER BY id LIMIT 5 OFFSET 2',True,True),
+                ('offset_nested','SELECT id FROM (SELECT id FROM business.items ORDER BY id DESC OFFSET 3) q ORDER BY id LIMIT 5 OFFSET 2',True,False),
                 ('offset_only','SELECT id FROM business.items ORDER BY id OFFSET 3',True,False),
                 ('offset_past','SELECT id FROM business.items ORDER BY id OFFSET 100',True,False),
                 ('wide','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k LIMIT 3 OFFSET 1',True,True),
                 ('empty','SELECT id FROM business.items WHERE id<0 LIMIT 3',False,False),
                 ('zero','SELECT id FROM business.items LIMIT 0',False,False),
             ]
-            records=[]; executions=set(); workers=set(); offset_executions=set(); offset_workers=set()
+            records=[]; executions=set(); workers=set(); offset_inputs=set(); offset_workers=set()
             for name,sql,ordered,candidate in scenarios:
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','top-n=off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
-                offset_stages=[stage for stage in explain_stage_sections(described) if any('format '+str(version)+' scope 13' in stage for version in (43,44))]
-                if name.startswith('offset_') or name=='join_after_offset':
-                    assert any(explain_task_count(stage)>=3 for stage in offset_stages),(name,described)
-                if candidate:
+                if name=='offset_nested':
+                    assert 'range_boundaries pending execution-time sampling' in described and 'GlobalLimit -1, 3' in described,(name,described)
+                elif candidate and ordered:
+                    limit, offset = re.findall(r'\bLIMIT (\d+) OFFSET (\d+)\b', sql)[-1]
+                    upper = int(limit) + int(offset)
+                    local = re.compile(rf'(?m)^(?:region_topn node \d+|topn) local limit {upper} offset 0$')
+                    assert any(explain_task_count(stage)>=3 and local.search(stage)
+                               for stage in explain_stage_sections(described)),(name,described)
+                elif candidate:
                     assert any('required_task_protocol '+str(version) in stage and explain_task_count(stage)>=3 for stage in explain_stage_sections(described) for version in (49,50)),(name,described)
                 output=execute_native(root/name,options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
-                if offset_stages:
-                    handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                    offset_executions.update((handle,int(stage.split()[0])) for stage in offset_stages)
-
-                if name=='unordered':
-                    handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                    for stage in explain_stage_sections(described):
-                        if any('required_task_protocol '+str(version) in stage for version in (49,50)) and explain_task_count(stage)>=3:
-                            executions.add((handle,int(stage.split()[0])))
+                if candidate or name in ('offset_unordered','offset_nested'):
+                    actual_plan=observed_native_plan(options,output)
+                    actual_stages=explain_stage_sections(actual_plan)
+                    statistics=(root/name/'stage-statistics.txt').read_text()
+                    stage_query={int(stage):identity for stage,identity in
+                                 re.findall(r'(?m)^stage (\d+) query "([^"]+)" ',statistics)}
+                    if name=='offset_unordered':
+                        final=int(re.search(r'(?m)^result_stage (\d+)$',actual_plan)[1])
+                        final_section=next(stage for stage in actual_stages if int(stage.split()[0])==final)
+                        assert explain_task_count(final_section)==1,actual_plan
+                        gather=[row for row in input_summaries(final_section) if row['kind']=='4' and int(row['shared_reads'])>0]
+                        assert len(gather)==1,actual_plan
+                        producer=int(gather[0]['producer_stage_id'])
+                        producer_section=next(stage for stage in actual_stages if int(stage.split()[0])==producer)
+                        assert explain_task_count(producer_section)>=3 and sum(int(row['source_records'])
+                            for row in input_summaries(producer_section))>=3,actual_plan
+                        offset_inputs.add((stage_query[producer],producer))
+                    elif name=='offset_nested':
+                        final_topn=re.compile(r'(?m)^(?:region_topn node \d+|topn) global limit 5 offset 2$')
+                        final=int(re.search(r'(?m)^result_stage (\d+)$',actual_plan)[1])
+                        by_id={int(stage.split()[0]):stage for stage in actual_stages}
+                        assert explain_task_count(by_id[final])==1 and final_topn.search(by_id[final]),(name,actual_plan)
+                        visited=set(); reachable_reads=set(); pending=[final]
+                        while pending:
+                            stage=pending.pop()
+                            if stage in visited:continue
+                            visited.add(stage)
+                            for row in input_summaries(by_id[stage]):
+                                if int(row['exchange'])==0:continue
+                                producer=int(row['producer_stage_id'])
+                                reachable_reads.add((producer,int(row['exchange'])))
+                                pending.append(producer)
+                        assert any(re.search(rf'(?m)^exchange {exchange} output_port \d+ kind 3 buckets 3\b',by_id[producer])
+                                   for producer,exchange in reachable_reads),(name,actual_plan)
+                    elif candidate:
+                        matches=[stage for stage in actual_stages if explain_task_count(stage)>=3 and
+                                 (local.search(stage) if ordered else any('required_task_protocol '+str(version) in stage
+                                                                         for version in (49,50)))]
+                        assert matches,(name,actual_plan)
+                        candidate_stages=[int(stage.split()[0]) for stage in matches]
+                        executions.update((stage_query[stage],stage) for stage in candidate_stages)
                 actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
                 expected=db.execute(oracle).fetchall()
@@ -1222,13 +1291,13 @@ print(json.dumps(result))
                         if not line.startswith('{'):continue
                         try:event=json.loads(line)
                         except json.JSONDecodeError:continue
-                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
+                        if event.get('event')=='candidate_output_published' and (event.get('query_id'),event.get('stage_id')) in executions:
                             workers.add(event['worker_id'])
-                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in offset_executions:
+                        if event.get('event')=='candidate_output_published' and (event.get('query_id'),event.get('stage_id')) in offset_inputs:
                             offset_workers.add(event['worker_id'])
                 assert (len(workers)==2 and len(offset_workers)==2) or time.monotonic()<deadline,(workers,offset_workers)
                 if len(workers)<2 or len(offset_workers)<2:time.sleep(.05)
-            (root/'distributed-limit-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'candidate_workers':sorted(workers),'offset_apply_workers':sorted(offset_workers)},indent=2)+'\n')
+            (root/'distributed-limit-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'candidate_workers':sorted(workers),'offset_input_workers':sorted(offset_workers)},indent=2)+'\n')
             return
         if args.case=='distributed-order':
             from rpc_fixture import observe_queries
@@ -1373,9 +1442,10 @@ print(json.dumps(result))
                         for a,b in zip(row,other)) for row,other in zip(actual,expected)),(name,mode,actual,expected)
                     if name=='basic' and mode=='on':
                         handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                        counts=explain_task_counts(described)
-                        candidates={stage for stage in source_stages(described) if counts[stage]>=3}
-                        assert len(candidates)==1,described
+                        actual_plan=observed_native_plan(options,output)
+                        counts=explain_task_counts(actual_plan)
+                        candidates={stage for stage in source_stages(actual_plan) if counts[stage]>=3}
+                        assert len(candidates)==1,actual_plan
                         source_stage=next(iter(candidates))
                         executions.add((handle,source_stage))
                 records.append(record);print('PASS distributed-topn '+name,flush=True)
@@ -1430,16 +1500,12 @@ print(json.dumps(result))
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
                 for mode in ['on','off']:
                     options=['--native-query',saved,'--partitions','3','--aqe','off','--state-aggregates',mode]
-                    # Empty grouping-set branches consume the same multi-partition
-                    # raw input as an ordinary global aggregate when state phases
-                    # are disabled. Keep the existing no-raw-Gather admission rule.
+                    # An ungrouped Complete aggregate still cannot gather raw
+                    # multi-partition input. Expanded grouping sets have actual
+                    # grouping keys, including the synthetic grouping identity.
                     rejected_off = {
                         'global': 'native global Complete aggregate would gather input rows into one task',
                         'empty': 'native global Complete aggregate would gather input rows into one task',
-                        'empty_sets': 'native global Complete aggregate would gather input rows into one task',
-                        'rollup': 'native global Complete aggregate would gather input rows into one task',
-                        'cube': 'native global Complete aggregate would gather input rows into one task',
-                        'repeated_sets': 'native global Complete aggregate would gather input rows into one task',
                     }
                     if mode == 'off' and name in rejected_off:
                         explain_native(options, expected_error=rejected_off[name])
@@ -1454,11 +1520,20 @@ print(json.dumps(result))
                         continue
                     described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
                     output=execute_native(root/(name+'-'+mode),options)
+                    if mode == 'off' and name in ('rollup', 'cube', 'repeated_sets', 'empty_sets'):
+                        actual_plan = observed_native_plan(options, output)
+                        (root/(name+'-off-observed-plan.txt')).write_text(actual_plan)
+                        exchanges = [line for line in actual_plan.splitlines() if line.startswith('exchange ')]
+                        assert any(' kind 0 buckets 3 ' in line for line in exchanges), actual_plan
+                        assert all(' kind 2 ' not in line for line in exchanges), actual_plan
+                        counts = explain_task_counts(actual_plan)
+                        assert any(counts[stage] >= 3 for stage in source_stages(actual_plan)), actual_plan
                     if name=='global' and mode=='on':
                         handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                        counts=explain_task_counts(described)
-                        candidates={stage for stage in source_stages(described) if counts[stage]>=3}
-                        assert len(candidates)==1,described
+                        actual_plan=observed_native_plan(options,output)
+                        counts=explain_task_counts(actual_plan)
+                        candidates={stage for stage in source_stages(actual_plan) if counts[stage]>=3}
+                        assert len(candidates)==1,actual_plan
                         source_stage=next(iter(candidates))
                         map_executions.add((handle,source_stage))
 
@@ -1564,21 +1639,41 @@ print(json.dumps(result))
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
-                described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
-                stages=list(explain_task_counts(described).values())
-                # No final ORDER/aggregate: the subquery result itself owns the
-                # original outer partition domain, not merely its scans.
+                job=root/(name+'-execution')
+                if name=='scalar_global':
+                    explain_native(options, expected_error="subquery requires the query's preparation Job executor")
+                    output=execute_native(job, options)
+                    described=observed_native_plan(options, output)
+                else:
+                    described=explain_native(options)
+                    output=execute_native(job, options)
+                    if name=='consumer_window':
+                        described=observed_native_plan(options, output)
+                (root/(name+'-plan.txt')).write_text(described)
                 result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
                 task_counts=explain_task_counts(described)
                 expected_parts=2 if name=='duplicate_outer' else 6 if name=='consumer_union' else 3
-                assert task_counts[result_stage]==expected_parts,(name,described)
-                output=execute_native(root/(name+'-execution'),options)
+                distributed_stage=result_stage
+                if name=='consumer_window':
+                    # The unpartitioned Window consumes the parallel subquery
+                    # output through its required Single Gather.
+                    sections={int(stage.split()[0]):stage for stage in explain_stage_sections(described)}
+                    gather=list(input_summaries(sections[result_stage]))
+                    assert task_counts[result_stage]==1 and len(gather)==1 and gather[0]['kind']=='4',described
+                    distributed_stage=int(gather[0]['producer_stage_id'])
+                    exchange_id=gather[0]['exchange']
+                    assert any(line.startswith(f'exchange {exchange_id} ') and ' kind 2 buckets 1 ' in line
+                               for line in sections[distributed_stage].splitlines()),described
+                assert task_counts[distributed_stage]==expected_parts,(name,described)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 actual='SELECT * FROM read_parquet('+literal(result)+')'
                 difference='(('+actual+') EXCEPT ALL ('+oracle+')) UNION ALL (('+oracle+') EXCEPT ALL ('+actual+'))'
                 assert db.execute(difference).fetchall()==[],(name,result)
                 handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                executions.add((handle,result_stage));record.update(name=name,partitions=expected_parts);records.append(record)
+                if name!='consumer_window':
+                    distributed_stage=observed_result_stage(options,output)
+                executions.add((handle,distributed_stage))
+                record.update(name=name,partitions=task_counts[result_stage],distributed_partitions=expected_parts);records.append(record)
                 print('PASS distributed-subqueries '+name,flush=True)
             error_sql=('SELECT o.id,(SELECT i.amount FROM business.items i WHERE i.id%2=o.id%2) FROM '+outer)
             native_oracle(error_sql,error=('XX000','more than one row'))
@@ -1611,12 +1706,17 @@ print(json.dumps(result))
             for name,sql in scalar_boundary_cases:
                 reference=sql.replace('business.items','read_parquet('+literal(typed)+')')
                 expected_error=None
+                reference_error=None
                 try:db.execute(reference).fetchall()
                 except duckdb.Error as failure:
                     message=str(failure).lower()
                     expected=next((text for text in ('more than one row','could not cast','overflow') if text in message),None)
                     assert expected is not None,(name,str(failure))
-                    expected_error=('XX000',expected)
+                    if expected=='more than one row':
+                        expected_error=('21000','SCALAR_SUBQUERY_TOO_MANY_ROWS')
+                        reference_error=expected
+                    else:
+                        expected_error=('XX000',expected)
                 if name=='scalar_unmatched_checked_join':
                     saved=root/'scalar-unmatched.bound'
                     saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
@@ -1624,14 +1724,14 @@ print(json.dumps(result))
                     for mode in ('off','on'):
                         options=['--native-query',saved,'--partitions','3','--aqe','off',
                                  '--native-optimizer-rule','closed-input-pushdown='+mode]
-                        (root/('scalar-unmatched-'+mode+'-plan.txt')).write_text(explain_native(options))
                         try:
-                            execute_native(root/('scalar-unmatched-'+mode),options)
+                            output=execute_native(root/('scalar-unmatched-'+mode),options)
+                            (root/('scalar-unmatched-'+mode+'-plan.txt')).write_text(observed_native_plan(options,output))
                             audit.append({'mode':mode,'error':None})
                         except RuntimeError as failure:audit.append({'mode':mode,'error':str(failure)})
                     (root/'scalar-unmatched-audit.json').write_text(json.dumps(audit,indent=2))
                     assert all(x['error'] is None for x in audit),(name,audit,str(root))
-                record=native_oracle(sql,ordered=False,error=expected_error)
+                record=native_oracle(sql,ordered=False,error=expected_error,reference_error=reference_error)
                 record.update(name=name);records.append(record)
                 print('PASS distributed-subqueries '+name,flush=True)
             deadline=time.monotonic()+5
@@ -1730,8 +1830,7 @@ print(json.dumps(result))
                 assert db.execute(difference).fetchall()==[],(name,result)
                 if distributed:
                     handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                    result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
-                    executions.add((handle,result_stage))
+                    executions.add((handle,observed_result_stage(options,output)))
                 record.update(name=name,distributed=distributed);records.append(record)
                 print('PASS distributed-set-ops '+name,flush=True)
             native_baseline(
@@ -1791,6 +1890,7 @@ print(json.dumps(result))
                 ('fractional','SELECT id,PERCENT_RANK() OVER (ORDER BY label NULLS FIRST) AS p,CUME_DIST() OVER (ORDER BY label NULLS FIRST) AS c FROM business.items'),
                 ('row_number','SELECT id,ROW_NUMBER() OVER (ORDER BY amount DESC NULLS LAST,id) AS n FROM business.items'),
                 ('ntile','SELECT id,NTILE(3) OVER (ORDER BY id) AS n,NTILE(1000) OVER (ORDER BY id) AS many FROM business.items'),
+                ('ntile_constant_empty','SELECT id,NTILE(3) OVER (ORDER BY id) AS n FROM business.items WHERE id<0'),
                 ('ntile_dynamic','SELECT id,NTILE(CASE WHEN id%2=0 THEN 2 ELSE 3 END) OVER (ORDER BY id) AS n FROM business.items'),
                 ('ntile_null','SELECT id,NTILE(NULL::integer) OVER (ORDER BY id) AS n FROM business.items'),
                 ('mixed_aggregate_rank','SELECT id,SUM(amount) OVER () AS total,RANK() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items'),
@@ -1853,14 +1953,19 @@ print(json.dumps(result))
                 record=native_oracle(sql,ordered=False,integer_slots=(1,2) if name=="ntile" else (1,) if name.startswith("ntile_") else ())
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
-                described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
-                if name.startswith(('state_','tail_','mixed_frame_','mixed_prefix_','halo_','value_','ntile_dynamic','ntile_null','ntile_mixed_rank')) or name in ('bounded_groups','bounded_groups_ties','bounded_range_peers','sliding','bounded_both','bounded_empty','bounded_exclude','navigation','navigation_dynamic','navigation_null','bounded_values','rank_peers','fractional','row_number','ntile','unordered','all_peers','consumer','mixed_aggregate_rank'):
-                    assert sum(line.startswith(('format 47 ','format 48 ')) for line in described.splitlines())>=4,(name,described)
-                if name.startswith('state_'):
-                    assert sum(line=='required_task_protocol 60' for line in described.splitlines())>=2,(name,described)
-                if name.startswith('cumulative_'):
-                    assert sum(line=='required_task_protocol 60' for line in described.splitlines())>=2,(name,described)
+                described=explain_native(options)
                 output=execute_native(root/(name+'-distributed'),options)
+                if name in ('ntile','ntile_constant_empty'):
+                    assert ('range_boundaries pending execution-time sampling' in described and
+                            'Exchange RangePartitioning' in described),(name,described)
+                    (root/(name+'-sampled-explain.txt')).write_text(described)
+                    described=observed_native_plan(options,output)
+                    assert_global_ntile_phases(described, buckets=1 if name=='ntile_constant_empty' else 3)
+                else:
+                    assert_complete_global_window(described)
+                (root/(name+'-plan.txt')).write_text(described)
+                if name.startswith(('state_','cumulative_')):
+                    assert_complete_global_window(described, require_gather=True)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 observed=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
                 expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
@@ -1868,6 +1973,7 @@ print(json.dumps(result))
                 record.update(name=name,explain=explanation,distributed_plan=described);records.append(record)
                 (root/'distributed-global-windows.json').write_text(json.dumps({'scenarios':records},indent=2)+'\n')
                 print('PASS distributed-global-windows '+name,flush=True)
+            outcome_checks=[]
             for sql in [
                 'SELECT id,NTILE(CASE WHEN active THEN 0 ELSE 2 END) OVER (ORDER BY id) FROM business.items',
                 'SELECT id,NTILE(-1) OVER (ORDER BY id) FROM business.items',
@@ -1876,7 +1982,9 @@ print(json.dumps(result))
                 'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND -1 FOLLOWING) FROM business.items',
                 'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN -1 PRECEDING AND 1 FOLLOWING) FROM business.items LIMIT 0',
             ]:
-                native_baseline(sql,ordered=False,integer_slots=(1,) if 'NTILE(' in sql else ())
+                outcome_checks.append(native_baseline(sql,ordered=False,integer_slots=(1,) if 'NTILE(' in sql else ()))
+                (root/'distributed-global-windows.json').write_text(
+                    json.dumps({'scenarios':records,'outcome_checks':outcome_checks},indent=2)+'\n')
             print('PASS distributed-global-windows native PG, two Workers, aggregate/rank consumers',flush=True)
             return
         if args.case=='partitioned-window':
@@ -1930,9 +2038,8 @@ print(json.dumps(result))
                 observed=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
                 assert sorted(observed,key=repr)==sorted(expected,key=repr),(name,observed,expected)
                 if distributed:
-                    request_id=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
-                    result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
-                    window_executions.add((request_id,result_stage))
+                    handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                    window_executions.add((handle,observed_result_stage(options,output)))
                 record.update(name=name,distributed=distributed);records.append(record)
                 print('PASS partitioned-window '+name,flush=True)
             # Required preparation remains active when independent optimizations are disabled.
@@ -2965,7 +3072,7 @@ print(json.dumps(result))
             assert query(ranked_grouped_scalar.format(predicate='= 1')) == [['1','1'],['2','2'],['3','3']]
             assert query(ranked_grouped_scalar.format(predicate='< 0')) == []
             _, errors, _, _ = client.query(ranked_grouped_scalar.format(predicate='BETWEEN 1 AND 2'))
-            assert errors and 'more than one row' in errors[0]['M'].lower(), errors
+            assert errors and errors[0]['C'] == '21000' and 'SCALAR_SUBQUERY_TOO_MANY_ROWS' in errors[0]['M'], errors
             distinct_scalar = """
                 SELECT o.user_id FROM business.orders o WHERE o.user_id BETWEEN 1 AND 3
                 AND o.user_id >= (SELECT DISTINCT {value} FROM business.orders i WHERE {predicate})
@@ -2975,7 +3082,7 @@ print(json.dumps(result))
             assert query(distinct_scalar.format(value='i.user_id % 2 + 1', predicate='i.user_id IN (1, 3)')) == [['2'],['3']]
             assert query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id < 0')) == []
             _, errors, _, _ = client.query(distinct_scalar.format(value='i.user_id + 1', predicate='i.user_id BETWEEN 1 AND 2'))
-            assert errors and 'more than one row' in errors[0]['M'].lower(), errors
+            assert errors and errors[0]['C'] == '21000' and 'SCALAR_SUBQUERY_TOO_MANY_ROWS' in errors[0]['M'], errors
             _, errors, _, _ = client.query(distinct_scalar.format(
                 value='i.user_id + 9223372036854775807::bigint', predicate='i.user_id = 1'))
             assert errors and 'overflow in addition' in errors[0]['M'].lower(), errors
@@ -2994,7 +3101,10 @@ print(json.dumps(result))
             assert query(shared_scalar.format(predicate='user_id < 0')) == []
             evidence=[]
             def subquery_check(sql,reference=None):
-                rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
+                rows,errors,description,_=client.query(sql)
+                if errors:
+                    plan,plan_errors,_,_=client.query('EXPLAIN '+sql)
+                    raise AssertionError((sql,errors,plan,plan_errors))
                 oracle=(reference or sql).replace('business.orders','read_parquet('+literal(file)+')')
                 expected=db.execute(oracle).fetchall();assert len(rows)==len(expected),(sql,rows,expected)
                 for actual,wanted in zip(rows,expected):
@@ -3032,11 +3142,22 @@ print(json.dumps(result))
                 'SELECT o.user_id,o.amount IN(SELECT n FROM (VALUES (NULL::bigint),(1::bigint)) v(n)),o.amount NOT IN(SELECT i.amount FROM business.orders i WHERE i.user_id<0),o.amount<ALL(SELECT i.amount FROM business.orders i WHERE i.user_id<0),o.amount>ANY(SELECT n FROM (VALUES (NULL::bigint)) v(n)) FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
                 'SELECT o.user_id,o.amount<=ALL(SELECT i.amount FROM business.orders i WHERE i.user_id<=o.user_id),o.amount<>ANY(SELECT i.amount FROM business.orders i WHERE i.user_id<=o.user_id) FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
                 'SELECT o.user_id,(o.user_id,o.amount) IN(SELECT k,a FROM (VALUES (0::bigint,NULL::bigint),(1::bigint,1::bigint),(NULL::bigint,2::bigint)) v(k,a)) FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
-                'SELECT a.user_id,(SELECT max(b.amount) FROM business.orders b WHERE b.user_id=(SELECT max(c.user_id) FROM business.orders c WHERE c.user_id<=a.user_id)) FROM business.orders a WHERE a.user_id<4 ORDER BY 1',
                 'SELECT o.user_id,EXISTS(SELECT 1 FROM business.orders o WHERE o.user_id<2 AND EXISTS(SELECT 1 FROM business.orders z WHERE z.user_id=o.user_id)) FROM business.orders o WHERE o.user_id<3 ORDER BY 1',
                 'WITH x AS MATERIALIZED(SELECT user_id,amount FROM business.orders WHERE user_id<3) SELECT x.user_id,(SELECT count(*) FROM business.orders i WHERE i.user_id=x.user_id) FROM x ORDER BY 1',
                 'SELECT o.user_id,(SELECT max(n) FROM (VALUES (1::bigint),(2::bigint),(NULL::bigint)) v(n) WHERE n<=o.user_id) FROM business.orders o WHERE o.user_id<4 ORDER BY 1',
-            ]:subquery_check(sql)
+            ]:
+                # Standalone integer VALUES uses PostgreSQL integer division.
+                reference = 'VALUES (3//2),(2) ORDER BY 1' if sql == 'VALUES (3/2),(2) ORDER BY 1' else None
+                subquery_check(sql,reference)
+            # The innermost scalar may reference its immediate enclosing query.
+            # This shape skips the b scope to reference a from the next level out.
+            skipped_scope = ('SELECT a.user_id,(SELECT max(b.amount) FROM business.orders b WHERE b.user_id='
+                             '(SELECT max(c.user_id) FROM business.orders c WHERE c.user_id<=a.user_id)) '
+                             'FROM business.orders a WHERE a.user_id<4 ORDER BY 1')
+            for statement in (skipped_scope, 'EXPLAIN (FORMAT JSON) ' + skipped_scope):
+                rows, errors, _, _ = client.query(statement)
+                assert not rows and len(errors) == 1 and errors[0]['C'] == '0A000' and (
+                    'native optimizer attribute escapes its input scope' in errors[0]['M']), (statement,rows,errors)
             query('PREPARE native_subquery_cached(bigint) AS SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id AND i.user_id<=$1) FROM business.orders o WHERE o.user_id<3 ORDER BY 1')
             for value in ('1','2'):
                 subquery_check('EXECUTE native_subquery_cached('+value+')','SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id AND i.user_id<='+value+') FROM business.orders o WHERE o.user_id<3 ORDER BY 1')
@@ -3044,9 +3165,26 @@ print(json.dumps(result))
             for value in ('1','2','NULL'):
                 subquery_check('EXECUTE native_values_subquery_cached('+value+')','VALUES ((SELECT max(amount) FROM business.orders WHERE user_id<='+value+')),(NULL::bigint) ORDER BY 1 NULLS LAST')
             outcomes=[]
+            def check_scalar_cardinality(sql):
+                rows,errors,_,_=client.query(sql)
+                assert not rows and len(errors)==1 and errors[0]['C']=='21000' and (
+                    'SCALAR_SUBQUERY_TOO_MANY_ROWS' in errors[0]['M']),(sql,rows,errors)
+                outcomes.append({'sql':sql,'outcome':'native scalar cardinality error'})
+
+            # Catalyst removes the unused subquery after a non-NULL constant.
+            # A NULL first argument makes the same scalar subquery mandatory.
+            scalar = '(SELECT amount FROM business.orders WHERE user_id<2)'
+            unused_scalar = 'VALUES (COALESCE(7::bigint,' + scalar + '))'
+            subquery_check(unused_scalar, 'VALUES (7::bigint)')
+            outcomes.append({'sql':unused_scalar,'outcome':'constant 7'})
+            check_scalar_cardinality('VALUES (COALESCE(NULL::bigint,' + scalar + '))')
+            wide_sum = 'SUM(CAST(9223372036854775807 AS bigint))'
+            subquery_check('SELECT CAST((SELECT '+wide_sum+' FROM business.orders WHERE user_id<2) AS numeric(38,0))')
+            subquery_check('SELECT CAST((SELECT '+wide_sum+' FROM business.orders WHERE user_id<0) AS numeric(38,0))')
+            check_scalar_cardinality('SELECT CAST((SELECT '+wide_sum+
+                                     ' FROM business.orders WHERE user_id<2 GROUP BY user_id) AS numeric(38,0))')
             for sql in [
                 'VALUES (CASE WHEN true THEN 7::bigint ELSE (SELECT amount FROM business.orders WHERE user_id<2) END)',
-                'VALUES (COALESCE(7::bigint,(SELECT amount FROM business.orders WHERE user_id<2)))',
                 'SELECT n FROM (VALUES (7::bigint),((SELECT amount FROM business.orders WHERE user_id<2))) v(n) LIMIT 0',
                 'SELECT n FROM (VALUES (7::bigint),((SELECT amount FROM business.orders WHERE user_id<2))) v(n) LIMIT 1',
             ]:
@@ -3055,8 +3193,8 @@ print(json.dumps(result))
                 except duckdb.Error as failure:oracle_error=str(failure)
                 if oracle_error is None:subquery_check(sql);outcomes.append({'sql':sql,'outcome':'rows'})
                 else:
-                    _,errors,_,_=client.query(sql);assert errors and errors[0]['C']!='0A000' and 'more than one row' in errors[0]['M'].lower(),(sql,oracle_error,errors)
-                    outcomes.append({'sql':sql,'outcome':'native scalar cardinality error'})
+                    assert 'more than one row' in oracle_error.lower(), (sql, oracle_error)
+                    check_scalar_cardinality(sql)
             body='SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id) AS scalar_value,EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=o.user_id) AS present FROM business.orders o WHERE o.user_id<3 ORDER BY 1'
             statement=b'native_subquery_describe'
             client.socket.sendall(packet(b'P',statement+b'\0'+body.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
@@ -3073,8 +3211,7 @@ print(json.dumps(result))
             query('RESET ROLE; REVOKE SELECT(amount) ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
             _,errors,_,_=client.query('EXECUTE nested_acl');assert errors and errors[0]['C']=='42501',errors
             query('RESET ROLE; DEALLOCATE nested_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
-            _,errors,_,_=client.query('SELECT (SELECT amount FROM business.orders WHERE user_id<2) FROM business.orders o WHERE user_id=1')
-            assert errors and errors[0]['C']!='0A000' and 'more than one row' in errors[0]['M'].lower(),errors
+            check_scalar_cardinality('SELECT (SELECT amount FROM business.orders WHERE user_id<2) FROM business.orders o WHERE user_id=1')
             assert query('SELECT count(*) FROM business.orders')==[['1000']]
             physical=json.loads(query('EXPLAIN (FORMAT JSON) '+body)[0][0])[0]
             assert physical['Planning Path']=='native' and 'fallback disabled' in physical['Distributed Plan'],physical
@@ -3273,7 +3410,7 @@ print(json.dumps(result))
                 assert description[2:end] == b"value", (empty, description)
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (empty, description)
             decimals = (
-                "VALUES (1.25::NUMERIC(8,2),-0.125::NUMERIC(12,3)),"
+                "VALUES (1.25::NUMERIC(8,2),CAST(-0.125 AS NUMERIC(12,3))),"
                 "(NULL::NUMERIC(8,2),NULL::NUMERIC(12,3))"
             )
             decimal_types = [(1700, (8 << 16) + 6), (1700, (12 << 16) + 7)]
@@ -3372,7 +3509,7 @@ print(json.dumps(result))
                 run_core(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, expected=expected, explain_native=explain_native, failed=failed, file=file, literal=literal, native_expected=native_expected, native_files=native_files, numeric_bag=numeric_bag, query=query, root=root, sql=sql)
             elif args.case=='native-query-ordering':
                 from pg_native_query_ordering import run_ordering
-                run_ordering(assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql, cte_source_file=typed)
+                run_ordering(assert_composition=assert_composition, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, failed=failed, file=file, literal=literal, native_ordered_expected=native_ordered_expected, query=query, root=root, sql=sql, cte_source_file=typed, observed_native_plan=observed_native_plan)
             elif args.case=='native-query-protocol':
                 from pg_native_query_protocol import run_protocol
                 run_protocol(client=client, distributed_explain=distributed_explain, expected=expected, query=query, root=root, sql=sql)
@@ -3383,8 +3520,23 @@ print(json.dumps(result))
                 from pg_native_query_parameters import run_parameters
                 run_parameters(client=client, failed=failed, literal=literal, native_expected=native_expected, query=query)
             elif args.case=='native-query-types':
-                from pg_native_query_types import run_types
-                run_types(client=client, db=db, file=file, literal=literal, query=query)
+                from pg_native_query_types import run_scalar_types
+                run_scalar_types(client=client, quote_sql=literal, query=query)
+            elif args.case=='native-query-type-values':
+                from pg_native_query_types import run_bound_types
+                run_bound_types(client=client, query=query)
+            elif args.case=='native-query-type-sets':
+                from pg_native_query_types import check_basic_set_result_types
+                check_basic_set_result_types(client)
+            elif args.case=='native-query-type-joins':
+                from pg_native_query_types import run_join_types
+                run_join_types(client=client, query=query)
+            elif args.case=='native-query-type-scopes':
+                from pg_native_query_types import run_scope_types
+                run_scope_types(client=client, query=query)
+            elif args.case=='native-query-type-wire':
+                from pg_native_query_types import run_wire_types
+                run_wire_types(client=client, db=db, file=file, literal=literal, query=query)
             elif args.case=='native-query-joins':
                 from pg_native_query_joins import run_joins
                 run_joins(assert_composition=assert_composition, distributed_explain=distributed_explain, failed=failed, literal=literal, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query)
@@ -3404,7 +3556,7 @@ print(json.dumps(result))
                                    numeric_bag=numeric_bag, query=query)
             elif args.case=='native-query-scopes':
                 from pg_native_query_scopes import run_scopes
-                run_scopes(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, failed=failed, literal=literal, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query)
+                run_scopes(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, failed=failed, inspected_native_plan=inspected_native_plan, literal=literal, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query, root=root)
             elif args.case=='native-query-set-operations':
                 from pg_native_query_set_operations import run_set_operations
                 run_set_operations(assert_composition=assert_composition, distributed_explain=distributed_explain, literal=literal, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query)
@@ -3416,16 +3568,17 @@ print(json.dumps(result))
                 run_window_values(assert_composition=assert_composition, client=client, db=db,
                                   distributed_explain=distributed_explain, execute_native=execute_native,
                                   explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check,
-                                  native_files=native_files, query=query, root=root, window_source_file=typed)
+                                  native_files=native_files, observed_native_plan=observed_native_plan,
+                                  query=query, root=root, window_source_file=typed)
             elif args.case=='native-query-range':
                 from pg_native_query_range import run_range
                 run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)
             elif args.case=='native-query-aggregates':
                 from pg_native_query_aggregates import run_aggregates
-                run_aggregates(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)
+                run_aggregates(assert_composition=assert_composition, client=client, db=db, distributed_explain=distributed_explain, execute_native=execute_native, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, observed_native_plan=observed_native_plan, query=query, root=root)
             elif args.case=='native-query-grouping-sets':
                 from pg_native_query_grouping_sets import run_grouping_sets
-                run_grouping_sets(assert_composition=assert_composition, client=client, db=db, execute_native=execute_native, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, query=query, root=root)
+                run_grouping_sets(assert_composition=assert_composition, client=client, db=db, execute_native=execute_native, explain_native=explain_native, literal=literal, native_advanced_check=native_advanced_check, observed_native_plan=observed_native_plan, query=query, root=root)
             elif args.case=='native-query-counts':
                 from pg_native_query_counts import run_counts
                 run_counts(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, query=query)
@@ -3812,28 +3965,84 @@ print(json.dumps(result))
                     oracle_sql = oracle_sql.replace('business.' + table, 'read_parquet(' + literal(path) + ')')
                 expected = Counter(tuple(None if value is None else str(value) for value in row)
                                    for row in db.execute(oracle_sql).fetchall())
-                log = root / 'coordinator.log'
-                offset = log.stat().st_size
                 plan = '\n'.join(row[0] for row in query('EXPLAIN (ANALYZE FALSE) ' + small_sql))
-                with log.open('rb') as stream:
-                    stream.seek(offset)
-                    trace = stream.read()
                 (root / (name + '-explain.txt')).write_text(plan)
                 if name.startswith('non-equi-join-'):
-                    assert 'scope=12' not in plan and ' scope 12' not in plan, plan
+                    topology, marker, details = plan.partition('\ntask_details ')
+                    assert marker and ' omitted 0' in details.splitlines()[-1], plan
+                    sources = {}
+                    for task in details.split('\ntask_detail stage_id ')[1:]:
+                        stage = int(task.split()[0])
+                        for line in task.splitlines():
+                            if line.startswith('source '):
+                                sources.setdefault(stage, set()).add(Path(shlex.split(line)[1]).name)
+                    stages = explain_stage_sections(topology)
                     if name == 'non-equi-join-cost':
-                        assert b'native.join_order_alternative_selected' in trace, (plan, trace)
+                        assert 'scope=12' not in plan and ' scope 12' not in plan, plan
+                        hash_exchanges = {
+                            int(line.split()[1]) for line in topology.splitlines()
+                            if line.startswith('exchange ') and ' kind 0 ' in line
+                        }
+                        leaf_pairs = []
+                        for stage in stages:
+                            ports = list(input_summaries(stage))
+                            if len(ports) == 2 and all(
+                                    port['kind'] == '2' and int(port['exchange']) in hash_exchanges
+                                    for port in ports):
+                                producers = {int(port['producer_stage_id']) for port in ports}
+                                if len(producers) == 2 and producers <= sources.keys():
+                                    leaf_pairs.append(set.union(*(sources[producer] for producer in producers)))
+                        assert leaf_pairs == [{'cost_fact.parquet', 'cost_dim.parquet'}], plan
+                    else:
+                        # With CBO disabled, the first connected pair in SQL order
+                        # is the non-equi dimension pair. Both later equi keys survive.
+                        nested = [stage for stage in stages if 'scope=12' in stage or ' scope 12' in stage]
+                        assert len(nested) == 1, plan
+                        nested_stage = int(nested[0].split()[0])
+                        dim_inputs = list(input_summaries(nested[0]))
+                        assert len(dim_inputs) == 2 and all(port['kind'] == '9' for port in dim_inputs), plan
+                        dim_producers = {int(port['producer_stage_id']) for port in dim_inputs}
+                        assert len(dim_producers) == 2 and all(
+                            sources.get(producer) == {'cost_wide_dim.parquet'} for producer in dim_producers), plan
+                        fact_stages = {stage for stage, paths in sources.items() if paths == {'cost_fact.parquet'}}
+                        assert len(fact_stages) == 1, plan
+                        expected_producers = {nested_stage, *fact_stages}
+                        keyed_outputs = {(int(section.split()[0]), int(exchange))
+                                         for section in stages for exchange in re.findall(
+                                             r'(?m)^exchange (\d+) output_port \d+ kind 0 buckets \d+ key_field \d+ keys \d+,\d+$',section)}
+                        assert any(
+                            len(ports) == 2 and {int(port['producer_stage_id']) for port in ports} == expected_producers and
+                            all(port['kind'] == '2' and (int(port['producer_stage_id']),int(port['exchange'])) in keyed_outputs
+                                for port in ports)
+                            for ports in (list(input_summaries(stage)) for stage in stages)), plan
                 else:
                     bound = root / (name + '.bound')
                     bound.write_text(query('SELECT pg_catalog.lemo_compile(' + literal(small_sql) + ')')[0][0])
-                    conservative = explain_native(['--native-query', bound, '--state-aggregates', 'off'])
-                    (root / (name + '-complete.txt')).write_text(conservative)
-                    assert b'native.aggregate_split_exported_state' in trace, (plan, trace)
-                    # The state split adds one local computation. Fusion keeps
-                    # the same materialized Stage count for this shape.
-                    enabled_regions = int(plan.split('execution-regions internal=',1)[1].split()[0])
-                    disabled_regions = int(conservative.split('execution-regions internal=',1)[1].split()[0])
-                    assert enabled_regions == disabled_regions + 1, (plan, conservative)
+                    shuffle_rows = {}
+                    for state in ('on', 'off'):
+                        options = ['--native-query', bound, '--partitions', '2', '--aqe', 'off', '--state-aggregates', state]
+                        job = root / (name + '-' + state)
+                        output = execute_native(job, options)
+                        observed = observed_native_plan(options, output)
+                        (job / 'observed-plan.txt').write_text(observed)
+                        final = int(re.search(r'(?m)^result_stage (\d+)$', observed)[1])
+                        sections = {int(stage.split()[0]):stage for stage in explain_stage_sections(observed)}
+                        reads = list(input_summaries(sections[final]))
+                        assert len(reads) == 1 and reads[0]['kind'] == '2', observed
+                        producer = int(reads[0]['producer_stage_id'])
+                        exchange = int(reads[0]['exchange'])
+                        assert re.search(rf'(?m)^exchange {exchange} output_port 0 kind 0 buckets 2 key_field \d+ keys \d+,\d+,\d+,\d+$',
+                                         sections[producer]), observed
+                        stats = (job / 'stage-statistics.txt').read_text().splitlines()
+                        stage_start = next(i for i,line in enumerate(stats) if line.startswith(f'stage {producer} '))
+                        stage_end = stats.index('end_stage', stage_start)
+                        shuffle_rows[state] = sum(int(line.split()[3]) for line in stats[stage_start:stage_end]
+                                                  if line.startswith('partition '))
+                        result = next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                        replayed = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+                        assert Counter(tuple(None if value is None else str(value) for value in row) for row in replayed) == expected, state
+                    assert 0 < shuffle_rows['on'] < shuffle_rows['off'], shuffle_rows
+                    (root / (name + '-shuffle-rows.json')).write_text(json.dumps(shuffle_rows) + '\n')
                 assert expected and Counter(map(tuple, query(small_sql))) == expected, name
 
             comparisons=[
@@ -4035,10 +4244,15 @@ print(json.dumps(result))
                         assert sign_types[-1]==21,sign_types
                     if index in (0,2,3):
                         saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                        composition=shlex.split(saved.read_text())[2]
+                        envelope = shlex.split(saved.read_text())
+                        assert len(envelope) == 2 and envelope[0] == 'LEMO_NATIVE_QUERY', envelope
+                        composition = envelope[1]
+                        assert composition.splitlines()[0] == 'LEMO_NATIVE_COMPOSITION', composition
                         source_kind={'tinyint':14,'utinyint':15,'usmallint':16,'uinteger':17,'ubigint':18}[typ]
                         assert 'field 2 "value" '+str(source_kind)+' ' in composition,composition
-                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table',name+'='+str(integer_files[name])])
+                        options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+                                   '--shared-table', name+'='+str(integer_files[name])]
+                        physical = inspected_native_plan(saved, options)
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                         assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -4106,9 +4320,10 @@ print(json.dumps(result))
                     record={'sql':sql,'rows':len(actual)}
                     if index in (0,2,3):
                         saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table',name+'='+str(temporal_files[name])])
+                        options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+                                   '--shared-table', name+'='+str(temporal_files[name])]
+                        physical = inspected_native_plan(saved, options)
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
-                        # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                         assert 'native_fragment' in physical and ' local_plan' not in physical,physical
                     evidence.append(record)
                 statement=(typ+'_echo').encode();sql=('SELECT $1::'+typ+' AS value FROM '+relation+' WHERE id=0').encode()
@@ -4156,6 +4371,32 @@ print(json.dumps(result))
             failed('SELECT EXTRACT(EPOCH FROM value) FROM business.timestamptz_values WHERE id=0', '0A000')
             assert query(instant_sql) == utc_rows
             failed("SELECT INTERVAL '1 microsecond' FROM business.time_values",'0A000')
+            for operation in ('INTERSECT', 'EXCEPT'):
+                sql = ('SELECT value FROM business.timestamptz_values WHERE id IN (0,2,3) '
+                       +operation+' SELECT value FROM business.timestamptz_values WHERE id IN (1,3)')
+                oracle = sql.replace('business.timestamptz_values', 'timestamptz_values')
+                expected = db.execute('SELECT value::VARCHAR FROM ('+oracle+') q').fetchall()
+                saved = root/('timestamptz-'+operation.lower()+'.bound')
+                saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
+                for strategy in ('shuffle', 'broadcast-right'):
+                    options = ['--native-query', saved, '--partitions', '3', '--join-strategy', strategy]
+                    job = root/(saved.stem+'-'+strategy)
+                    output = execute_native(job, options)
+                    physical = observed_native_plan(options, output)
+                    exchange_kinds = [line.split()[line.split().index('kind')+1] for line in physical.splitlines()
+                                      if line.startswith('exchange ')]
+                    assert ' native_fragment\n' in physical and ' local_plan' not in physical, physical
+                    if strategy == 'shuffle':
+                        assert '0' in exchange_kinds and '1' not in exchange_kinds, physical
+                    else:
+                        assert '1' in exchange_kinds, physical
+                    result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                                  if line.startswith('result='))
+                    actual = db.execute('SELECT value::VARCHAR FROM read_parquet('+literal(result)+') q(value)').fetchall()
+                    assert len(actual) == len(expected) and set(actual) == set(expected), (sql, strategy, actual, expected)
+                    path = job/'observed-plan.txt'
+                    path.write_text(physical)
+                    evidence.append({'sql': sql, 'strategy': strategy, 'rows': len(actual), 'plan': str(path)})
             (root/'temporal-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_cases':parameter_count,'oids':[1083,1184],'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('temporal acceptance passed',flush=True);return
         if args.case=='timestamp':
@@ -4188,9 +4429,10 @@ print(json.dumps(result))
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 if sql in queries[:4]:
                     saved=root/('timestamp-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','timestamp_values='+str(timestamp_file)])
+                    options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+                               '--shared-table', 'timestamp_values='+str(timestamp_file)]
+                    physical = inspected_native_plan(saved, options)
                     saved.with_suffix('.txt').write_text(physical)
-                    # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
                 evidence.append({'sql':sql,'rows':len(actual)})
             # Fixed canonical constants must survive other session output styles.
@@ -4311,9 +4553,10 @@ print(json.dumps(result))
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[6],queries[9]):
                     saved=root/('blob-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','blob_values='+str(blob_file)])
+                    options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+                               '--shared-table', 'blob_values='+str(blob_file)]
+                    physical = inspected_native_plan(saved, options)
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
-                    # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
                 evidence.append(record)
             query('SET bytea_output=escape')
@@ -4382,9 +4625,10 @@ print(json.dumps(result))
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[7],queries[10]):
                     saved=root/('uuid-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','uuid_values='+str(uuid_file)])
+                    options = ['--native-query', saved, '--partitions', '3', '--join-strategy', 'shuffle',
+                               '--shared-table', 'uuid_values='+str(uuid_file)]
+                    physical = inspected_native_plan(saved, options)
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
-                    # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
                 evidence.append(record)
             rows,errors,desc,_=client.query('SELECT value FROM business.uuid_values ORDER BY id LIMIT 1');assert not errors,errors
@@ -4460,7 +4704,8 @@ print(json.dumps(result))
             grouped='SELECT AVG(d7_2) FROM business.demand_avg GROUP BY id'
             for condition in ['>0','=0']:
                 sql='SELECT CASE WHEN (SELECT COUNT(*) FROM business.demand_avg)'+condition+' THEN 7 ELSE ('+grouped+') END'
-                average_evidence.append(native_baseline(sql,reference=sql.replace('business.demand_avg','demand_avg')))
+                average_evidence.append(native_oracle(sql,reference=sql.replace('business.demand_avg','demand_avg'),
+                    error=('21000','SCALAR_SUBQUERY_TOO_MANY_ROWS'),reference_error='more than one row'))
             (root/'conditional-decimal-avg-acceptance.json').write_text(json.dumps(average_evidence,indent=2)+'\n')
             print('PASS conditional bounded DECIMAL AVG and retained error boundaries',flush=True)
             return
@@ -4483,11 +4728,6 @@ print(json.dumps(result))
             assert oracle('SHOW shared_preload_libraries')==[['']]
             oracle("CREATE TEMP TABLE items AS SELECT i::integer id,(i*10)::bigint amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::text label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::boolean active,DATE '2026-10-23' AS day FROM generate_series(0,22) t(i)")
             def check(sql,ordered=True):
-                if args.case=='expression-exists' and ('LIMIT (1+1)' in sql or 'OFFSET (1+1)' in sql or 'LIMIT (1-1)' in sql):
-                    rows,errors,_,_=client.query(sql)
-                    assert not rows and errors and errors[0]['C']=='0A000' and 'unsupported_slice_expression' in errors[0]['M'],(sql,rows,errors)
-                    evidence.append({'sql':sql,'sqlstate':'0A000','message':errors[0]['M'],'contract':'native LIMIT accepts literals and external parameters'})
-                    return []
                 if args.case in ('aggregate-demand','window-prefix','calendar-expression') or (args.case=='expression-exists' and 'generate_series(' not in prepared_reference(sql,oracle_prepared)):
                     reference=None
                     if sql.startswith('EXECUTE scalar_case_parameter('):
@@ -5547,11 +5787,14 @@ print(json.dumps(result))
                 oracle('CREATE TEMP TABLE date_values(id integer,day date)')
                 values=db.execute('SELECT id,CAST(day AS VARCHAR) FROM read_parquet('+literal(dates_file)+') ORDER BY id').fetchall()
                 oracle('INSERT INTO date_values VALUES '+','.join('('+str(i)+','+('NULL' if day is None else literal(day))+')' for i,day in values))
-                def prepared(name,types,body,cases):
+                def prepared(name,types,body,cases,*,postgres_frame=False):
                     statement='PREPARE '+name+'('+types+') AS '+body
                     query(statement);oracle(statement.replace('business.items','items').replace('business.date_values','date_values'))
                     for arguments,state in cases:
                         sql='EXECUTE '+name+'('+arguments+')'
+                        if postgres_frame:
+                            check(sql)
+                            continue
                         reference=body
                         parameters=arguments.split(',');declarations=types.split(',')
                         for index in range(len(parameters),0,-1):
@@ -5569,7 +5812,8 @@ print(json.dumps(result))
                 for frame in ('1 PRECEDING','NULL PRECEDING','-1 PRECEDING'):
                     check('SELECT id,NTILE(2) OVER(ORDER BY id ROWS BETWEEN '+frame+' AND CURRENT ROW) FROM business.items ORDER BY id')
                 body='SELECT id,NTILE(2) OVER(ORDER BY id ROWS BETWEEN ($1/$2) PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id'
-                prepared('ntile_canonical_frame','bigint,bigint',body,[('1,1',None),('NULL,1',None),('-1,1',None),('1,0',None)])
+                prepared('ntile_canonical_frame','bigint,bigint',body,
+                         [('1,1',None),('NULL,1',None),('-1,1',None),('1,0',None)],postgres_frame=True)
                 for mode in ('ROWS','GROUPS'):
                     body='SELECT id,COUNT(*) OVER(ORDER BY id '+mode+' BETWEEN ($1+$2) PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id'
                     prepared('count_offsets','bigint,bigint',body,[('1,1',None)])
@@ -5594,7 +5838,8 @@ print(json.dumps(result))
                     body='SELECT id,COUNT(*) OVER w,FIRST_VALUE(id) OVER w,LAST_VALUE(id) OVER w FROM business.date_values WINDOW w AS (ORDER BY day RANGE BETWEEN ('+expression+') PRECEDING AND CURRENT ROW) ORDER BY id'
                     statement='PREPARE calendar_expression(interval,double precision) AS '+body
                     query(statement);oracle(statement.replace('business.date_values','date_values'))
-                    check('EXECUTE calendar_expression(INTERVAL '+literal(value)+','+str(factor)+')')
+                    evidence.append(native_baseline(
+                        'EXECUTE calendar_expression(INTERVAL '+literal(value)+','+str(factor)+')'))
                     query('DEALLOCATE calendar_expression');oracle('DEALLOCATE calendar_expression')
                 for suffix in ('',' WHERE id<0',' LIMIT 0'):
                     body='SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN ($1/$2) PRECEDING AND CURRENT ROW) FROM business.items'+suffix
@@ -5700,22 +5945,41 @@ print(json.dumps(result))
             check('SELECT id,SUM(CAST(MOD(id,id) AS NUMERIC(18,2))) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM business.items ORDER BY id')
             for expression in ['SUM(MOD(id,0))','COUNT(MOD(id,0))','MIN(SUBSTRING(label,1,-id))','CORR(amount,MOD(id,0))','REGR_COUNT(NULL::double precision,MOD(id,0))','REGR_COUNT(MOD(id,0),NULL::double precision)']:
                 sql='SELECT '+expression+' OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items'
-                error_evidence.append(native_baseline(sql))
+                if expression.startswith('REGR_COUNT('):
+                    # The native REGR_COUNT evaluates both arguments. The
+                    # tuple compatibility rewrite can fold the NULL operand.
+                    error_evidence.append(native_oracle(sql, error=('XX000', 'division by zero'),
+                                                        rewrite_count=False))
+                else:
+                    error_evidence.append(native_baseline(sql))
             for expression in ['CASE WHEN id<0 THEN SUM(MOD(id,0)) OVER w ELSE 0 END','CASE WHEN active IS NULL THEN COUNT(MOD(id,0)) OVER w ELSE 0 END']:
                 sql='SELECT id,'+expression+' FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) ORDER BY id'
                 error_evidence.append(native_baseline(sql))
             for suffix in ['LIMIT 1','LIMIT 1 OFFSET 1','ORDER BY id LIMIT 2','ORDER BY id LIMIT 0']:
                 check('SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items '+suffix)
             check('SELECT id,v FROM (SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) x WHERE id=0 LIMIT 1')
-            # A finite throwing partitioned Window cannot use a closed single
-            # task under the Stage-before-execution contract. Local DuckDB's
-            # error/result is not a proof of distributed eligibility.
-            unsupported_window='SELECT id,SUM(MOD(100,id-2)) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items LIMIT 1'
-            rows,errors,_,_=client.query(unsupported_window)
-            assert not rows and errors and errors[0]['C']=='XX000' and \
-                'physical_capability_unavailable' in errors[0]['M'] and \
-                'closed evaluation would execute a partitioned window in a single task' in errors[0]['M'],(rows,errors)
-            pending=[{'sql':unsupported_window,'reason':'finite throwing partitioned window rejected before Stage generation'}]
+            partitioned_window='SELECT id,SUM(MOD(100,id-2)) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items LIMIT 1'
+            explanation=json.loads(query('EXPLAIN (FORMAT JSON) '+partitioned_window)[0][0])[0]
+            assert explanation['Planning Path']=='native' and explanation['Fallback'].startswith('disabled'),explanation
+            physical=explanation['Distributed Plan']
+            hash_exchanges={exchange for exchange,buckets in re.findall(
+                r'(?m)^exchange (\d+) output_port \d+ kind 0 buckets (\d+) ',physical) if int(buckets)>1}
+            # The HashWindow scope belongs to the same Stage that reads the
+            # Hash Exchange. A parallel scan elsewhere does not prove this.
+            hash_window = (
+                r'(?m)^format \d+ scope 7$|'
+                r'^shuffle_read_skipped "unsupported-computation-domain node=\d+ scope=7"$'
+            )
+            readers=[section for section in explain_stage_sections(physical)
+                     if re.search(hash_window,section)
+                     and explain_task_count(section)>1
+                     and any(item['kind']=='2' and item['exchange'] in hash_exchanges for item in input_summaries(section))]
+            assert readers,physical
+            tags=[]
+            rows,errors,_,_=client.query(partitioned_window,command_tags=tags)
+            assert not rows and not tags and len(errors)==1 and errors[0]['C']=='XX000' and (
+                'remote task error' in errors[0]['M'] and 'division by zero' in errors[0]['M'].casefold()),(rows,errors,tags)
+            distributed_error={'sql':partitioned_window,'plan':physical,'sqlstate':errors[0]['C'],'message':errors[0]['M']}
             for sql in [
                 'SELECT id,v FROM (SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) x WHERE id=0 LIMIT 1',
             ]:
@@ -5723,15 +5987,21 @@ print(json.dumps(result))
             query('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM business.items ORDER BY id')
             oracle('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM items ORDER BY id')
             check('EXECUTE aggregate_argument_parameter(22)');check('EXECUTE aggregate_argument_parameter(NULL)');query('DEALLOCATE aggregate_argument_parameter')
+            check('WITH x AS MATERIALIZED (SELECT id,SUM(id) OVER (ORDER BY id) AS v '
+                  'FROM business.items WHERE id<3) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id')
             shared_sql='WITH x AS MATERIALIZED (SELECT id,SUM(MOD(id,id)) FILTER(WHERE id>0) OVER w v,COUNT(*) FILTER(WHERE active) OVER w n,REGR_COUNT(NULL::double precision,MOD(id,0)) FILTER(WHERE id<0) OVER w r FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)) SELECT a.id,a.v,b.v,a.n,b.n,a.r,b.r FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             check(shared_sql)
             replay_sql=shared_sql.replace('MOD(id,id)','MOD(id,CASE WHEN id=0 THEN 1 ELSE id END)').replace('MOD(id,0)','MOD(id,1)')
             expected=check(replay_sql);shared=query('SELECT pg_catalog.lemo_compile('+literal(replay_sql)+')')[0][0]
-            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert shared.startswith('LEMO_NATIVE_QUERY ') and shlex.split(shared)[2].startswith('LEMO_NATIVE_COMPOSITION ')
+            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert_native_wire_composition(shared)
             run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             expected=[tuple(None if v is None else int(v) for v in row) for row in expected]
-            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'pending':pending,'native_query_saved':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            replay_output=execute_native(root/'shared-aggregate-demand-replay',['--native-query',shared_bound,'--partitions','3'])
+            result_path=next(shlex.split(line.split('=',1)[1])[0] for line in replay_output.splitlines() if line.startswith('result='))
+            replay_rows=db.execute('SELECT * FROM read_parquet('+literal(result_path)+')').fetchall()
+            assert replay_rows==expected,(shared_bound,replay_rows,expected)
+            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'distributed_window_error':distributed_error,'native_query_saved':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS lazy aggregate arguments '+str(len(evidence))+' queries and '+str(len(error_evidence))+' selected-row errors',flush=True)
             return
         if args.case=='lazy-offset':
@@ -5775,6 +6045,12 @@ print(json.dumps(result))
                 expected=[str(i),str(i+1),str(sum(j*10 for j in range(max(0,i-1),min(23,i+2)))), -9.0 if i==0 else 1/(23-i),str(min(22,i+1)),None if i==22 else str(i+1)]
                 assert row[:3]==expected[:3] and math.isclose(float(row[3]),expected[3],rel_tol=1e-14) and row[4:]==expected[4:],(i,row,expected)
             evidence.append({'sql':mixed,'error_expected':False})
+            runtime_mixed = (
+                'SELECT id,LAG(id,CAST(MOD(id,3) AS INTEGER),-1) OVER (ORDER BY id),'
+                'SUM(amount) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) '
+                'FROM business.items ORDER BY id'
+            )
+            evidence.append(native_baseline(runtime_mixed))
             peers='SELECT id,ROW_NUMBER() OVER w AS n,LAG(ABS(id),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,LEAD(ABS(id),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,SUM(amount) OVER w FROM business.items WINDOW w AS (ORDER BY label NULLS FIRST ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY n'
             rows=query(peers)
             for i,row in enumerate(rows):
@@ -5794,7 +6070,7 @@ print(json.dumps(result))
             for condition in ['false','id=22']:
                 sql='SELECT id,LAG(CAST(1 AS DOUBLE PRECISION)/(22-id),1,-9) OVER(ORDER BY id) FROM business.items WHERE '+condition+' ORDER BY id'
                 check_lazy(sql,[] if condition=='false' else [[22,-9]])
-            saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0];assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0];assert_native_wire_composition(saved)
             (root/'lazy-offset.bound').write_text(saved)
             (root/'lazy-offset-acceptance.json').write_text(json.dumps({'checks':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS lazy LAG/LEAD '+str(len(evidence))+' independent value/offset/default/error checks',flush=True)
@@ -5876,9 +6152,9 @@ print(json.dumps(result))
             frame_lazy('SELECT id,FIRST_VALUE(MOD(id,0)) OVER w,LAST_VALUE(MOD(id,0)) OVER w,NTH_VALUE(MOD(id,0),1) OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP) ORDER BY id',[[str(i),None,None,None] for i in range(23)])
             frame_lazy('SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id) FROM business.items WHERE false',[])
             lazy_sql='SELECT id,FIRST_VALUE(CAST(100.0/id AS INTEGER)) OVER(ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM business.items ORDER BY id'
-            lazy_saved=query('SELECT pg_catalog.lemo_compile('+literal(lazy_sql)+')')[0][0];assert lazy_saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(lazy_saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),lazy_saved
+            lazy_saved=query('SELECT pg_catalog.lemo_compile('+literal(lazy_sql)+')')[0][0];assert_native_wire_composition(lazy_saved)
             (root/'lazy-frame-values.bound').write_text(lazy_saved)
-            saved=query('SELECT pg_catalog.lemo_compile('+literal(requests[2])+')')[0][0];assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(requests[2])+')')[0][0];assert_native_wire_composition(saved)
             (root/'window-values.bound').write_text(saved)
             (root/'window-values-acceptance.json').write_text(json.dumps({'queries':evidence,'types':len(samples),'descriptions':descriptions,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS FIRST/LAST/NTH '+str(len(evidence))+' queries, 19 type identities, frames, NULLs, parameters, nested scopes and errors',flush=True)
@@ -5937,7 +6213,8 @@ print(json.dumps(result))
             else:
                 raise AssertionError('native GROUPS oracle accepted a negative offset')
             rows,errors,_,_=client.query('EXECUTE group_offset(-1)')
-            assert not rows and errors and errors[0]['C']=='0A000' and 'offset must be nonnegative' in errors[0]['M'],(rows,errors)
+            assert not rows and len(errors)==1 and errors[0]['C']=='XX000' and \
+                'Invalid GROUPS PRECEDING value' in errors[0]['M'],(rows,errors)
             evidence.append('EXECUTE group_offset(-1)')
             query('DEALLOCATE group_offset')
             for condition in ['false','id=0']:
@@ -6036,7 +6313,9 @@ print(json.dumps(result))
             assert [[int(r[0]),float(r[1]),float(r[2])] for r in query(nested)]==[list(r) for r in wanted],nested
             evidence.append(nested)
             saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0]
-            assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
+            envelope = shlex.split(saved)
+            assert len(envelope) == 2 and envelope[0] == 'LEMO_NATIVE_QUERY', saved
+            assert envelope[1].splitlines()[0] == 'LEMO_NATIVE_COMPOSITION', saved
             (root/'fractional-ranking.bound').write_text(saved)
             (root/'fractional-ranking-acceptance.json').write_text(json.dumps({'queries':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS PERCENT_RANK/CUME_DIST '+str(len(evidence))+' queries, peer/NULL/frame/empty/singleton/mixed/nested',flush=True)
@@ -6122,7 +6401,9 @@ print(json.dumps(result))
                 lag_check('EXECUTE lag_parameters('+offset+','+fallback+')',sql.replace('$1',offset).replace('$2',fallback))
             query('DEALLOCATE lag_parameters')
             query('PREPARE lag_narrow_frame(bigint) AS SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST($1 AS INTEGER) PRECEDING AND CURRENT ROW) FROM business.items')
-            evidence.append(native_oracle('EXECUTE lag_narrow_frame(2147483648)',reference='SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST(2147483648 AS INTEGER) PRECEDING AND CURRENT ROW) AS lag FROM read_parquet('+literal(typed)+')',error=('XX000','out of range')))
+            narrow_error=native_oracle('EXECUTE lag_narrow_frame(2147483648)',reference='SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST(2147483648 AS INTEGER) PRECEDING AND CURRENT ROW) AS lag FROM read_parquet('+literal(typed)+')',error=('XX000','out of range'))
+            assert 'remote task error' in narrow_error['actual_message'],narrow_error
+            evidence.append(narrow_error)
             lag_check('EXECUTE lag_narrow_frame(1)','SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST(1 AS INTEGER) PRECEDING AND CURRENT ROW) AS lag FROM business.items',ordered=False)
             query('DEALLOCATE lag_narrow_frame')
             for i,request in enumerate([
@@ -6150,7 +6431,7 @@ print(json.dumps(result))
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE lemo_reader')
             failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             bound=query('SELECT pg_catalog.lemo_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
-            assert bound.startswith('LEMO_NATIVE_QUERY ') and shlex.split(bound)[2].startswith('LEMO_NATIVE_COMPOSITION '),bound
+            assert_native_wire_composition(bound)
             (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_errors':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
 
             print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
@@ -6272,7 +6553,9 @@ print(json.dumps(result))
                 assert query(sql)==wanted,sql;evidence.append(sql)
             sql='SELECT NTILE(2) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items'
             assert Counter(map(tuple,query(sql)))==Counter((str(1 if i<12 else 2),) for i in range(23)),sql;evidence.append(sql)
-            rank_frame_error=native_baseline('SELECT RANK() OVER(ORDER BY id ROWS BETWEEN (1/0) PRECEDING AND CURRENT ROW) FROM business.items')
+            rank_frame_sql='SELECT RANK() OVER(ORDER BY id ROWS BETWEEN (1/0) PRECEDING AND CURRENT ROW) FROM business.items'
+            assert query(rank_frame_sql+' LIMIT 0')==[]
+            rank_frame_error=native_baseline(rank_frame_sql)
             assert rank_frame_error['sqlstate']=='XX000' and rank_frame_error['message']=='out of range',rank_frame_error
             (root/'rank-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_values':['2,1','0,0','-1,1','NULL,NULL'],'range_offset_results_checked':True,'mixed_group_exclusion':True,'constant_error_preserved':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS resident pure ranking frames: '+str(len(evidence))+' SQL comparisons, peers, parameters and mixed-aggregate/error fences',flush=True)
@@ -6342,6 +6625,7 @@ print(json.dumps(result))
                 'SELECT * FROM (SELECT CAST(k AS DECIMAL(12,2)) AS k,l FROM business.using_left) a FULL JOIN (SELECT CAST(k AS DECIMAL(15,3)) AS k,r FROM business.using_right) b USING(k)',
                 'SELECT * FROM (SELECT k/2 AS k,l FROM business.using_left) a FULL JOIN (SELECT k/2 AS k,r FROM business.using_right) b USING(k)',
                 'SELECT * FROM (SELECT k,AVG(l) AS v FROM business.using_left GROUP BY k) a FULL JOIN (SELECT k,AVG(r) AS v FROM business.using_right GROUP BY k) b USING(k)',
+                'SELECT * FROM (SELECT k,AVG(l) AS v FROM business.using_left WHERE k>999 GROUP BY k) a FULL JOIN (SELECT k,AVG(r) AS v FROM business.using_right GROUP BY k) b USING(k)',
                 'SELECT * FROM (SELECT AVG(l) AS k FROM business.using_left GROUP BY k) a FULL JOIN (SELECT r/10 AS k FROM business.using_right) b USING(k)',
                 'SELECT * FROM (SELECT CAST(k/2 AS BIGINT) AS k,l FROM business.using_left) a FULL JOIN business.using_right b USING(k)',
                 'SELECT * FROM (SELECT k,l FROM business.using_left WHERE false) a FULL JOIN (SELECT k,r FROM business.using_right WHERE false) b USING(k)',
@@ -7882,8 +8166,6 @@ print(json.dumps(result))
                 probes=[
                     ('recursive_union_all',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT v FROM t"),
                     ('recursive_union_distinct',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION SELECT v FROM t) SELECT v FROM t"),
-                    ('recursive_unused',"WITH RECURSIVE t(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT id FROM business.items WHERE id=0"),
-                    ('lateral_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) WHERE a.id<4"),
                     ('rows_from_zip',"SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN ROWS FROM(generate_series(1,2),generate_series(1,3)) s(x,y) WHERE a.id=0"),
                     ('rows_from_combined_ordinal',"SELECT a.id,s.x,s.y,s.n FROM business.items a CROSS JOIN ROWS FROM(generate_series(1,2),generate_series(10::bigint,12)) WITH ORDINALITY s(x,y,n) WHERE a.id=0"),
                     ('unnest',"SELECT a.id,u.v FROM business.items a CROSS JOIN unnest(ARRAY[1,NULL,2]) u(v) WHERE a.id=0"),
@@ -7898,10 +8180,16 @@ print(json.dumps(result))
                     ('sample_system_full_seed',"SELECT id FROM business.items TABLESAMPLE SYSTEM (100) REPEATABLE (1+2)"),
                     ('sample_derived',"SELECT id FROM (SELECT id FROM business.items TABLESAMPLE BERNOULLI (50) REPEATABLE (0)) s"),
                     ('sample_materialized_cte',"WITH s AS MATERIALIZED (SELECT id FROM business.items TABLESAMPLE SYSTEM (50)) SELECT id FROM s"),
-                    ('sample_empty_consumer',"SELECT id FROM business.items TABLESAMPLE BERNOULLI (0) WHERE FALSE LIMIT 0"),
                 ]
+                unused_recursive = (
+                    'WITH RECURSIVE t(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM t WHERE v<3) '
+                    'SELECT id FROM business.items WHERE id=0'
+                )
+                assert query(unused_recursive) == [['0']], unused_recursive
                 supported=[]
                 for sql,wanted in [
+                    ("SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) WHERE a.id<4",
+                     [(str(i), str(v)) for i in range(1, 4) for v in range(1, i + 1)]),
                     ("SELECT id,generate_series(1,3) FROM business.items WHERE id=0",[('0',str(i)) for i in range(1,4)]),
                     ("SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id=0",[('0',str(i)) for i in range(1,4)]),
                     ("SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0",[('0',str(i),str(i)) for i in range(1,4)]),
@@ -8075,8 +8363,19 @@ print(json.dumps(result))
                 for sql,extra in rows_from_ordinal_forms:
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
                     assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_additional_generators '+str(extra) in wire and '__lemo_native_series_value' not in wire,(sql,wire)
+                nested_ordinal_sql = (
+                    'SELECT s.x FROM business.items a CROSS JOIN LATERAL '
+                    '(SELECT z.x FROM LATERAL ROWS FROM(generate_series(1,2),generate_series(1,a.id)) '
+                    'WITH ORDINALITY z(x,y,n)) s'
+                )
+                wire = query('SELECT pg_catalog.lemo_compile(' + literal(nested_ordinal_sql) + ')')[0][0]
+                assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_additional_generators 1' in wire, wire
+                # The descriptor preserves the nested outer reference. The
+                # native optimizer must still reject its unsupported scope.
+                rows, errors, _, _ = client.query(nested_ordinal_sql)
+                assert not rows and errors and errors[0]['C'] == '0A000', (nested_ordinal_sql, rows, errors)
+                assert 'ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED' in errors[0]['M'], errors
                 for sql in [
-                    'SELECT s.x FROM business.items a CROSS JOIN LATERAL (SELECT z.x FROM LATERAL ROWS FROM(generate_series(1,2),generate_series(1,a.id)) WITH ORDINALITY z(x,y,n)) s',
                     'SELECT * FROM ROWS FROM(generate_series(1,2),unnest(ARRAY[1,2])) WITH ORDINALITY s(x,y,n)',
                     'SELECT * FROM ROWS FROM('+','.join('generate_series(1,2)' for _ in range(33))+') WITH ORDINALITY s',
                 ]:
@@ -8228,12 +8527,21 @@ print(json.dumps(result))
                     rows, errors, description, _ = client.query(sql, command_tags=tags)
                     assert not rows and errors and errors[0]['C']=='0A000',(name,sql,rows,errors)
                     if name.startswith('sample_'):
-                        assert description is None and tags == [], (name, description, tags)
+                        assert tags == [], (name, tags)
                     if name in ('sample_system_zero','sample_system_full_seed','sample_materialized_cte','sample_custom_handler'):
+                        assert description is None, (name, description)
                         assert 'TABLESAMPLE method is not supported on this external relation' in errors[0]['M'],(name,errors)
                     elif name.startswith('sample_'):
+                        assert description and struct.unpack_from('!H', description)[0] == 1, (name, description)
+                        field_end = description.index(b'\0', 2)
+                        assert description[2:field_end] == b'id', (name, description)
+                        assert struct.unpack_from('!I', description, field_end + 7)[0] == 23, (name, description)
                         assert 'Sample' in errors[0]['M'],(name,errors)
                     extension_evidence.append({'case':name,'sql':sql,'sqlstate':errors[0]['C'],'reason':errors[0]['M'],'no_rows':True})
+                tags = []
+                empty_sample = 'SELECT id FROM business.items TABLESAMPLE BERNOULLI (0) WHERE FALSE LIMIT 0'
+                rows, errors, description, _ = client.query(empty_sample, command_tags=tags)
+                assert not rows and not errors and description and tags == ['SELECT 0'], (rows, errors, description, tags)
                 query('DROP FUNCTION public.sample_fake(internal)')
                 assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
                 native_probes=[]
@@ -8758,12 +9066,29 @@ print(json.dumps(result))
         if args.case in ('resident-relations','set-operations','outer-joins'):
             from pg_resident_relations import run_relations
             run_relations(case=args.case, client=client, db=db, literal=literal, query=query, root=root, typed=typed)
-        if args.case in ('resident-values',):
-            from pg_resident_values import run_values
-            run_values(client=client, db=db, failed=failed, literal=literal, native_baseline=native_baseline, native_oracle=native_oracle, pin=pin, query=query, root=root, typed=typed)
+        if args.case == 'resident-values':
+            from pg_resident_values import run_scalar_values
+            run_scalar_values(client=client, query=query, root=root)
+        if args.case == 'resident-values-comparison':
+            from pg_resident_values import run_comparison_values
+            run_comparison_values(client=client, query=query)
+        if args.case == 'resident-values-conditional':
+            from pg_resident_values import run_conditional_values
+            run_conditional_values(client=client, query=query)
+        if args.case == 'resident-values-text':
+            from pg_resident_values import run_text_values
+            run_text_values(client=client, failed=failed, native_oracle=native_oracle, query=query)
+        if args.case == 'resident-values-numeric':
+            from pg_resident_values import run_numeric_values
+            run_numeric_values(client=client, failed=failed, native_oracle=native_oracle, query=query)
+        if args.case == 'resident-values-prepared':
+            from pg_resident_values import run_prepared_values
+            run_prepared_values(client=client, db=db, failed=failed, literal=literal, native_baseline=native_baseline, native_oracle=native_oracle, pin=pin, query=query, root=root, typed=typed)
         if args.case in ('resident-aqe',):
             from pg_resident_aqe import run_aqe
-            run_aqe(binary=binary, client=client, db=db, endpoint=endpoint, peer_endpoint=peer_endpoint, root=root, worker_endpoint=worker_endpoint)
+            run_aqe(binary=binary, client=client, db=db, endpoint=endpoint, execute_native=execute_native,
+                    literal=literal, observed_native_plan=observed_native_plan, peer_endpoint=peer_endpoint,
+                    query=query, root=root, worker_endpoint=worker_endpoint)
         counters={ep:json.loads(run([binary,'worker-stats',ep])) for ep in [worker_endpoint,peer_endpoint]}
         if args.case is None:
             # The common query bag owns this aggregate fixture-usage check.

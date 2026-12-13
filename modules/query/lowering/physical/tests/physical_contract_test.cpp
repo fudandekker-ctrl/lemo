@@ -1226,6 +1226,44 @@ void ordered_local_contract() {
     });
     check(ordered_consumers==3,"ordered project/filter/limit requests were not all checked");
     validate_plan(lowered.execution);
+    auto refined_filter=filter;
+    auto &input_key=refined_filter.inputs[0].columns[1];
+    input_key.nullable=true;
+    auto &output_key=refined_filter.outputs[0].columns[1];
+    output_key.value=p::ValueId(6);
+    output_key.nullable=false;
+    auto refined_spec=filter_spec;
+    refined_spec.ordered_filter_outputs={1};
+    p::OutputProperties filtered_parent;
+    filtered_parent.partitioning.kind=p::PartitioningKind::Single;
+    filtered_parent.partitioning.partitions=1;
+    filtered_parent.ordering.keys=filter_spec.input_order;
+    const p::PartitionLocalNode refined(refined_filter,refined_spec);
+    const auto ordering=refined.derive_output_properties({{0,filtered_parent}}).at(0).ordering.keys;
+    check(ordering.size()==1 && ordering[0].value.value==p::ValueId(6) &&
+        ordering[0].value.ordinal==1 && ordering[0].descending && !ordering[0].nulls_first,
+        "ordered Filter publishes the same key order under its proved new output value");
+    auto wrong_mapping=refined_spec;
+    wrong_mapping.ordered_filter_outputs={0};
+    rejects([&]{p::PartitionLocalNode bad(refined_filter,wrong_mapping);},
+        "ordered Filter accepted another key slot");
+    wrong_mapping=refined_spec;
+    wrong_mapping.steps[0].kind=p::LocalStepKind::Project;
+    rejects([&]{p::PartitionLocalNode bad(refined_filter,wrong_mapping);},
+        "ordered Filter proof was accepted for a projection");
+    auto forged=refined_filter;
+    forged.outputs[0].columns[1].value=input_key.value;
+    rejects([&]{p::PartitionLocalNode bad(forged,refined_spec);},
+        "ordered Filter changed the existing ValueId nullability");
+    forged=refined_filter;
+    forged.inputs[0].columns[0].name=output_key.name;
+    forged.outputs[0].columns[1].value=forged.inputs[0].columns[0].value;
+    rejects([&]{p::PartitionLocalNode bad(forged,refined_spec);},
+        "ordered Filter reused an unrelated input ValueId");
+    auto wrong_order=filtered_parent;
+    wrong_order.ordering.keys[0].descending=false;
+    rejects([&]{refined.derive_output_properties({{0,wrong_order}});},
+        "ordered Filter accepted another input key direction");
     auto invalid=project;invalid.inputs[0].domain=p::ConsumptionDomain::PerPartition;
     rejects([&]{p::PartitionLocalNode bad(invalid,project_spec);},
         "ordered local accepted a partition-local input domain");

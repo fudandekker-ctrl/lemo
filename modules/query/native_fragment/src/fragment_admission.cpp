@@ -321,13 +321,11 @@ void validate_fragment(d::LogicalOperator &op, size_t depth, std::vector<d::vect
             // IGNORE NULLS requires one of the authenticated fixed value kernels.
             // Authenticate that kernel on both serialization and Worker restore;
             // a same-name function or an aggregate cannot gain the modifier.
-            if(window.IgnoreNulls()) {
-                if(window.WindowFunction() && window.WindowFunction()->window_enum==d::ExpressionType::WINDOW_NTH_VALUE)
-                    validate_native_nth_value_window(window);
-                else if(window.WindowFunction() && window.WindowFunction()->window_enum==d::ExpressionType::WINDOW_LAST_VALUE)
-                    validate_native_last_value_window(window);
-                else validate_native_lead_lag_window(window);
-            }
+            const auto kind=window.WindowFunction()?window.WindowFunction()->window_enum:d::ExpressionType::INVALID;
+            if(kind==d::ExpressionType::WINDOW_NTH_VALUE) validate_native_nth_value_window(window);
+            else if(kind==d::ExpressionType::WINDOW_LEAD || kind==d::ExpressionType::WINDOW_LAG)
+                validate_native_lead_lag_window(window);
+            else if(window.IgnoreNulls()) validate_native_last_value_window(window);
             require(!window.Distinct() && window.ArgOrders().empty(),
                 "unsupported native window modifiers");
             using X=d::WindowExcludeMode;

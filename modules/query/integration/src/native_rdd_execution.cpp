@@ -7,8 +7,10 @@
 #include "rdd_graph/region_analysis.hpp"
 #include "rdd_graph/computation_records.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include <map>
+#include <algorithm>
 #include <typeinfo>
 
 namespace lemo {
@@ -18,8 +20,12 @@ using namespace native_rdd_execution_detail;
 NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
-        const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer, NativeJobStageIds *stage_ids, RangeCompilationReuse *range_reuse) {
-    return lemo::diagnose_compilation("ep.lower",__FILE__,__LINE__,[&] { return "plan_id="+std::to_string(identity.plan.value)+" revision="+std::to_string(identity.revision)+" session="+std::to_string(session.value); },[&]() -> NativeRDDExecution {
+        const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer, NativeJobStageIds *stage_ids,
+        RangeCompilationReuse *range_reuse, NativeRDDResultPurpose purpose) {
+    return lemo::diagnose_compilation("ep.lower",__FILE__,__LINE__,[&] {
+        return "plan_id="+std::to_string(identity.plan.value)+" revision="+std::to_string(identity.revision)+
+            " session="+std::to_string(session.value)+" purpose="+std::to_string(int(purpose));
+    },[&]() -> NativeRDDExecution {
     auto access = e::CurrentAccess::get();
     if (planning_owner) planning_owner.assert_owner_thread();
     else planning_owner = access.dispatcher();
@@ -36,13 +42,30 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-FullOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
+    const bool scalar_hugeint = purpose == NativeRDDResultPurpose::BoundedScalarHugeint;
+    if (scalar_hugeint) {
+        const auto limit = access.cast<const e::CollectLimitExec>(root->region());
+        const auto output = root->region()->output();
+        require(limit && limit->limit()==2 && limit->offset()==0 && root->get_num_partitions()<=1 &&
+            output.size()==1 && output.front()->data_type().EqualsIncludingCollation(duckdb::LogicalType::HUGEINT),
+            "private HUGEINT result requires its actual bounded scalar CollectLimit");
+    }
+    if (purpose == NativeRDDResultPurpose::PreparedBroadcastHugeint) {
+        const auto output=root->region()->output();
+        require(std::any_of(output.begin(),output.end(),[](const auto &field) {
+            return field->data_type().EqualsIncludingCollation(duckdb::LogicalType::HUGEINT);
+        }) && std::none_of(output.begin(),output.end(),[](const auto &field) {
+            return field->data_type().IsAggregateState() || field->data_type()==duckdb::LogicalType::UHUGEINT;
+        }), "prepared Broadcast requires its ordinary fields and qualified HUGEINT payload");
+    }
     auto inputs = [&] {
         StartupTrace timing("master", "spark_read.analyze_inputs");
         return analyze_inputs(root,source_read_paths);
     }();
     auto descriptions = [&] {
         StartupTrace timing("master", "spark_read.describe_computations");
-        return describe_computations(root,inputs,identity,session,storage_output_schema);
+        return describe_computations(root,inputs,identity,session,storage_output_schema,
+            purpose != NativeRDDResultPurpose::Public);
     }();
     StartupTrace timing("master", "spark_read.assemble_execution");
     std::map<uint64_t, std::shared_ptr<const DiskCacheGeneration>> caches;
@@ -62,6 +85,14 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     }
     auto execution = assemble(wrapped,sql,identity,session,planning_owner,action_captures,build_observer,
         inputs,descriptions,stage_ids,range_reuse);
+    if (scalar_hugeint) {
+        const auto &query=execution.query;
+        const auto result=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &stage) {
+            return stage.id==query.result_stage;
+        });
+        require(result!=query.stages.end() && result->tasks.size()<=1,
+            "private HUGEINT result requires one metadata-preserving result file");
+    }
     for (auto &entry : caches)
         execution.query.cache_generations.push_back(std::move(entry.second));
     return execution;

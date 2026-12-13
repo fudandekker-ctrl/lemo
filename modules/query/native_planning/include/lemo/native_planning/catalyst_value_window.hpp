@@ -21,4 +21,6 @@ execution::PlanningBorrow<const catalyst::OptimizeWindowFunctionsBackend> make_n
     catalyst::PlanningOwnerAccess &, NativePlanningConnection);
 duckdb::unique_ptr<duckdb::BoundWindowExpression> compile_native_nth_value_window_expression(
     duckdb::Connection &, const catalyst::WindowExpression &, const catalyst::AttributeSeq &input);
+duckdb::unique_ptr<duckdb::BoundWindowExpression> compile_native_runtime_value_window(
+    duckdb::Connection &, const catalyst::WindowExpression &, const catalyst::AttributeSeq &);
 } // namespace lemo

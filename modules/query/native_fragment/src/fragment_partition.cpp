@@ -301,7 +301,8 @@ std::optional<NativePartitionContract> complete_export_contract(d::LogicalOperat
 
 NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadcastJoin roles,bool composite_join_keys) {
     auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
-    require(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size()==2,"native Broadcast requires ordinary equi Join");
+    if (op->type!=d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size()!=2)
+        throw std::invalid_argument("native Broadcast requires ordinary equi Join; actual operator: " + op->GetName());
     auto &join=op->Cast<d::LogicalComparisonJoin>();using J=d::JoinType;
     std::vector<uint32_t> left,right;
     require(row_local(*op->children[0],left) && row_local(*op->children[1],right) && left.size()==1 && right.size()==1 && left[0]!=right[0],

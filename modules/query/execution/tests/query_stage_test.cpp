@@ -2962,6 +2962,17 @@ void logical_stage_strategy() {
     auto loop = cast<e::joins::BroadcastNestedLoopJoinExec>(strategy->apply(joined(left, planned_right, residual)).at(0));
     check(loop && loop->build_side() == c::BuildRight && loop->condition() && *loop->condition() == residual,
         "general stage Join branch must retain the complete non-equi condition");
+    const auto marker = make<c::AttributeReference>("matches", duckdb::LogicalType::BOOLEAN, true);
+    for(const auto &type : std::vector<c::JoinType::Ptr>{make<c::NullableMarkJoin>(marker), make<c::LeftSingle>()}) {
+        const auto predicate = make<c::And>(equal, residual);
+        const auto selected = cast<e::joins::BroadcastNestedLoopJoinExec>(
+            strategy->apply(joined(left, planned_right, predicate, type)).at(0));
+        check(selected && selected->build_side()==c::BuildRight && selected->join_type()==type &&
+            selected->condition() && *selected->condition()==predicate,
+            "adaptive mark and scalar joins retain the original predicate with the right build");
+        rejects([&] { (void)strategy->apply(joined(planned_left, right, predicate, type)); });
+        rejects([&] { (void)strategy->apply(joined(planned_left, planned_right, predicate, type)); });
+    }
     check(strategy->apply(planned_right).at(0) == source_right.stage && strategy->apply(left).empty() &&
         strategy->apply(joined(left, right, equal)).empty(),
         "ordinary stage returns its actual physical plan while unrelated inputs fall through");

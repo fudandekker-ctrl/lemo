@@ -19,7 +19,9 @@
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
+#include "lemo/common/log_record.hpp"
 #include <algorithm>
+#include <iostream>
 #include <map>
 #include <set>
 
@@ -302,12 +304,64 @@ public:
         }
         auto reject = [&]() -> std::unique_ptr<SourceAdaptiveRevision> { installed_ = false; receipt_ = false; return {}; };
         const auto original_computation=native_adaptive_task_plan(access,original);
-        if (!allow_coalescing_ || !enabled_ || !native_adaptive_task_plan(access,before)->fast_equals(*original_computation) ||
-                !native_adaptive_task_plan(access,provisional)->fast_equals(*original_computation)) return reject();
         std::vector<e::PlanningBorrow<const a::AQEShuffleReadExec>> reads;
         provisional->foreach([&](const auto &node) {
             if (auto read = access.cast<const a::AQEShuffleReadExec>(node)) reads.push_back(read);
         });
+        const bool same_before = allow_coalescing_ && enabled_ &&
+            native_adaptive_task_plan(access,before)->fast_equals(*original_computation);
+        const bool same_candidate = same_before && native_adaptive_task_plan(access,provisional)->fast_equals(*original_computation);
+        if (!intermediate) capture_log([&] {
+            LogRecord record("master", "native_read", "DEBUG", "source_coalescing_candidate");
+            const auto terminal = terminal_row_local_input(access,provisional);
+            record.field("reads", uint64_t(reads.size())).field("same_before", same_before)
+                .field("same_candidate", same_candidate)
+                .field("terminal", terminal ? terminal->node_name() : std::string{});
+            emit_log(std::clog,std::move(record));
+        });
+        if (!same_candidate) return reject();
+        const auto coalesced_boundaries = [](const e::PartitionSpecs &specs, uint32_t buckets) {
+            std::vector<uint32_t> boundaries{0};
+            for (const auto &spec : specs) {
+                const auto *group = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
+                if (!group || group->start_reducer_index < 0 ||
+                        uint32_t(group->start_reducer_index) != boundaries.back() ||
+                        group->end_reducer_index <= group->start_reducer_index ||
+                        uint32_t(group->end_reducer_index) > buckets) return std::vector<uint32_t>{};
+                boundaries.push_back(uint32_t(group->end_reducer_index));
+            }
+            if (boundaries.size() < 2 || boundaries.back() != buckets) return std::vector<uint32_t>{};
+            return boundaries;
+        };
+        if (reads.size() == 2 && !intermediate &&
+                access.cast<const e::joins::ShuffledHashJoinExec>(terminal_row_local_input(access,provisional))) {
+            std::vector<uint32_t> boundaries;
+            std::vector<std::shared_ptr<const Materialization>> sources;
+            for (const auto &read : reads) {
+                const auto source_stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
+                if (!source_stage || !source_stage->is_materialized()) return reject();
+                const auto binding = controller->registry()->binding_for(source_stage->shuffle());
+                const auto interval = coalesced_boundaries(read->partition_specs(),binding.buckets);
+                if (interval.empty() || (!boundaries.empty() && interval != boundaries)) return reject();
+                boundaries = interval;
+                const auto source = sources_.find(binding.producer_stage);
+                const auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
+                require(source != sources_.end() && lineage && lineage->hash_binding(),
+                    "source Join coalescing requires both selected Hash materializations");
+                validate_native_aqe_shuffle_reader(binding.exchange,lineage,binding.shuffle_id,
+                    int32_t(lineage->parent()->get_num_partitions()),int32_t(binding.buckets));
+                const auto planned = access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute());
+                require(planned && planned->read_core()->original() == lineage->typed_core() &&
+                    planned->read_core()->matches_source(source->second),"source Join read changed selected materialization");
+                planned->read_core()->assert_current();
+                sources.push_back(source->second);
+            }
+            auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*sources[0],boundaries,initial_,sources[1].get());
+            if (!decision) return reject();
+            pending_ = decision->snapshot;
+            candidate_ = access.export_root(provisional);
+            return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},std::move(sources)});
+        }
         if (reads.size() != 1) return reject();
         const auto read = reads.front();
         auto source_stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
@@ -355,18 +409,8 @@ public:
             terminal_local_read_ = true;
             return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},{source->second}});
         }
-        std::vector<uint32_t> boundaries{0};
-        for (const auto &spec : specs) {
-            const auto *coalesced = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
-            if (!coalesced || coalesced->start_reducer_index < 0 ||
-                    uint32_t(coalesced->start_reducer_index) != boundaries.back() ||
-                    coalesced->end_reducer_index <= coalesced->start_reducer_index ||
-                    uint32_t(coalesced->end_reducer_index) > binding.buckets) return reject();
-            boundaries.push_back(uint32_t(coalesced->end_reducer_index));
-        }
-        // Empty/skew/local-read decisions have legal conservative execution;
-        // this lowering increment accepts only complete ordinary intervals.
-        if (boundaries.size() < 2 || boundaries.back() != binding.buckets) return reject();
+        const auto boundaries = coalesced_boundaries(specs,binding.buckets);
+        if (boundaries.empty()) return reject();
         auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
         require(bool(lineage),"source coalescing lacks its actual original reader");
         validate_native_aqe_shuffle_reader(binding.exchange,lineage,binding.shuffle_id,

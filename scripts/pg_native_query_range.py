@@ -19,7 +19,23 @@ def run_range(*, assert_composition, client, literal, native_advanced_check, nat
     for native_range_order,native_range_offset in [('id','1::BIGINT'),('r','0.5::REAL'),('n','0.125::NUMERIC'),('n','0::NUMERIC'),('n','NULL::NUMERIC')]:
         for native_range_direction in ['ASC','DESC']:
             native_range_cases.append('SELECT id,count(*) OVER (PARTITION BY g ORDER BY '+native_range_order+' '+native_range_direction+' NULLS FIRST RANGE BETWEEN '+native_range_offset+' PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n'+native_range_from)
-    for native_range_key,native_range_interval in [('d',"INTERVAL '1 month'"),('t',"INTERVAL '2 hours'"),('ts',"INTERVAL '1 month 1 day'"),('tz',"INTERVAL '1 day'")]:
+    for direction in ('ASC','DESC'):
+        time_range=('SELECT id,count(*) OVER (PARTITION BY g ORDER BY t '+direction+
+                    " NULLS LAST RANGE BETWEEN INTERVAL '2 hours' PRECEDING AND INTERVAL '2 hours' "
+                    'FOLLOWING EXCLUDE CURRENT ROW) AS n'+native_range_from)
+        # Noon plus/minus two hours cannot wrap. The subset also keeps a NULL peer.
+        native_advanced_check(time_range+' WHERE id IN (4,5)')
+        try:
+            native_expected(time_range)
+        except Exception as oracle_error:
+            _,errors,_,_=client.query(time_range)
+            message=next((text for text in ('Invalid RANGE PRECEDING value','Invalid RANGE FOLLOWING value')
+                          if text in str(oracle_error)),None)
+            assert message and errors and errors[0]['C']!='0A000' and message in errors[0]['M'],(time_range,oracle_error,errors)
+        else:
+            native_advanced_check(time_range)
+        assert_composition(query('SELECT lemo_compile('+literal(time_range)+')')[0][0])
+    for native_range_key,native_range_interval in [('d',"INTERVAL '1 month'"),('ts',"INTERVAL '1 month 1 day'"),('tz',"INTERVAL '1 day'")]:
         for native_range_direction in ['ASC','DESC']:
             native_range_cases.append('SELECT id,count(*) OVER (PARTITION BY g ORDER BY '+native_range_key+' '+native_range_direction+' NULLS LAST RANGE BETWEEN '+native_range_interval+' PRECEDING AND '+native_range_interval+' FOLLOWING EXCLUDE CURRENT ROW) AS n'+native_range_from)
     native_range_cases.extend([

@@ -14,6 +14,7 @@ void unmaterialized(NativeBatchPlanningRDD::Ptr node);
 void one_to_one(NativeBatchPlanningRDD::Ptr child, NativeBatchPlanningRDD::Ptr parent);
 bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
 e::PlanningBorrow<const NativeShuffledPlanningRDD> window_hash_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window);
+e::PlanningBorrow<const NativeShuffledPlanningRDD> window_range_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window);
 void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle);
 void validate_cartesian(const e::PlanningBorrow<const NativeCartesianPlanningRDD> &product);
 void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join);

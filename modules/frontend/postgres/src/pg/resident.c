@@ -109,6 +109,24 @@ bool lemo_pg_business(Query *q) {
     BusinessShape shape={false,false,false};business_shape((Node *)q,&shape);
     return shape.mapped || (shape.values && !shape.relation);
 }
+static bool contains_view(Node *node,void *context) {
+    if(!node)return false;
+    check_stack_depth();
+    if(IsA(node,Query)){
+        Query *query=(Query *)node;
+        ListCell *cell;
+        foreach(cell,query->rteperminfos){
+            RTEPermissionInfo *permission=lfirst_node(RTEPermissionInfo,cell);
+            if(get_rel_relkind(permission->relid)==RELKIND_VIEW)return true;
+        }
+        foreach(cell,query->rtable){
+            RangeTblEntry *entry=lfirst_node(RangeTblEntry,cell);
+            if(entry->rtekind==RTE_RELATION && get_rel_relkind(entry->relid)==RELKIND_VIEW)return true;
+        }
+        return query_tree_walker(query,contains_view,context,0);
+    }
+    return expression_tree_walker(node,contains_view,context);
+}
 /* Converter fixes result types before PG freezes cached Describe metadata.
  * Real PG coercion nodes preserve function signatures during PG optimization. */
 static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
@@ -118,6 +136,15 @@ static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
      * invokes post_parse_analyze only for its utility wrapper. */
     if(q->commandType==CMD_UTILITY && IsA(q->utilityStmt,DeclareCursorStmt) && IsA(((DeclareCursorStmt *)q->utilityStmt)->query,Query))
         q=(Query *)((DeclareCursorStmt *)q->utilityStmt)->query;
+    // PG has yet to expand views and attach their real permission owners.
+    // The planner hook classifies the rewritten Query and runs the native or
+    // local permission checks before making it executable.
+    if(q->commandType==CMD_SELECT && !q->hasModifyingCTE && !q->rowMarks &&
+        contains_view((Node *)q,NULL)){
+        lemo_pg_check_parameters(q);
+        lemo_pg_capture_function_permissions(q,false);
+        return;
+    }
     if(!lemo_pg_business(q)){
         if(q->commandType!=CMD_UTILITY)lemo_pg_local_guard((Node *)q,NULL);return;
     }
@@ -262,6 +289,15 @@ static void utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtil
     if(lemo_pg_schema_utility(stmt,text,readonly,context,params,env,dest,completion,old_utility))return;
     if(IsA(node,CopyStmt))lemo_pg_unsupported("COPY is outside the resident frontend capability set");
     if(IsA(node,DeclareCursorStmt) && (((DeclareCursorStmt *)node)->options&(CURSOR_OPT_HOLD|CURSOR_OPT_SCROLL)))lemo_pg_unsupported("WITH HOLD/SCROLL cursors are unsupported");
+    if(IsA(node,FetchStmt)){
+        FetchStmt *fetch=(FetchStmt *)node;
+        Portal portal=GetPortalByName(fetch->portalname);
+        // Refuse an unsupported direction before PortalRunFetch activates
+        // the cursor. Rolling back the command then preserves its position.
+        if(PortalIsValid(portal) && portal->strategy==PORTAL_EXTERNAL_SELECT && portal->status==PORTAL_READY &&
+            (fetch->direction!=FETCH_FORWARD || fetch->howMany<0))
+            lemo_pg_unsupported("Portal engine supports nonnegative forward fetch only");
+    }
     if(IsA(node,TransactionStmt)){
         TransactionStmt *t=(TransactionStmt *)node;if(t->kind==TRANS_STMT_PREPARE || t->kind==TRANS_STMT_COMMIT_PREPARED || t->kind==TRANS_STMT_ROLLBACK_PREPARED)lemo_pg_unsupported("PG two-phase transactions do not enlist business tables");
     }
@@ -269,6 +305,8 @@ static void utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtil
 }
 static PlannedStmt *plan_business(Query *query,const char *text,int options,ParamListInfo params) {
     if(lemo_pg_control_command)return old_planner?old_planner(query,text,options,params):standard_planner(query,text,options,params);
+    if(query->commandType==CMD_SELECT && contains_view((Node *)query,NULL) && lemo_pg_business(query))
+        lemo_pg_capture_function_permissions(query,true);
     return lemo_pg_plan_business(query,text,options,params,old_planner);
 }
 static bool admit_native_tablesample(Oid relation_id,Oid handler_id) {

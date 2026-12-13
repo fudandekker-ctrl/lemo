@@ -13,7 +13,8 @@ from test_worker_resources import rpc
 from rpc_fixture import observe_queries
 from plan_description import task_counts
 
-def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoint):
+def run_aqe(*, binary, client, db, endpoint, execute_native, literal, observed_native_plan,
+            peer_endpoint, query, root, worker_endpoint):
     def check_main_path_aqe(aqe_sql,label,join=False):
         aqe_expected=[[None if v is None else str(v) for v in row] for row in db.execute(aqe_sql).fetchall()]
         before_queries=set(observe_queries(endpoint))
@@ -77,4 +78,22 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
             'unsupported_resume':str(replay),
             'verification_scope':'live Portal rows and selected Task-domain reduction; no internal phase attribution or disk replay authority'},indent=2)+'\n')
     check_main_path_aqe('SELECT user_id,COUNT(*) AS n FROM orders WHERE user_id<23 GROUP BY user_id','main-path-aqe')
-    check_main_path_aqe('SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23','main-path-aqe-join',True)
+    join_sql = 'SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23'
+    check_main_path_aqe(join_sql,'main-path-aqe-join',True)
+    expected = Counter(db.execute(join_sql).fetchall())
+    bound = root / 'dual-hash-policy.bound'
+    bound.write_text(query('SELECT pg_catalog.lemo_compile(' + literal(join_sql) + ')')[0][0])
+    options = ['--native-query', bound, '--partitions', '3', '--join-strategy', 'shuffle']
+    for label, policy in [('aqe-off', ['--aqe', 'off']), ('coalesce-off', ['--aqe-rule', 'coalesce=off'])]:
+        job = root / ('dual-hash-' + label)
+        output = execute_native(job, options + policy)
+        plan = observed_native_plan(options + policy, output)
+        (job / 'observed-plan.txt').write_text(plan)
+        result_stage = int(next(line.split()[1] for line in plan.splitlines() if line.startswith('result_stage ')))
+        assert task_counts(plan)[result_stage] == 3, plan
+        stats = (job / 'stage-statistics.txt').read_text().splitlines()
+        result_start = next(i for i, line in enumerate(stats) if line.startswith(f'stage {result_stage} '))
+        result_end = stats.index('end_stage', result_start)
+        assert sum(line.startswith('selected ') for line in stats[result_start:result_end]) == 3, stats
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+        assert Counter(db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()) == expected, label

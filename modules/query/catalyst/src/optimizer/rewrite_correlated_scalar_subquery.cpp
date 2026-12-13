@@ -125,7 +125,7 @@ std::pair<LogicalPlan::Ptr,AttributeMap<AttributePtr>> RewriteCorrelatedScalarSu
         const auto zero=eval_subquery_on_zero_tuples(query);
         JoinType::Ptr type=sub->need_single_join()==std::optional<bool>(true)?JoinType::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<LeftSingle>::make(access); }()):JoinType::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<LeftOuter>::make(access); }());
         const auto ordinary=[&]()->Ptr {
-            const auto output=current->output();Names fields(output.begin(),output.end());fields.push_back(original);
+            const auto output=current->output();Names fields(output.begin(),output.end());fields.push_back(original->with_nullability(true));
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, fields,[&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, current,query,type,conjunction(sub->join_cond()),hint); }()); }();
         };
         if (options_value().testing&&!sub->may_have_count_bug()) throw std::logic_error("scalar rewrite requires Pullup mayHaveCountBug annotation");
@@ -157,6 +157,13 @@ std::pair<LogicalPlan::Ptr,AttributeMap<AttributePtr>> RewriteCorrelatedScalarSu
             const auto values=root->output();Names fields(values.begin(),values.end());fields.push_back(marker);
             right=[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, fields,root); }();
         }
+        // The correction is evaluated above the left join, where all build-side
+        // attributes, including HAVING inputs, can be NULL on an unmatched row.
+        AttributeMap<AttributePtr>::Entries nullable_build;
+        for(const auto &attribute:right->output())
+            if(!attribute->nullable())nullable_build.emplace_back(attribute,attribute->with_nullability(true));
+        result=CurrentAccess::get().cast<const Alias>(update_attrs(result,AttributeMap<AttributePtr>(std::move(nullable_build))));
+        if(!result)throw std::logic_error("scalar subquery correction lost its result alias");
         mapping.emplace_back(original,result->to_attribute());
         Names fields(output.begin(),output.end());fields.push_back(result);
         current=[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, fields,[&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, current,right,type,conjunction(sub->join_cond()),hint); }()); }();

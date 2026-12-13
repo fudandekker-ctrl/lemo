@@ -76,12 +76,14 @@ struct NativeRDDExecution : NativeReadCompilationResult {
 // Identity arguments belong to this compilation, never derived by casting RDD
 // or expression IDs. The caller retains/attaches the existing query read scope;
 // this function neither resolves latest nor acquires a new pin or Task lease.
+enum class NativeRDDResultPurpose { Public, RangeSampling, BoundedScalarHugeint, PreparedBroadcastHugeint };
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
     physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {},
     execution::PlanningDispatcher planning_owner = {}, NativeJobCaptures *action_captures = nullptr,
     const std::vector<NativeRDDPath> &source_read_paths = {}, NativeJobStageIds *stage_ids = nullptr,
     native_rdd_execution_detail::RangeCompilationReuse *range_reuse = nullptr,
-    const PlanningRequestContext *request = nullptr);
+    const PlanningRequestContext *request = nullptr,
+    NativeRDDResultPurpose purpose = NativeRDDResultPurpose::Public);
 CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike>,
     execution::PlanningRDD::Ptr, const std::vector<int32_t> &, const sql::internal::SQLConf &,
     physical::PlanIdentity, physical::SessionId, NativeJobStageIds *stage_ids = nullptr);

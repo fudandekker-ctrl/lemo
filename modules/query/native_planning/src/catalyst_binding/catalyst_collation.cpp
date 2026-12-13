@@ -1,5 +1,6 @@
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 /*
@@ -194,6 +195,9 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
                     throw std::invalid_argument("native Lead/Lag binding environment changed");
             } else if(const auto nth=access.cast<const c::NthValue>(function)) {
                 (void)restore_native_nth_value(connection,*nth);
+            } else if(const auto runtime=access.cast<const c::BoundValueWindow>(function)) {
+                if (runtime->function_name()=="ntile" || !runtime->check_input_data_types().is_success())
+                    throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires typed runtime value Window operands");
             } else {
                 check_ranking(connection, access.cast<const c::RankingWindowFunction>(function));
             }

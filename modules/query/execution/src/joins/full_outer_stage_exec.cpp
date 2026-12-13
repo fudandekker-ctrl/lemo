@@ -18,6 +18,7 @@
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
+#include <algorithm>
 namespace lemo::execution::joins {
 FullOuterStageExec::Prepared FullOuterStageExec::prepare(PlanningOwnerAccess &a, FullOuterStage phase,
         Attributes output, Ptr child) {
@@ -26,10 +27,16 @@ FullOuterStageExec::Prepared FullOuterStageExec::prepare(PlanningOwnerAccess &a,
     const auto input=child->output();
     if (phase==FullOuterStage::NumberBuild) {
         if (output.size()!=input.size()+1 || output.back()->data_type()!=duckdb::LogicalType::BIGINT || output.back()->nullable())
-            throw std::invalid_argument("Full BNLJ numbering requires one fresh non-null BIGINT identity");
+            throw std::invalid_argument("Full BNLJ numbering requires one fresh non-null BIGINT identity (input width " +
+                std::to_string(input.size()) + ", output width " + std::to_string(output.size()) +
+                (output.empty() ? ")" : ", last field " + output.back()->data_type().ToString() +
+                    (output.back()->nullable() ? " nullable)" : " non-null)")));
         for(size_t i=0;i<input.size();++i) {
             if(!input[i]->fast_equals(*output[i]) || input[i]->expr_id()==output.back()->expr_id())
-                throw std::invalid_argument("Full BNLJ numbering changed its input occurrences");
+                throw std::invalid_argument("Full BNLJ numbering changed its input occurrences (slot " +
+                    std::to_string(i) + ", input #" + std::to_string(input[i]->expr_id().id) +
+                    ", output #" + std::to_string(output[i]->expr_id().id) + ", row ID #" +
+                    std::to_string(output.back()->expr_id().id) + ", child " + child->node_name() + ")");
         }
     } else if (phase==FullOuterStage::MatchedBuildIds) {
         if(input.size()!=1 || output.size()!=1 || input[0]->data_type()!=duckdb::LogicalType::BIGINT ||
@@ -53,6 +60,24 @@ SparkPlan::Ptr FullOuterStageExec::copy_with_children(Children children) const {
 SparkPlan::Ptr FullOuterStageExec::copy_with_expressions(Expressions expressions) const {
     auto a=catalyst::CurrentAccess::get();catalyst::ExpressionFieldRewriter rewrite(expressions);
     auto result=rewrite.rewrite(output());rewrite.require_consumed();return catalyst::NodeFactory<FullOuterStageExec>::make(a,phase(),result,child());
+}
+SparkPlan::Ptr FullOuterStageExec::do_canonicalize() const {
+    auto access = catalyst::CurrentAccess::get();
+    const auto canonical_child = child()->canonicalized();
+    auto fields = canonical_child->output();
+    if (phase() == FullOuterStage::NumberBuild) {
+        // Keep passthrough occurrences tied to the canonical child, and
+        // reserve a distinct slot for the ID defined by this node.
+        int64_t id = 0;
+        while (std::any_of(fields.begin(), fields.end(), [&](const auto &field) {
+            return field->expr_id() == catalyst::ExprId(id);
+        })) ++id;
+        fields.push_back(access.cast<const catalyst::Attribute>(
+            output().back()->with_expr_id(catalyst::ExprId(id))->canonicalized())->with_nullability(false));
+    } else {
+        fields.front() = fields.front()->with_nullability(false);
+    }
+    return catalyst::NodeFactory<FullOuterStageExec>::make(access, phase(), std::move(fields), canonical_child);
 }
 bool FullOuterStageExec::same_parameters(const SparkPlan &p) const {
     const auto &other=static_cast<const FullOuterStageExec &>(p);if(phase()!=other.phase() || output().size()!=other.output().size())return false;

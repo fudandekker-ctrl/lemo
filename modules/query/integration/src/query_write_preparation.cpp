@@ -54,7 +54,7 @@ void bind_empty_table_write_input(ExecutionPlan &plan, NativePlanningRuntime &ru
 
     // Bind an ordinary typed input whose Task has an explicit empty read.
     // The existing table writer still closes and seals a real zero-row Attempt.
-    NativeTaskSource source{1, "__native_empty_overwrite_input", fragment.output_schema};
+    NativeTaskSource source{1, "__native_empty_table_write_input", fragment.output_schema};
     register_native_fragment_source(connection, native_source_definition(source));
     auto input = connection.TableFunction(native_source_function(source.port))->GetQueryNode();
     NativeLogicalPlan proxy;
@@ -174,8 +174,10 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                     if ((output.partition_source() || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
                         output.upload_registry = catalog_endpoint->str();
                     const bool explicit_overwrite = statement.overwrite_scope || !statement.overwrite_partitions.empty();
+                    const bool append = !statement.cow_delete && !statement.cow_update &&
+                        statement.rewrite_files.empty();
                     bind_table_write_output_impl(plan, std::move(output),
-                        explicit_overwrite ? planning_runtime.get() : nullptr);
+                        (explicit_overwrite || append) ? planning_runtime.get() : nullptr);
                     check_cancelled();
                     return lemo::make_cluster_metadata_write(
                         std::move(plan), *catalog_endpoint, metadata_writes, operation, target_write.make_write);

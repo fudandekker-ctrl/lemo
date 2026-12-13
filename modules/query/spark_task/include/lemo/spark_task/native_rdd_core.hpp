@@ -242,6 +242,7 @@ protected:
     std::vector<std::string> get_preferred_locations(const rdd::Partition &) const override;
 private:
     friend class NativeShuffledPlanningRDD;
+    friend class NativeWindowPlanningRDD;
     NativeShuffledRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchShuffleDependency>,
         std::shared_ptr<const NativeRDDPlanningServices>, Schema,
         std::optional<execution::PartitionSpecs> = {}, bool rectangular_read = false);
@@ -261,6 +262,7 @@ public:
     const Schema &schema() const noexcept { return schema_; }
 private:
     friend class NativeSparkPlanRDDBackend;
+    friend class NativeWindowPlanningRDD;
     NativeBroadcastBuild(std::shared_ptr<NativeBatchRDD> parent, Schema schema)
         : parent_(std::move(parent)), schema_(std::move(schema)) {}
     std::shared_ptr<NativeBatchRDD> parent_;
@@ -275,6 +277,7 @@ protected:
     Partitions get_partitions() const override { return *stream_->partitions(); }
 private:
     friend class NativeBroadcastJoinPlanningRDD;
+    friend class NativeWindowPlanningRDD;
     NativeBroadcastJoinRDD(std::shared_ptr<NativeBatchRDD>, NativeBroadcastBuild,
         std::shared_ptr<const NativeRDDPlanningServices>);
     const std::shared_ptr<NativeBatchRDD> stream_;

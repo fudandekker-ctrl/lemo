@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_window_frame.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/catalyst/expressions/window_functions.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 namespace lemo::catalyst {
@@ -42,7 +43,10 @@ LogicalPlan::Ptr ResolveWindowFrame::apply(const Ptr &plan) const {
             if (function) {
                 const auto required = function->frame();
                 if (!required) throw std::logic_error("window function returned null required frame");
-                if (specified && !same_required_frame(required, specified)) {
+                const auto ranking = CurrentAccess::get().cast<const RankingWindowFunction>(function);
+                const bool native_rank_frame = specified && ranking && ranking->binding_matches_input() &&
+                    specified->native_rows_allow_empty() && ranking->accepts_frame(*specified);
+                if (specified && !native_rank_frame && !same_required_frame(required, specified)) {
                     if (CurrentAccess::get().cast<const FrameLessOffsetWindowFunction>(window->window_function())) {
                         throw QueryCompilationErrors::cannot_specify_window_frame_error(window->window_function()->pretty_name());
                     }

@@ -93,7 +93,9 @@ void aggregate_and_count(duckdb::Connection&connection,const DecorrelateInnerQue
  check(domains(distinct.first)==1,"Distinct uses aggregated decorrelation restriction");
  auto win=make<Window>(Names{},Expression::Children{},SortOrder::Ordering{},make<Filter>(gt(outer_ref(x),a,s),input));
  auto window=as<Window>(DecorrelateInnerQuery::apply(win,out,s).first);
- check(window->partition_spec().size()==1 && window->window_expressions().size()==1,"Window preserves missing key in output and partition");
+ check(window->partition_spec().size()==1 && window->window_expressions().empty() &&
+     window->output().size()==window->child()->output().size(),
+     "Window partitions by the domain key and forwards it once from the child");
  auto invalid_win=make<Window>(Names{make<Alias>(outer_ref(x),"bad")},Expression::Children{},SortOrder::Ordering{},input);
  rejects([&]{DecorrelateInnerQuery::apply(invalid_win,out,s);},"correlation in window expression itself rejected");
 }
@@ -184,7 +186,15 @@ int main(){try{lemo::test::initialize_planner_conf();duckdb::DuckDB db(nullptr);
  s.domain.bind_comparison=closure<CorrelationComparisonBinder>(std::tuple{backend},[](PlanningOwnerAccess &,const auto &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
  auto evaluator=closure<ConstantEvaluator>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
  s.eval_aggregate_on_zero_tuples=closure<decltype(s.eval_aggregate_on_zero_tuples)>(std::tuple{evaluator},[](PlanningOwnerAccess &,const auto &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
- filters_and_projects(s);aggregate_and_count(*lease.get(),s);joins_and_sets(s);limits_and_generate(s,lease);zero_tuple_values(*lease.get(),s);
+ const auto scenario=[](const char *name, const auto &run) {
+     try { run(); }
+     catch(const std::exception &error) { throw std::runtime_error(std::string(name)+": "+error.what()); }
+ };
+ scenario("filters and projections",[&]{filters_and_projects(s);});
+ scenario("aggregate and COUNT",[&]{aggregate_and_count(*lease.get(),s);});
+ scenario("joins and set operations",[&]{joins_and_sets(s);});
+ scenario("LIMIT, OFFSET and Generate",[&]{limits_and_generate(s,lease);});
+ scenario("zero-row aggregates",[&]{zero_tuple_values(*lease.get(),s);});
  });
  std::cout<<"DecorrelateInnerQuery recursive and native zero-input contracts passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

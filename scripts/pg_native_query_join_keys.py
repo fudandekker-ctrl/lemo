@@ -1,5 +1,7 @@
 """Native PG join keys scenarios, independent of other scenario sessions."""
 from decimal import Decimal
+import json
+
 
 def run_join_keys(*, distributed_explain, native_expected, native_ordered_expected, numeric_bag, query, query_errors):
     # Non-Hash Join domains are complete native regions, never a
@@ -25,7 +27,9 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
             complete_join_cases.extend((sql, False) for sql in computed_keys)
     for sql in rejected_full_joins:
         errors = query_errors(sql)
-        assert 'FULL JOIN has no safe distributed plan' in str(errors), (sql, errors)
+        assert any(error['C'] == '0A000' and
+                   'Full BNLJ requires a consistent nonthrowing nonvolatile predicate without subqueries' in error['M']
+                   for error in errors), (sql, errors)
     complete_join_cases.extend([
         ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON FALSE',True),
         ('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON NULL::BOOLEAN',True),
@@ -75,6 +79,11 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
         if complete_join_cache=='force_generic_plan':
             complete_join_actual=query('EXECUTE '+complete_join_name+'(0,TRUE)')
             assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_parameter,[0,True]),(complete_join_cache,complete_join_actual)
-            distributed_explain('EXECUTE '+complete_join_name+'(0,TRUE)')
+            execute_sql = 'EXECUTE '+complete_join_name+'(0,TRUE)'
+            distributed_explain(execute_sql, pending_range=True)
+            analyzed = json.loads(query('EXPLAIN (ANALYZE, FORMAT JSON) '+execute_sql)[0][0])[0]
+            assert analyzed['Planning Path'] == 'native' and analyzed['Fallback'].startswith('disabled'), analyzed
+            assert 'range_boundaries pending execution-time sampling' in analyzed['Distributed Plan'], analyzed
+            assert analyzed['Actual Rows'] == len(complete_join_actual), analyzed
         query('SET plan_cache_mode=auto')
     print('PASS native distributed Join regions: unsupported FULL planning errors, non-equi/computed keys, outer NULL/duplicates/empty, ON/WHERE, aggregate/Top-N and generic/custom parameter rebinding',flush=True)

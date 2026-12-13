@@ -27,7 +27,8 @@ inline constexpr uint32_t multi_field_partition_task_protocol = 120;
 inline constexpr uint32_t counted_partition_spec_task_protocol = 121;
 inline constexpr uint32_t ordered_join_wide_payload_protocol = 122;
 inline constexpr uint32_t replicate_rows_wide_multiplier_protocol = 123;
-inline constexpr uint32_t current_task_protocol = replicate_rows_wide_multiplier_protocol;
+inline constexpr uint32_t composite_broadcast_lineage_protocol = 124;
+inline constexpr uint32_t current_task_protocol = composite_broadcast_lineage_protocol;
 
 struct TaskIdentity {
     std::string query_id;
