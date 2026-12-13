@@ -13,6 +13,7 @@
 #include "lemo/master/stage_outputs.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <iostream>
+#include <exception>
 #include <stdexcept>
 #include <algorithm>
 #include <fstream>
@@ -980,6 +981,335 @@ TEST_F(ShuffleManagerContracts, RetirementAndReleaseFenceLookupPreparationAndAdo
     ShuffleManager independent(make_plan_snapshot(plan, "q"));
     EXPECT_EQ(independent.state(), ShuffleManager::State::Active);
     EXPECT_EQ(independent.exchange(1).producers, (std::set<uint32_t>{0, 1}));
+}
+
+namespace {
+class AdaptivePlanStateContracts : public ::testing::Test {
+protected:
+    ExecutionPlan plan;
+    std::shared_ptr<const ExecutionPlanSnapshot> initial;
+    std::unique_ptr<OutputTracker> outputs;
+    std::unique_ptr<AdaptivePlanState> state;
+    void SetUp() override {
+        plan = test::native_shuffle_tasks({"/fixture/a.parquet", "/fixture/b.parquet"}, 2);
+        initial = make_plan_snapshot(plan, "q");
+        outputs = std::make_unique<OutputTracker>(initial, "q", initial->sha256());
+        for (uint32_t task = 0; task < 2; ++task) {
+            ResultManifest manifest{{"q", 0, task, 0}, {
+                {0, "/objects/map-" + std::to_string(task) + "-0", 2, 10},
+                {1, "/objects/map-" + std::to_string(task) + "-1", 3, 20}}};
+            ASSERT_TRUE(outputs->register_selected(tracked(manifest)));
+        }
+        ASSERT_NE(outputs->complete(0), nullptr);
+        state = std::make_unique<AdaptivePlanState>(initial);
+    }
+    AdaptivePlanState::CurrentMaterialization lookup() const {
+        return [this](uint32_t stage) -> std::shared_ptr<const Materialization> {
+            return stage == 0 && outputs->ready(0) ? outputs->materialization_snapshot(0) : nullptr;
+        };
+    }
+    SourceAdaptiveRevision proposal(const AdaptivePlanState &owner) const {
+        const auto base = owner.validated_plan().snapshot();
+        auto next = base->plan();
+        auto &consumer = next.stages.back();
+        if (consumer.tasks.size() == 2) {
+            for (const auto &input : consumer.tasks.back().inputs) {
+                consumer.tasks.front().input_ports.front().inputs.push_back(
+                    static_cast<uint32_t>(consumer.tasks.front().inputs.size()));
+                consumer.tasks.front().inputs.push_back(input);
+            }
+            consumer.tasks.resize(1);
+        } else consumer.tasks = plan.stages.back().tasks;
+        const auto source = lookup()(0);
+        if (!source) throw std::runtime_error("fixture requires a ready producer");
+        AdaptiveResultPlan decision;
+        decision.snapshot = make_plan_snapshot(std::move(next), "q", base);
+        decision.consumer_stage = 1; decision.revised_stages = {1};
+        decision.query_id = "q"; decision.original_plan_sha256 = initial->sha256();
+        decision.producer_stage = 0; decision.producer_generation = source->generation;
+        decision.selected = source->statistics.selected; decision.rule = AdaptiveRule::SourceReplan;
+        return {base, std::move(decision), {}, {source}};
+    }
+    void expect_initial() const {
+        const auto proof = state->validated_plan();
+        EXPECT_EQ(proof.snapshot(), initial);
+        EXPECT_EQ(proof.base(), initial);
+        EXPECT_FALSE(proof.graph_replacement());
+        EXPECT_TRUE(proof.retired_stages().empty());
+    }
+};
+}
+
+TEST_F(AdaptivePlanStateContracts, PrepareAndCapabilityRejectionDoNotPublishPlanOrChangeSource) {
+    const auto source = lookup()(0);
+    const auto candidate = proposal(*state);
+    AdaptiveDecisionDiagnostic diagnostic;
+    unsigned admissions = 0;
+    auto denied = state->prepare_source_revision(candidate, lookup(), [&](const AdaptivePlanRevision &value) {
+        ++admissions;
+        EXPECT_EQ(value.snapshot, candidate.decision.snapshot);
+        EXPECT_EQ(value.revised_stages, (std::vector<uint32_t>{1}));
+        EXPECT_EQ(value.rule, AdaptiveRule::SourceReplan);
+        return false;
+    }, &diagnostic);
+    EXPECT_FALSE(denied);
+    EXPECT_EQ(admissions, 1u);
+    EXPECT_STREQ(diagnostic.outcome, "worker-capability-rejected");
+    expect_initial();
+    EXPECT_EQ(lookup()(0), source);
+    EXPECT_EQ(outputs->epoch(), 2u);
+    auto prepared = state->prepare_source_revision(candidate, lookup(), {}, &diagnostic);
+    ASSERT_TRUE(prepared);
+    EXPECT_STREQ(diagnostic.outcome, "admitted");
+    EXPECT_EQ(prepared->proof().base(), initial);
+    EXPECT_EQ(prepared->proof().snapshot(), candidate.decision.snapshot);
+    EXPECT_TRUE(prepared->proof().graph_replacement());
+    expect_initial();
+    unsigned installations = 0;
+    state->commit_revision(std::move(*prepared), [&](const auto &value) {
+        ++installations;
+        EXPECT_EQ(state->validated_plan().snapshot(), initial);
+        EXPECT_EQ(value.revision().snapshot, candidate.decision.snapshot);
+    }, lookup());
+    EXPECT_EQ(installations, 1u);
+    EXPECT_EQ(state->validated_plan().snapshot(), candidate.decision.snapshot);
+    EXPECT_EQ(state->validated_plan().base(), initial);
+    EXPECT_EQ(lookup()(0), source);
+    EXPECT_EQ(outputs->epoch(), 2u);
+}
+
+TEST_F(AdaptivePlanStateContracts, InvalidIdentityAndMaterializationBindingsRejectBeforeAdmission) {
+    const auto source = lookup()(0);
+    const std::vector<std::pair<std::string, std::function<void(SourceAdaptiveRevision &)>>> mutations{
+        {"null-base", [](auto &value) { value.base.reset(); }},
+        {"equivalent-foreign-base", [&](auto &value) { value.base = make_plan_snapshot(plan, "q"); }},
+        {"null-candidate", [](auto &value) { value.decision.snapshot.reset(); }},
+        {"query", [](auto &value) { value.decision.query_id = "foreign"; }},
+        {"original-digest", [](auto &value) {
+            auto &digest = value.decision.original_plan_sha256;
+            digest[0] = digest[0] == 'a' ? 'b' : 'a';
+        }},
+        {"generation", [](auto &value) { ++value.decision.producer_generation; }},
+        {"selected-attempt", [](auto &value) { ++value.decision.selected[0].attempt_id; }},
+        {"missing-sources", [](auto &value) { value.sources.clear(); }},
+        {"null-source", [](auto &value) { value.sources[0].reset(); }},
+        {"duplicate-source", [](auto &value) { value.sources.push_back(value.sources[0]); }},
+        {"copied-source", [](auto &value) {
+            value.sources[0] = std::make_shared<const Materialization>(*value.sources[0]);
+        }}
+    };
+    unsigned admissions = 0;
+    for (const auto &[name, mutate] : mutations) {
+        SCOPED_TRACE(name);
+        auto candidate = proposal(*state); mutate(candidate);
+        EXPECT_THROW(state->prepare_source_revision(candidate, lookup(), [&](const auto &) {
+            ++admissions; return true;
+        }), std::runtime_error);
+        expect_initial();
+        EXPECT_EQ(lookup()(0), source);
+        EXPECT_EQ(outputs->epoch(), 2u);
+    }
+    EXPECT_EQ(admissions, 0u);
+    auto valid = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(valid);
+    unsigned installations = 0;
+    state->commit_revision(std::move(*valid), [&](const auto &) { ++installations; }, lookup());
+    EXPECT_EQ(installations, 1u);
+}
+
+TEST_F(AdaptivePlanStateContracts, UndeclaredOrConflictingRevisionDomainsRejectWithoutReplacingBase) {
+    const std::vector<std::pair<std::string, std::function<void(SourceAdaptiveRevision &)>>> mutations{
+        {"omitted-consumer", [](auto &value) { value.decision.revised_stages.clear(); }},
+        {"duplicate-revised", [](auto &value) { value.decision.revised_stages = {1, 1}; }},
+        {"absent-revised", [](auto &value) { value.decision.revised_stages = {1, 99}; }},
+        {"selected-producer-revised", [](auto &value) { value.decision.revised_stages = {0, 1}; }},
+        {"selected-producer-retired", [](auto &value) { value.retired_stages = {0}; }},
+        {"undeclared-computation", [](auto &value) { value.changed_computations = {0}; }},
+        {"duplicate-computation", [](auto &value) { value.changed_computations = {1, 1}; }},
+        {"undeclared-producer-change", [&](auto &value) {
+            auto changed = value.decision.snapshot->plan();
+            changed.stages[0].tasks[0].inputs[0].uri += ".changed";
+            value.decision.snapshot = make_plan_snapshot(std::move(changed), "q", initial);
+        }}
+    };
+    unsigned admissions = 0;
+    for (const auto &[name, mutate] : mutations) {
+        SCOPED_TRACE(name);
+        auto candidate = proposal(*state); mutate(candidate);
+        EXPECT_THROW(state->prepare_source_revision(candidate, lookup(), [&](const auto &) {
+            ++admissions; return true;
+        }), std::runtime_error);
+        expect_initial();
+        EXPECT_TRUE(outputs->ready(0));
+        EXPECT_EQ(outputs->selected_count(0), 2u);
+    }
+    EXPECT_EQ(admissions, 0u);
+    auto valid = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(valid);
+    state->commit_revision(std::move(*valid), [](const auto &) {}, lookup());
+    EXPECT_NE(state->validated_plan().snapshot(), initial);
+    EXPECT_EQ(outputs->epoch(), 2u);
+}
+
+TEST_F(AdaptivePlanStateContracts, ForeignMovedConsumedAndStaleTokensNeverInvokeInstallation) {
+    auto foreign = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(foreign);
+    AdaptivePlanState other(initial);
+    unsigned installations = 0;
+    const auto install = [&](const auto &) { ++installations; };
+    EXPECT_THROW(other.commit_revision(std::move(*foreign), install, lookup()), std::runtime_error);
+    EXPECT_EQ(other.validated_plan().snapshot(), initial);
+    expect_initial();
+    auto token = state->prepare_source_revision(proposal(*state), lookup(), {});
+    auto stale = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(token); ASSERT_TRUE(stale);
+    const auto next = token->proof().snapshot();
+    auto moved = std::move(*token);
+    EXPECT_THROW(state->commit_revision(std::move(*token), install, lookup()), std::runtime_error);
+    expect_initial(); EXPECT_EQ(installations, 0u);
+    state->commit_revision(std::move(moved), install, lookup());
+    EXPECT_EQ(installations, 1u);
+    EXPECT_EQ(state->validated_plan().snapshot(), next);
+    EXPECT_THROW(state->commit_revision(std::move(moved), install, lookup()), std::runtime_error);
+    EXPECT_THROW(state->commit_revision(std::move(*stale), install, lookup()), std::runtime_error);
+    EXPECT_EQ(installations, 1u);
+    EXPECT_EQ(state->validated_plan().snapshot(), next);
+    auto valid = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(valid);
+    state->commit_revision(std::move(*valid), install, lookup());
+    EXPECT_EQ(installations, 2u);
+}
+
+TEST_F(AdaptivePlanStateContracts, AdmissionTimeInvalidationRejectsEvenWhenWorkerAdmissionReturnsFalse) {
+    for (bool admitted : {false, true}) {
+        SCOPED_TRACE(admitted);
+        AdaptivePlanState owner(initial);
+        const auto original = lookup()(0);
+        ASSERT_NE(original, nullptr);
+        auto repaired = outputs->selected(0, 0)->local;
+        unsigned admissions = 0;
+        EXPECT_THROW(owner.prepare_source_revision(proposal(owner), lookup(), [&](const auto &) {
+            ++admissions;
+            EXPECT_TRUE(outputs->invalidate(repaired.identity));
+            return admitted;
+        }), std::runtime_error);
+        EXPECT_EQ(admissions, 1u);
+        EXPECT_EQ(owner.validated_plan().snapshot(), initial);
+        EXPECT_EQ(lookup()(0), nullptr);
+        EXPECT_FALSE(outputs->ready(0));
+        EXPECT_EQ(outputs->selected_count(0), 1u);
+        EXPECT_EQ(original->statistics.selected[0], repaired.identity);
+        // Admission failure does not roll back a real OutputTracker invalidation.
+        ++repaired.identity.attempt_id;
+        ASSERT_TRUE(outputs->register_selected(tracked(repaired)));
+        ASSERT_NE(outputs->complete(0), nullptr);
+        EXPECT_EQ(lookup()(0)->generation, original->generation + 1);
+        auto valid = owner.prepare_source_revision(proposal(owner), lookup(), {});
+        ASSERT_TRUE(valid);
+        unsigned installations = 0;
+        owner.commit_revision(std::move(*valid), [&](const auto &) { ++installations; }, lookup());
+        EXPECT_EQ(installations, 1u);
+    }
+}
+
+TEST_F(AdaptivePlanStateContracts, MissingCommitHooksOrChangedSourceRejectBeforeInstallationAndAllowRetry) {
+    const auto source = lookup()(0);
+    unsigned installations = 0;
+    const auto install = [&](const auto &) { ++installations; };
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        SCOPED_TRACE(mode);
+        auto token = state->prepare_source_revision(proposal(*state), lookup(), {});
+        ASSERT_TRUE(token);
+        if (mode == 0) {
+            EXPECT_THROW(state->commit_revision(std::move(*token), {}, lookup()), std::runtime_error);
+        } else if (mode == 1) {
+            EXPECT_THROW(state->commit_revision(std::move(*token), install), std::runtime_error);
+        } else {
+            const auto replacement = mode == 2 ? std::make_shared<const Materialization>(*source) : nullptr;
+            AdaptivePlanState::CurrentMaterialization changed = [replacement](uint32_t) { return replacement; };
+            EXPECT_THROW(state->commit_revision(std::move(*token), install, changed), std::runtime_error);
+        }
+        expect_initial();
+        EXPECT_EQ(installations, 0u);
+        EXPECT_EQ(lookup()(0), source);
+    }
+    auto valid = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(valid);
+    state->commit_revision(std::move(*valid), install, lookup());
+    EXPECT_EQ(installations, 1u);
+    EXPECT_EQ(lookup()(0), source);
+}
+
+TEST_F(AdaptivePlanStateContracts, InstallationFailurePreservesOriginalExceptionAndLeavesPlanUnpublished) {
+    const auto source = lookup()(0);
+    auto token = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(token);
+    const auto failure = std::make_exception_ptr(std::runtime_error("installation stopped"));
+    unsigned installations = 0;
+    try {
+        state->commit_revision(std::move(*token), [&](const auto &) {
+            ++installations; std::rethrow_exception(failure);
+        }, lookup());
+        FAIL() << "failed installation published a revision";
+    } catch (...) { EXPECT_EQ(std::current_exception(), failure); }
+    expect_initial();
+    EXPECT_EQ(installations, 1u);
+    EXPECT_EQ(lookup()(0), source);
+    EXPECT_EQ(outputs->epoch(), 2u);
+    auto valid = state->prepare_source_revision(proposal(*state), lookup(), {});
+    ASSERT_TRUE(valid);
+    const auto next = valid->proof().snapshot();
+    state->commit_revision(std::move(*valid), [&](const auto &) { ++installations; }, lookup());
+    EXPECT_EQ(installations, 2u);
+    EXPECT_EQ(state->validated_plan().snapshot(), next);
+}
+
+TEST_F(AdaptivePlanStateContracts, RejectionAndInstallationFailuresDoNotConsumeThe64SuccessfulRevisionBudget) {
+    AdaptiveDecisionDiagnostic diagnostic;
+    unsigned admissions = 0, installations = 0;
+    const auto source = lookup()(0);
+    for (unsigned rejected = 0; rejected < 3; ++rejected) {
+        EXPECT_FALSE(state->prepare_source_revision(proposal(*state), lookup(), [&](const auto &) {
+            ++admissions; return false;
+        }, &diagnostic));
+        EXPECT_STREQ(diagnostic.outcome, "worker-capability-rejected");
+    }
+    for (unsigned failed = 0; failed < 3; ++failed) {
+        auto token = state->prepare_source_revision(proposal(*state), lookup(), [&](const auto &) {
+            ++admissions; return true;
+        });
+        ASSERT_TRUE(token);
+        EXPECT_THROW(state->commit_revision(std::move(*token), [&](const auto &) {
+            ++installations; throw std::runtime_error("installation failed before publication");
+        }, lookup()), std::runtime_error);
+        expect_initial();
+    }
+    for (unsigned revision = 0; revision < 64; ++revision) {
+        SCOPED_TRACE(revision);
+        const auto candidate = proposal(*state);
+        // Keep 64 small revisions far below the separate 64 MiB byte budget.
+        ASSERT_LT(candidate.decision.snapshot->wire_size().quoted().bytes, 256u * 1024u);
+        const auto base = state->validated_plan().snapshot();
+        auto token = state->prepare_source_revision(candidate, lookup(), [&](const auto &) {
+            ++admissions; return true;
+        }, &diagnostic);
+        ASSERT_TRUE(token);
+        EXPECT_STREQ(diagnostic.outcome, "admitted");
+        EXPECT_EQ(state->validated_plan().snapshot(), base);
+        state->commit_revision(std::move(*token), [&](const auto &) { ++installations; }, lookup());
+        EXPECT_EQ(state->validated_plan().snapshot(), candidate.decision.snapshot);
+        EXPECT_EQ(state->validated_plan().base(), base);
+        EXPECT_EQ(lookup()(0), source);
+    }
+    const auto final = state->validated_plan().snapshot();
+    EXPECT_FALSE(state->prepare_source_revision(proposal(*state), lookup(), [&](const auto &) {
+        ++admissions; return true;
+    }, &diagnostic));
+    EXPECT_STREQ(diagnostic.outcome, "revision-count-limit");
+    EXPECT_EQ(admissions, 70u);
+    EXPECT_EQ(installations, 67u);
+    EXPECT_EQ(state->validated_plan().snapshot(), final);
+    EXPECT_EQ(outputs->epoch(), 2u);
 }
 
 int main(int argc, char **argv) {
