@@ -679,7 +679,7 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 
 内部 `DataType::InternalStruct` 的序号为 19，标量 `TypeKind::Last` 仍为 UBigInt，公共 SQL/PG 编码器和 `validate_schema` 不开放它；Task I/O 使用 `encode_duckdb_storage_type` 与 `validate_storage_schema`。每个内部 STRUCT 保存有序字段名及递归子类型，不改变顶层列数。树深度最多 32、节点最多 10000，不接纳空 STRUCT、重复字段名、非法参数或非标量叶子。实际无损映射和完整原生身份由 native_planning 另行证明。
 
-文本 Schema 在内部 STRUCT 的 kind/precision/scale 后增加子字段数量及递归的 quoted-name/kind/precision/scale；标量文本保持原样。Protobuf DataType 增加 child_names(4) 和 children(5)，两者必须等长。完整树参与类型相等、Broadcast 版本摘要与 Exchange 复用签名，不能仅比较顶层 kind。标量协议仍沿用原能力；包含嵌套存储的片段及区域至少要求 Task41，Worker40 在派发前不具备资格。固定 native 构建升级为 `lemo-native-13`，拒绝旧文件与旧执行片段。Remote9 外层保持，嵌入 Task41 提供门禁。
+文本 Schema 在内部 STRUCT 的 kind/precision/scale 后增加子字段数量及递归的 quoted-name/kind/precision/scale；标量文本保持原样。Protobuf DataType 增加 child_names(4) 和 children(5)，对 STRUCT 两者必须等长；基础 LIST 值转换的形状与枚举见[通信合同](transport.md#服务与消息)，不扩大本节的 Task 准入。完整树参与类型相等、Broadcast 版本摘要与 Exchange 复用签名，不能仅比较顶层 kind。标量协议仍沿用原能力；包含嵌套存储的片段及区域至少要求 Task41，Worker40 在派发前不具备资格。固定 native 构建升级为 `lemo-native-13`，拒绝旧文件与旧执行片段。Remote9 外层保持，嵌入 Task41 提供门禁。
 
 每层 STRUCT 的父 NULL 独立保留，DuckDB 原生 Parquet definition levels 负责写读；I/O 适配不注入表达式或接管聚合。路由前把父 NULL 下的后代有效位规范为 NULL；容器独立，必要叶子复制通过原生向量操作完成，避免修改借用缓冲区。旧 BLOB 分桶证明不适用于新嵌套列，完整比较域仍绑定真实原生类型与固定构建。空 STRUCT、不支持叶子或超限类型树整体回退；不能把实际 STRUCT 文件伪装为 BLOB Schema。
 

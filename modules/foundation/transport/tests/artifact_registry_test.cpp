@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/transport/server.hpp"
 #include <fstream>
 #include <iostream>
@@ -8,7 +9,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int main(int argc, char **argv) {
+int run_legacy_case(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("lemo-artifact-registry-" + std::to_string(getpid()));
     struct Cleanup {
@@ -49,4 +50,27 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(FoundationArtifactRegistry, batch_conflict) {
+    char program[] = "test"; char selected[] = "batch-conflict";
+    char *arguments[] = {program, selected};
+    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+}
+
+TEST(FoundationArtifactRegistry, revoke_drain) {
+    char program[] = "test"; char selected[] = "revoke-drain";
+    char *arguments[] = {program, selected};
+    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+}
+int main(int argc, char **argv) {
+    if (argc == 2 && argv[1][0] != '-') {
+        std::string selected = argv[1];
+        for (auto &c : selected) if (c == '-') c = '_';
+        testing::GTEST_FLAG(filter) = "FoundationArtifactRegistry." + selected;
+        argc = 1;
+    }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,7 +1,8 @@
+#include "gtest_runner.hpp"
 #include "lemo/transport/client.hpp"
 #include <iostream>
 
-int main(int argc, char **argv) {
+int run_legacy_case(int argc, char **argv) {
     try {
         if (argc != 2) throw std::runtime_error("expected RPC admission case");
         const std::string name = argv[1];
@@ -44,4 +45,45 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(FoundationClientAdmission, timeout) {
+    char program[] = "test"; char selected[] = "timeout";
+    char *arguments[] = {program, selected};
+    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+}
+
+TEST(FoundationClientAdmission, cancelled) {
+    char program[] = "test"; char selected[] = "cancelled";
+    char *arguments[] = {program, selected};
+    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+}
+
+TEST(FoundationClientAdmission, count) {
+    char program[] = "test"; char selected[] = "count";
+    char *arguments[] = {program, selected};
+    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+}
+
+TEST(FoundationClientAdmission, size) {
+    char program[] = "test"; char selected[] = "size";
+    char *arguments[] = {program, selected};
+    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+}
+
+TEST(FoundationClientAdmission, key) {
+    char program[] = "test"; char selected[] = "key";
+    char *arguments[] = {program, selected};
+    EXPECT_EQ(run_legacy_case(2, arguments), 0);
+}
+int main(int argc, char **argv) {
+    if (argc == 2 && argv[1][0] != '-') {
+        std::string selected = argv[1];
+        for (auto &c : selected) if (c == '-') c = '_';
+        testing::GTEST_FLAG(filter) = "FoundationClientAdmission." + selected;
+        argc = 1;
+    }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

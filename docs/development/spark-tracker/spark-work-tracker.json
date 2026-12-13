@@ -31922,30 +31922,30 @@
         "title": "foundation 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "当前 foundation UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "完善 modules/foundation 中 common、configuration、planning_memory、transport 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点公共值/错误、配置作用域、规划内存、通信适配和准入，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "本地直接UT交付已完成，待统筹验收；提交与push未获本轮授权，尚未执行。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 32 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点公共值/错误、配置作用域、规划内存、通信适配和准入，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "note": "common、configuration、planning_memory、transport直接UT补强完成：8个新增合同入口，原独立取消/准入/registry与planning owner迁移具名GTest，保留原强度。用户授权LIST形状修复及追加既有枚举20；固定binary、合法嵌套及非法形状复验通过。最终33UT入口、153次具名执行（152个不同case名；nested_failure既有专用入口重复一次）全部通过，3项工程检查通过；无IT/E2E。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
-          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "revision": "4ea47be8c70d285771e05dfae76f8b363d8c7db9",
           "ctest_ut_entries": 32,
-          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+          "method": "原32入口为历史静态基线；本轮直接职责已核对并完成具名断言、隔离审查和正式runner验证。测试物理目录中的query SQL配置不视为foundation职责。"
         },
-        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "completed_scope": "四组生产职责均已盘点并对应直接断言；新增8组合同UT及原入口具名迁移。授权的LIST形状/枚举修复和协议owner说明完成。隔离独立静态审查及正式runner验证通过。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        "pending_verification": [],
+        "existing_validation": [
+          "runs/test-runner/20261213T120933Z-09323a1c/report.html：33UT入口、153次具名执行全通过；module_boundaries/task_contracts/documentation三项工程检查通过。"
         ],
-        "existing_validation": [],
         "published": false,
         "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "delivery": "当前worktree未提交候选，HEAD基线4ea47be8c；实现与本地验证完成，待统筹验收；未提交、未推送。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -31954,7 +31954,71 @@
           "docs/reference/modules.md#模块构建声明的组织"
         ],
         "target_branch": "main",
-        "source": "modules/foundation"
+        "source": "modules/foundation",
+        "responsibility_inventory": [
+          {
+            "responsibility": "common值与schema/expression/series",
+            "assertions": "value_contract_test：固定标量SQL、decimal/identifier/binding、嵌套存储与公共拒绝、深度、inclusive范围溢出、scalar元信息、IEEE/Iceberg/wire固定值。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "common文件与生命周期",
+            "assertions": "file_contract_test：SHA固定向量、segment覆盖、取消/替换、durable摘要与原子拒绝、session清理、buffer lease；lifecycle_contract_test：cancel drain、queue容量/失败恢复、日志退休、trace TLS与diagnostic；复用statistics_contract、log_record、partition_rows实际断言。；补statistics Decimal证据门槛/合并/all-NULL/unknown/溢出与wire_text固定输入。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "configuration",
+            "assertions": "复用config_module/config_builder/config_reader/spark_conf直接断言；numeric_contract补Java grammar、int/double极值、TimeUnit饱和/ByteUnit Java溢出。SQL配置实际归query，不因测试路径纳入foundation产品职责。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "planning_memory owner/heap",
+            "assertions": "owner原8项职责保留并具名；heap复用真实cppgc owner、root/borrow、identity、service、错误恢复和退出断言。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "transport",
+            "assertions": "endpoint/value_wire、WorkPool、RPC准入/status、artifact发布撤销/receipt、DownloadTimeout timer窄替身；复用channel_cache及原准入/registry断言。",
+            "remaining": "直接UT已通过；真实gRPC流、拦截器回调/关闭竞争和跨角色交接属IT，本轮不执行、不外推。"
+          }
+        ],
+        "upstream_evidence": {
+          "project": "DuckDB v2.0.0",
+          "archive_sha256": "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00",
+          "files": [
+            "src/include/duckdb/common/logical_type_info.hpp",
+            "src/common/logical_type_info.cpp",
+            "src/common/types.cpp",
+            "test/sql/types/list/nested_list_extract.test"
+          ],
+          "adoption": "ListTypeInfo单无名child；StructTypeInfo命名children。修正现有形状校验并补现有InternalList=20 protobuf枚举，不改字段号/已有值，不授予Task执行资格；未迁移计算或编码机制。"
+        },
+        "verification_baseline": {
+          "base_revision": "4ea47be8c70d285771e05dfae76f8b363d8c7db9",
+          "source_sha256": "79099dfba9f3b2063ea3b2671c5fc896e8e409105296da9dda7f0ffff4347bc1",
+          "artifact": "build/test-runner，当前worktree受管Debug/C++17制品；固定DuckDB2.0.0/gRPC1.76.0/cppgc，依赖经正式runner来源与文件校验复用；report.json含22项制品摘要。",
+          "selection": "foundation全部直接UT，另复用实际归foundation生产职责的log_record/partition_rows；SQL配置实际归query不纳入；不运行IT/E2E。",
+          "registration": "run_tests.py --suite all --list通过；planning_owner_executor由仅本模块真实实现证明归UT，原资源/时间预算保留。"
+        },
+        "independent_review": {
+          "method": "3个未参与实现agent，独立上下文、完整隔离只读源码快照；同宿主，不是机器隔离。",
+          "final_code_manifest_sha256": "1d7e9b43928279aabb5bdbf32a645bfc6d75a293d6c1ef4aa9f6f8e4bbf1ad33",
+          "result": "common取消drain保障缺口已补断言并复审关闭；其余分工和枚举/binary/协议说明增量复审无可操作finding。",
+          "evidence": "runs/foundation-ut-review/review-results.json"
+        },
+        "iteration_evidence": [
+          {
+            "report": "runs/test-runner/20261213T120606Z-c5c54aa7/report.html",
+            "result": "test-failure",
+            "reason": "编译成功；合法LIST两case因protobuf缺枚举20失败；32/33UT入口和2工程检查通过。保留失败；再次取得枚举追加授权后修复，原强度最终复验通过。"
+          }
+        ],
+        "coverage_limits": [
+          "仅验证本worktree当前macOS受管制品及模块直接职责，不声明全分支或所有操作系统覆盖。",
+          "timer窄替身控制真实DownloadTimeout状态转换，不证明gRPC内部计时器/网络竞争；真实RPC、Task执行、跨进程恢复和IT/E2E未执行。",
+          "LIST wire枚举与形状修复不授予Task LIST执行资格，也不承诺旧节点接受LIST；节点需匹配制品。",
+          "上游实际读取固定DuckDB2.0.0的ListTypeInfo/StructTypeInfo与构造及nested_list_extract测试；未运行上游测试，未迁移引擎计算/serde。"
+        ]
       },
       {
         "id": "UT-STORAGE",

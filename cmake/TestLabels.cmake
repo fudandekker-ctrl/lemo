@@ -8,6 +8,10 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  foundation_artifact_contract
+  foundation_download_timeout_contract
+  planning_owner_executor
+  foundation_value_contract foundation_file_contract foundation_lifecycle_contract foundation_numeric_contract foundation_value_wire_contract foundation_work_pool_contract
   cluster_shuffle_writer_unit
   cluster_scan_preparation_unit
   cluster_shuffle_window_unit cluster_metadata_handoff
@@ -399,7 +403,6 @@ lemo_label_tests(it
   spark_native_shuffle_output
   native_query_stream
   sql_execution_rdd
-  planning_owner_executor
   planning_request_context
   native_task_iterator
   spark_native_range
@@ -1381,6 +1384,7 @@ lemo_label_tests(plan
   typed_execution
 )
 lemo_label_tests(protocol
+  foundation_download_timeout_contract foundation_value_contract foundation_file_contract foundation_lifecycle_contract foundation_numeric_contract foundation_value_wire_contract foundation_work_pool_contract foundation_artifact_contract
   task_protocol_scan_capability_network
   artifact_registry_batch_conflict artifact_registry_revoke_drain registry_identity_stale_incarnation registry_identity_stale_registration registry_identity_endpoint_conflict registry_identity_identity_conflict registry_identity_retry rpc_admission_cancelled rpc_admission_count rpc_admission_key rpc_admission_size rpc_admission_timeout
   task_contracts metadata_model

@@ -1,6 +1,9 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  foundation_artifact_contract
+  foundation_download_timeout_contract
+  foundation_value_contract foundation_file_contract foundation_lifecycle_contract foundation_numeric_contract foundation_value_wire_contract foundation_work_pool_contract
   cluster_shuffle_writer_unit
   cluster_scan_preparation_unit
   cluster_shuffle_window_unit cluster_metadata_handoff
