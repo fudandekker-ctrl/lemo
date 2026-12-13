@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  catalog_wire_unit
   catalog_store_contract
   internal_metadata_unit
   metadata_model_contract

@@ -8,6 +8,7 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  catalog_wire_unit
   catalog_store_contract
   internal_metadata_unit
   metadata_model_contract
@@ -673,6 +674,7 @@ lemo_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 lemo_label_tests(table
+  catalog_wire_unit
   catalog_store_contract
   internal_metadata_unit
   metadata_model_contract
