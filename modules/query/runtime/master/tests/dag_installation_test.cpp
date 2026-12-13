@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "lemo/master/dag_scheduler.hpp"
 #include <iostream>
@@ -8,7 +9,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("lemo-dag-installation-" + std::to_string(getpid()));
     struct Cleanup {
@@ -52,4 +53,24 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(DagInstallationTest, abort_fence) {
+    char program[] = "dag_installation_test";
+    char scenario[] = "abort-fence";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(DagInstallationTest, duplicate_stage) {
+    char program[] = "dag_installation_test";
+    char scenario[] = "duplicate-stage";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

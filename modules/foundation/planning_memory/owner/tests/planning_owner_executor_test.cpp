@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/planning_owner_executor.hpp"
 #include <atomic>
 #include <chrono>
@@ -275,7 +276,7 @@ void closed_owner_transaction_drains() {
     check(nested_completed, "external close joins admitted transaction with inline reentry");
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "nested-failure") {
             nested_failure_preserves_admitted_transaction();
@@ -297,4 +298,19 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(PlanningOwnerExecutorTest, nested_failure) {
+    char program[] = "planning_owner_executor_test";
+    char scenario[] = "nested-failure";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 1 || std::string(argv[1]) == "nested-failure")
+        return run_contract_scenario(argc, argv);
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

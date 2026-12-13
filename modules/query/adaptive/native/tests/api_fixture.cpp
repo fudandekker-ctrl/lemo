@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/adaptive/native_planning.hpp"
 #include <type_traits>
 namespace lemo { class OutputTracker; class MaterializationState; class AdaptivePlanState; }
@@ -5,7 +6,7 @@ template<class T, class = void> struct Complete : std::false_type {};
 template<class T> struct Complete<T, std::void_t<decltype(sizeof(T))>> : std::true_type {};
 static_assert(!Complete<lemo::OutputTracker>::value && !Complete<lemo::MaterializationState>::value &&
     !Complete<lemo::AdaptivePlanState>::value, "candidate API cannot expose live owners");
-int main() {
+static int run_contract_scenario() {
     auto volatile select = &lemo::select_adaptive_plan;
     auto volatile physical = &lemo::replan_physical_stage;
     auto volatile coalesce = &lemo::coalesce_shuffle_reads;
@@ -17,4 +18,13 @@ int main() {
         lemo::coalesce_group_parallelism({0,0},4) == std::vector<uint32_t>({4,4}) &&
         lemo::coalesce_shuffle_targets({100},64,1,2) == std::vector<uint64_t>({50});
     return select && physical && coalesce && boundaries && replay && sizing ? 0 : 1;
+}
+
+TEST(ModuleContracts, native_adaptive_api) {
+    ASSERT_EQ(run_contract_scenario(), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

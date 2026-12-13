@@ -1,8 +1,9 @@
+#include "gtest_runner.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/common/cancelled.hpp"
 #include <iostream>
 
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         if (argc != 2) throw std::runtime_error("expected an HDFS FileIO case");
         lemo::HdfsFileIO io("http://127.0.0.1:1", "warehouse");
@@ -31,4 +32,31 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(HdfsFileIoTest, identity) {
+    char program[] = "hdfs_file_io_test";
+    char scenario[] = "identity";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(HdfsFileIoTest, namespace) {
+    char program[] = "hdfs_file_io_test";
+    char scenario[] = "namespace";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(HdfsFileIoTest, stopped_location) {
+    char program[] = "hdfs_file_io_test";
+    char scenario[] = "stopped-location";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }
