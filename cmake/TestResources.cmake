@@ -1,6 +1,9 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  output_fingerprint
+  engine_output_contract
+  engine_contract
   metadata_algorithms_unit
   internal_transaction_unit
   view_publication_unit

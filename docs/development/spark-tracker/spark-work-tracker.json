@@ -32101,12 +32101,12 @@
         "component": "测试质量",
         "owner": "当前 executor UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "进行中",
-        "goal": "完善 modules/engine 中 duckdb、executor 的约定直接 UT。",
+        "status": "已完成",
+        "goal": "完成 modules/engine 的 duckdb、executor 全部生产职责直接UT盘点与补强；逐项断言/适用边界、独立审查和正式验证齐备后才关闭模块任务。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "继续盘点 DuckDB 类型/语义、executor 输出写入和资源管理职责；本批仅完成执行/原生结果流生命周期限定直接UT，不关闭整个engine任务。",
+        "next": "完整模块直接UT已验收并按用户授权发布main；后续源码变化按影响复核，不重复整模块补强。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13 executor限定补强；历史26入口基线保留于current_baseline，不作为本次全模块通过声明。基于 a603a5f27 的 executor UT 补强：executor 既有UT入口新增10个 ExecutorLifecycle 具名场景，覆盖无效计划释放、查询互斥、关闭/析构、原生多批次完整值及租约、取消与永久停止隔离、消费者异常身份和失败后复用。未修改生产代码。 继续盘点 DuckDB 类型/语义、executor 输出写入和资源管理职责；本批仅完成执行/原生结果流生命周期限定直接UT，不关闭整个engine任务。",
+        "note": "完整engine模块直接UT验收完成；发布前已接入远端bebfde6ff测试新增与验收标准。类型18项、DECIMAL5项、快照9项改为稳定命名TEST_P；不扩展生产职责。完整engine生产职责已按15组逐项盘点，覆盖16个生产cpp及output_fingerprint.hpp。首批executor生命周期10场景已发布f686826f7；本轮新增84个具名场景（engine_contract55、engine_output_contract23、output_fingerprint4、本地切片1、native CTAS1），未修改生产实现。独立隔离静态审查未发现可操作问题。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -32114,28 +32114,49 @@
           "ctest_ut_entries": 26,
           "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
         },
-        "completed_scope": "基于 a603a5f27 的 executor UT 补强：executor 既有UT入口新增10个 ExecutorLifecycle 具名场景，覆盖无效计划释放、查询互斥、关闭/析构、原生多批次完整值及租约、取消与永久停止隔离、消费者异常身份和失败后复用。未修改生产代码。",
+        "completed_scope": "完整engine生产职责已按15组逐项盘点，覆盖16个生产cpp及output_fingerprint.hpp。首批executor生命周期10场景已发布f686826f7；本轮新增84个具名场景（engine_contract55、engine_output_contract23、output_fingerprint4、本地切片1、native CTAS1），未修改生产实现。独立隔离静态审查未发现可操作问题。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "DuckDB类型/语义、输出writer及实例资源管理尚未逐职责验收；不代表整个engine完成。",
-          "真实Task/Shuffle交接、IT/E2E、并发fetch及跨实例恢复不在本批范围。",
-          "独立隔离源码静态审查完成，未发现可操作问题；审查SHA256 67a3299e11a6ca83db2319eb4690ac8767ce6aca86bd4f314fde68d29f24a587。"
-        ],
+        "pending_verification": [],
         "existing_validation": [
           {
-            "report": "runs/test-runner/20261213T090843Z-d0e352bb/report.html",
+            "report": "runs/test-runner/20261213T092740Z-fa4d708a/report.html",
             "result": "passed",
-            "scope": "首轮6个UT入口全部通过；含新增前8场景。native_plan/result_stream及3个lifecycle入口相关源码此后未变，可复用。"
+            "scope": "31个模块注册UT入口通过：104具名GTest+3独立lifecycle场景。所选最终测试源码与审查候选一致；随后只新增独立fingerprint入口，不改变已验入口。 该历史报告中的engine_contract25场景由发布衔接阶段最终55场景报告替换；其余入口源码未变。"
           },
           {
-            "report": "runs/test-runner/20261213T090935Z-eb6ff2c9/report.html",
+            "report": "runs/test-runner/20261213T093217Z-d14616f3/report.html",
             "result": "passed",
-            "scope": "最终executor入口11个GTest通过（既有1个+新增10个）；仅复验新增两场景后的变化入口。"
+            "scope": "新增output_fingerprint入口4具名GTest通过。与前项合计32入口、108 GTest+3 standalone；其中核心engine直接职责91场景，原有适配入口20个聚合场景另列。只对本地固定DuckDB2.0.0配置有效。 参数化后当前登记共138 GTest+3 standalone=141场景（核心engine直接121、既有适配20）；新增30是独立具名拆分，不冒称新增30项生产能力。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093315Z-99665a30/report.json",
+            "result": "passed",
+            "scope": "documentation及module_boundaries工程检查通过，单独计数，不并入产品UT场景。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093803Z-8bbc4606/report.html",
+            "result": "passed",
+            "scope": "接入远端新runner后3个新增入口52场景通过；runner固定GTEST_FILTER=*，不是单case执行证据。"
+          },
+          {
+            "report": "runs/test-runner/20261213T094104Z-cf6cd0a4/report.html",
+            "result": "passed",
+            "scope": "最终参数化engine_contract55场景通过；独立ID为18个公共类型、5组DECIMAL参数及9个快照元字段，替代对应历史聚合case；其余断言保留。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093828Z-b1a53150/report.json",
+            "result": "passed",
+            "scope": "新runner合同94项、documentation12项及module_boundaries工程检查通过；不计产品UT。"
+          },
+          {
+            "report": "runs/test-runner/20261213T094200Z-262e6651/report.json",
+            "result": "passed",
+            "scope": "标准衔接及最终任务卡文档检查通过。"
           }
         ],
-        "published": false,
-        "accepted": false,
-        "delivery": "限定UT已实现并验证，用户已授权发布到main；独立隔离源码静态审查未发现可操作问题；整个engine任务仍待后续补强。",
+        "published": true,
+        "accepted": true,
+        "delivery": "完整engine直接UT交付已提交并按用户授权发布main；已接入bebfde6ff测试标准，参数化适配经独立隔离审查无finding。生产实现未改；最终受影响入口55场景及工程检查通过，其余源码等价复用；远端提交身份以本次交付回执为准。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32147,26 +32168,149 @@
         "source": "modules/engine",
         "responsibility_assertions": [
           {
-            "behavior": "正常/空结果/多批次",
-            "evidence": "既有 executor/native_plan/result_stream；新增 DrainedBatchesRetainNullsDuplicatesAndNativeOwnership、EmptyEofAndUnfetchedDestructionReleaseGuard；独立固定范围序列、NULL每7行、重复键模3和1024字节字符串为expected。"
+            "sources": "duckdb/src/types.cpp",
+            "behavior": "公共类型精确映射、Decimal参数、lossy拒绝、内部嵌套和schema身份",
+            "evidence": "PublicTypes/EnginePublicType18项、DecimalParameters/EngineDecimalType5项，以及公共拒绝/schema存储合同；固定TypeKind↔LogicalType表、固定schema字段和深度拒绝。",
+            "boundary": "公共编码与内部storage编码分开；不新增SQL类型"
           },
           {
-            "behavior": "活动查询互斥/拒绝无副作用",
-            "evidence": "InvalidPlansReleaseQueryGuard、RejectedSecondCursorLeavesFirstUsable；检查Prepare阶段/消息、第一游标完整9000行以及后续实际值42。"
+            "sources": "duckdb/src/binding_environment.cpp",
+            "behavior": "环境捕获、冻结、校验、接入幂等/隔离、坏元数据无副作用及失败安装poison",
+            "evidence": "EngineContract环境四项及FailedEnvironmentInstallationPoisonsOnlyThatAttachment",
+            "boundary": "版本/大小/尾随输入拒绝；全函数目录/扩展部署不在本服务声明"
           },
           {
-            "behavior": "提前关闭/析构/所有权",
-            "evidence": "CloseBeforeFetchIsIdempotentAndDoesNotCountRows、EarlyClosePreservesDeliveredStatisticsAndBatch、EmptyEofAndUnfetchedDestructionReleaseGuard；检查统计、关闭后EOF、复用、保留批次和weak_ptr最终释放。"
+            "sources": "duckdb/src/planning_connection.cpp",
+            "behavior": "连接所有权、复制身份、空连接拒绝、取消检查及scope退出",
+            "evidence": "PlanningConnectionOwnsIdentityAndChecksCancellation",
+            "boundary": "只测试本地连接和取消订阅；真实编译入口交接归IT"
           },
           {
-            "behavior": "取消/停止/失败后复用",
-            "evidence": "CancellationBeforeFirstFetchClosesCursor、IdleCancellationDoesNotPoisonNextQuery、PermanentStopRejectsBindingAndLeavesSharedInstanceHealthy、ConsumerExceptionRetainsIdentityAndReleasesQuery；检查异常身份、无binder副作用、共享实例兄弟连接实际值17。既有executor/native_plan覆盖计算中取消及错误。"
+            "sources": "duckdb/src/builtin_identity.cpp",
+            "behavior": "固定内建身份捕获、幂等和producer销毁后保留",
+            "evidence": "FixedBuiltinIdentitiesRemainStableAfterProducerDestruction",
+            "boundary": "固定DuckDB2.0.0；不是用户函数部署机制"
           },
           {
-            "behavior": "输出schema/Parquet结果读取",
-            "evidence": "复用现有native_plan和result_stream及3个lifecycle入口的本次运行；不声明输出writer职责已完成盘点。"
+            "sources": "duckdb/src/task_metrics_state.cpp",
+            "behavior": "选区/NULL/长字符串批次独立拷贝",
+            "evidence": "NativeMetricsCopyOwnsLongStringsNullsAndSelection",
+            "boundary": "只负责本地native批次，指标事件交接归query"
+          },
+          {
+            "sources": "duckdb/src/expression_definition.cpp",
+            "behavior": "快照恢复精确语义和版本/build/dialect/properties/尾随输入拒绝",
+            "evidence": "SnapshotFields/EngineSnapshotContract九项稳定字段ID，每项独立数据库/连接并保留恢复成功对照；既有NativeAggregateSemantics.ExecutionBoundaries。",
+            "boundary": "编译器元数据，不是行数据codec；不新增恢复语义"
+          },
+          {
+            "sources": "duckdb/src/semantic.cpp",
+            "behavior": "标量/CAST/TRY_CAST/aggregate/属性/常量求值；类型fold、struct/comparison/IN、TRY资格、窗口身份",
+            "evidence": "既有DuckdbSemantics和NativeAggregateSemantics；新增类型fold/struct-IN/TRY/empty aggregate/window用例",
+            "boundary": "固定native内核；NULL/错误和不适用输入由合同区分"
+          },
+          {
+            "sources": "duckdb/src/array_item.cpp",
+            "behavior": "零基索引、边界和NULL短路",
+            "evidence": "ArrayItemUsesZeroBasedBoundsAndNullShortCircuit",
+            "boundary": "执行通过DuckDB runtime，包含error的树不冒称常量可折叠"
+          },
+          {
+            "sources": "duckdb/src/lambda.cpp",
+            "behavior": "transform/filter/fold/invoke/exists/forall/comparator sort、captures/index/layout",
+            "evidence": "EngineContract集合正常、空/NULL/UNKNOWN、短路、错误、捕获、位置struct fold及非法布局用例",
+            "boundary": "内核拥有值计算；不复制第二执行器"
+          },
+          {
+            "sources": "duckdb/src/order.cpp、grouping.cpp",
+            "behavior": "排序/分组准备、collation/hash能力、不可在准备期执行用户数据",
+            "evidence": "既有GroupingKeyPreparation；新增NativeSortAndGroupingPreparationDoNotEvaluateUserInput",
+            "boundary": "类型能力和代表值要求，不外推完整关系排序"
+          },
+          {
+            "sources": "duckdb/src/local_relation_data.cpp",
+            "behavior": "immutable backing/精确相等/NULL重复/空与零列、切片、prefix、cursor和批次owner",
+            "evidence": "既有4个DuckdbLocalRelationData用例；新增SlicesClipPrefixesAndIteratorsOwnReturnedBatches",
+            "boundary": "row domain边界、重复has_next/close、EOF和input销毁后租约"
+          },
+          {
+            "sources": "executor/src/executor.cpp",
+            "behavior": "SQL批次/错误/回调/计算取消/永久停止、资源配置/预算、内存观察、共享初始化/文件系统与detach",
+            "evidence": "既有Executor；新增EngineOutput资源收敛、invalid无副作用、初始化retry、文件系统identity、detach、memory_used和SQL quoting",
+            "boundary": "无远端网络/进程集群；原HTTP取消fixture不建立连接"
+          },
+          {
+            "sources": "executor/src/native_plan.cpp",
+            "behavior": "native绑定/提交/流式执行、顺序设置恢复、错误阶段/查询互斥/EOF/关闭/租约及CTAS源",
+            "evidence": "既有NativePlan和上一批ExecutorLifecycle10项；本轮新增NativeCreateTableStatementConsumesBoundSource",
+            "boundary": "绑定/顺序/lease与写语句adapter；不包含Task wire/全局规划"
+          },
+          {
+            "sources": "executor/src/result_stream.cpp",
+            "behavior": "schema/类型/公开文本、NULL、Blob/时区/BC、transfer限额、deferred/取消与EOF",
+            "evidence": "既有ResultStream12项和3个独立生命周期入口",
+            "boundary": "本地Parquet为本模块adapter依赖；无PG/网络入口"
+          },
+          {
+            "sources": "executor/src/output_writer.cpp、executor/src/output_fingerprint.hpp",
+            "behavior": "普通/hash/composite/direct/sidecar/buffered/container/memory候选输出、schema、metadata/fieldid/statistics、回执/停止/失败和路径退休",
+            "evidence": "EngineOutput和Modes/EnginePartitionedOutput：独立固定行值与重复次数、分桶身份、重读bytes fingerprint、空sha固定oracle、sink窄替身故障；OutputFingerprint四项直接helper断言：固定abc SHA256、重复注册保持原身份/数量、重叠写abort无回执、缺前序写的取消及回执拒绝。",
+            "boundary": "候选发布/删除归调用方；不承诺远端持久化。诊断实验配置与极端容量/真实spill规模不作为本地功能UT证明"
           }
-        ]
+        ],
+        "out_of_scope": [
+          "IT/E2E、真实远端存储与Task/Shuffle交接、并发fetch和跨实例活查询恢复不属于本轮模块直接UT验收；未测试不代表这些能力已实现。",
+          "Trace诊断实验组合、极端规模/真实spill容量不是本轮本地功能UT声明；DuckDB内核自有全部功能/类型也不由本模块UT重复验收。"
+        ],
+        "review": {
+          "method": "独立agent，完整隔离源码快照lemo-engine-final-review-uelf6faz及review-manifest.json；基线f686826f7；生产未改；最终helper仅补直接cancelled.hpp include并复核。",
+          "result": "未发现可操作问题；三个纠正分层入口的实际边界、15组职责及新增断言已核查。 最终helper V2直接include复核通过；审查对象摘要见review-manifest，测试行为无后续变更。",
+          "limit": "静态审查不代替运行报告，不声称逐行审计全部既有UT或内核功能。"
+        },
+        "iteration_evidence": [
+          {
+            "report": "runs/test-runner/20261213T091712Z-938b223a/report.html",
+            "result": "environment-failure",
+            "reason": "新入口缺owner/resource标签；配置阶段拦截，已补齐。"
+          },
+          {
+            "report": "runs/test-runner/20261213T091900Z-9b466f78/report.html",
+            "result": "environment-failure",
+            "reason": "测试编译：同一行重复EXPECT_THROW导致宏标签冲突，已修正测试布局。"
+          },
+          {
+            "report": "runs/test-runner/20261213T091931Z-700abec9/report.html",
+            "result": "environment-failure",
+            "reason": "测试编译：native LogicalType/enum与窄化、访问器写法不匹配，已修正夹具。"
+          },
+          {
+            "report": "runs/test-runner/20261213T092016Z-b7bbced0/report.html",
+            "result": "test-failure",
+            "reason": "数组含error树被确定性常量接口合法拒绝，改为原生运行时执行检验NULL短路/越界诊断；未改生产。"
+          },
+          {
+            "report": "runs/test-runner/20261213T092400Z-5da9143d/report.html",
+            "result": "test-failure",
+            "reason": "sink测试过度要求异步诊断字符串；按生产失败回执合同验证实际注入、异常、无成功回执及路径复用，保留成功对照。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093134Z-ef67e61c/report.html",
+            "result": "environment-failure",
+            "reason": "helper测试编译缺cancelled.hpp直接include，已补齐；未进入产品断言。"
+          },
+          {
+            "report": "runs/test-runner/20261213T094021Z-4591f72e/report.html",
+            "result": "environment-failure",
+            "reason": "TEST_P命名lambda的初始化列表逗号被宏拆参；括住lambda后编译并通过最终55场景；未进入产品断言。"
+          }
+        ],
+        "standard_alignment": {
+          "upstream": "origin/main bebfde6ff；docs/testing/README.md#test-contribution",
+          "source_registration": "正式run_tests.py --suite all --list通过，源码选择保存在runs/engine-publication-registration.json。",
+          "case_contract": "新增入口GoogleTest逐case XML、stable TEST_P名称、每项独立fixture；关联状态流程仍保留完整case。",
+          "evidence_reuse": "main未改engine生产实现与原UT源码；合并无冲突。仅按新runner/参数化变化补3入口、最终受影响入口及工程检查，不重跑无关E2E。",
+          "review": "V2隔离快照逐项审查18类型/5 DECIMAL/9快照参数化，无finding；最终测试文件SHA256 fb45ac5d1d46db5a0ba0a9450dcd112080fedfe677f890b309296000533234b5。"
+        }
       },
       {
         "id": "UT-QUERY",

@@ -492,6 +492,25 @@ TEST_F(ExecutorLifecycle, ConsumerExceptionRetainsIdentityAndReleasesQuery) {
     EXPECT_EQ(callbacks, 1u);
     expect_reusable();
 }
+TEST_F(ExecutorLifecycle, NativeCreateTableStatementConsumesBoundSource) {
+    auto source = plan("SELECT i::BIGINT k FROM range(3) t(i)");
+    source.statement = [](duckdb::Connection &connection,
+            duckdb::unique_ptr<duckdb::LogicalOperator> root) {
+        return lemo::native_create_table_statement(connection,
+            "CREATE TABLE native_output AS SELECT * FROM lemo_native_write_source()",
+            std::move(root), {duckdb::Identifier("k")});
+    };
+    executor_->query(source);
+    std::vector<int64_t> values;
+    executor_->query("SELECT k FROM native_output ORDER BY k", [&](duckdb_data_chunk chunk) {
+        auto &batch = *reinterpret_cast<duckdb::DataChunk *>(chunk);
+        for (duckdb::idx_t row=0;row<batch.size();++row)
+            values.push_back(batch.GetValue(0,row).GetValue<int64_t>());
+        return true;
+    });
+    EXPECT_EQ(values, (std::vector<int64_t>{0,1,2}));
+    expect_reusable();
+}
 } // namespace
 
 int main(int argc, char **argv) {

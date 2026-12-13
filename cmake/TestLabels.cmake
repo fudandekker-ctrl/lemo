@@ -8,6 +8,10 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  output_fingerprint
+  duckdb_semantics duckdb_local_relation_data native_aggregate_semantics
+  engine_output_contract
+  engine_contract
   metadata_algorithms_unit
   internal_transaction_unit
   view_publication_unit
@@ -490,8 +494,6 @@ lemo_label_tests(it
   catalyst_project
   catalyst_filter
   catalyst_sort
-  duckdb_semantics
-  duckdb_local_relation_data
   catalyst_local_relation
   catalyst_window
   catalyst_window_expression
@@ -499,7 +501,6 @@ lemo_label_tests(it
   catalyst_pull_out_nondeterministic
   catalyst_propagate_empty
   native_semantic
-  native_aggregate_semantics
   iceberg_upload_inode_hdfs_real
   iceberg_partition_overwrite_hdfs_real
 
@@ -706,6 +707,8 @@ lemo_label_tests(master
   result_cursor scheduler_retry  stage_statistics native_job native_exchange_preparation
 )
 lemo_label_tests(worker
+  output_fingerprint
+  engine_output_contract
   task_transition_execution task_transition_fetch task_transition_infrastructure
   memory_admission_headroom_overflow memory_admission_tiny_limit memory_admission_unknown_rss_recovery resource_rejection_invalid_budget resource_rejection_invalid_id resource_rejection_oversized_id resource_rejection_stale_revision task_admission_context_failure task_admission_reconciling task_admission_registration_pending task_admission_stale_registration task_admission_stopping
   shuffle_io_measurement shuffle_format_experiment block_store_descriptors
@@ -882,6 +885,7 @@ lemo_label_tests(storage
   metadata_runtime
 )
 lemo_label_tests(plan
+  engine_contract
   cancellation_callback_failure cancellation_check_exception cancellation_copied_context cancellation_expired_wait cancellation_revoke_all catalyst_rules_failure_retry parameter_spellings_alias_conflict parameter_spellings_repeatable parameter_spellings_role_isolation parameter_spellings_unknown planning_owner_nested_failure result_stream_empty_eof result_stream_schema_name result_stream_stop_after_eof
   native_range_limit_copy
   native_range_region_contract native_range_read_lifecycle
