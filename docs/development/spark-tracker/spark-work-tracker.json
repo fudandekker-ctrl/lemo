@@ -32256,9 +32256,9 @@
         "status": "已完成",
         "goal": "完善 modules/catalog 中 model、metastore、transaction、service、adapters 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "保留限定完成结论和两个独立未闭合项；出现相关源码变化时再核对证据，不重复整模块补强。",
+        "next": "空文本绑定修复及回归UT源码已补，按用户要求不编译/测试并发布main；Avro writer保留未解决，唯一正文见metadata-service.md；query留到最后。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 27 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 约定直接 UT 补强已完成并进入 main：新增186个C++具名UT和9个Java场景；本模块276个产品GTest、6个既有standalone和9个Java，共291场景通过；独立静态复审未发现新增可操作问题。 保留限定完成结论和两个独立未闭合项；出现相关源码变化时再核对证据，不重复整模块补强。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：默认空参数漏查、原生Avro writer超时未修，唯一正文见docs/reference/metadata-service.md#catalog-ut-发现的未闭合项；显式空值/fake codec通过不覆盖它们。；完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复未执行，不属于限定UT完成声明。 既有报告：runs/test-runner/20261213T080820Z-411ccf38/report.html（27个UT入口，291直接场景；另6个工程入口不计产品场景。只适用该被测源码与配置。）；报告路径相对被测工作区，其他窗口如不可访问应标为证据不可取得，不能声称已复验。",
+        "note": "既有catalog约定直接UT限定完成结论保留。2026-12-13跟进两个独立遗留项：默认空参数漏查已修源码并补默认/显式空视图、确认及origin隔离UT；本轮按用户要求未编译、未测试，不声明运行验收。原生Avro writer仅完成固定上游源码/包配方只读核对，根因未确认、问题未解决；不以fake codec成功关闭。状态正文唯一归docs/reference/metadata-service.md#catalog-ut-发现的未闭合项。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -32269,8 +32269,9 @@
         "completed_scope": "约定直接 UT 补强已完成并进入 main：新增186个C++具名UT和9个Java场景；本模块276个产品GTest、6个既有standalone和9个Java，共291场景通过；独立静态复审未发现新增可操作问题。",
         "confirmed_gaps": [],
         "pending_verification": [
-          "默认空参数漏查、原生Avro writer超时未修，唯一正文见docs/reference/metadata-service.md#catalog-ut-发现的未闭合项；显式空值/fake codec通过不覆盖它们。",
-          "完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复未执行，不属于限定UT完成声明。"
+          "CAT-UT-SCHEMA-DEFAULT：源码修复和新UT未编译/未运行，待正式runner验证。",
+          "CAT-UT-AVRO-WRITER：原生writer超时根因未确认、未修复，依赖/环境专项仍待运行授权。",
+          "完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复不在本轮范围。"
         ],
         "existing_validation": [
           {
@@ -32281,7 +32282,7 @@
         ],
         "published": true,
         "accepted": true,
-        "delivery": "315e5d70615117004db3413003da9c7012eaf287 已核实进入远端main；用户已接受限定UT交付，不代表独立问题已修复。",
+        "delivery": "既有UT已发布；2026-12-13遗留项跟进由用户授权直接发布main，本轮不编译、不测试；新增修复不复用旧UT结果作为通过证据。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32605,7 +32606,7 @@
         "status": "方案成型",
         "goal": "完善 modules/query 中 分析/规划、RDD/Stage/Task、调度、Shuffle、AQE、结果与集成适配 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点按实际子职责分批，不把大量注册等同于完整，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "按用户2026-12-13安排留到最后；开始时先按实际子职责盘点现有断言，再分批推进整模块目标。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
         "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 297 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点按实际子职责分批，不把大量注册等同于完整，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
         "current_baseline": {
