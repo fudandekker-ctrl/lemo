@@ -7,6 +7,8 @@ description: Use when selecting or executing lemo verification, reviewing test e
 
 在当前 checkout 读取 [AGENTS.md](../../AGENTS.md)、[测试规则](../../docs/testing/README.md#1-选择规则)与[统一入口](../../docs/testing/runner.md)。本 skill 提供判断方法；测试名称、注册、命令参数、配置、证据复用及清理政策由 owner 维护，不在这里建立第二份清单。
 
+模块直接 UT 完善任务先读[统一验收标准与模块待办入口](../../docs/testing/README.md#module-ut-standard)，从现有事项总览找到同编号任务的当前基线，再按下述方法选择证据；不在 skill 内维护第二份规则或模块状态。
+
 ## 先分流
 
 - nightly 就绪状态核查、显式准备、运行、报告解释或归档，以及 lemo TPC-DS 99 条单轮对照和选定 SQL 的 RPC trace：读取 [nightly 专项](references/nightly.md)，按其独立模式、授权与证据合同处理，不自动叠加普通回归。

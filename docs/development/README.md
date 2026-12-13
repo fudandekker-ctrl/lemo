@@ -10,6 +10,9 @@
 | 如何扩展算子 | [扩展指南](extending-operators.md) |
 | 如何验证当前制品 | [测试规则](../testing/README.md)与[Runner](../testing/runner.md) |
 
+
+模块直接 UT 完善任务从[统一标准与模块待办入口](../testing/README.md#module-ut-tasks)开始；各模块当前基线和状态沿用统一事项总览的 `EPIC-MODULE-UT`，不在本页维护副本。
+
 ## 已知问题入口
 
 类型支持矩阵、公共列扩展与跨模式Shuffle一致性的待核实项见[类型交接待办](../design/types.md#type-boundary-followups)，分类和状态只在该owner维护。
