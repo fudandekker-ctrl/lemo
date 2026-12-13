@@ -32300,14 +32300,14 @@
         "title": "frontend 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "PG限定直接UT已交付，其余待分配",
         "owner_line": "模块 UT",
         "status": "方案成型",
         "goal": "完善 modules/frontend 中 postgres、spark_sql 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点复用 PG 限定证据，盘点 spark_sql 和其余职责，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "PG本轮直接UT已完成；spark_sql按用户要求暂缓，整个frontend任务仍未关闭。真实PG交接按独立授权推进。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 11 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 仅PG限定直接UT补强已交付：65个C++ GTest、5个ABI和9个Python，共79场景通过。额外Python入口不在11个CTest入口内；四个PG runtime C文件未直接链接。 先盘点复用 PG 限定证据，盘点 spark_sql 和其余职责，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：spark_sql及其余职责待逐项盘点；复用PG证据前核对相关源码差异。；PG runtime未直接链接部分及真实服务交接不纳入直接UT绿测声明。 既有报告：runs/test-runner/20261213T051311Z-22267278/report.html（历史PG制品的限定直接UT证据，接手核对源码变化；不代表整个frontend完成。）；报告路径相对被测工作区，其他窗口如不可访问应标为证据不可取得，不能声称已复验。",
+        "note": "2026-12-13，本轮仅PG直接UT。按元信息服务实际unchanged receipt合同对齐空append的旧预期；7种模式×12种回执共84项矩阵验证身份、版本、metadata、零行、刷新后快照与清理。当前11个C++入口146case及Python9case通过，2项check通过。没有修改生产机制、没有运行IT/E2E或spark_sql。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -32315,13 +32315,18 @@
           "ctest_ut_entries": 11,
           "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
         },
-        "completed_scope": "仅PG限定直接UT补强已交付：65个C++ GTest、5个ABI和9个Python，共79场景通过。额外Python入口不在11个CTest入口内；四个PG runtime C文件未直接链接。",
+        "completed_scope": "PG限定直接UT已更新到当前制品：146个C++ GoogleTest和9个Python场景共155项全部通过，无跳过；Session新增7×12写入回执矩阵。spark_sql未纳入，整个frontend尚未完成。",
         "confirmed_gaps": [],
         "pending_verification": [
-          "spark_sql及其余职责待逐项盘点；复用PG证据前核对相关源码差异。",
-          "PG runtime未直接链接部分及真实服务交接不纳入直接UT绿测声明。"
+          "spark_sql及其余frontend职责按用户要求暂缓，未做本轮验收。",
+          "四个PG C文件的真实backend/权限/绑定/Portal/longjmp交接未由本轮直接UT验证，后续独立授权。"
         ],
         "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T123158Z-10c07ccf/report.html",
+            "result": "passed",
+            "scope": "当前未提交PG候选：11个C++ UT入口146case、9个Python case、module_boundaries与documentation两项check通过；不含IT/E2E与spark_sql。"
+          },
           {
             "report": "runs/test-runner/20261213T051311Z-22267278/report.html",
             "result": "passed",
@@ -32330,7 +32335,7 @@
         ],
         "published": false,
         "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "delivery": "本轮PG UT修改与配套文档已完成本地验证，未提交、未推送；不将PG局部完成写成整个frontend完成。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32340,7 +32345,33 @@
         ],
         "target_branch": "main",
         "source": "modules/frontend",
-        "acceptance_report": "runs/test-runner/20261213T051311Z-22267278/report.html"
+        "acceptance_report": "runs/test-runner/20261213T123158Z-10c07ccf/report.html",
+        "pg_followup": {
+          "scope": "仅PG：空写回执合同与7种写模式确认矩阵、现有PG直接UT/本地Python策略当前制品验收；不改生产机制，不运行IT/E2E，不含spark_sql。",
+          "base": "7f3cf8b821f6836c9ddd8b350a5c88a45aa66a62",
+          "status": "已完成（PG直接UT限定范围）",
+          "assertion_basis": [
+            "pg_session.hpp既有确认门槛；StatementPlan默认值、模式校验和encode/decode确认合法输入。",
+            "catalog transaction iceberg/service.cpp::commit empty_task_append、unchanged与record_unchanged_write，以及receipt deleted_rows投影：合法无变化写入保留head；file rewrite无此例外。",
+            "固定字面量operation-test/orders-id/revision3/metadata /tmp/v3与revision4对照，不用实际返回生成expected。"
+          ],
+          "changed_behavior": "替换旧8项回执参数表：7种写模式×12种回执84具名case；包含推进/零行推进、空写、两类身份在推进与空写中分别拒绝、旧revision、错误metadata、非零行原revision、刷新后新快照与缓存旧快照拒绝；保留原提交/游标/清理断言。",
+          "limitations": [
+            "PG C层Query/权限/Portal依赖真实backend及longjmp，本轮不运行这些真实交接。",
+            "历史报告之后plan_adapter.c/resident.c/pg_session.hpp有变化，本轮只重新验收直接UT范围。"
+          ],
+          "accepted": true,
+          "published": false,
+          "report": "runs/test-runner/20261213T123158Z-10c07ccf/report.html",
+          "source_sha256": "7dd6941b18e3a8d110f77f4b6e6498e3d39c2d53a5970a02072293a863fc66fd",
+          "result": "155具名UT全部通过，无失败/跳过；module_boundaries/documentation两项check通过。",
+          "review": {
+            "method": "独立agent、独立上下文、完整隔离源码快照，只读静态审查；同宿主非机器隔离。",
+            "manifest_sha256": "4bd118a8662d9e9cd0f9967fde4e90843b58555ebe0ba1ff50041245b5acf93b",
+            "result": "未发现可操作问题；已核对Statement输入、独立TM回执依据、刷新快照、失败状态和析构join后的身份/事件断言。",
+            "evidence": "runs/pg-ut-followup/review.json"
+          }
+        }
       },
       {
         "id": "UT-ENGINE",
