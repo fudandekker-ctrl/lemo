@@ -12,6 +12,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/transport/server.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/storage/hdfs_writer.hpp"
 #include "../../../../tests/rpc_fixture.hpp"
@@ -172,7 +173,44 @@ void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
         }
     }
 }
-void run(const fs::path &executable,const fs::path &root) {
+void cancel_before_launch_contract(NetworkClient &client,const Worker &worker,const RemoteTask &produce) {
+    auto pre_cancelled=produce;pre_cancelled.spec.identity.stage_id=31;
+    require(client.cancel(worker.incarnation,pre_cancelled.spec.identity),"early Task cancellation was dropped");
+    client.submit(worker.incarnation,pre_cancelled);
+    const auto cancelled_before_launch=await(worker,pre_cancelled.spec.identity);
+    require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
+        "cancel-before-launch executed or published the Attempt");
+}
+
+void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
+    if (cancel_only) {
+        Worker worker(executable,root/"worker");
+        NetworkClient client(worker.endpoint,1000);
+        auto fragment=compile("SELECT 42::BIGINT AS k",{},{{1,"k",{},false}});
+        auto request=task(root,"cancel-before-launch",31,std::move(fragment),{},{});
+        request.spec.input_ports.clear();
+        cancel_before_launch_contract(client,worker,request);
+        auto healthy=request;
+        healthy.spec.identity.stage_id=32;
+        client.submit(worker.incarnation,healthy);
+        const auto result=success(worker,healthy);
+        require(result.outputs.size()==1 && result.outputs.front().rows==1,
+            "pre-cancellation damaged an unrelated runnable Attempt");
+        const auto deadline=std::chrono::steady_clock::now()+5s;
+        while(!client.close_query(worker.incarnation,request.spec.identity.query_id)) {
+            require(std::chrono::steady_clock::now()<deadline,"pre-cancelled query did not close/drain");
+            std::this_thread::sleep_for(10ms);
+        }
+        bool closed=false;
+        try {client.submit(worker.incarnation,request);}
+        catch(const RpcStatusError &error) {
+            closed=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT &&
+                error.status.error_message()=="network protocol: query is closed";
+        }
+        require(closed,"closed query did not reject submission with its query fence");
+        require(client.health()==worker.incarnation,"Worker became unavailable after query close");
+        return;
+    }
     DuckDBExecutor oracle((root/"oracle-spill").string());
     native_writer_receipts(root,oracle);
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -519,12 +557,7 @@ void run(const fs::path &executable,const fs::path &root) {
 
     // Like Spark killMarks, cancellation arriving before launch must survive
     // until the matching Attempt is admitted, without running its computation.
-    auto pre_cancelled=produce;pre_cancelled.spec.identity.stage_id=31;
-    require(right.cancel(second.incarnation,pre_cancelled.spec.identity),"early Task cancellation was dropped");
-    right.submit(second.incarnation,pre_cancelled);
-    const auto cancelled_before_launch=await(second,pre_cancelled.spec.identity);
-    require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
-        "cancel-before-launch executed or published the Attempt");
+    cancel_before_launch_contract(right,second,produce);
 
     // Completed receipts must not exhaust execution admission. Pre-cancelled
     // tasks exercise the real replay/status paths without executing thousands
@@ -652,11 +685,15 @@ int main(int argc,char **argv) {
             server.wait();return 0;
         } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
     }
-    const auto root=fs::temp_directory_path()/("lemo-native-network-"+std::to_string(getpid()));
+    fs::path root;
     try {
-        require(fs::create_directory(root),"fresh native network directory required");
-        require(argc==1,"unknown native Worker contract arguments");
-        run(fs::canonical(argv[0]),root);
+        const bool cancel_only=argc==2 && std::string(argv[1])=="--cancel-before-launch";
+        require(argc==1 || cancel_only,"unknown native Worker contract arguments");
+        auto pattern=(fs::temp_directory_path()/"lemo-native-network-XXXXXX").string();
+        const auto created=::mkdtemp(pattern.data());
+        require(created!=nullptr,"cannot create native Worker contract directory");
+        root=created;
+        run(fs::canonical(argv[0]),root,cancel_only);
         fs::remove_all(root);return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<"; evidence: "<<root<<'\n';return 1;}
 }

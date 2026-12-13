@@ -167,6 +167,8 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ### IT 框架与报告
 
+`worker_writer_routing`、`worker_result_release`、`native_fragment_cancel_before_launch` 为可单独选择的具名 IT 场景，分别验收真实批次到 Parquet 分桶/读取、ResultStore 到 transport 读租约的释放、NetworkClient 到独立 Worker 的提前取消交接。前两项使用进程内生产组合，最后一项经过真实 RPC 和 Worker 子进程；结果源与游标工厂替身不代表真实结果解码已验收。场景沿用既有 GoogleTest 工作流包装器，各报告一个结果；原聚合工作流及其断言保留，选择聚合与单场景会重复执行相应覆盖，不相加宣称新增独有行为。单场景自行准备、使用独有临时目录并收尾，失败保留诊断；结果释放同时检查文件删除、transport 不可重新获取及 reader 拒绝。三项保留所属资源类别，外层超时沿用 IT 的 300 秒统一规则。源码注册与静态审查不代表编译或运行通过。
+
 GoogleTest 是新增和迁移 C++ IT 的标准框架；Python IT 使用 pytest。按可独立判定的交接行为注册具名 case，并由 runner 汇总每个 case 的结果。CTest 继续管理测试入口、资源及进程隔离，IT 外层超时统一为 300 秒。依赖既有脚本或独立进程的 IT 可由 GoogleTest 启动整个具名场景，保留原参数、故障注入、网络及外部服务夹具。此类报告按场景计数，场景内的多条断言共用一个结果。经正式 Spark SQL CLI 执行并校验公开行为的场景归 E2E。
 
 IT 共享夹具只复用基础输入、oracle 和 Worker，不共享场景的 planning heap、查询或输出目录。场景之间必须确认计算/排队/退休任务已退出、固定输入未变、查询清理没有未确认交接；失败或清理状态未知时停止复用。原 GoogleTest 具名结果、CTest 资源预算和超时继续保留。当前准入及开关见[runner 的 IT 共享夹具](runner.md#aqe-it-shared-fixture)。

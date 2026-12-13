@@ -74,9 +74,9 @@ void text_partition_footer_contract(lemo::DuckDBExecutor &executor, const std::f
 }
 
 void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path &directory,
-    lemo::PartitionWriteMode mode) {
+    lemo::PartitionWriteMode mode, bool routing_only) {
     using namespace lemo;
-    if (mode == PartitionWriteMode::Immediate) text_partition_footer_contract(executor, directory);
+    if (!routing_only && mode == PartitionWriteMode::Immediate) text_partition_footer_contract(executor, directory);
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
         {5,"b",{TypeKind::Boolean},true}, {6,"i",{TypeKind::Integer},true},{7,"small",{TypeKind::SmallInt},true},{8,"f",{TypeKind::Float},true},{9,"uuid",{TypeKind::Uuid},true},{10,"blob",{TypeKind::Blob},true},{11,"ts",{TypeKind::Timestamp},true},{12,"tm",{TypeKind::Time},true},{13,"tz",{TypeKind::TimestampTz},true},{14,"i8",{TypeKind::TinyInt},true},{15,"u8",{TypeKind::UTinyInt},true},{16,"u16",{TypeKind::USmallInt},true},{17,"u32",{TypeKind::UInteger},true},{18,"u64",{TypeKind::UBigInt},true},{19,"dbl",{TypeKind::Double},true}};
@@ -94,6 +94,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode,{},std::nullopt,false,{},count>1);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         const auto outputs=writer.finish();
+        require(outputs.size()==count,"writer returned an incomplete bucket manifest");
         uint64_t total=0;
         for (size_t bucket=0;bucket<count;++bucket) {
             const auto actual="SELECT * FROM read_parquet("+sql_string(paths[bucket].string())+")";
@@ -108,6 +109,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         }
         require(total==6000,"writer lost or duplicated rows across batches");
     }
+    if (routing_only) return;
     // The identical DuckDB typed batches must remain valid Parquet payloads
     // when the producer stores bytes without creating any bucket files.
     {

@@ -32,7 +32,7 @@ struct Source final : worker_detail::ResultSource {
     bool valid_locked() const override {return valid && still_current;}
 };
 }
-void result_store_contract(const std::filesystem::path &root) {
+void result_store_contract(const std::filesystem::path &root, bool release_only) {
     namespace fs=std::filesystem;
     fs::create_directories(root/"results");
     std::mutex state,cleanup;
@@ -94,8 +94,17 @@ void result_store_contract(const std::filesystem::path &root) {
     check(read.has_value() && !store.release(key),"active artifact reader did not defer deletion");
     rejects([&] {store.renew(key,1000);});
     check(fs::exists(read->file),"release removed an actively read payload");
+    const auto retained_file = read->file;
     read.reset();
     check(store.release(key) && store.release(key),"drained release was not idempotent");
+    check(!fs::exists(retained_file),"drained release retained the result file");
+    check(!transport.acquire_local_artifact(key,fingerprint.bytes).has_value(),
+        "released result remained available to a new artifact reader");
+    bool unavailable=false;
+    try { (void)store.reader(key,"after-release",descriptor,"canonical",0); }
+    catch(const worker_detail::ResultLeaseUnavailable &) { unavailable=true; }
+    check(unavailable && opened==1,"released lease did not reject a new reader before opening a cursor");
+    if (release_only) return;
 
     // A segment is retained as its own file, independent of the source container.
     valid=true;{std::ofstream output(file);output<<"prefixpayloadsuffix";}

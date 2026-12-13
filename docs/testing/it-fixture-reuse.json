@@ -5148,7 +5148,7 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "真实子进程Worker构造时设置buffering/input memory，不同staging额度、old capability/busy peer与故障恢复是测试输入；主oracle已复用，不替换专用子进程。",
       "evidence": [
@@ -5163,7 +5163,7 @@
         "modules/cluster/worker/tests/native_fragment_network_test.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "9ae9062d59771de9aa4ba31cc6c75208f31cbb12d7c721b25316d08e38d0309c"
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "5c39a1a1929abf3b477ae904a12e25c5eaaa7ab846502f8553292fddb08d68c4"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期"
@@ -7877,7 +7877,7 @@
       "review_scope": "环境准备与生命周期"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "no_repeated_setup",
       "reason": "buffered入口直接将source SQL批次送入被测writer；生成输出、故障和取消是测试执行本体，不能缓存其结果作为准备；内部布局矩阵已共用一个executor。",
       "evidence": [
@@ -7899,12 +7899,12 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-        "modules/cluster/worker/tests/execution_contract_test.cpp": "77b727f3623c732389b62de8efd278dc068e8cfe156ecf01a0286806e6f4bfbb",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-        "modules/cluster/worker/tests/execution_output_contracts.cpp": "7d8ccc374234e2aafc46740e50edc277f664de6d0da49f646b65848a6cf13b03",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "4e2a12190b4ab0ba16f9178c053041be099941dc61aeb557a70f149a6e291d41"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收"
@@ -8604,7 +8604,7 @@
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "cache ticket/generation、选中发布、失效/retire与last reader释放额度是独立缓存状态；保留fresh cache与私有目录。",
       "evidence": [
@@ -8626,18 +8626,18 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-        "modules/cluster/worker/tests/execution_contract_test.cpp": "77b727f3623c732389b62de8efd278dc068e8cfe156ecf01a0286806e6f4bfbb",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-        "modules/cluster/worker/tests/execution_output_contracts.cpp": "7d8ccc374234e2aafc46740e50edc277f664de6d0da49f646b65848a6cf13b03",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "4e2a12190b4ab0ba16f9178c053041be099941dc61aeb557a70f149a6e291d41"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "already_shared",
       "reason": "native_execution_contract内部共用DuckDBInstance，按不同source identity保留连接隔离；RoundRobin retry和typed输入矩阵有各自数据，非重复外部部署。",
       "evidence": [
@@ -8659,18 +8659,18 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-        "modules/cluster/worker/tests/execution_contract_test.cpp": "77b727f3623c732389b62de8efd278dc068e8cfe156ecf01a0286806e6f4bfbb",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-        "modules/cluster/worker/tests/execution_output_contracts.cpp": "7d8ccc374234e2aafc46740e50edc277f664de6d0da49f646b65848a6cf13b03",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "4e2a12190b4ab0ba16f9178c053041be099941dc61aeb557a70f149a6e291d41"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "already_shared",
       "reason": "native_input_contract内部共用DuckDBInstance覆盖输入绑定；multi-file/schema异常、不同native source的Connection仍独立。少量left/right固定输入与native入口相同但无共同长驻外部环境，保留现有内部共享。",
       "evidence": [
@@ -8692,12 +8692,12 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-        "modules/cluster/worker/tests/execution_contract_test.cpp": "77b727f3623c732389b62de8efd278dc068e8cfe156ecf01a0286806e6f4bfbb",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-        "modules/cluster/worker/tests/execution_output_contracts.cpp": "7d8ccc374234e2aafc46740e50edc277f664de6d0da49f646b65848a6cf13b03",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "4e2a12190b4ab0ba16f9178c053041be099941dc61aeb557a70f149a6e291d41"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期"
@@ -8782,7 +8782,7 @@
       "review_scope": "环境准备与生命周期；不声明运行验收"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "immediate writer内部共用executor；另包含block-store spill损坏/路径阻塞/cleanup失败和result-store生命周期，保留独立输出目录与额度状态。source SQL是被测writer输入执行，不是重复部署。",
       "evidence": [
@@ -8804,12 +8804,12 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-        "modules/cluster/worker/tests/execution_contract_test.cpp": "77b727f3623c732389b62de8efd278dc068e8cfe156ecf01a0286806e6f4bfbb",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-        "modules/cluster/worker/tests/execution_output_contracts.cpp": "7d8ccc374234e2aafc46740e50edc277f664de6d0da49f646b65848a6cf13b03",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "4e2a12190b4ab0ba16f9178c053041be099941dc61aeb557a70f149a6e291d41"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收"
@@ -8873,7 +8873,7 @@
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "valid flag、输入删除、active reader reset及busy目录清理失败是独立结果存储状态；与output入口虽调用同一契约，不复用已改变的store。",
       "evidence": [
@@ -8895,12 +8895,12 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-        "modules/cluster/worker/tests/execution_contract_test.cpp": "77b727f3623c732389b62de8efd278dc068e8cfe156ecf01a0286806e6f4bfbb",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-        "modules/cluster/worker/tests/execution_output_contracts.cpp": "7d8ccc374234e2aafc46740e50edc277f664de6d0da49f646b65848a6cf13b03",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "4e2a12190b4ab0ba16f9178c053041be099941dc61aeb557a70f149a6e291d41"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收"
@@ -8935,7 +8935,7 @@
       "review_scope": "环境准备与生命周期；不声明运行验收"
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "内部共用DuckDBInstance；reader/broadcast缓存、文件删除/替换symlink、query关闭和失败恢复是测试状态，不与其他场景共用cache/目录。",
       "evidence": [
@@ -8957,12 +8957,12 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-        "modules/cluster/worker/tests/execution_contract_test.cpp": "77b727f3623c732389b62de8efd278dc068e8cfe156ecf01a0286806e6f4bfbb",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-        "modules/cluster/worker/tests/execution_output_contracts.cpp": "7d8ccc374234e2aafc46740e50edc277f664de6d0da49f646b65848a6cf13b03",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "4e2a12190b4ab0ba16f9178c053041be099941dc61aeb557a70f149a6e291d41"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收"
@@ -9268,14 +9268,110 @@
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
       "admission_sha256": null
+    },
+    {
+      "review_state": "reviewed",
+      "decision": "independent",
+      "reason": "独立Worker进程内提前取消与后续接纳/关闭是场景被测生命周期，保持独立子进程及查询身份。",
+      "evidence": [
+        "modules/cluster/tests/registration/main.cmake::native_fragment_cancel_before_launch"
+      ],
+      "implementation_state": "implemented_static_reviewed",
+      "validation": "not_run_by_user_instruction",
+      "review_scope": "本次独立场景的准备、交接、断言、收尾及注册；未运行验证",
+      "name": "native_fragment_cancel_before_launch",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test native_fragment_cancel_before_launch -1 -- $<TARGET_FILE:native_fragment_network_test> --cancel-before-launch",
+      "sources": [
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "5c39a1a1929abf3b477ae904a12e25c5eaaa7ab846502f8553292fddb08d68c4"
+      },
+      "dependencies": []
+    },
+    {
+      "review_state": "reviewed",
+      "decision": "independent",
+      "reason": "结果文件与transport读者退出、拒绝和回收是场景被测状态，使用独立ResultStore及目录，不加入跨场景共享。",
+      "evidence": [
+        "modules/cluster/tests/registration/main.cmake::worker_result_release"
+      ],
+      "implementation_state": "implemented_static_reviewed",
+      "validation": "not_run_by_user_instruction",
+      "review_scope": "本次独立场景的准备、交接、断言、收尾及注册；未运行验证",
+      "name": "worker_result_release",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test worker_result_release -1 -- $<TARGET_FILE:worker_execution_test> --case result-release",
+      "sources": [
+        "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp",
+        "modules/cluster/worker/tests/execution_contract_test.cpp",
+        "modules/cluster/worker/tests/execution_input_contracts.cpp",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp",
+        "modules/cluster/worker/tests/execution_shuffle_contracts.cpp",
+        "modules/cluster/worker/tests/result_store_contracts.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+        "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+        "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5",
+        "modules/cluster/worker/tests/execution_fixture.hpp": "8ab29dda9ed593c9bb77212ad473fe303316f1737b0be6bddde4c620b99aa5ad"
+      },
+      "dependencies": [
+        "modules/cluster/worker/tests/execution_fixture.hpp"
+      ]
+    },
+    {
+      "review_state": "reviewed",
+      "decision": "independent",
+      "reason": "真实批次、文件写出及读取交接；固定小输入由本场景独立创建，无共享服务部署。",
+      "evidence": [
+        "modules/cluster/tests/registration/main.cmake::worker_writer_routing"
+      ],
+      "implementation_state": "implemented_static_reviewed",
+      "validation": "not_run_by_user_instruction",
+      "review_scope": "本次独立场景的准备、交接、断言、收尾及注册；未运行验证",
+      "name": "worker_writer_routing",
+      "namespace": "main",
+      "command": "lemo_it_scenario_test worker_writer_routing -1 -- $<TARGET_FILE:worker_execution_test> --case writer-routing",
+      "sources": [
+        "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp",
+        "modules/cluster/worker/tests/execution_contract_test.cpp",
+        "modules/cluster/worker/tests/execution_input_contracts.cpp",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp",
+        "modules/cluster/worker/tests/execution_shuffle_contracts.cpp",
+        "modules/cluster/worker/tests/result_store_contracts.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+        "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+        "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+        "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+        "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5",
+        "modules/cluster/worker/tests/execution_fixture.hpp": "8ab29dda9ed593c9bb77212ad473fe303316f1737b0be6bddde4c620b99aa5ad"
+      },
+      "dependencies": [
+        "modules/cluster/worker/tests/execution_fixture.hpp"
+      ]
     }
   ],
   "progress": {
-    "total": 332,
-    "reviewed": 332,
-    "implemented": 79,
-    "keep_independent_or_no_merge": 253,
-    "remaining_review": 0,
+    "total": 335,
+    "reviewed": 327,
+    "implemented": 82,
+    "keep_independent_or_no_merge": 248,
+    "remaining_review": 8,
     "static_review_pending": 0,
     "share_pending_implementation": 0
   },
