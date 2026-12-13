@@ -33,9 +33,23 @@ target_link_libraries(lemo_iceberg_store PUBLIC iceberg_sql_catalog_static SQLit
 target_link_libraries(lemo_iceberg_store PUBLIC iceberg::nlohmann_json PRIVATE lemo_metadata_model_headers)
 target_compile_options(lemo_iceberg_store PRIVATE -Wall -Wextra -Wpedantic)
 enable_testing()
+option(LEMO_METADATA_GOOGLETEST "Use GoogleTest for managed metadata IT" OFF)
+if(DEFINED ENV{LEMO_METADATA_GOOGLETEST_CONFIGURE})
+  set(LEMO_METADATA_GOOGLETEST "$ENV{LEMO_METADATA_GOOGLETEST_CONFIGURE}"
+    CACHE BOOL "Use GoogleTest for managed metadata IT" FORCE)
+endif()
+if(LEMO_METADATA_GOOGLETEST)
+  include(../../../cmake/GoogleTest.cmake)
+  lemo_enable_it_scenarios()
+endif()
 add_executable(iceberg_store_test ../metastore/tests/iceberg_store_test.cpp)
 target_link_libraries(iceberg_store_test PRIVATE lemo_iceberg_store)
-add_test(NAME iceberg_store COMMAND iceberg_store_test)
+if(LEMO_METADATA_GOOGLETEST)
+  add_test(NAME iceberg_store COMMAND lemo_it_scenario_test iceberg_store -1 -- $<TARGET_FILE:iceberg_store_test>)
+  lemo_label_googletest(iceberg_store)
+else()
+  add_test(NAME iceberg_store COMMAND iceberg_store_test)
+endif()
 # Rebuild these shared foundations with this toolchain. C++ standard library
 # objects/exceptions never cross the C++17/C++23 process boundary.
 include(../../../cmake/Grpc.cmake)
@@ -87,7 +101,12 @@ add_executable(metadata_fault_worker ../metastore/tests/metadata_fault_worker.cp
 target_link_libraries(metadata_fault_worker PRIVATE lemo_iceberg_service)
 add_executable(metadata_runtime_test ../metastore/tests/metadata_runtime_test.cpp)
 target_link_libraries(metadata_runtime_test PRIVATE lemo_iceberg_service)
-add_test(NAME metadata_runtime COMMAND metadata_runtime_test $<TARGET_FILE:lemo-metadata>)
+if(LEMO_METADATA_GOOGLETEST)
+  add_test(NAME metadata_runtime COMMAND lemo_it_scenario_test metadata_runtime -1 -- $<TARGET_FILE:metadata_runtime_test> $<TARGET_FILE:lemo-metadata>)
+  lemo_label_googletest(metadata_runtime)
+else()
+  add_test(NAME metadata_runtime COMMAND metadata_runtime_test $<TARGET_FILE:lemo-metadata>)
+endif()
 
 # Share layer, ownership and resource metadata with the main test entry point.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/TestLabels.cmake")

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -274,4 +275,51 @@ void native_cases(Fixture &f){
     }
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;shapes(f);native_cases(f);native_errors(f);union_counterexample(f);nested_and_collation(f);default_collation();});std::cout<<"NullDownPropagation source six-rule batch and 18 native Task cases passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystNullDownPropagation, Shapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        shapes(f);
+    });
+}
+
+TEST(CatalystNullDownPropagation, NativeCases) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_cases(f);
+    });
+}
+
+TEST(CatalystNullDownPropagation, NativeErrors) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_errors(f);
+    });
+}
+
+TEST(CatalystNullDownPropagation, UnionCounterexample) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        union_counterexample(f);
+    });
+}
+
+TEST(CatalystNullDownPropagation, NestedAndCollation) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        nested_and_collation(f);
+    });
+}
+
+TEST(CatalystNullDownPropagation, DefaultCollation) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        default_collation();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

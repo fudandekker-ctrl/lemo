@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -98,4 +99,21 @@ void logical_sort(){
     rejects([&]{global->transform_expressions([](const Expr&e)->std::optional<Expr>{if(dynamic_cast<const c::SortOrder*>(&*e))return c::Literal::true_literal();return {};});},"Sort requires SortOrder");
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{native_binding();logical_sort();});std::cout<<"Sort native and logical contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystSort, NativeBinding) {
+    lemo::test::physical::owner_run([] {
+        native_binding();
+    });
+}
+
+TEST(CatalystSort, LogicalSort) {
+    lemo::test::physical::owner_run([] {
+        logical_sort();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

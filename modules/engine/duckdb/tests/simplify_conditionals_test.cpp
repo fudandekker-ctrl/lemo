@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -273,10 +274,27 @@ void native_comparison_case_order() {
     rejects([&] { execute(distributed_null_safe); }, "Could not convert");
 }
 }
-int main() {
+
+TEST(CatalystSimplifyConditionals, SourceContracts) {
+    lemo::test::physical::owner_run([] {
+        source_contracts();
+    });
+}
+
+TEST(CatalystSimplifyConditionals, NativeTruthTables) {
+    lemo::test::physical::owner_run([] {
+        native_truth_tables();
+    });
+}
+
+TEST(CatalystSimplifyConditionals, NativeComparisonCaseOrder) {
+    lemo::test::physical::owner_run([] {
+        native_comparison_case_order();
+    });
+}
+
+int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
-    try {lemo::test::physical::owner_run([]{
-        source_contracts(); native_truth_tables(); native_comparison_case_order();});
-        std::cout << "SimplifyConditionals source cases and 216 native Boolean/NULL results passed\n";
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

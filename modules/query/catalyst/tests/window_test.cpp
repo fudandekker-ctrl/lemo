@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
@@ -138,7 +139,22 @@ void statistics_and_empty() {
     }
 }
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ node_contracts(); statistics_and_empty(); }); std::cout << "Window LP contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystWindow, NodeContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        node_contracts();
+    });
+}
+
+TEST(CatalystWindow, StatisticsAndEmpty) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        statistics_and_empty();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

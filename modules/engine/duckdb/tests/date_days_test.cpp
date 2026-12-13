@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/analysis/resolve_binary_arithmetic.hpp"
 #include "lemo/catalyst/analysis/binary_arithmetic_with_datetime_resolver.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -148,10 +149,32 @@ void new_instance_rows() {
     check(same(output.GetValue(0), leap) && output.GetValue(1).IsNull() && output.GetValue(2).IsNull() && same(output.GetValue(3), leap), "native column batch preserves NULLs and duplicates");
 }
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { descriptions_and_resolution(); native_values(); new_instance_rows(); });host.close();
-        std::cout << "date day resolution and native execution contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystDateDays, DescriptionsAndResolution) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        descriptions_and_resolution();
+    });
+    host.close();
+}
+
+TEST(CatalystDateDays, NativeValues) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        native_values();
+    });
+    host.close();
+}
+
+TEST(CatalystDateDays, NewInstanceRows) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        new_instance_rows();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

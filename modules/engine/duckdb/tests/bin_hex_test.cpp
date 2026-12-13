@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_math.hpp"
 #include <cmath>
 #include <duckdb/function/cast/cast_function_set.hpp>
@@ -264,4 +265,53 @@ void restoration(){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;matrix(f);contracts(f);custom_cast();collation_and_folding(f);restoration();});host.close();std::cout<<"Native Bin/Hex passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystBinHex, Matrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystBinHex, Contracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystBinHex, CustomCast) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        custom_cast();
+    });
+    host.close();
+}
+
+TEST(CatalystBinHex, CollationAndFolding) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        collation_and_folding(f);
+    });
+    host.close();
+}
+
+TEST(CatalystBinHex, Restoration) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        restoration();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

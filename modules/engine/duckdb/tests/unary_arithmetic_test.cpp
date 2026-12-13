@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <cmath>
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -234,4 +235,26 @@ void boundaries(Fixture &f) {
     rejects([&]{consumer.compiler.compile(frozen);},"binding environment changed");
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){Fixture f;matrix(f);boundaries(f);});host.close();std::cout<<"Unary arithmetic source descriptions and native Tasks passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystUnaryArithmetic, Matrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystUnaryArithmetic, Boundaries) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        boundaries(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

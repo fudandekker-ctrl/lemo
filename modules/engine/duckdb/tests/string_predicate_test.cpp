@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_string_predicate.hpp"
 #include "lemo/catalyst/optimizer/constant_folding.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
@@ -248,4 +249,62 @@ void restoration(){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;native_collation_restore(f);matrix(f);contracts(f);source_consumers(f);collation(f);restoration();});host.close();std::cout<<"Native StringPredicate passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystStringPredicate, NativeCollationRestore) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        native_collation_restore(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringPredicate, Matrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringPredicate, Contracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringPredicate, SourceConsumers) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        source_consumers(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringPredicate, Collation) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        collation(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringPredicate, Restoration) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        restoration();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

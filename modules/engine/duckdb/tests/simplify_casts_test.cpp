@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -1241,4 +1242,65 @@ void unwrap_integral_comparisons(Fixture &f) {
     rejects([&]{planning_node<Rule>(invalid)->apply(eligible);},"incompatible native binding");
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;unwrap_complete_rule(f);unwrap_integral_comparisons(f);shapes(f);native_chains(f);custom_casts();unused_direct_bind();native_containers(f);native_failure_boundaries(f);});std::cout<<"SimplifyCasts source branches and native cast semantics passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystSimplifyCasts, UnwrapCompleteRule) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        unwrap_complete_rule(f);
+    });
+}
+
+TEST(CatalystSimplifyCasts, UnwrapIntegralComparisons) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        unwrap_integral_comparisons(f);
+    });
+}
+
+TEST(CatalystSimplifyCasts, Shapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        shapes(f);
+    });
+}
+
+TEST(CatalystSimplifyCasts, NativeChains) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_chains(f);
+    });
+}
+
+TEST(CatalystSimplifyCasts, CustomCasts) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        custom_casts();
+    });
+}
+
+TEST(CatalystSimplifyCasts, UnusedDirectBind) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        unused_direct_bind();
+    });
+}
+
+TEST(CatalystSimplifyCasts, NativeContainers) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_containers(f);
+    });
+}
+
+TEST(CatalystSimplifyCasts, NativeFailureBoundaries) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_failure_boundaries(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

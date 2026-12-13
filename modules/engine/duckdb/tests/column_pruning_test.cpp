@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -238,4 +239,51 @@ void native_equivalence(Fixture &f) {
     }
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;merge_metadata(f);basic_pruning(f);join_set_window_cte(f);generator_and_cleanup(f);nested_handoff(f);native_equivalence(f);});std::cout<<"MergeRows/sequence metadata and ColumnPruning contracts/native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystColumnPruning, MergeMetadata) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        merge_metadata(f);
+    });
+}
+
+TEST(CatalystColumnPruning, BasicPruning) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        basic_pruning(f);
+    });
+}
+
+TEST(CatalystColumnPruning, JoinSetWindowCte) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        join_set_window_cte(f);
+    });
+}
+
+TEST(CatalystColumnPruning, GeneratorAndCleanup) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        generator_and_cleanup(f);
+    });
+}
+
+TEST(CatalystColumnPruning, NestedHandoff) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        nested_handoff(f);
+    });
+}
+
+TEST(CatalystColumnPruning, NativeEquivalence) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_equivalence(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

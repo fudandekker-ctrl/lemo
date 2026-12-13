@@ -490,7 +490,7 @@ lemo_label_tests(it
     native_allocation_probe
 
   worker_input_binding worker_output_contract worker_result_store worker_disk_cache_partitions worker_shuffle_contract shuffle_batch worker_publication_cleanup
-  catalog_service cluster_membership_gc cluster_membership_identity cluster_membership_scale cluster_registry cluster_registry_maintenance_capacity cluster_service cluster_service_cli cluster_service_master_identity spark_sql_slice spark_sql_expressions spark_sql_binary_overlay spark_sql_expression_errors spark_sql_membership spark_sql_values spark_sql_range spark_sql_grouping spark_sql_joins spark_sql_case spark_sql_session spark_sql_temporal spark_sql_insert
+  catalog_service cluster_membership_gc cluster_membership_identity cluster_membership_scale cluster_registry cluster_registry_maintenance_capacity cluster_service cluster_service_cli cluster_service_master_identity
            iceberg_store
   internal_transaction master_scheduler_events master_submit_unknown master_control master_busy_admission master_result_prepublication master_offer_alignment master_dispatch_pipeline master_dispatch_timing master_batch_finalization master_result_progress master_control_callbacks master_control_status master_control_recovery membership_wire metadata_runtime
    native_fragment_codec native_subquery_fragment_classification native_ordered_join_codec native_ordered_window_codec native_parquet_timestamp_input native_parquet_decimal_input native_parquet_unsigned_input native_fragment_ports native_range_key_ports native_preparation_result_read native_fragment_network
@@ -505,6 +505,19 @@ lemo_label_tests(it
 lemo_label_tests(e2e
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
+  spark_sql_slice
+  spark_sql_expressions
+  spark_sql_binary_overlay
+  spark_sql_expression_errors
+  spark_sql_membership
+  spark_sql_values
+  spark_sql_range
+  spark_sql_grouping
+  spark_sql_joins
+  spark_sql_case
+  spark_sql_session
+  spark_sql_temporal
+  spark_sql_insert
   pg_iceberg_tpcds_nightly_partition
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
@@ -1225,6 +1238,9 @@ foreach(name IN LISTS registered_tests)
   endif()
   if(slots GREATER LEMO_TEST_PARALLEL_JOBS)
     set(slots ${LEMO_TEST_PARALLEL_JOBS})
+  endif()
+  if("it" IN_LIST labels)
+    set_property(TEST ${name} PROPERTY TIMEOUT 300)
   endif()
   set_property(TEST ${name} PROPERTY PROCESSORS ${slots})
 endforeach()

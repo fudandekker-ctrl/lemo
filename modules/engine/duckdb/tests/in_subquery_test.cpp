@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -93,4 +94,44 @@ void failures(Fixture &f){
     auto empty=planning_node<c::InSubquery>(c::Expression::Children{},query(relation({}),0));bool empty_rejected=false;try{empty->value();}catch(const std::out_of_range &){empty_rejected=true;}check(empty_rejected,"source empty value head fails rather than inventing a scalar");
 }
 } // namespace
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){Fixture f;scalar_and_nullability(f);rows_and_copy(f);native_row_values(f);failures(f);});host.close();std::cout<<"InSubquery source children/nullability, native row/order binding and comparison consumer passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystInSubquery, ScalarAndNullability) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture f;
+        scalar_and_nullability(f);
+    });
+    host.close();
+}
+
+TEST(CatalystInSubquery, RowsAndCopy) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture f;
+        rows_and_copy(f);
+    });
+    host.close();
+}
+
+TEST(CatalystInSubquery, NativeRowValues) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture f;
+        native_row_values(f);
+    });
+    host.close();
+}
+
+TEST(CatalystInSubquery, Failures) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture f;
+        failures(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

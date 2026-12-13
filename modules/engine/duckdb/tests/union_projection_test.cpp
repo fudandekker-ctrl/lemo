@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -157,5 +158,21 @@ void native_execution() {
     check(bad->deterministic() && bad->throwable() && bool(planning_cast<const c::Union>(planning_node<Executor>()->execute(throwing))),"source only guards determinism; deterministic throwing expressions remain eligible");
 }
 }
-int main() {lemo::test::initialize_planner_conf();try {lemo::test::physical::owner_run([]{rewrite_contracts();native_execution();});std::cout<<"Union projection rule, identities and native equivalence passed\n";return 0;}
-catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystUnionProjection, RewriteContracts) {
+    lemo::test::physical::owner_run([] {
+        rewrite_contracts();
+    });
+}
+
+TEST(CatalystUnionProjection, NativeExecution) {
+    lemo::test::physical::owner_run([] {
+        native_execution();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

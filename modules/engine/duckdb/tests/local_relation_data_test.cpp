@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"
 #include <duckdb.hpp>
 #include "lemo/duckdb/planning_connection.hpp"
@@ -135,8 +136,24 @@ void controlled_native_owner() {
     check(lifetime.expired(), "the last native backing releases the controlled Connection");
 }
 } // namespace
-int main() {
-    try { exact_native_equality(); ownership_and_empty(); rejects_bad_inputs(); controlled_native_owner();
-        std::cout << "Native LocalRelation data contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(DuckdbLocalRelationData, ExactNativeEquality) {
+    exact_native_equality();
+}
+
+TEST(DuckdbLocalRelationData, OwnershipAndEmpty) {
+    ownership_and_empty();
+}
+
+TEST(DuckdbLocalRelationData, RejectsBadInputs) {
+    rejects_bad_inputs();
+}
+
+TEST(DuckdbLocalRelationData, ControlledNativeOwner) {
+    controlled_native_owner();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

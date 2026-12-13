@@ -1,3 +1,5 @@
+lemo_enable_it_scenarios()
+
 # Load ownership declarations, then preserve the original registration order.
 include(tests/registration/main.cmake)
 include(modules/query/tests/registration/main.cmake)

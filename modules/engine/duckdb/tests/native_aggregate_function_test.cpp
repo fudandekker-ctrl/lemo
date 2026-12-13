@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
@@ -546,4 +547,32 @@ void run() {
     check(!extracted->aggregate_expressions.empty(),"native aggregate descriptions feed permanent physical extractor");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){run();min_by_contracts();count_catalog_identity();});host.close();std::cout<<"Native aggregate definitions passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystNativeAggregate, Run) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        run();
+    });
+    host.close();
+}
+
+TEST(CatalystNativeAggregate, MinByContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        min_by_contracts();
+    });
+    host.close();
+}
+
+TEST(CatalystNativeAggregate, CountCatalogIdentity) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        count_catalog_identity();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

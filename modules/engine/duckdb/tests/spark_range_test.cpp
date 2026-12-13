@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -176,7 +177,27 @@ void region_and_refusals() {
             "descending Range slices must use their own signed ordinal capacity");
 }
 } // namespace
-int main() {
-    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{native_partitions();region_and_refusals();range_sampling_batches();});std::cout<<"Native Range Task input contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(SparkNativeRange, NativePartitions) {
+    lemo::test::physical::owner_run([] {
+        native_partitions();
+    });
+}
+
+TEST(SparkNativeRange, RegionAndRefusals) {
+    lemo::test::physical::owner_run([] {
+        region_and_refusals();
+    });
+}
+
+TEST(SparkNativeRange, RangeSamplingBatches) {
+    lemo::test::physical::owner_run([] {
+        range_sampling_batches();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

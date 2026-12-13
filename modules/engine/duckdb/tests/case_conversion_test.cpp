@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar/string_functions.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
@@ -301,4 +302,62 @@ void all_unicode_probe(Fixture &f){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;unicode_probe(f);all_unicode_probe(f);source_shapes(f);native_rewrites(f);definition_boundaries(f);native_literals(f);});host.close();std::cout<<"Native Unicode case conversion composition probe passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystCaseConversion, UnicodeProbe) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        unicode_probe(f);
+    });
+    host.close();
+}
+
+TEST(CatalystCaseConversion, AllUnicodeProbe) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        all_unicode_probe(f);
+    });
+    host.close();
+}
+
+TEST(CatalystCaseConversion, SourceShapes) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        source_shapes(f);
+    });
+    host.close();
+}
+
+TEST(CatalystCaseConversion, NativeRewrites) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        native_rewrites(f);
+    });
+    host.close();
+}
+
+TEST(CatalystCaseConversion, DefinitionBoundaries) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        definition_boundaries(f);
+    });
+    host.close();
+}
+
+TEST(CatalystCaseConversion, NativeLiterals) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        native_literals(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

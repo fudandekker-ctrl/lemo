@@ -764,8 +764,17 @@ class Runner:
             raise EnvironmentError('Core coverage requires ' + name)
         profdata = directory / 'core.profdata'
         self.command([llvm_tool('llvm-profdata'), 'merge', '-sparse', *profiles, '-o', profdata])
-        binaries = sorted({test['command'][0] for test in self.report['main_registration']
-                           if Path(test['command'][0]).is_file()})
+        binaries = set()
+        for test in self.report['main_registration']:
+            command = test['command']
+            if Path(command[0]).name == 'lemo_it_scenario_test':
+                # Coverage lives in the original native process, not its test adapter.
+                command = command[command.index('--') + 1:]
+                binaries.update(arg for arg in command if Path(arg).is_file()
+                                and Path(arg).is_relative_to(self.build))
+            elif Path(command[0]).is_file():
+                binaries.add(command[0])
+        binaries = sorted(binaries)
         if not binaries:
             raise EnvironmentError('Core coverage requires native main tests')
         sources = [self.root / path for path in
@@ -817,10 +826,10 @@ class Runner:
             print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
             pattern = '^(' + '|'.join(re.escape(name) for name in names) + ')$'
             googletest_names = {
-                test['name'] for test in self.report.get('main_registration', [])
+                test['name'] for test in self.report.get(namespace + '_registration', [])
                 if any(prop['name'] == 'LABELS' and 'googletest' in prop['value']
                        for prop in test.get('properties', []))
-            } if namespace == 'main' else set()
+            }
             test_env = env
             if googletest_names:
                 test_env = {
@@ -837,6 +846,10 @@ class Runner:
                     result['case_results'] = googletest_cases(case_xml)
                     if case_xml.is_file():
                         result['case_log'] = str(case_xml)
+                    if result['status'] == 'not-run' and result['case_results'] and all(
+                        case['status'] == 'skipped' for case in result['case_results']
+                    ):
+                        result['status'] = 'skipped'
                     if result['status'] == 'passed' and not result['case_results']:
                         result['status'] = 'failed'
                         result['case_error'] = 'GoogleTest produced no readable case results'

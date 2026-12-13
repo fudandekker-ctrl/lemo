@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -163,5 +164,27 @@ void constraints() {
     auto malformed=planning_node<c::Union>(left,planning_node<Source>(Attrs{b[0]}));rejects([&] {malformed->constraints({});},"constraint output arity");
 }
 }
-int main() {try {lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{structure_and_output();bounds_stats_and_keys();constraints();});std::cout<<"Union structure, attributes, constraints and visitors passed\n";return 0;}
-catch (const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystUnion, StructureAndOutput) {
+    lemo::test::physical::owner_run([] {
+        structure_and_output();
+    });
+}
+
+TEST(CatalystUnion, BoundsStatsAndKeys) {
+    lemo::test::physical::owner_run([] {
+        bounds_stats_and_keys();
+    });
+}
+
+TEST(CatalystUnion, Constraints) {
+    lemo::test::physical::owner_run([] {
+        constraints();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

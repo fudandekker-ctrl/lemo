@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -166,5 +167,32 @@ void evaluation_boundaries() {
     rejects([&]{lemo::bind_native_array_item(connection,constant(list),std::move(bad_ref),{d::LogicalType::BIGINT},false);},"input layout");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){descriptors();arrays();evaluation_boundaries();});host.close();std::cout<<"Array item descriptor/native execution passed\n";return 0;}
-catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystArrayItem, Descriptors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        descriptors();
+    });
+    host.close();
+}
+
+TEST(CatalystArrayItem, Arrays) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        arrays();
+    });
+    host.close();
+}
+
+TEST(CatalystArrayItem, EvaluationBoundaries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        evaluation_boundaries();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

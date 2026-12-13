@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -146,4 +147,21 @@ void native_errors_and_lifetime() {
     rejects([&] { altered_compiler.evaluate_constant(retained); }, "error_on_division_by_zero=true");
 }
 }
-int main() { try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{source_cases();native_errors_and_lifetime();});std::cout << "IntegralDivision source rule and native contracts passed\n"; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }
+
+TEST(CatalystIntegralDivisionTypeCoercion, SourceCases) {
+    lemo::test::physical::owner_run([] {
+        source_cases();
+    });
+}
+
+TEST(CatalystIntegralDivisionTypeCoercion, NativeErrorsAndLifetime) {
+    lemo::test::physical::owner_run([] {
+        native_errors_and_lifetime();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

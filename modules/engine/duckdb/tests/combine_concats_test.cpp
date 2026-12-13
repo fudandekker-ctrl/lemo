@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -248,4 +249,51 @@ void semantic_probes(Fixture &f){
     check(d::Value::NotDistinctFrom(blobs->Collection().GetValue(0,0),blobs->Collection().GetValue(1,0)),"native BLOB escaping is bytewise across UTF8 byte boundaries");
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;semantic_probes(f);shapes(f);native_matrix(f);explicit_native_coercion(f);definition_boundaries(f);custom_cast_boundaries();});std::cout<<"Native Concat semantic probes passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystCombineConcats, SemanticProbes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        semantic_probes(f);
+    });
+}
+
+TEST(CatalystCombineConcats, Shapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        shapes(f);
+    });
+}
+
+TEST(CatalystCombineConcats, NativeMatrix) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_matrix(f);
+    });
+}
+
+TEST(CatalystCombineConcats, ExplicitNativeCoercion) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        explicit_native_coercion(f);
+    });
+}
+
+TEST(CatalystCombineConcats, DefinitionBoundaries) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        definition_boundaries(f);
+    });
+}
+
+TEST(CatalystCombineConcats, CustomCastBoundaries) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        custom_cast_boundaries();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

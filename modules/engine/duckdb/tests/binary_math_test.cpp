@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_math.hpp"
 #include <cmath>
 #include "lemo/duckdb/expression_definition.hpp"
@@ -252,4 +253,53 @@ void leaves(Fixture &f){
     auto changed=planning_cast<const c::BinaryMathExpression>(natural->with_new_children({literal(d::Value::DOUBLE(2)),natural->right()}));check(!changed->binding_matches_input(),"Euler fast-path identity invalidates when left class changes");
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;matrix(f);registered_cast();precision(f);contracts(f);leaves(f);});host.close();std::cout<<"Native binary/leaf math family passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystBinaryMath, Matrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystBinaryMath, RegisteredCast) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        registered_cast();
+    });
+    host.close();
+}
+
+TEST(CatalystBinaryMath, Precision) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        precision(f);
+    });
+    host.close();
+}
+
+TEST(CatalystBinaryMath, Contracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystBinaryMath, Leaves) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        leaves(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}
