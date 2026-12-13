@@ -70,6 +70,7 @@ def foundation_only(selection, prepare_targets=()):
 
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
+    'application_contracts': ('ut', 'test_application_contracts.py'),
     'pg_frontend_contracts': ('ut', 'test_pg_frontend_contracts.py'),
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
     'hdfs_writer_contract': ('it', 'test_hdfs_writer_contract.py'),

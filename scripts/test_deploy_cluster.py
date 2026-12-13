@@ -371,7 +371,7 @@ class DeploymentContracts(unittest.TestCase):
                 deploy.main()
         self.assertFalse(any(action == 'start' for action, _ in seen))
 
-    def test_prepare_uses_native_runner_without_python_test_dependencies(self):
+    def test_prepare_uses_native_runner_with_required_check_framework(self):
         with patch.object(deploy.platform, 'system', return_value='Linux'), patch.object(deploy, 'command') as invoke:
             deploy.prepare(SimpleNamespace(source=ROOT, build=Path('build'), pg_deps=ROOT / '.deps/pg',
                                            duckdb_root=ROOT / '.deps/duckdb', build_jobs=2))
@@ -382,7 +382,7 @@ class DeploymentContracts(unittest.TestCase):
             self.assertEqual(args.prepare_target, ['lemo', 'lemo_pg'])
             self.assertEqual(args.tests, ['module_boundaries', 'metadata_runtime'])
             self.assertEqual(runner.features_for({'main': ['module_boundaries'], 'metadata': ['metadata_runtime'], 'auxiliary': []},
-                                                 commands, args.prepare_target), {'native', 'cppgc', 'metadata'})
+                                                 commands, args.prepare_target), {'native', 'cppgc', 'metadata', 'pytest'})
         self.assertIn('deployment', runner.AUXILIARY)
 
     def test_prepare_target_records_module_digest(self):
@@ -391,7 +391,7 @@ class DeploymentContracts(unittest.TestCase):
             root = Path(tmp); (root / 'cmake').mkdir(); (root / 'scripts').mkdir()
             (root / 'tests').mkdir()
             (root / 'tests/ok.c').write_text('int main(void) { return 0; }\n')
-            (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.21)\nproject(fixture C)\nenable_testing()\nadd_executable(lemo tests/ok.c)\nadd_library(lemo_pg MODULE tests/ok.c)\nset_target_properties(lemo_pg PROPERTIES PREFIX "" SUFFIX ".so")\nadd_test(NAME worker_resources COMMAND $<TARGET_FILE:lemo>)\nset_tests_properties(worker_resources PROPERTIES LABELS "it;worker")\n')
+            (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.21)\nproject(fixture C)\nenable_testing()\nadd_executable(lemo tests/ok.c)\nadd_library(lemo_pg MODULE tests/ok.c)\nset_target_properties(lemo_pg PROPERTIES PREFIX "" SUFFIX ".so")\nadd_test(NAME worker_resources COMMAND $<TARGET_FILE:lemo>)\nset_tests_properties(worker_resources PROPERTIES LABELS "it;worker;googletest")\n')
             args = runner.parser().parse_args(['--tests', 'worker_resources', '--prepare-target', 'lemo_pg', '--prepare-only', '--jobs', '1', '--build-jobs', '1'])
             instance = runner.Runner(root, args)
             instance.report['layers'] = {'worker_resources': 'it'}
@@ -404,6 +404,30 @@ class DeploymentContracts(unittest.TestCase):
             instance.prepare_build(Environment(), {'native'}, commands, {'main': ['worker_resources'], 'metadata': []}, prepare=True)
             receipt = json.loads((root / 'build/test-runner/test-runner.json').read_text())
             self.assertIn(str((root / 'build/test-runner/lemo_pg.so').resolve()), receipt['artifacts_sha256'])
+
+    def test_config_policy_boundaries_and_valid_control_do_not_access_remote(self):
+        baseline = self.config()
+        changes = [
+            {'name': 'Uppercase'}, {'root': '/srv'}, {'pg_user': 'bad user'}, {'uid': 0},
+            {'master_port': 0}, {'master_port': 65536}, {'console_port': baseline['pg_port']},
+            {'control': 'not-a-node'}, {'control_cpus': '-unsafe'}, {'control_memory_bytes': 0},
+            {'tables': {}}, {'pg_client_networks': ['host.example']}, {'catalog_endpoint': 'metadata:0'}]
+        with tempfile.TemporaryDirectory() as directory, patch.object(deploy, 'command') as command, patch.object(deploy, 'output') as output:
+            path = Path(directory) / 'config.json'
+            path.write_text(json.dumps(baseline))
+            self.assertEqual(deploy.load_config(path), baseline)
+            self.assertEqual(deploy.identity(baseline), deploy.identity(dict(reversed(list(baseline.items())))))
+            for change in changes:
+                with self.subTest(change=change):
+                    path.write_text(json.dumps({**baseline, **change}))
+                    with self.assertRaises((ValueError, KeyError)): deploy.load_config(path)
+            for field, value in [('host', '-option'), ('slots', 65), ('threads', True),
+                                 ('image', 'latest'), ('memory_bytes', 0)]:
+                invalid = copy.deepcopy(baseline); invalid['nodes'][0][field] = value
+                path.write_text(json.dumps(invalid))
+                with self.subTest(field=field), self.assertRaises(ValueError): deploy.load_config(path)
+            command.assert_not_called(); output.assert_not_called()
+
 
 
 if __name__ == '__main__':

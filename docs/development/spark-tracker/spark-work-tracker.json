@@ -32858,30 +32858,44 @@
         "title": "application 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "当前 application UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "方案成型",
-        "goal": "完善 modules/application 中 命令、Console、部署、角色组装与生命周期 的约定直接 UT。",
+        "status": "已完成",
+        "goal": "完成modules/application命令、本地Console适配、部署/启动策略与子进程生命周期的约定直接UT职责验收。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点配置注入、诊断和组装/退出；部署脚本工程检查单独计数，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "application约定直接UT职责验收完成，等待用户选择后续模块；本轮未提交、未推送。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 5 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点配置注入、诊断和组装/退出；部署脚本工程检查单独计数，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "note": "2026-12-13 基于7fc14dc23按7组生产职责完成盘点与直接UT完善。新增4个C++及1个Python入口，补UI/部署配置边界，共新增56个具名用例；最终12个UT入口、110用例通过。独立隔离静态审查和构建配方/框架夹具复审未发现确认缺陷。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
-          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "revision": "7fc14dc23fada836e5d42dddd0992d2b4d19ac85",
           "ctest_ut_entries": 5,
-          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+          "method": "从干净HEAD按实际生产职责/断言盘点；旧5入口不包括辅助Python工具UT，新增候选尚未验证。"
         },
-        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "completed_scope": "7组约定职责有直接断言及最终运行证据；4个生产命令源各归application私有静态库一次，主程序与UT复用原实现；compaction serve仅参数化selector，不改传输或监督策略。工具UT不计为SQL产品覆盖。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        "pending_verification": [],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T130137Z-a8b36dd8/report.html",
+            "result": "partial",
+            "scope": "首轮全部C++和新增Python/UI用例通过；deployment两既有夹具不符新框架、module_boundaries重复源声明失败，已修正后以后续报告替代。"
+          },
+          {
+            "report": "runs/test-runner/20261213T133858Z-fdf46dc2/report.html",
+            "result": "prepared",
+            "scope": "调整构建归属后正式runner准备lemo主程序及两个受影响UT目标，成功编译链接；未执行测试。"
+          },
+          {
+            "report": "runs/test-runner/20261213T133934Z-96808d10/report.html",
+            "result": "passed",
+            "scope": "最终12个UT入口、110具名用例全部通过；module_boundaries及documentation检查通过；未运行IT/E2E。"
+          }
         ],
-        "existing_validation": [],
         "published": false,
         "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "delivery": "当前worktree未提交、未推送。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32890,7 +32904,58 @@
           "docs/reference/modules.md#模块构建声明的组织"
         ],
         "target_branch": "main",
-        "source": "modules/application"
+        "source": "modules/application",
+        "responsibility_inventory": [
+          {
+            "sources": "src/parameter_spellings.hpp、runtime/parameter_names.py/json、runtime/start_role.py",
+            "behavior": "角色命名与别名、重复/角色隔离、单位转换、启动argv/env、无shell参数、仅公开字段startup snapshot与exec失败清理",
+            "assertions": "原4入口与新application_parameter_contract；application_contracts及既有deployment launch_spec/实例目录断言",
+            "status": "直接UT已通过"
+          },
+          {
+            "sources": "src/cluster.cpp、metadata_cli.cpp、internal_execution.cpp、main.cpp",
+            "behavior": "命令分派/本地入参、固定模式/预算/来源、拒绝先于文件打开和RPC/服务创建；主入口自身组合真实角色/后端的正常执行属交接",
+            "assertions": "application_cli_admission直接编译原3个实现，精确拒绝原因与空角色目录；正常角色argv由launch_spec直接UT；实际服务正常启动/业务执行不运行",
+            "status": "直接UT已通过；真实组装与远端结果不外推"
+          },
+          {
+            "sources": "src/compaction_process.hpp",
+            "behavior": "1MiB本地帧边界、空/EOF/截断、selector错误、原Child监督的preview/error/empty/退出/清理",
+            "assertions": "application_compaction_contract；同一测试binary作为窄selector子进程，不启动查询/元信息服务；私有serve只参数化selector，原生产传输/监督未变",
+            "status": "直接UT已通过"
+          },
+          {
+            "sources": "src/open_table_execution.cpp",
+            "behavior": "Hudi命令argv、原生进程control输入、退出码/信号、错误不重放且保留调用者输入",
+            "assertions": "application_open_table_contract编译原实现，用本地测试binary替代外部Hudi协作者，成功/失败/信号/缺失/无执行权限",
+            "status": "直接UT已通过；不证明JVM/Hudi事务互操作"
+          },
+          {
+            "sources": "console/server.py、resident.py、diagnostics.py、retention.py、plan_description.py",
+            "behavior": "HTTP同源/身份/JSON边界、提交拒绝无副作用、CSV读者退出、PG连接/逐批/NULL/SQLSTATE/清理、观察/目录值投影/边界、查询与保留生命周期",
+            "assertions": "application_contracts新增，复用console_diagnostics实际断言及导入的RetentionContracts；不启动HTTP/PG/RPC服务",
+            "status": "直接UT已通过"
+          },
+          {
+            "sources": "console/web/app.js",
+            "behavior": "异步轮询/提交/过期顺序、角色配置分组、HTML/标识符转义及未知/数值单位显示",
+            "assertions": "console_ui控制Node VM直接执行生产JS，新增固定显示与转义值",
+            "status": "直接UT已通过；不证明浏览器端到端"
+          },
+          {
+            "sources": "deployment/deploy_cluster.py、runtime/grpc_transport.py",
+            "behavior": "部署配置、包来源/清单/安全解包、远端操作参数与资源归属、失败策略；typed RPC方法/序列化器/超时/禁止自动重试配置",
+            "assertions": "复用deployment并补合法配置对照和拒绝矩阵；application_contracts使用窄channel/descriptor，不运行SSH/Docker/RPC",
+            "status": "直接UT已通过；工具行为UT独立于SQL产品覆盖"
+          }
+        ],
+        "coverage_limits": [
+          "不启动实际PG/Master/Worker/Metadata、Docker/SSH或Hudi/JVM，不运行IT/E2E。",
+          "main/cluster正常角色组装和远端管理/查询执行是跨模块交接，直接UT不证明这些完整流程；原生产职责不改变。",
+          "没有注入每个OS系统调用的分配/信号/描述符资源失败，不声明全分支、所有平台或浏览器实测。",
+          "libpq generator提前关闭只验证当前result清理，不声明剩余结果drain；HTTP下载替身证明Handler释放lease，真实reader/延期清理由既有RetentionContracts另行覆盖。",
+          "参数表不穷举所有值组合；未逐个注入serve非法请求、preview所有拒绝和OS失败。Hudi桥退出不作为FD数量/完整进程回收证明。"
+        ]
       }
     ],
     "legacy_entries": [

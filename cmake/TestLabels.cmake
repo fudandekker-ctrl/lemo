@@ -8,6 +8,8 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  application_cli_admission
+  application_parameter_contract application_compaction_contract application_open_table_contract
   foundation_artifact_contract
   foundation_download_timeout_contract
   planning_owner_executor
@@ -1449,6 +1451,8 @@ lemo_label_tests(console
   console_diagnostics console_resident
 )
 lemo_label_tests(tooling
+  application_cli_admission
+  application_parameter_contract application_compaction_contract application_open_table_contract
   lemo_identity
   module_boundaries
 )
