@@ -8,6 +8,7 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  metadata_model_contract
   pg_backend_contract
   pg_session
   pg_gateway_runtime
@@ -670,6 +671,7 @@ lemo_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 lemo_label_tests(table
+  metadata_model_contract
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
   catalog_write_abort_restart catalog_write_payload_conflict catalog_write_reservation_rollback transaction_admission_identity transaction_admission_mode transaction_admission_revision

@@ -270,6 +270,20 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 为取得被首个失败阻断的独立证据，新增 `pg_iceberg_schema_recovery --schema-recovery-only`，沿同一正式 fixture 验证 Schema 变更/映射/drop/create 恢复；原 `pg_iceberg_sql_ddl` 保留原全部分区类型场景和断言。`pg_native_set_scope` 改为记录所有 generic/custom、query/value 的独立结果后统一断言失败，原成功条件未放宽。组织补强已运行：set-scope 记录了完整 32 个组合（20 通过、12 失败），所有失败仍使入口非零退出。Schema 恢复组推进到列状态检查时，被 information_schema.columns 的辅助函数触发现有 local guard；夹具改用 pg_catalog 查询同一普通 BIGINT 列的名称/可空性/类型/默认值，期望保持不变。依据固定 PG 17.4 的 [columns view 定义](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/catalog/information_schema.sql)，该窄检查使用同一 pg_attribute/pg_attrdef 字段与 format_type/pg_get_expr，不声明支持任意 information_schema 查询。修订后恢复组已越过 Schema 变更阶段，随后 DROP 组的普通本地 CREATE 被当前受管 CREATE 门禁拒绝。控制对象改为另一 FDW 的非受管 foreign table，以目录查询验证列类型、关系种类和 FDW 归属不变，保留混合 DROP 的两种顺序及受管表身份/版本不变断言；修复同一循环的结果变量覆盖 rows() helper。产品门禁未变。DROP 夹具修订通过独立审查，运行已越过 DROP 组。CREATE 夹具另有同名结果变量覆盖目录 helper 的问题，已将 helper 一致改为 catalog_rows 并通过独立审查。随后真实 INSERT 断言失败，归 [新建类型表的 target projection](../reference/frontend.md#insert-target-projection-followup)。该错误及完整 set-scope 的 12 个失败均在 HEAD 五文件控制制品复现，后者失败坐标/SQLSTATE/消息一致，不推断为同一根因。候选已逐文件恢复，正式 prepare_dev.py 构建通过。恢复组失败之后的 CREATE 故障场景尚未执行。新增独立 `pg_iceberg_create_recovery --create-recovery-only` 沿同一正式环境执行 CREATE 准入拒绝、竞争提交、提交前/后退出、namespace/name 冲突、PG/metadata 重启和同名重建围栏，保留原完整入口及所有类型/写入断言。该入口明确不执行前置类型写入和动态数据生命周期，在结果中将相应能力标记为 false，不将其统计为通过；新入口已通过独立审查，正式运行也通过（报告 runs/test-runner/20261213T044705Z-34ca8b4d），但不代表前置类型/写入路径通过。用户随后收回到 UT 范围：尚未验证的 INSERT 产品修复已撤回，E2E 后续工作不再纳入本轮。直接 UT 新补读取上下文重试耗尽、同表来源/目标单次刷新并固定相同版本、取消消息传播、release 三次失败上限、写入 Submit 响应丢失保留原 operation/08007/不重放且不伪造 Query 清理身份，以及提交 principal/partitions 透传，已通过独立静态审查与首次统一 UT/覆盖率验证（runs/test-runner/20261213T050848Z-f98601d7）。九个生产路径中，三个私有策略/模板头已实际采集；四个 PG runtime C 文件明确未链接。依据遗漏线索再补 PendingFetch/等待消费背压期间同 Query 续租且无需求不取新批次，以及状态观测持续失败后 10 秒预算退出、不重放及诊断截断的直接 UT，保留生产等待预算。最终独立复审未发现可操作问题，正式统一直接 UT/覆盖率通过：11 个 C++ 入口包含 65 个具名 GoogleTest case 及五个原 ABI 边界入口，另有 9 个 Python case 全通过、无跳过；报告为 runs/test-runner/20261213T051311Z-22267278，Session 运行约 13 秒。覆盖率不作百分比验收：剩余非命中包括 OS 信号/pipe/fcntl 故障出口及依赖真实服务的 ABI 消费者，四个 PG C 文件仍明确未链接；不把这些写成直接 UT 已验证，也不因其存在继续本轮 E2E 修复。最终 runner 合同（95 case）、文档（12 case）和模块边界检查通过，报告为 runs/test-runner/20261213T051514Z-4e2cc4d7；文档零错误，既有过程措辞提示不作为产品验证。该完成结论严格按用户最新的直接 UT 范围，E2E 缺陷仍在各自 owner 保留，不宣称整个 PG runtime 或所有分支已经验证。
 
+#### Catalog model 直接 UT
+
+状态：本轮直接 UT 补强已完成。新增 30 个具名 UT、两个原有模型隔离夹具，以及文档/模块边界检查均通过，报告为 runs/test-runner/20261213T055800Z-3e91e5d3；独立静态复审未发现可操作问题。既有模型夹具的写入输入补齐非空合法 Schema，保留原标记/字段断言，生产实现未改。范围仅 `modules/catalog/model` 的值模型、现有文本编解码与本地规范化，不扩展 Catalog 服务、metastore、事务或 IT/E2E。保留 `metadata_model` 和 `catalog_contracts` 的依赖隔离夹具；新增 `metadata_model_contract`，直接链接生产 `lemo_metadata_model`，禁止 RPC、存储执行器、CatalogStore 和 SQLite 依赖。
+
+| 生产职责 | 直接断言与独立依据 |
+|---|---|
+| 名称、属性、公开 Schema | 默认命名空间、大小写与非法标识；引号/反斜线保真、重复/保留属性拒绝；固定 v1 字符串、稳定字段 ID/类型/可空性及宽度边界 |
+| 写入描述 | append/PG receipt/COW/rewrite/row_delta 的独立 marker 与固定基准；命令专属属性及错误分类；typed/legacy partition 互斥与规范化，不推断服务端已接通这些写能力 |
+| 分区与选中文件 | NULL、空 bytes、含 NUL/高位 bytes 分开；整数/二进制排序、重复及累计字节限制；生产者输入不被编码器规范化修改；matched_rows 与 position delete 角色隔离、独立 v1 文件编码及 Seal 整体预算 |
+| 固定读取与 rewrite preview | table ID、metadata、snapshot 与 catalog revision 各自保留；preview v1/v2、无 pin 基准、候选个数/路径/字节/行数限制 |
+| 来源描述 | 历史 spec、default spec、源字段/分区字段坐标及名称唯一性；能力数量/唯一性；未知 transform 作为元信息保真，不等于具备执行资格 |
+
+断言依据为[元信息模型职责](../reference/modules.md#跨模块接口与实现隔离)、[元信息服务合同](../reference/metadata-service.md)、生产公开类型与版本化文本格式；固定编码样例独立于编码器输出，避免仅用对称 round-trip 证明兼容。编码器、解码器和规范化函数按各自已有合同断言，不将模型 codec 当作服务端完整校验。边界负例分别破坏目标条件，成功对照及后续新输入恢复共同检查。没有修改生产实现，不宣称远端提交、存储验证或恢复能力通过。
+
 #### Dataset 输出选择
 
 状态：已补用例。原盘点基线为 `51205fde1`，范围限于 `dataset` 入口中的登记、完成、失效和替换。盘点覆盖状态根据源码断言判定。行为定义见 [Master 输出管理合同](../design/master.md)和 [OutputTracker 登记与失效实现](../../modules/query/runtime/master/src/query/output_tracker.cpp)。

@@ -67,6 +67,13 @@ macro(lemo_register_catalog_tests_part_091)
 endmacro()
 
 macro(lemo_register_metadata_model_tests)
+  add_executable(metadata_model_test modules/catalog/model/tests/metadata_model_test.cpp)
+  target_link_libraries(metadata_model_test PRIVATE lemo_metadata_model)
+  lemo_forbid_dependencies(metadata_model_test lemo_metadata_client lemo_transport lemo_grpc_wire
+    lemo_catalog lemo_catalog_client lemo_catalog_rpc lemo_executor lemo_storage SQLite::SQLite3)
+  add_test(NAME metadata_model_contract COMMAND metadata_model_test)
+  lemo_use_googletest(metadata_model_test metadata_model_contract)
+  set_tests_properties(metadata_model_contract PROPERTIES TIMEOUT 30)
   add_executable(metadata_model_fixture modules/catalog/model/tests/contract_fixture.cpp)
   target_link_libraries(metadata_model_fixture PRIVATE lemo_metadata_model)
   lemo_forbid_dependencies(metadata_model_fixture lemo_metadata_client lemo_transport lemo_grpc_wire)
