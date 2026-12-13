@@ -32335,7 +32335,7 @@
         ],
         "published": false,
         "accepted": false,
-        "delivery": "本轮PG UT修改与配套文档已完成本地验证，未提交、未推送；不将PG局部完成写成整个frontend完成。",
+        "delivery": "PG限定直接UT实现29a0223ec及收尾记录按用户授权发布至origin/main；整个frontend未关闭，spark_sql暂缓。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32361,7 +32361,7 @@
             "历史报告之后plan_adapter.c/resident.c/pg_session.hpp有变化，本轮只重新验收直接UT范围。"
           ],
           "accepted": true,
-          "published": false,
+          "published": true,
           "report": "runs/test-runner/20261213T123158Z-10c07ccf/report.html",
           "source_sha256": "7dd6941b18e3a8d110f77f4b6e6498e3d39c2d53a5970a02072293a863fc66fd",
           "result": "155具名UT全部通过，无失败/跳过；module_boundaries/documentation两项check通过。",
@@ -32370,7 +32370,9 @@
             "manifest_sha256": "4bd118a8662d9e9cd0f9967fde4e90843b58555ebe0ba1ff50041245b5acf93b",
             "result": "未发现可操作问题；已核对Statement输入、独立TM回执依据、刷新快照、失败状态和析构join后的身份/事件断言。",
             "evidence": "runs/pg-ut-followup/review.json"
-          }
+          },
+          "implementation_commit": "29a0223ec3712be876ac3722202952333a15b0bb",
+          "delivery": "用户授权发布至origin/main；实现29a0223ec，本记录随收尾提交发布。155具名UT与2项check通过；生产源码未改，不自动扩大至spark_sql或IT/E2E。"
         }
       },
       {
