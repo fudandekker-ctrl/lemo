@@ -440,6 +440,9 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    // This matrix verifies nested full-join semantics, not symbolized stacks.
+    if (options_join.full_outer && options_join.nested)
+        context->set_call_site(util::CallSite{"compile_join nested full outer", __FILE__});
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_owner.get();

@@ -1,5 +1,7 @@
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include <array>
+#include <chrono>
+#include <set>
 #include <future>
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
@@ -311,6 +313,18 @@ public:
         auto access = e::CurrentAccess::get(); fields_.get<6>() = c::FieldCodec<NativeFixedSplitProvider>::store(access, value);
     }
     auto conf() const { return fields_.get<1>().get().get(); }
+    void set_fixture_call_site(const std::string &label) const {
+        // These composition fixtures verify plans and results; native stack
+        // capture has its own contracts. Keep a useful explicit test origin.
+        fields_.get<2>().get()->spark_context()->set_call_site(
+            util::CallSite{label, std::string(__FILE__) + ": " + label});
+    }
+    void set_fixture_shuffle_partitions(int32_t partitions) const {
+        conf()->set_conf_string("spark.sql.shuffle.partitions", std::to_string(partitions));
+        auto &requirements = std::get<0>(fields_.get<5>());
+        std::get<0>(requirements) = conf()->num_shuffle_partitions();
+        std::get<1>(requirements) = conf()->default_num_shuffle_partitions();
+    }
     const auto &trace() const { return fields_.get<2>().get()->trace(); }
     Borrow<SplitCounter> splits() const { return e::CurrentAccess::get().local(fields_.get<3>()); }
     void clear_backend() const { fields_.get<4>() = nullptr; }
@@ -687,6 +701,17 @@ void prepare_sample_inputs(DuckDBExecutor &writer,const fs::path &root) {
 }
 
 void sample_aggregate_composition(const Directory &directory, SampleAggregatePart part,test::SharedWorkerFixture *shared=nullptr) {
+    using Clock = std::chrono::steady_clock;
+    const bool timing = std::getenv("LEMO_SAMPLE_TIMING") && std::string(std::getenv("LEMO_SAMPLE_TIMING")) == "1";
+    const auto now = [&] { return timing ? Clock::now() : Clock::time_point{}; };
+    const auto seconds = [&](Clock::time_point start) {
+        return timing ? std::chrono::duration<double>(Clock::now() - start).count() : 0.0;
+    };
+    const auto started = now();
+    std::array<double, 2> profile_seconds{}, oracle_seconds{};
+    std::array<size_t, 2> oracle_calls{};
+    std::array<std::set<std::string>, 2> oracle_sqls;
+    double coordinator_setup = 0, execution_seconds = 0, result_seconds = 0, coordinator_cleanup = 0;
     const auto forms = std::array<std::pair<unsigned, unsigned>, 4>{{{0,10}, {10,16}, {16,22}, {22,28}}};
     const auto [first_form, last_form] = forms.at(static_cast<size_t>(part));
     Directory input_directory=shared?Directory(shared->inputs):Directory();
@@ -704,13 +729,23 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
     std::optional<size_t> distinct_replay, mixed_replay, column_replay, other_replay;
     e::PlanningHeapHost optional_host;
     e::PlanningHeapHost required_host;
+    const auto input_seconds = seconds(started);
+    const auto planning_started = now();
     const auto compile_profile = [&](bool optional) {
+        const auto profile_started = now();
+        const size_t profile = optional ? 1 : 0;
         std::vector<NativeCheck> checks;
         auto &host = optional ? optional_host : required_host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root();
             test::initialize_planner_conf();
             auto session = make<Session>(directory.path/(optional ? "sample-aggregate-optional" : "sample-aggregate-required"));
+            if (part == SampleAggregatePart::Base || part == SampleAggregatePart::CountOther) {
+                session->set_fixture_call_site("sample_aggregate_composition part="
+                    + std::to_string(static_cast<unsigned>(part)) + " optional=" + std::to_string(optional));
+                // This is a small-data semantic matrix, not a partition-scale test.
+                session->set_fixture_shuffle_partitions(4);
+            }
             if (!optional) session->disable_optional_preparations();
             size_t scenario = (optional ? 28 * 3 : 0) + first_form * 3;
             // Forms 10..15 repeat the DISTINCT source shapes with one ordinary COUNT(*).
@@ -777,6 +812,9 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                 });
                 check(hashes == (distinct ? 4U : 2U), "Sample aggregate did not preserve its actual key/count or ordinary phase chain");
                 auto execution = lower_native_rdd_execution(query->to_rdd(),{p::PlanId(910),0},p::SessionId(911));
+                if (part == SampleAggregatePart::Base || part == SampleAggregatePart::CountOther)
+                    for (const auto &stage : execution.query.stages)
+                        check(stage.tasks.size() <= 4, "Sample semantic fixture exceeded its four-partition task budget");
                 check(execution.query.stages.size() == (distinct ? 3U : 2U), "Sample aggregate lost a required Shuffle or added a Stage");
                 size_t samplers = 0;
                 for (const auto &stage : execution.query.stages) for (const auto &task : stage.tasks) {
@@ -790,6 +828,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                     }
                 }
                 check(samplers == 3, "Sample aggregate omitted or duplicated a source-partition sampler");
+                const auto oracle_started = now();
                 std::string sampled_sql;
                 const auto paths = other_column ? (all_null ? std::vector<fs::path>{other_null,other_null,other_null} :
                     std::vector<fs::path>{other_first,other_second,other_first}) : all_null ? std::vector<fs::path>{null_file,null_file,null_file} :
@@ -804,6 +843,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                 const auto expected_sql = "WITH sampled AS MATERIALIZED ("+sampled_sql+") SELECT "+
                     std::string(grouped ? "key," : "")+(zero_columns ? "count(*)" : distinct ? "count(DISTINCT value)" : "count(value),CAST(sum(value) AS BIGINT),avg(value)")+
                     (other_column ? ",count(other_value)" : column_count ? ",count(value)" : mixed ? ",count(*)" : "")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
+                if (timing) { ++oracle_calls[profile]; oracle_sqls[profile].insert(expected_sql); }
                 auto expected = session->connection()->Query(expected_sql); if (expected->HasError()) expected->ThrowError();
                 Rows rows;
                 while (auto chunk = expected->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
@@ -814,6 +854,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                     rows.push_back(std::move(line));
                 }
                 std::sort(rows.begin(),rows.end());
+                oracle_seconds[profile] += seconds(oracle_started);
                 if (fraction == 0 || empty_input) check(grouped ? rows.empty() : rows == (mixed ? Rows{"0|0"} : (zero_columns || distinct) ? Rows{"0"} : Rows{"0|NULL|NULL"}),
                     "Sample zero-rate aggregate oracle changed grouped/global empty semantics");
                 if (all_null && fraction == 1) {
@@ -844,6 +885,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                     "Sample Hash Partial/Shuffle/Final differs from independently sampled DuckDB input"});
             }
         });
+        profile_seconds[profile] = seconds(profile_started);
         return checks;
     };
     // These independent planning profiles fit the fixture's two reserved slots.
@@ -851,6 +893,8 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
     auto optional_checks = std::async(std::launch::async, [&] { return compile_profile(true); });
     auto checks = compile_profile(false);
     auto optional = optional_checks.get();
+    const auto planning_seconds = seconds(planning_started);
+    const auto workers_started = now();
     for (auto *index : {&distinct_replay, &mixed_replay, &column_replay, &other_replay}) {
         if (*index) **index += checks.size();
     }
@@ -870,10 +914,17 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
         check(index.has_value(), "positive-rate Sample mixed COUNT replay case was not prepared");
         replay.push_back(*index);
     }
+    const auto worker_setup_seconds = seconds(workers_started);
     for (size_t iteration = 0; iteration < checks.size() + replay.size(); ++iteration) {
         const auto &entry = checks.at(iteration < checks.size() ? iteration : replay.at(iteration - checks.size()));
+        auto phase_started = now();
+        {
         test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{workers[0],workers[1]});
+        coordinator_setup += seconds(phase_started);
+        phase_started = now();
         const auto result_path = coordinator.execute(entry.execution.query);
+        execution_seconds += seconds(phase_started);
+        phase_started = now();
         auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");
         if (result->HasError()) result->ThrowError();
         Rows actual;
@@ -885,8 +936,13 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
             actual.push_back(std::move(line));
         }
         std::sort(actual.begin(),actual.end()); check(entry.expected && actual == *entry.expected,entry.message);
+        result_seconds += seconds(phase_started);
+        phase_started = now();
+        }
+        coordinator_cleanup += seconds(phase_started);
     }
     // The adaptive observers own dispatcher leases until the last replay.
+    const auto cleanup_started = now();
     checks.clear();
     optional.clear();
     optional_host.collect();
@@ -894,6 +950,19 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
     optional_host.close();
     required_host.close();
     input_directory.success = true;
+    if (timing) {
+        std::cerr << "SAMPLE_TIMING part=" << static_cast<unsigned>(part)
+            << " input=" << input_seconds << " planning_wall=" << planning_seconds
+            << " worker_setup=" << worker_setup_seconds << " coordinator_setup=" << coordinator_setup
+            << " execution=" << execution_seconds << " result=" << result_seconds
+            << " coordinator_cleanup=" << coordinator_cleanup << " planning_cleanup=" << seconds(cleanup_started)
+            << " measured_wall=" << seconds(started) << '\n';
+        // Profiles overlap: their totals and oracle intervals must not be added to wall time.
+        for (size_t profile = 0; profile < 2; ++profile)
+            std::cerr << "SAMPLE_PROFILE optional=" << profile << " total=" << profile_seconds[profile]
+                << " oracle=" << oracle_seconds[profile] << " oracle_calls=" << oracle_calls[profile]
+                << " oracle_unique_sql=" << oracle_sqls[profile].size() << '\n';
+    }
 }
 
 void basic_composition(const Directory &directory, const TableDefinition &fixed) {
@@ -1002,6 +1071,7 @@ void expand_composition(const Directory &directory) {
         test::initialize_planner_conf();
         for (bool optional : {true, false}) {
             auto session = make<Session>(directory.path / (optional ? "expand-on" : "expand-off"), 3);
+            session->set_fixture_call_site("expand_composition optional=" + std::to_string(optional));
             if (!optional) session->disable_optional_preparations();
             auto excluded = session->conf()->optimizer_excluded_rules().value_or("");
             for (const auto *rule : {"CollapseRepartition", "LimitPushDown", "EliminateLimits",
