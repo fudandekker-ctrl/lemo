@@ -1,7 +1,7 @@
 {
   "version": 1,
   "baseline": "7fc14dc23fada836e5d42dddd0992d2b4d19ac85",
-  "scope": "全部源码注册IT（含显式专项和辅助工具IT）；不含UT/E2E/check，不重分类测试",
+  "scope": "全部源码注册IT（含显式专项和辅助工具IT）的逐项台账；夹具复用与标准符合性分别记录，不含UT/E2E/check",
   "constraints": [
     "no_build",
     "no_test_execution",
@@ -31,7 +31,11 @@
         "modules/engine/duckdb/tests/aggregation_normalize_keys_test.cpp": "bfcd03c144d188dfd37ede07527dd891b1d393b26d27996c1f6e5e6ed0f3c724"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -52,7 +56,11 @@
         "modules/cluster/worker/tests/block_store_descriptors.cpp": "ce87b1e901315ad8af510cf1f6b7ec245f25cc48f1e9113ca3e2d4fc72d7356e"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明性能收益"
+      "review_scope": "环境准备与生命周期；不声明性能收益",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -83,7 +91,11 @@
         "modules/catalog/metastore/tests/catalog_service_test.cpp": "223922c5b6d0f0731ff2587776fe139e53ac5f5a45fbd4b2e45fd27de3836ba5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -105,7 +117,11 @@
         "modules/engine/duckdb/tests/alias_resolution_test.cpp": "5cf4e726e70d33d7bf603e8384e261df7cc3c535f8dd8ff1b26f1663539d7681"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -127,7 +143,11 @@
         "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp": "1ee3a7a445cc45329c922331ce232cbcf52718d6f6ac7039e8777d35e88c5eac"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -152,7 +172,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -175,7 +199,11 @@
         "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "933ee8468a2f2908f8ac280754aa052a35fab7dee7f3be0cf6664f3b54df4db1"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -200,7 +228,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -224,7 +256,11 @@
         "modules/engine/duckdb/tests/bin_hex_test.cpp": "92accb6c4b57108b894d29f259334c2949ee1deae8f586535803ccd30241d50a"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -248,7 +284,11 @@
         "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -272,7 +312,11 @@
         "modules/engine/duckdb/tests/binary_math_test.cpp": "f9095888e0467c86056b37c738225c361e3cd8f153f70041904c09b7ce9cf339"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -297,7 +341,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -320,7 +368,11 @@
         "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "3d921405071fb17eaa6b401f004299dbff1b2f89fba48de8f0621830bf777b29"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -344,7 +396,11 @@
         "modules/engine/duckdb/tests/case_conversion_test.cpp": "59651fa335d03e2d9373059a5fa96991d386a8d670c76cef176f37a3bf66eec3"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -369,7 +425,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -391,7 +451,11 @@
         "modules/engine/duckdb/tests/collapse_project_test.cpp": "6e1d6aff66be742325a0a0d8e7361a5c2c9cfc8eeb8122d1ad81959f8bf73d99"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -416,7 +480,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -441,7 +509,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -465,7 +537,11 @@
         "modules/engine/duckdb/tests/combine_concats_test.cpp": "30dae6204cd10f22173c44c2e873cf6fe0eccb7d09204b8ae9411ed83590c8f5"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -490,7 +566,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -515,7 +595,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -540,7 +624,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -562,7 +650,11 @@
         "modules/engine/duckdb/tests/concat_type_coercion_test.cpp": "3e16b0b02ebd520189b610352a18b8cb7fe28bc9d0657c47cd7e7674e0aae044"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -584,7 +676,11 @@
         "modules/engine/duckdb/tests/conditional_coercion_test.cpp": "dfd198f3da888a6eeb42b9423b4e552da1bc75164670cdeff817a7221b685a02"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -606,7 +702,11 @@
         "modules/engine/duckdb/tests/constant_folding_test.cpp": "0c6b45174a78876fffefef8af2183a10e9f57bb6d158919b441760d068329f90"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -630,7 +730,11 @@
         "modules/query/catalyst/tests/constraint_expressions_test.cpp": "f4b4813d4e7776ee6f9c87805ea6f6f7b53018b329b86d4966bc2a14909595d0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -654,7 +758,11 @@
         "modules/engine/duckdb/tests/constraints_test.cpp": "8145a378e206b0d44fd9ba7f947c9e0b82676a785b89c7c975def420d1b8b6f7"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -679,7 +787,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -703,7 +815,11 @@
         "modules/engine/duckdb/tests/date_days_test.cpp": "7f55f1ffd21d0c171e4d92b451523e3d9446de9ef44930205af695b59c59bf4d"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -725,7 +841,11 @@
         "modules/engine/duckdb/tests/datetime_coercion_test.cpp": "c48a7385c4c16e73b5904c9707710ea9261aa0283a35fa17bebc5894d5e99e37"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -750,7 +870,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -774,7 +898,11 @@
         "modules/engine/duckdb/tests/division_type_coercion_test.cpp": "cc2a1edfd119b5955f73a1d43c5cf53f275d4bd930bd0ec538ca546dc64c2e3e"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -798,7 +926,11 @@
         "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "724fd9fb199357e1b0f0f9f440f126a562bf6b83c23f16dbd94b4e59fc1226ba"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -823,7 +955,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -845,7 +981,11 @@
         "modules/engine/duckdb/tests/equi_join_native_test.cpp": "2a7a38f2e205a6c65dac01075c57df6f17fd7a0aec05e725cd3b23db35ca6012"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -869,7 +1009,11 @@
         "modules/engine/duckdb/tests/factorial_test.cpp": "3754d22906cd6d5922fae7a8668f2d3cf305be5e0e45a42608a4b31dd77bd530"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -891,7 +1035,11 @@
         "modules/engine/duckdb/tests/filter_test.cpp": "3fd15079829cbdf0f5fcd8c3f0bfd7fe02b56bf6302ae172ea86aba5885f55cb"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -916,7 +1064,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -938,7 +1090,11 @@
         "modules/engine/duckdb/tests/function_argument_type_coercion_test.cpp": "9d9d7867454645ed87f0ad17b99a00883c60c2850856148c4bb5d951e49f63d1"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -961,7 +1117,11 @@
         "modules/query/catalyst/tests/generate_optimization_test.cpp": "4749dc99bc640ac9b9770b55f6c8017b733c94a2eef3314d707b05cef4d422e0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -986,7 +1146,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1011,7 +1175,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1033,7 +1201,11 @@
         "modules/engine/duckdb/tests/in_test.cpp": "6d0a4a52828b45e7b104732777a8eda0341c0ee7618af5c400bb83bbaba631b9"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1055,7 +1227,11 @@
         "modules/engine/duckdb/tests/in_set_test.cpp": "5c91fcfcbb6e5964e2d077a4cd0b0827dd928adb6e6271a8da34b3b7d6776204"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1080,7 +1256,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1102,7 +1282,11 @@
         "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "1751e56fa086ae1a41d33345126e80eac7d447dfaf60017d6c499540b55ed4c8"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1127,7 +1311,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1152,7 +1340,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1177,7 +1369,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1199,7 +1395,11 @@
         "modules/engine/duckdb/tests/integral_division_type_coercion_test.cpp": "7ab31b77146999cf263454718694d44d8b02d38c6a44c321f88adcbc5e497099"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1224,7 +1424,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1246,7 +1450,11 @@
         "modules/engine/duckdb/tests/least_test.cpp": "34bb126ec406e81c643ae8a408907404f436a55a3a65e1b7b08b21e153de2538"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1270,7 +1478,11 @@
         "modules/engine/duckdb/tests/like_family_native_test.cpp": "0f9a2adaca3161767b1a37cb6df85108beee120fa9c49e519c897b9870e9d84a"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1293,7 +1505,11 @@
         "modules/query/catalyst/tests/like_simplification_test.cpp": "97060d5a08967f8a85979aa7790cf76acfc2bbeb21b081fc3b408ddab8205d8a"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1315,7 +1531,11 @@
         "modules/engine/duckdb/tests/like_simplification_qualification_test.cpp": "687ea6a336582af0cc79ab7da37c37a4ab095df7efceb30eabf1e7b1cb6a6ba0"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1338,7 +1558,11 @@
         "modules/query/catalyst/tests/limit_push_down_window_test.cpp": "3b3f855d382bfecf8aa7c065f01818f3c431d788ccd8613fec98e3ef7e239340"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1363,7 +1587,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1385,7 +1613,11 @@
         "modules/query/catalyst/tests/logical_plan_test.cpp": "96350b3c32745caf52dbf3a1d397b7d3fcf1f4f45d22f644e1814edf5ec5ae2c"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1408,7 +1640,11 @@
         "modules/engine/duckdb/tests/named_struct_test.cpp": "ef8d1196c306f172b1d0486a217c042eda79eeaec646d915aab2660771d294cf"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1433,7 +1669,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1457,7 +1697,11 @@
         "modules/engine/duckdb/tests/native_aggregate_function_test.cpp": "bbce47c874cc3418b6c41d3e3ed9368752575a2507f05e51fdf5bca9b07e443d"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1482,7 +1726,11 @@
       },
       "admission_sha256": null,
       "audit_note": "--nested-arithmetic在main早返回，不可用同文件默认分支的dialect/restore/自定义cast检查推定该入口必须隔离；留待按选择器核查。",
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1507,7 +1755,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1531,7 +1783,11 @@
         "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "6bdc7dbf24b703619bd44c8b0e93fefa1ddc1f1234891e2697d7157a54a087f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1553,7 +1809,11 @@
         "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "3bd7fa27711abca7928621443cf43b80a8c4021ec161b7b2e87eb6724b2c7c32"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1576,7 +1836,11 @@
         "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "7a20be761df12300856b9c310779f2ef1c7fd8e40652a3a5526c30318d700211"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1599,7 +1863,11 @@
         "modules/engine/duckdb/tests/normalize_nan_and_zero_test.cpp": "46d43ed92f730a687c00c7c420f7030123244f84d0f53b651dcf66951cba1cd8"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1621,7 +1889,11 @@
         "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "d117ec82ec058b37222ed0a6d61a5ff640c469d3d3c0b21a55ca082e4893cc61"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1643,7 +1915,11 @@
         "modules/engine/duckdb/tests/null_propagation_test.cpp": "2789b33bfe12020cbaf01f1c4400de15edebf7d38363e3c20d6654f132bd18b6"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1665,7 +1941,11 @@
         "modules/engine/duckdb/tests/null_propagation_test.cpp": "2789b33bfe12020cbaf01f1c4400de15edebf7d38363e3c20d6654f132bd18b6"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1687,7 +1967,11 @@
         "modules/engine/duckdb/tests/operation_patterns_test.cpp": "08340b2a6294d54f57205d9faf00a6614e5bcb5cd2cd585ee16f5dcfedbd898c"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1709,7 +1993,11 @@
         "modules/engine/duckdb/tests/optimize_in_test.cpp": "e14a849ea7d5fa7c7ddc7f06ed4e389b44ced583a2b762f70a7131efd05d4749"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1733,7 +2021,11 @@
         "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "36b65816484224b5c315079b01c2a055be0c0e93d6138a50f3e476e954ade6b5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1758,7 +2050,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1782,7 +2078,11 @@
         "modules/query/catalyst/tests/optimize_window_functions_test.cpp": "f0a492c533b8de17f9c2ed02521bb5eeb3afd0f4b14ce080e03f09bc936eaaf5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1804,7 +2104,11 @@
         "modules/query/catalyst/tests/plan_integrity_test.cpp": "e629f22252bd7190b089388d6f229f0ae2103ae6f253b56acd562919efeb9f96"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1827,7 +2131,11 @@
         "modules/engine/duckdb/tests/project_test.cpp": "5390a264f2723d2a3480f078bb973e07857d3761cb8cb5ced19e555c5418ae70"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1849,7 +2157,11 @@
         "modules/query/catalyst/tests/propagate_empty_relation_test.cpp": "bcff889bec6942382ec12caf1968cb034f41cd25b2d1e9db37a973abbb627d6e"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1874,7 +2186,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1896,7 +2212,11 @@
         "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp": "d0b353e83a51047fe46b36666efd085cace2869c578523ab3cf6f5e5af575198"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1918,7 +2238,11 @@
         "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp": "eee8b3458f7f98cd84c21794225b499140530d0bb4d7e8be6feeb085e276f363"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1942,7 +2266,11 @@
         "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp": "6784ba68cb7782a5c724920e57d660f88211e8b713375927154bfabbd5542f85"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1967,7 +2295,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -1992,7 +2324,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2016,7 +2352,11 @@
         "modules/query/catalyst/tests/ranking_window_functions_test.cpp": "692b00e7aec6523c054ab3cf1b0e889bacd3c72c5bf40e3c562a81eaaaac86fb"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2041,7 +2381,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2063,7 +2407,11 @@
         "modules/engine/duckdb/tests/reorder_associative_qualification_test.cpp": "083eb92878c64801d93f71d85190a93269c3d6962c419ddfd2cef02b241cd1a0"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2088,7 +2436,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2111,7 +2463,11 @@
         "modules/query/catalyst/tests/replace_except_qualification_test.cpp": "301798bce491b07b9202bf9003d18a1586079299741df8d25577d93548ad6316"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2136,7 +2492,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2159,7 +2519,11 @@
         "modules/engine/duckdb/tests/resolve_union_test.cpp": "ade300bcccdbdb0ef0bcb50e07b0430be3584e88bdbe1affba20ff5e22bcd35c"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2181,7 +2545,11 @@
         "modules/engine/duckdb/tests/rewrite_distinct_aggregates_test.cpp": "e1152d470dc5b748cb3e176d87ffc124db6b8772639d729bc7e04283cd298796"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2205,7 +2573,11 @@
         "modules/engine/duckdb/tests/round_test.cpp": "6dfb41ec46bd42bd186d6143bb8c9f8ce9199a1fdc4ce4df51eed50ea5fa97d5"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2230,7 +2602,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2254,7 +2630,11 @@
         "modules/engine/duckdb/tests/simplify_casts_test.cpp": "cbe6b90ebf6622c554bb3c80b87367492a4792ffd9a3cc59c72c690577982339"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2279,7 +2659,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2301,7 +2685,11 @@
         "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "b6e429fcd79b23c2fe5459c8cfab02a0177dcf67871a247eee7aa1c1ab85691d"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2326,7 +2714,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2348,7 +2740,11 @@
         "modules/engine/duckdb/tests/stack_type_coercion_test.cpp": "ab345465d1455c5ed0092aee7f32ee3f8f7795341fee276fbd35ad2ff30110b0"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2373,7 +2769,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2395,7 +2795,11 @@
         "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "652bdb059e451ed2bada51e8b3ca8aac54ef5461777060d39d7a92d6c5f3414b"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2419,7 +2823,11 @@
         "modules/engine/duckdb/tests/string_predicate_test.cpp": "30643842e239408def538552eb4c844c14f3673c0b4987a4b30852c16da4c94e"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2441,7 +2849,11 @@
         "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp": "e762c9915e865f77a2daaa6bba9648537a7708cd46d97c30fbab0d0da6845d9b"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2465,7 +2877,11 @@
         "modules/engine/duckdb/tests/string_unary_test.cpp": "465995853a4f3074e67fb063cbe5b91ebf6e32fdcd63d8a0f5f82ddea5a840fb"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2490,7 +2906,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2512,7 +2932,11 @@
         "modules/engine/duckdb/tests/transform_values_test.cpp": "695d29130008370a88385f62d1857f41f82c09b50c0f513e068d03930b3ad55b"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2535,7 +2959,11 @@
         "modules/engine/duckdb/tests/unary_arithmetic_test.cpp": "02cfb71ec3792e2f97598ec5670de6a2be49dcaaeebac27f0cb20a6e363b0889"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2559,7 +2987,11 @@
         "modules/engine/duckdb/tests/unary_math_test.cpp": "d30426a9fc3904bbf53657a9066598823b0d457a7d6740e1dc7459028a75e7ac"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2584,7 +3016,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2609,7 +3045,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2631,7 +3071,11 @@
         "modules/engine/duckdb/tests/unpivot_coercion_test.cpp": "fcda5757dceabe00fa1bdf8bf74f0dc28877d42815cb0fe1661c1376cc103b16"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2654,7 +3098,11 @@
         "modules/engine/duckdb/tests/update_fields_test.cpp": "b367ededaf45f30540635a722487cd12c603b603b50c230a27a0855121dd5b57"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2676,7 +3124,11 @@
         "modules/engine/duckdb/tests/widen_set_operation_test.cpp": "b2080074c4b4a4b42cb9cb10208e7a0091f0414da90002558087e893cfbc65a5"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2701,7 +3153,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2723,7 +3179,11 @@
         "modules/query/catalyst/tests/window_expression_test.cpp": "7026e8ccfaa51ced97e027cd3019597c042875014ddf92a8e483af2fb860fd15"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2745,7 +3205,11 @@
         "modules/engine/duckdb/tests/window_frame_type_coercion_test.cpp": "34ba51697b848b36fb25aeb20a5e175fc5f1ae00d3dcc2d9d40ec65671edd399"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2766,7 +3230,11 @@
         "modules/query/runtime/master/tests/membership_scale_test.cpp": "2712999cc805d3267a6221cd2c38fba844402dbe066be55f8dbb13f0f1fbecdd"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2787,7 +3255,11 @@
         "modules/query/runtime/master/tests/membership_scale_test.cpp": "2712999cc805d3267a6221cd2c38fba844402dbe066be55f8dbb13f0f1fbecdd"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2808,7 +3280,11 @@
         "modules/query/runtime/master/tests/membership_scale_test.cpp": "2712999cc805d3267a6221cd2c38fba844402dbe066be55f8dbb13f0f1fbecdd"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2829,7 +3305,11 @@
         "modules/query/runtime/master/tests/registry_test.cpp": "7746c1b484c3f874b657ef99765a249eca90388764af0a6dd5031cf2cba8948e"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2850,7 +3330,11 @@
         "modules/query/runtime/master/tests/registry_test.cpp": "7746c1b484c3f874b657ef99765a249eca90388764af0a6dd5031cf2cba8948e"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2883,7 +3367,11 @@
         "scripts/test_cluster_service.py": "a960a434bf34478328d396bfebc0c29bea46220f48d43be98cc2c8bef58842c1"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2916,7 +3404,11 @@
         "scripts/test_cluster_service.py": "a960a434bf34478328d396bfebc0c29bea46220f48d43be98cc2c8bef58842c1"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2949,7 +3441,11 @@
         "scripts/test_cluster_service.py": "a960a434bf34478328d396bfebc0c29bea46220f48d43be98cc2c8bef58842c1"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2970,7 +3466,11 @@
         "modules/query/runtime/master/tests/explicit_release_test.cpp": "ae4476ec45dd46454aa762b412a9ca77567a45811658b06246c9691e524a06f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -2991,7 +3491,11 @@
         "scripts/test_iceberg_partition_overwrite_hdfs.py": "e1df43ca5ea6338541eb119a8bf02b9c92cdf8b581c78ae1ef4767bfbd63f1f3"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3011,7 +3515,11 @@
       "source_sha256": {
         "modules/catalog/metastore/tests/iceberg_store_test.cpp": "8b22bec54430a37b48ff78f173ae6f108295d66b180f68d5d7265637d86daa87"
       },
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3034,7 +3542,11 @@
         "scripts/test_iceberg_upload_inode_hdfs.py": "544c4aedb72ec5bb837417afcd8e918922013e82a03c274b0bea65e4a6cdf8b8"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3055,7 +3567,11 @@
         "modules/catalog/transaction/tests/internal_test.cpp": "b9e238047bfe8d7a97870899ef883e86cbab57a3e7d8f027da241cbe16aab16e"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3078,7 +3594,11 @@
         "scripts/test_manifest_cancellation.py": "419a4fbeddc17bc3755b9378cd609bc31392a4b60b1c846d926a27ea535eeb68"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3118,7 +3638,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3158,7 +3682,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3198,7 +3726,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3238,7 +3770,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3278,7 +3814,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3318,7 +3858,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3358,7 +3902,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3398,7 +3946,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3438,7 +3990,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3478,7 +4034,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3518,7 +4078,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3558,7 +4122,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3598,7 +4166,11 @@
         "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计"
+      "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3621,7 +4193,11 @@
         "scripts/test_membership_wire.py": "e1ce1b0ce40a2651cfdc33359622bd37e9f936f1252a382bd7ca8eda531fa428"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3642,7 +4218,11 @@
         "modules/query/runtime/master/tests/metadata_planning_test.cpp": "40520a0f236948046aa42725bc3ccd11030b1122a48bf2294440116dd9ec116b"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3663,7 +4243,11 @@
         "modules/query/integration/tests/metadata_read_scope_test.cpp": "142278a9030e2aa761ba44d8a3c29b8d8540f0de06b5ab30259ca0bd3f988ed0"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3683,7 +4267,11 @@
       "source_sha256": {
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "425e91cdf838f57959d8f91d4ef52cf98435e87f00a6f611c11bd52995f85e10"
       },
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3724,7 +4312,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3765,7 +4357,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3806,7 +4402,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3847,7 +4447,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3888,7 +4492,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3929,7 +4537,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -3970,7 +4582,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4011,7 +4627,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4052,7 +4672,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4074,7 +4698,11 @@
         "modules/engine/duckdb/tests/native_aggregate_state_binding_test.cpp": "4d000a579990a0e50f5226682b90d9451d6585a365bd240de6c58c0a093808cf"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4115,7 +4743,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4136,7 +4768,11 @@
         "modules/query/native_planning/tests/allocation_probe.cpp": "4bedbdbd8c70070aab2f7d9f045c1bb406642140948c2fecf32652a6cb2244ec"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4172,6 +4808,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4208,6 +4848,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4244,6 +4888,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4290,7 +4938,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4326,6 +4978,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4362,6 +5018,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4398,6 +5058,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4434,6 +5098,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4470,6 +5138,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4506,6 +5178,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4542,6 +5218,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4578,6 +5258,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4614,6 +5298,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4650,6 +5338,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4686,6 +5378,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4722,6 +5418,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4768,7 +5468,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4804,6 +5508,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4840,6 +5548,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4876,6 +5588,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4912,6 +5628,10 @@
         "snapshot": "ddxeurft",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -4954,7 +5674,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -4996,7 +5720,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5018,7 +5746,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排"
+      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5040,7 +5772,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排"
+      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5082,7 +5818,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5103,7 +5843,11 @@
         "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5124,7 +5868,11 @@
         "modules/query/integration/tests/native_gather_rdd_execution_test.cpp": "5af730ca083dc8ac218643c560571d8841bd656041f69a6c85d34932aed2f8ec"
       },
       "recheck_note": "同文件新共享适配的差异已核对；本入口原run/故障/回放矩阵不变，Directory默认独立所有权不变。",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5145,7 +5893,11 @@
         "modules/query/native_planning/tests/fragment_codec_test.cpp": "5a27e340193da03df3a637349c75dcdae7aa8cebba032c19be21381cfe0ea5f9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -5166,7 +5918,24 @@
         "modules/cluster/worker/tests/native_fragment_network_test.cpp": "5c39a1a1929abf3b477ae904a12e25c5eaaa7ab846502f8553292fddb08d68c4"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "partial",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "5c39a1a1929abf3b477ae904a12e25c5eaaa7ab846502f8553292fddb08d68c4"
+        },
+        "scenarios": [
+          {
+            "id": "cancel-before-launch",
+            "location": "modules/cluster/worker/tests/native_fragment_network_test.cpp::cancel_before_launch_contract/cancel_only",
+            "conclusion": "已补强：cancelled/零执行/无输出、健康对照、查询关闭具体RPC拒绝和health；独立静态复审完成；未运行。",
+            "implementation": "ca9b54912"
+          }
+        ],
+        "remaining": "其余跨Worker数据、重放、诊断、运行中取消等流程未完成语义核对。"
+      }
     },
     {
       "review_state": "reviewed",
@@ -5187,7 +5956,11 @@
         "modules/query/native_planning/tests/fragment_ports_test.cpp": "3ec3f250996f1d5201e9452f0b5a1f35db26e2d69df363303706c984bd032a09"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5208,7 +5981,11 @@
         "modules/query/native_fragment/tests/shared_fragment_test.cpp": "9ec39206b68b37083badee98d5b68e7ed302e491b114e91aa20aacac6ebed87a"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5250,7 +6027,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5292,7 +6073,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5313,7 +6098,11 @@
         "modules/query/integration/tests/native_gather_rdd_execution_test.cpp": "5af730ca083dc8ac218643c560571d8841bd656041f69a6c85d34932aed2f8ec"
       },
       "recheck_note": "同文件新共享适配的差异已核对；本入口原run/故障/回放矩阵不变，Directory默认独立所有权不变。",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5334,7 +6123,11 @@
         "modules/query/integration/tests/native_gather_rdd_execution_test.cpp": "5af730ca083dc8ac218643c560571d8841bd656041f69a6c85d34932aed2f8ec"
       },
       "recheck_note": "同文件新共享适配的差异已核对；本入口原run/故障/回放矩阵不变，Directory默认独立所有权不变。",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5367,6 +6160,10 @@
         "snapshot": "0061776l",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -5409,7 +6206,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5451,7 +6252,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5473,7 +6278,11 @@
         "modules/engine/duckdb/tests/native_lambda_test.cpp": "926d7381ed00264c711dea554d814865d1de3639ce778a10f812b16e4b50937f"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5515,7 +6324,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5557,7 +6370,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5599,7 +6416,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5641,7 +6462,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5683,7 +6508,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5725,7 +6554,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5767,7 +6600,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5809,7 +6646,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5851,7 +6692,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5893,7 +6738,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5935,7 +6784,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5977,7 +6830,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -5999,7 +6856,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排"
+      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6041,7 +6902,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6072,7 +6937,11 @@
         "modules/query/integration/tests/native_local_table_rdd_execution_test.cpp": "8fb6f00fce9c5711e514e33d956f11a67bde85b11a88a5b8388d7e57177b2124"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6093,7 +6962,11 @@
         "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6126,6 +6999,10 @@
         "snapshot": "0061776l",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -6147,7 +7024,11 @@
         "modules/query/native_planning/tests/fragment_codec_test.cpp": "5a27e340193da03df3a637349c75dcdae7aa8cebba032c19be21381cfe0ea5f9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6168,7 +7049,11 @@
         "modules/query/native_planning/tests/fragment_codec_test.cpp": "5a27e340193da03df3a637349c75dcdae7aa8cebba032c19be21381cfe0ea5f9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6189,7 +7074,11 @@
         "modules/query/native_planning/tests/fragment_codec_test.cpp": "5a27e340193da03df3a637349c75dcdae7aa8cebba032c19be21381cfe0ea5f9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6210,7 +7099,11 @@
         "modules/query/native_planning/tests/fragment_codec_test.cpp": "5a27e340193da03df3a637349c75dcdae7aa8cebba032c19be21381cfe0ea5f9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6231,7 +7124,11 @@
         "modules/query/native_planning/tests/fragment_codec_test.cpp": "5a27e340193da03df3a637349c75dcdae7aa8cebba032c19be21381cfe0ea5f9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6252,7 +7149,11 @@
         "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6273,7 +7174,11 @@
         "modules/query/integration/tests/preparation_result_read_test.cpp": "2fdb950129594249d4c8eea382231cc2828e3a50d0d2845a70451235c0132d87"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6294,7 +7199,11 @@
         "modules/engine/executor/tests/native_query_stream_test.cpp": "8e50f1570975965cdc0d864bb067f5288599310dc11b7f2d0434fbd235881d6c"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6315,7 +7224,11 @@
         "modules/query/native_planning/tests/fragment_ports_test.cpp": "3ec3f250996f1d5201e9452f0b5a1f35db26e2d69df363303706c984bd032a09"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6339,7 +7252,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6382,7 +7299,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6425,7 +7346,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6468,7 +7393,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6511,7 +7440,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6544,6 +7477,10 @@
         "snapshot": "0061776l",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -6577,6 +7514,10 @@
         "snapshot": "0061776l",
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
       }
     },
     {
@@ -6601,7 +7542,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6625,7 +7570,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6649,7 +7598,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6681,7 +7634,11 @@
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
-      ]
+      ],
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6713,7 +7670,11 @@
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
-      ]
+      ],
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6734,7 +7695,11 @@
         "modules/query/integration/tests/native_rdd_execution_test.cpp": "f1e0d263c5f7bc305fcb0ee56d8b88d78c0a69b1057491480dcdc01818242124"
       },
       "admission_sha256": null,
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6775,7 +7740,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6816,7 +7785,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6857,7 +7830,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6878,7 +7855,11 @@
         "modules/query/integration/tests/native_rdd_execution_test.cpp": "f1e0d263c5f7bc305fcb0ee56d8b88d78c0a69b1057491480dcdc01818242124"
       },
       "admission_sha256": null,
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6919,7 +7900,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -6960,7 +7945,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7001,7 +7990,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7042,7 +8035,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7074,7 +8071,11 @@
       "dependencies": [
         "tests/support/shared_worker_fixture.hpp",
         "tests/support/it_shared_cases.def"
-      ]
+      ],
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7095,7 +8096,11 @@
         "modules/query/integration/tests/native_read_planning_test.cpp": "f44bb606c184d4f561077b80a1df3e86bc403e7a8c8ff5a127e2ee2ca0915561"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7137,7 +8142,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7179,7 +8188,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7221,7 +8234,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7245,7 +8262,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。"
+      "recheck_note": "核对源变化：AQE仅新增私有输入宿主和等价main分派，ddxeurft已独立审查；Range原入口未改，仅新增共享分派待终审；.def改为per-family指纹，其他family语义未变。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7266,7 +8287,11 @@
         "modules/query/native_planning/tests/semantic_test.cpp": "e2ec7f0cd6aa93d08981bc04ec68205013a3675458a535e5d1d2c58847e5b73d"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7287,7 +8312,11 @@
         "modules/query/integration/tests/native_gather_rdd_execution_test.cpp": "5af730ca083dc8ac218643c560571d8841bd656041f69a6c85d34932aed2f8ec"
       },
       "recheck_note": "同文件新共享适配的差异已核对；本入口原run/故障/回放矩阵不变，Directory默认独立所有权不变。",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7329,7 +8358,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7351,7 +8384,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排"
+      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7393,7 +8430,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7414,7 +8455,11 @@
         "modules/query/native_planning/tests/fragment_codec_test.cpp": "5a27e340193da03df3a637349c75dcdae7aa8cebba032c19be21381cfe0ea5f9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计"
+      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7436,7 +8481,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排"
+      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7460,7 +8509,11 @@
         "modules/engine/duckdb/tests/native_task_iterator_test.cpp": "1f7f30262b9360cce1feb5b32294e8a4c0c14090641379ee0c21ab55b19269a6"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7482,7 +8535,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
-      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排"
+      "revisit_condition": "若未来建立现有runner内的跨binary只读数据提供契约，再核查Collect/TopK固定输入共用；本轮不另起编排",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7523,7 +8580,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7564,7 +8625,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7605,7 +8670,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7626,7 +8695,11 @@
         "modules/query/integration/tests/native_window_rdd_execution_test.cpp": "2efe17291f2505571d1a22eebd29f5556f68cc418e93680fc1698324777ffa53"
       },
       "recheck_note": "同文件新共享适配的差异已核对；本入口原run/故障/回放矩阵不变，Directory默认独立所有权不变。",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7667,7 +8740,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7708,7 +8785,11 @@
         "result": "no_actionable_findings",
         "execution": "not_run_by_user_instruction"
       },
-      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。"
+      "recheck_note": "c28kdps6独立静态审查覆盖统一宿主data-only扩展与原53项交互；原保留独立/已有复用入口及断言未改。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7739,7 +8820,11 @@
         "modules/query/runtime/master/tests/network_test.cpp": "8383c8aed56939b6d1e59702dc469c0b808dd495419610fc6ef2e53160a15be5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7770,7 +8855,11 @@
         "modules/query/runtime/master/tests/network_test.cpp": "8383c8aed56939b6d1e59702dc469c0b808dd495419610fc6ef2e53160a15be5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7801,7 +8890,11 @@
         "modules/query/runtime/master/tests/network_test.cpp": "8383c8aed56939b6d1e59702dc469c0b808dd495419610fc6ef2e53160a15be5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7832,7 +8925,11 @@
         "modules/query/runtime/master/tests/network_test.cpp": "8383c8aed56939b6d1e59702dc469c0b808dd495419610fc6ef2e53160a15be5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7853,7 +8950,11 @@
         "modules/engine/executor/tests/partitioned_output_test.cpp": "8e1c30b5bc372a4121076f695f9e965d466e957a5b8694a92c4195dc55cd9afb"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7874,7 +8975,11 @@
         "modules/engine/executor/tests/partitioned_output_test.cpp": "8e1c30b5bc372a4121076f695f9e965d466e957a5b8694a92c4195dc55cd9afb"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -7907,7 +9012,11 @@
         "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7928,7 +9037,11 @@
         "scripts/test_pg_custom_scan.py": "60bcefa27a71100fb3b9d08c833b741f0da7c1aa8712a46f7bdf80e2aee14a3f"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7949,7 +9062,11 @@
         "modules/frontend/postgres/tests/pg_gateway_transport_test.cpp": "5d0466d2a01bda1aaf628bd9fe2bbdf3f7d8e25c56f1559dcc4767e0353fd409"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7970,7 +9087,11 @@
         "modules/query/integration/tests/planning_request_context_test.cpp": "0652df42da0159d9f949a0c16e5b8d103a0e38bd70843795cbb91cdf9b240305"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -7991,7 +9112,11 @@
         "modules/query/integration/tests/query_preparation_test.cpp": "e775532d965ccf7278d786e6746ea3b41735dc15c3f39e608e67c334754c50dc"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8012,7 +9137,11 @@
         "modules/query/integration/tests/query_write_preparation_test.cpp": "a51255482677bdd55ad2f3791397ddcfe77607ad8f0899014c275c6b1da01fe9"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8033,7 +9162,11 @@
         "modules/query/runtime/master/tests/result_cursor_test.cpp": "dd954302b45866ea042d17780f3ef6d31832e4efd740d49caeb687294bdf2094"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8056,7 +9189,11 @@
         "modules/query/runtime/master/tests/scheduler_test.cpp": "95dcc814d70f8939791db12e7ec53551f378a44a0f3161f9f7e0bcf163fe499b"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8077,7 +9214,11 @@
         "modules/cluster/worker/tests/shuffle_batch_test.cpp": "c3c929433948b24fc089f756e34f3e27c6eccae7c7bc0f581b866197ffefc01c"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明性能收益"
+      "review_scope": "环境准备与生命周期；不声明性能收益",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8098,7 +9239,11 @@
         "modules/cluster/worker/tests/shuffle_format_experiment.cpp": "342beb452d6934397c239334f303fe11c10ef3c2618ae24b92aa625ced32cec3"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明性能收益"
+      "review_scope": "环境准备与生命周期；不声明性能收益",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8119,7 +9264,11 @@
         "modules/cluster/worker/tests/shuffle_io_measurement_test.cpp": "5ec7f2b54282eda96402db222093dfd76886e172a0b23e21713093056a6c64a8"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明性能收益"
+      "review_scope": "环境准备与生命周期；不声明性能收益",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8140,7 +9289,11 @@
         "modules/cluster/worker/tests/shuffle_materialization_test.cpp": "d4733ed5be2bcbfc0df25ba88ae3d0b0cb3f06a2ca47bafe7ca4464776f1c057"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明性能收益"
+      "review_scope": "环境准备与生命周期；不声明性能收益",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8162,7 +9315,11 @@
         "modules/engine/duckdb/tests/spark_aggregate_phase_test.cpp": "7c4448c786d0bfbc021b6dc30708fb168dcbc41dc191448973fb378b0bab487d"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8187,7 +9344,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8211,7 +9372,11 @@
         "modules/engine/duckdb/tests/spark_expand_test.cpp": "01aa3213c573b6f2733060ebede70ae6a62cb8339a1e0aefd74ccf31f4b81de1"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8233,7 +9398,11 @@
         "modules/engine/duckdb/tests/spark_join_test.cpp": "db711b45af1578522b74f3f1539ab0e79719c9b8a70d0fd8bd573b785913d966"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8255,7 +9424,11 @@
         "modules/engine/duckdb/tests/spark_limit_test.cpp": "08101dd34ec22854cbae5858076654e4438495b222a92053cf65000a630c6ccb"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8279,7 +9452,11 @@
         "modules/engine/duckdb/tests/spark_local_table_scan_test.cpp": "c3a36990441691e21ed5f0e9980961a8fc80885516f8294f3243e5f0a5796046"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计"
+      "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8304,7 +9481,11 @@
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
-      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。"
+      "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8326,7 +9507,11 @@
         "modules/engine/duckdb/tests/spark_shuffle_output_test.cpp": "655abee3af0fc1c455923f7b9f8a726f8c567b70fe4e0622224773cc5d70c8c2"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8348,7 +9533,11 @@
         "modules/engine/duckdb/tests/spark_unary_test.cpp": "21a6fc5c45aaa3c51d483d45ec0268183163d0878b797e1e5f045db6a3dd888c"
       },
       "admission_sha256": null,
-      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计"
+      "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8369,7 +9558,11 @@
         "modules/query/execution/tests/sql_execution_rdd_test.cpp": "8e579bb9bc43dcd81293a17c3c4051b345446c3b0623056d4ad59517a93331a5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8391,7 +9584,11 @@
         "modules/engine/duckdb/tests/struct_normalization_qualification_test.cpp": "0465ed096c6a1bbd475231dc83e8409f0169cd4569ef29b9c29110e0c8287f88"
       },
       "admission_sha256": null,
-      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计"
+      "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8412,7 +9609,11 @@
         "modules/cluster/protocol/tests/task_test.cpp": "0c8bfd970045fe995e43862c4fb36e9bd1411d1e6bfc6f9644845924290022d1"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8433,7 +9634,11 @@
         "modules/foundation/transport/tests/rpc_test.cpp": "15d98c687c06787f5f4a9a78dec978456ed09d3085ee538028a5510053af6683"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8454,7 +9659,11 @@
         "modules/foundation/transport/tests/rpc_test.cpp": "15d98c687c06787f5f4a9a78dec978456ed09d3085ee538028a5510053af6683"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8475,7 +9684,11 @@
         "modules/foundation/transport/tests/rpc_test.cpp": "15d98c687c06787f5f4a9a78dec978456ed09d3085ee538028a5510053af6683"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8496,7 +9709,11 @@
         "modules/foundation/transport/tests/channel_reuse_test.cpp": "748fb1876569f547c05249802280f550d0582e3966a934270ef4720caef65b62"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8517,7 +9734,11 @@
         "modules/foundation/transport/tests/channel_reuse_test.cpp": "748fb1876569f547c05249802280f550d0582e3966a934270ef4720caef65b62"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8538,7 +9759,11 @@
         "modules/foundation/transport/tests/rpc_test.cpp": "15d98c687c06787f5f4a9a78dec978456ed09d3085ee538028a5510053af6683"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8559,7 +9784,11 @@
         "modules/foundation/transport/tests/rpc_test.cpp": "15d98c687c06787f5f4a9a78dec978456ed09d3085ee538028a5510053af6683"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8580,7 +9809,11 @@
         "modules/foundation/transport/tests/rpc_test.cpp": "15d98c687c06787f5f4a9a78dec978456ed09d3085ee538028a5510053af6683"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非运行正确性或性能结论"
+      "review_scope": "环境准备与生命周期；非运行正确性或性能结论",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8601,7 +9834,11 @@
         "modules/query/runtime/master/tests/typed_execution_test.cpp": "cb25d30948e340ae1dc613d5a58c786efa7b86bd7f33b8a96ecd0adc8d372183"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -8634,7 +9871,11 @@
         "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -8667,7 +9908,11 @@
         "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -8700,7 +9945,52 @@
         "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期"
+      "review_scope": "环境准备与生命周期",
+      "correctness_review": {
+        "state": "partial",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+          "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        },
+        "scenarios": [
+          {
+            "id": "multi-file-input",
+            "location": "modules/cluster/worker/tests/execution_input_contracts.cpp::multi_file_input_contract",
+            "conclusion": "正向65文件/重复/NULL/空文件/范围的双向EXCEPT ALL有判错力；拒绝分支捕获任意std::exception，不能区分预期schema/ordinal拒绝与其他失败。",
+            "findings": [
+              {
+                "id": "IT-INPUT-REJECTION",
+                "kind": "assertion_gap",
+                "location": "modules/cluster/worker/tests/execution_input_contracts.cpp:66",
+                "minimum_fix": "按各分支的合同核对错误性质及受保护状态，保留合法对照；不修改生产逻辑。",
+                "state": "identified_not_fixed"
+              }
+            ]
+          },
+          {
+            "id": "native-input-range-bag",
+            "location": "modules/cluster/worker/tests/execution_input_contracts.cpp::native_input_contract",
+            "conclusion": "范围和混合读取仅断言2/4/6行，未核对k值、NULL与重复次数；相同行数的错误数据仍可通过。",
+            "findings": [
+              {
+                "id": "IT-INPUT-RANGE-BAG",
+                "kind": "assertion_gap",
+                "location": "modules/cluster/worker/tests/execution_input_contracts.cpp:119",
+                "minimum_fix": "用固定预期行袋或独立SQL比较范围/混合输入完整结果，保留原输入与范围。",
+                "state": "identified_not_fixed"
+              }
+            ]
+          }
+        ],
+        "remaining": "本轮只读核对上述两个函数；尚未修复或运行，不代表整个入口已符合标准。"
+      }
     },
     {
       "review_state": "reviewed",
@@ -8729,7 +10019,11 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8750,7 +10044,11 @@
         "modules/cluster/worker/tests/memory_budget_test.cpp": "b2dae0bccae3c2eba7dcb61c851310cbabeb2aa9e1ef93d507c715e7e29d9579"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明性能收益"
+      "review_scope": "环境准备与生命周期；不声明性能收益",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8779,7 +10077,11 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -8812,7 +10114,30 @@
         "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "partial",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+          "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        },
+        "scenarios": [
+          {
+            "id": "writer-routing",
+            "location": "modules/cluster/worker/tests/execution_output_contracts.cpp::writer_contract/routing_only",
+            "conclusion": "已补强：完整分桶manifest、双向EXCEPT ALL及统计；独立入口就绪，必要独立静态复审完成；未运行。",
+            "implementation": "ca9b54912"
+          }
+        ],
+        "remaining": "footer、managed Writer、窗口及BlockStore等其余流程未完成语义核对。"
+      }
     },
     {
       "review_state": "reviewed",
@@ -8839,7 +10164,11 @@
         "modules/cluster/worker/tests/publication_cleanup_test.cpp": "e5ea58c1fdc383cd257d3d124338937b9997f44e20dbbbad211a5cd43ce3860a"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -8870,7 +10199,11 @@
         "scripts/test_worker_resources.py": "3a6968cce167e5dba6c40e9c91d342edac88409a441acb4d6fe220b7e9e575ef"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试"
+      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -8903,7 +10236,30 @@
         "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "partial",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+          "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        },
+        "scenarios": [
+          {
+            "id": "result-release",
+            "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/release_only",
+            "conclusion": "已补强：读者持有保护、文件删除、不可重新获取、具体租约错误及cursor未打开；独立静态复审完成；未运行。",
+            "implementation": "ca9b54912"
+          }
+        ],
+        "remaining": "分段、持久上传、归档及并发等后续流程未完成语义核对。"
+      }
     },
     {
       "review_state": "reviewed",
@@ -8932,7 +10288,11 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "needs_recheck",
@@ -8965,7 +10325,38 @@
         "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "partial",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+          "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        },
+        "scenarios": [
+          {
+            "id": "asynchronous-query-close",
+            "location": "modules/cluster/worker/tests/execution_shuffle_contracts.cpp::asynchronous_query_close_contract",
+            "conclusion": "检查真实RPC、删除失败不确认、并发关闭、活动reader跨关闭、最终文件删除及后续查询；查询关闭围栏拒绝仍捕获任意异常。",
+            "findings": [
+              {
+                "id": "IT-SHUFFLE-CLOSE-REJECTION",
+                "kind": "assertion_gap",
+                "location": "modules/cluster/worker/tests/execution_shuffle_contracts.cpp:57",
+                "minimum_fix": "检查query-closed对应RPC状态/错误并确认Worker仍可服务，避免连接失败误通过。",
+                "state": "identified_not_fixed"
+              }
+            ]
+          }
+        ],
+        "remaining": "仅审异步关闭函数；managed scan、broadcast、reader及digest其余函数待核对。未修复、未运行。"
+      }
     },
     {
       "review_state": "reviewed",
@@ -8994,7 +10385,11 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
       "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不声明运行验收"
+      "review_scope": "环境准备与生命周期；不声明运行验收",
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9015,7 +10410,11 @@
         "scripts/test_build_cache.py": "534871efb25b5a1c57f080ced671251db2ad75b3f87db760ad5f2a65392f67fe"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9036,7 +10435,11 @@
         "scripts/test_compiler_cache_remote.py": "22245e9e6acf233ae915521fecf2bb080c2aa608dedc7bc615514cdaa2347c83"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9057,7 +10460,11 @@
         "scripts/test_cppgc_package.py": "14bf3069e196553edde65f64a226dd1890e85ddee8b677ebca84b7b979ef3852"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9078,7 +10485,11 @@
         "scripts/test_hdfs_writer_contract.py": "c88f50153141944a7cb3ed31fdd5e600d4454c03151e6cfd54605e64f04fe659"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9099,7 +10510,11 @@
         "scripts/test_hdfspp_contract.py": "998053c11e94fb276859c51d017352ef846777495861ca0b3d815b9d6a3b49bc"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9120,7 +10535,11 @@
         "scripts/test_membership_process_remote.py": "4591eb40faad0dc8de42503e06dbebb2bb21d1444205050d1ab0be9da304109a"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9141,7 +10560,11 @@
         "scripts/test_membership_remote.py": "e053da3ce16ecc790b25c4af448b5b015bc484ca34fc9c4a132c61c34d65c50e"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9162,7 +10585,11 @@
         "scripts/test_nightly_report.py": "f4008c3d692829134faf0c93dd91c419acae4f0c227e42339128011c5d089c52"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9183,7 +10610,11 @@
         "scripts/test_nightly_stages.py": "e65cbbbef6bff4583173450e24d8e966e8514146bdbc1ff858ec7e7a3059497e"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9204,7 +10635,11 @@
         "scripts/test_test_runner.py": "c17a49b5646f6d710722ffe2f53ecb097f8030a936c240c9ff6721ca88b1a456"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9225,7 +10660,11 @@
         "scripts/test_scheduler_process_remote.py": "f9390f0c828c4ed3e922bff6912272f532d23d9ed7d21728ca76f085fa5bf3a5"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9246,7 +10685,11 @@
         "scripts/test_scheduler_remote.py": "57c935b34c061d44b8c6ce938e9c06233abb69b21b2a03d6ba68bf3f3a51ded0"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9267,7 +10710,11 @@
         "scripts/test_sdk_package.py": "c1cb1877b5bffe774f4f60bbf9d92e73b8b015ce883cc90e34746c92fb5d8f02"
       },
       "review_scope": "环境准备/部署/夹具所有权；不改测试分层，不审产品SQL语义",
-      "admission_sha256": null
+      "admission_sha256": null,
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     },
     {
       "review_state": "reviewed",
@@ -9289,7 +10736,24 @@
       "source_sha256": {
         "modules/cluster/worker/tests/native_fragment_network_test.cpp": "5c39a1a1929abf3b477ae904a12e25c5eaaa7ab846502f8553292fddb08d68c4"
       },
-      "dependencies": []
+      "dependencies": [],
+      "correctness_review": {
+        "state": "static_reviewed",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "5c39a1a1929abf3b477ae904a12e25c5eaaa7ab846502f8553292fddb08d68c4"
+        },
+        "scenarios": [
+          {
+            "id": "cancel-before-launch",
+            "location": "modules/cluster/worker/tests/native_fragment_network_test.cpp::cancel_before_launch_contract/cancel_only",
+            "conclusion": "已补强：cancelled/零执行/无输出、健康对照、查询关闭具体RPC拒绝和health；独立静态复审完成；未运行。",
+            "implementation": "ca9b54912"
+          }
+        ],
+        "remaining": "运行验收未执行；静态结论仅限该入口场景。"
+      }
     },
     {
       "review_state": "reviewed",
@@ -9326,7 +10790,30 @@
       },
       "dependencies": [
         "modules/cluster/worker/tests/execution_fixture.hpp"
-      ]
+      ],
+      "correctness_review": {
+        "state": "static_reviewed",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+          "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        },
+        "scenarios": [
+          {
+            "id": "result-release",
+            "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/release_only",
+            "conclusion": "已补强：读者持有保护、文件删除、不可重新获取、具体租约错误及cursor未打开；独立静态复审完成；未运行。",
+            "implementation": "ca9b54912"
+          }
+        ],
+        "remaining": "运行验收未执行；静态结论仅限该入口场景。"
+      }
     },
     {
       "review_state": "reviewed",
@@ -9363,17 +10850,680 @@
       },
       "dependencies": [
         "modules/cluster/worker/tests/execution_fixture.hpp"
-      ]
+      ],
+      "correctness_review": {
+        "state": "static_reviewed",
+        "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+          "modules/cluster/worker/tests/execution_input_contracts.cpp": "e112d928f53dd9bcfd9e0c1d09fdba5294cd2355787e5e17555dfa3b24372b72",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
+          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "59431da5c2ec460dc08f6a22f8aebc4fc6821421e1b6b7c607c4a2f53a7bfd0a",
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        },
+        "scenarios": [
+          {
+            "id": "writer-routing",
+            "location": "modules/cluster/worker/tests/execution_output_contracts.cpp::writer_contract/routing_only",
+            "conclusion": "已补强：完整分桶manifest、双向EXCEPT ALL及统计；独立入口就绪，必要独立静态复审完成；未运行。",
+            "implementation": "ca9b54912"
+          }
+        ],
+        "remaining": "运行验收未执行；静态结论仅限该入口场景。"
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "catalyst_remove_redundant_aliases",
+      "namespace": "main",
+      "command": "catalyst_remove_redundant_aliases_test",
+      "sources": [
+        "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp": "4a6de1f03e0376aa8c54f6364c7550e928d6fe142471e4aad58ca2f9c06ac967"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "catalyst_replace_cte_repartition",
+      "namespace": "main",
+      "command": "catalyst_replace_cte_repartition_test",
+      "sources": [
+        "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp": "d1cb4999dbb8742310e4a9a80f94c8aad43a953d06cdea6cb3270c83665773e6"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "command_result",
+      "namespace": "main",
+      "command": "command_result_test",
+      "sources": [
+        "modules/query/execution/tests/command_result_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/execution/tests/command_result_test.cpp": "5f696f44f0e23db303224a564de5e6c485fce9de364b943b3c0256d3f6d5f0ac"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_analyzer_intersect",
+      "namespace": "main",
+      "command": "native_analyzer_read_test --intersect-distinct",
+      "sources": [
+        "modules/query/native_planning/tests/analyzer_read_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/analyzer_read_test.cpp": "856b92c9bda24ba064d199d032f01639971742e32bd875130bbeeb6578691d2a"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_analyzer_read",
+      "namespace": "main",
+      "command": "native_analyzer_read_test",
+      "sources": [
+        "modules/query/native_planning/tests/analyzer_read_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/analyzer_read_test.cpp": "856b92c9bda24ba064d199d032f01639971742e32bd875130bbeeb6578691d2a"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_analyzer_settings",
+      "namespace": "main",
+      "command": "native_analyzer_settings_test",
+      "sources": [
+        "modules/query/native_planning/tests/analyzer_settings_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/analyzer_settings_test.cpp": "0ba35b47064031d1242c4f5d4a697517b29f175e013afcc5239bd8bf94e1bfdb"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_boundary_input",
+      "namespace": "main",
+      "command": "native_boundary_input_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_boundary_input_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_boundary_input_test.cpp": "21dbc683cb6c3430a28c1b6a2631e21be186a1802ebfdc959e66ad1c1b726bbf"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_collect_tail_rdd",
+      "namespace": "main",
+      "command": "native_collect_tail_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_collect_tail_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_collect_tail_rdd_test.cpp": "a22104da8ca8c76e21a2e0a3ab8207a0e4cff340c76d38260fe8a2b510026d15"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_cte_read",
+      "namespace": "main",
+      "command": "native_optimizer_read_test --cte-boundary",
+      "sources": [
+        "modules/query/native_planning/tests/optimizer_read_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/optimizer_read_test.cpp": "8f5403ad2b1fec1ae813fc68807a39f3e1af70f1a96e52acead71be1d3409d39"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_fixed_scan_contract",
+      "namespace": "main",
+      "command": "native_fixed_scan_contract_test",
+      "sources": [
+        "modules/query/native_planning/tests/fixed_scan_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/fixed_scan_test.cpp": "0a7b47fd95ff69295673eb0c5ec32441edd171b3bdcecb3ad8fd7abf76e00c29"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_fixed_scan_runtime_pruning",
+      "namespace": "main",
+      "command": "native_fixed_scan_contract_test --runtime-pruning",
+      "sources": [
+        "modules/query/native_planning/tests/fixed_scan_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/fixed_scan_test.cpp": "0a7b47fd95ff69295673eb0c5ec32441edd171b3bdcecb3ad8fd7abf76e00c29"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_job",
+      "namespace": "main",
+      "command": "native_job_test",
+      "sources": [
+        "modules/query/runtime/master/tests/native_job_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/runtime/master/tests/native_job_test.cpp": "a5e65fe933d6b850d9e7a7c0d5266cd4d07a03df021bb9ab4f3bbfc372450b5b"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_limit_rdd",
+      "namespace": "main",
+      "command": "native_limit_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_limit_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_limit_rdd_test.cpp": "c2157aa751c3db80b785890e45bf0947c11cc9a228fff41619da4b5f39d480ba"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_local_table_rdd",
+      "namespace": "main",
+      "command": "native_local_table_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_local_table_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_local_table_rdd_test.cpp": "1420b6c2406a6c484ebed8d4a34c8373434a3da7fb9394e510f69f55e4bc7b89"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_optimizer_read",
+      "namespace": "main",
+      "command": "native_optimizer_read_test",
+      "sources": [
+        "modules/query/native_planning/tests/optimizer_read_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/optimizer_read_test.cpp": "8f5403ad2b1fec1ae813fc68807a39f3e1af70f1a96e52acead71be1d3409d39"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_optimizer_subquery_boundary",
+      "namespace": "main",
+      "command": "native_optimizer_read_test --subquery-boundary",
+      "sources": [
+        "modules/query/native_planning/tests/optimizer_read_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/native_planning/tests/optimizer_read_test.cpp": "8f5403ad2b1fec1ae813fc68807a39f3e1af70f1a96e52acead71be1d3409d39"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_range_rdd",
+      "namespace": "main",
+      "command": "native_range_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_range_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_range_rdd_test.cpp": "d7cdc517bd6d418f9f60a183d0c9824568283c91021d7c507185b04c9aeea265"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_read_session",
+      "namespace": "main",
+      "command": "native_read_session_test",
+      "sources": [
+        "modules/query/execution/tests/native_read_session_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/execution/tests/native_read_session_test.cpp": "02783ceb069dc7b403b28651823043882bc6f2bed564281bfbf9a2185b08655a"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_sort_rdd",
+      "namespace": "main",
+      "command": "native_sort_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_sort_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_sort_rdd_test.cpp": "117002b0cb787fd2e66899b8cb2bff4db2fc800e1b35d2d94d4d5e7c2b142f4a"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_window_rdd",
+      "namespace": "main",
+      "command": "native_window_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_window_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_window_rdd_test.cpp": "e12e42b630d23f4d4de239c0e8d9dd216f0e1ea09fc37869e1ed6dafe4d2c48a"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "native_zero_column_rdd",
+      "namespace": "main",
+      "command": "native_zero_column_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_zero_column_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_zero_column_rdd_test.cpp": "05b06ee8a7c54e979827c904fc001383063d32e66947ee5277604242a3317085"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "spark_command_exec",
+      "namespace": "main",
+      "command": "spark_command_exec_test",
+      "sources": [
+        "modules/query/execution/tests/command_exec_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/execution/tests/command_exec_test.cpp": "3f40f579d8c292eaca006669086088e985e25a0d7e4b3a3cb526783e92575df8"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "spark_data_source_v2_scan",
+      "namespace": "main",
+      "command": "spark_data_source_v2_scan_test",
+      "sources": [
+        "modules/query/execution/tests/data_source_v2_scan_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/execution/tests/data_source_v2_scan_test.cpp": "89c7be59b02076ce268f8338b3157f9a87a21160ad9d21bf1c42de29fc9ca272"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "spark_native_rdd",
+      "namespace": "main",
+      "command": "spark_native_rdd_test",
+      "sources": [
+        "modules/engine/duckdb/tests/native_rdd_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/native_rdd_test.cpp": "a7bf649f5bb1e47d081d2c77294bf93e6a9a688a4b6d14b88d47be97a3cec7fd"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "spark_native_scan",
+      "namespace": "main",
+      "command": "spark_native_scan_test",
+      "sources": [
+        "modules/engine/duckdb/tests/spark_scan_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/engine/duckdb/tests/spark_scan_test.cpp": "9e164ee10da8f3abd9e1c30e7877a35a7b75ff4a3897c65223a6a791938de0fa"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "spark_query_execution_native",
+      "namespace": "main",
+      "command": "spark_query_execution_native_test",
+      "sources": [
+        "modules/query/execution/tests/query_execution_native_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/execution/tests/query_execution_native_test.cpp": "00d1db8aa4b8570723e04d1d94a3c47567725264afdf570b7c44d65975f640bc"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "spark_sql_execution",
+      "namespace": "main",
+      "command": "spark_sql_execution_test",
+      "sources": [
+        "modules/query/execution/tests/sql_execution_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/query/execution/tests/sql_execution_test.cpp": "0b4d09838a82f9845afbc82179ffc103a9948164ae13aa206807ab61c8cc0324"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
+    },
+    {
+      "review_state": "pending",
+      "decision": null,
+      "reason": null,
+      "evidence": [],
+      "implementation_state": "unchanged",
+      "validation": "not_run_by_user_instruction",
+      "name": "task_protocol",
+      "namespace": "main",
+      "command": "task_test",
+      "sources": [
+        "modules/cluster/protocol/tests/task_test.cpp"
+      ],
+      "admission_sha256": null,
+      "source_sha256": {
+        "modules/cluster/protocol/tests/task_test.cpp": "0c8bfd970045fe995e43862c4fb36e9bd1411d1e6bfc6f9644845924290022d1"
+      },
+      "correctness_review": {
+        "state": "pending",
+        "scenarios": []
+      }
     }
   ],
   "progress": {
-    "total": 335,
+    "total": 363,
     "reviewed": 327,
     "implemented": 82,
     "keep_independent_or_no_merge": 248,
-    "remaining_review": 8,
+    "remaining_review": 36,
     "static_review_pending": 0,
     "share_pending_implementation": 0
   },
-  "static_review_scope": "独立reviewer分批审查共享宿主和79项改造；未独立重审全部253项保留决策。无编译或运行验收。"
+  "static_review_scope": "独立reviewer分批审查共享宿主和79项改造；未独立重审全部253项保留决策。无编译或运行验收。",
+  "correctness_tracking": {
+    "inventory_baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
+    "key": "namespace+name",
+    "standard": "docs/testing/README.md#it-acceptance-standard",
+    "states": {
+      "pending": "未看",
+      "partial": "只看具名内部场景，入口未全审",
+      "static_reviewed": "约定入口静态核对完成；不代表运行通过",
+      "needs_recheck": "登记源码变化后待复核"
+    },
+    "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
+    "next": [
+      "修复本批三个assertion_gap（须有修复授权）",
+      "继续worker_input_binding和worker_shuffle_contract剩余场景，再按模块推进pending入口"
+    ],
+    "execution": "no_build_no_test_execution"
+  },
+  "correctness_progress": {
+    "total_entries": 363,
+    "pending": 355,
+    "partial": 5,
+    "static_reviewed": 3,
+    "distinct_reviewed_scenarios": 6
+  }
 }
