@@ -9,6 +9,8 @@ description: Use when selecting or executing lemo verification, reviewing test e
 
 模块直接 UT 完善任务先读[统一验收标准与模块待办入口](../../docs/testing/README.md#module-ut-standard)，从现有事项总览找到同编号任务的当前基线，再按下述方法选择证据；不在 skill 内维护第二份规则或模块状态。
 
+涉及测试设计、选择或符合性核查时，先使用[三层验收标准](../../docs/testing/README.md#test-layer-standards)、[分层原则](../../docs/testing/README.md#按边界分层)及[通用用例要求](../../docs/testing/README.md#case-design-requirements)确定行为边界和缺少的证据；新增或迁移按[验收流程](../../docs/testing/README.md#test-contribution)检查注册与具名结果。此处只规定使用方法，不复制标准；静态核查与实际运行分别报告。
+
 ## 先分流
 
 - nightly 就绪状态核查、显式准备、运行、报告解释或归档，以及 lemo TPC-DS 99 条单轮对照和选定 SQL 的 RPC trace：读取 [nightly 专项](references/nightly.md)，按其独立模式、授权与证据合同处理，不自动叠加普通回归。
