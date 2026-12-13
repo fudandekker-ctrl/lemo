@@ -32863,7 +32863,7 @@
         "status": "已完成",
         "goal": "完成modules/application命令、本地Console适配、部署/启动策略与子进程生命周期的约定直接UT职责验收。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "application约定直接UT职责验收完成，等待用户选择后续模块；本轮未提交、未推送。",
+        "next": "本模块约定直接UT已验收并发布origin/main；后续模块由用户选择。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
         "note": "2026-12-13 基于7fc14dc23按7组生产职责完成盘点与直接UT完善。新增4个C++及1个Python入口，补UI/部署配置边界，共新增56个具名用例；最终12个UT入口、110用例通过。独立隔离静态审查和构建配方/框架夹具复审未发现确认缺陷。",
         "current_baseline": {
@@ -32891,11 +32891,16 @@
             "report": "runs/test-runner/20261213T133934Z-96808d10/report.html",
             "result": "passed",
             "scope": "最终12个UT入口、110具名用例全部通过；module_boundaries及documentation检查通过；未运行IT/E2E。"
+          },
+          {
+            "report": "runs/test-runner/20261213T134036Z-ec1f770a/report.html",
+            "result": "passed",
+            "scope": "最终验收任务卡及HTML镜像更新后，documentation检查通过；交付仅文档状态变化，复用源码等价的110直接UT及模块边界证据。"
           }
         ],
-        "published": false,
-        "accepted": false,
-        "delivery": "当前worktree未提交、未推送。",
+        "published": true,
+        "accepted": true,
+        "delivery": "用户接受约定直接UT交付并授权发布；源码提交da6a2bb98已于2026-12-13推送origin/main。未运行IT/E2E。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
