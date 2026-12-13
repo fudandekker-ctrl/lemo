@@ -1428,6 +1428,41 @@ class Contracts(unittest.TestCase):
             selected = runner.select_tests(commands, tiers, suite, [])
             self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
 
+    def test_test_framework_registration_rejects_new_unwrapped_entries(self):
+        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest')):
+            with self.subTest(tier=tier), self.assertRaisesRegex(runner.EnvironmentError, framework):
+                runner.require_test_framework('new_contract', tier, googletest=False, pytest=False)
+        runner.require_test_framework('console_diagnostics', 'ut', googletest=False, pytest=False)
+        runner.require_test_framework('pg_adapter_null_query', 'ut', googletest=False, pytest=False)
+        with self.assertRaisesRegex(runner.EnvironmentError, 'GoogleTest'):
+            runner.require_test_framework('pg_adapter_null_query', 'it', googletest=False, pytest=False)
+
+    def test_source_registration_rejects_duplicate_e2e_case_ids(self):
+        source_text = runner.cmake_test_sources.source_text
+
+        def invalid_workflow(root, entry='CMakeLists.txt'):
+            text = source_text(root, entry)
+            if entry == 'CMakeLists.txt':
+                text += '\nlemo_add_e2e_workflows(duplicate_contract --cases repeated repeated -- python fixture.py)\n'
+            return text
+
+        with patch.object(runner.cmake_test_sources, 'source_text', side_effect=invalid_workflow):
+            with self.assertRaisesRegex(runner.EnvironmentError, 'Invalid E2E case declaration for duplicate_contract'):
+                runner.source_tests(runner.ROOT)
+
+    def test_actual_registration_requires_framework_evidence(self):
+        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest')):
+            labels = [tier, 'worker']
+            entry = {'name': 'new_contract', 'command': [sys.executable],
+                     'properties': [{'name': 'LABELS', 'value': labels}]}
+            with self.subTest(tier=tier), self.assertRaisesRegex(runner.EnvironmentError, framework):
+                runner.validate_registration([entry], ['new_contract'], 4)
+            if tier == 'e2e':
+                entry['command'].append(str(runner.ROOT / 'scripts/run_e2e_pytest.py'))
+            else:
+                labels.append('googletest')
+            self.assertEqual(runner.validate_registration([entry], ['new_contract'], 4), [entry])
+
     def test_registered_layer_must_match_source(self):
         entry = {'name': 'a', 'command': [sys.executable],
                  'properties': [{'name': 'LABELS', 'value': ['it', 'worker']}]}
@@ -1764,6 +1799,10 @@ lemo_label_tests(engineering
 )
 lemo_label_tests(tooling ok bad)
 ''')
+        # These process fixtures use Python stand-ins for all test commands.
+        # Framework enforcement is exercised against registration records in Contracts.
+        framework_gate = patch('run_tests.require_test_framework')
+        framework_gate.start(); self.addCleanup(framework_gate.stop)
         # A real CTest process is used, while dependency downloads/builds are
         # replaced by an explicit empty environment owned by this fixture.
         class EmptyEnvironment:
@@ -2132,8 +2171,8 @@ emit('start');time.sleep(.3);emit('end')
         self.assertTrue(properties['RUN_SERIAL'])
 
     def test_production_manifest_registers_layers_owners_and_independent_costs(self):
-        commands, tiers = runner.source_tests(runner.ROOT)
-        names = sorted(set(commands) | {'iceberg_store', 'metadata_runtime'})
+        _, tiers = runner.source_tests(runner.ROOT)
+        names = sorted(tiers)
         for filename in ('TestLabels.cmake', 'TestResources.cmake'):
             shutil.copyfile(runner.ROOT / 'cmake' / filename, self.root / 'cmake' / filename)
         (self.root / 'CMakeLists.txt').write_text(

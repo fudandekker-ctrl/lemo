@@ -22,7 +22,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from bootstrap_provenance import fingerprint
-from e2e_case_selection import declared_workflow_cases
+from e2e_case_selection import declared_workflow_cases, workflow_commands
 from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +72,92 @@ AUXILIARY = {
 }
 
 
+# Existing standalone contracts are exempt by exact entry name and layer.
+# Keep native and non-C++ exceptions separate so native migrations can remove entries.
+NON_CPP_UT = {'console_diagnostics', 'hudi_adapter_unit'}
+LEGACY_FRAMEWORK_ENTRIES = {
+    'ut': {
+        'artifact_registry_batch_conflict',
+        'artifact_registry_revoke_drain',
+        'cancellation_callback_failure',
+        'cancellation_check_exception',
+        'cancellation_copied_context',
+        'cancellation_expired_wait',
+        'cancellation_revoke_all',
+        'catalog_write_abort_restart',
+        'catalog_write_payload_conflict',
+        'catalog_write_reservation_rollback',
+        'coordinator_admission_missing_hooks',
+        'coordinator_admission_missing_owner',
+        'coordinator_shared_domain',
+        'dag_installation_abort_fence',
+        'dag_installation_duplicate_stage',
+        'file_io_capability_failure',
+        'file_io_capability_metadata_only',
+        'file_io_capability_native',
+        'hdfs_file_io_identity',
+        'hdfs_file_io_namespace',
+        'hdfs_file_io_stopped_location',
+        'local_file_io_embedded_nul',
+        'local_file_io_empty',
+        'local_file_io_identity',
+        'local_file_io_non_normalized',
+        'local_file_io_remote',
+        'memory_admission_headroom_overflow',
+        'memory_admission_tiny_limit',
+        'memory_admission_unknown_rss_recovery',
+        'parameter_spellings_alias_conflict',
+        'parameter_spellings_repeatable',
+        'parameter_spellings_role_isolation',
+        'parameter_spellings_unknown',
+        'pg_adapter_missing_block',
+        'pg_adapter_null_query',
+        'pg_adapter_source_count',
+        'pg_session_partitions',
+        'pg_session_principal',
+        'planning_owner_nested_failure',
+        'resource_rejection_invalid_budget',
+        'resource_rejection_invalid_id',
+        'resource_rejection_oversized_id',
+        'resource_rejection_stale_revision',
+        'result_stream_empty_eof',
+        'result_stream_schema_name',
+        'result_stream_stop_after_eof',
+        'rpc_admission_cancelled',
+        'rpc_admission_count',
+        'rpc_admission_key',
+        'rpc_admission_size',
+        'rpc_admission_timeout',
+        's3_file_io_identity',
+        's3_file_io_invalid_bucket',
+        's3_file_io_missing_object',
+        's3_file_io_unsafe_selector',
+        'task_admission_context_failure',
+        'task_admission_reconciling',
+        'task_admission_registration_pending',
+        'task_admission_stale_registration',
+        'task_admission_stopping',
+        'transaction_admission_identity',
+        'transaction_admission_mode',
+        'transaction_admission_revision',
+    },
+    'it': {
+        'cluster_membership_gc',
+        'iceberg_partition_overwrite_hdfs_real',
+        'iceberg_upload_inode_hdfs_real',
+        'transport_channel_reuse_scale',
+    },
+}
+
+
+def require_test_framework(name, tier, *, googletest, pytest):
+    if tier == 'e2e' and not pytest:
+        raise EnvironmentError(f'E2E entry {name} must use run_e2e_pytest.py')
+    if tier in LEGACY_FRAMEWORK_ENTRIES and not googletest:
+        if name not in LEGACY_FRAMEWORK_ENTRIES[tier] and not (tier == 'ut' and name in NON_CPP_UT):
+            raise EnvironmentError(f'{tier.upper()} entry {name} must register GoogleTest')
+
+
 def source_tests(root):
     """The CMake source owns expected names; optional dependencies cannot hide them."""
     text = cmake_test_sources.source_text(root)
@@ -90,6 +176,17 @@ def source_tests(root):
     for name, mode, arguments in workflows:
         if name in commands:
             raise EnvironmentError('Duplicate source test: ' + name)
+        try:
+            declaration = shlex.split(arguments)
+            if mode == '--fallback-workflow':
+                fallback_id, expanded_mode, *declaration = declaration
+                if not fallback_id or expanded_mode != '--cases':
+                    raise ValueError('A master scan replay fallback requires --cases')
+                workflow_commands(name, '--cases', declaration)
+            else:
+                workflow_commands(name, mode, declaration)
+        except ValueError as error:
+            raise EnvironmentError(f'Invalid E2E case declaration for {name}: {error}') from error
         commands[name] = (
             '"${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" '
             f'{name} {mode} {arguments}'
@@ -98,13 +195,24 @@ def source_tests(root):
         if name not in tiers:
             raise EnvironmentError('Unclassified source test: ' + name)
     service = root / 'modules/catalog/service/CMakeLists.txt'
-    metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', cmake_test_sources.source_text(root, service.relative_to(root)))) if service.exists() else set()
+    metadata_text = cmake_test_sources.source_text(root, service.relative_to(root)) if service.exists() else ''
+    metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', metadata_text))
     unknown = set(tiers) - set(commands) - metadata_names
     if unknown:
         raise EnvironmentError('Layer entries without source tests: ' + ', '.join(sorted(unknown)))
     for name in metadata_names:
         if name not in tiers:
             raise EnvironmentError('Unclassified metadata test: ' + name)
+    googletest_names = set()
+    for helper, arguments in re.findall(
+        r'(?m)^\s*(lemo_use_googletest|lemo_label_googletest)\(([^()]*)\)', text + '\n' + metadata_text
+    ):
+        registered = arguments.split()
+        googletest_names.update(registered[1:] if helper == 'lemo_use_googletest' else registered)
+    for name, tier in tiers.items():
+        command = commands.get(name, '')
+        pytest = bool(re.match(r'\S+\s+"?\$\{CMAKE_SOURCE_DIR\}/scripts/run_e2e_pytest\.py"?\s', command))
+        require_test_framework(name, tier, googletest=name in googletest_names, pytest=pytest)
     return commands, tiers
 
 
@@ -201,6 +309,12 @@ def validate_registration(tests, expected, jobs, labelled=True, complete=False, 
         command = test.get('command', [])
         if not command or not Path(command[0]).is_file():
             raise EnvironmentError('Unbuilt test executable: ' + name)
+        if labelled:
+            tier = next(iter(labels & set(TIERS.values())))
+            require_test_framework(
+                name, tier, googletest='googletest' in labels,
+                pytest=len(command) > 1 and Path(command[1]).name == 'run_e2e_pytest.py',
+            )
     return [by_name[name] for name in expected]
 
 

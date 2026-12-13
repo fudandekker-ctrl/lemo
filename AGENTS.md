@@ -72,6 +72,8 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Verification and delivery
 
+- 新增或迁移 UT、IT、E2E 时，按[测试新增与验收流程](docs/testing/README.md#test-contribution)完成分层、具名用例、注册、自检和评审。
+
 - 远端准备与测试沿用正式入口已有的 workspace、源码同步和容器生命周期管理。先核实已有复用能力；缺少模式时按授权扩展原入口，不为提速另写临时 SSH/Docker 编排。执行前说明使用的入口、复用依据和运行阶段。
 
 - For handoff, integration or authorized Git publication, read the project [lemo-delivery skill](skills/lemo-delivery/SKILL.md); report final-artifact evidence and each operation status without adding automatic delivery regressions.
