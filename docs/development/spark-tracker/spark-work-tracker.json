@@ -31924,12 +31924,12 @@
         "component": "测试质量",
         "owner": "当前 foundation UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "待验收",
+        "status": "已完成",
         "goal": "完善 modules/foundation 中 common、configuration、planning_memory、transport 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "本地直接UT交付已完成，待统筹验收；提交与push未获本轮授权，尚未执行。",
+        "next": "本模块约定直接UT已验收；后续IT/E2E按独立授权推进。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "common、configuration、planning_memory、transport直接UT补强完成：8个新增合同入口，原独立取消/准入/registry与planning owner迁移具名GTest，保留原强度。用户授权LIST形状修复及追加既有枚举20；固定binary、合法嵌套及非法形状复验通过。最终33UT入口、153次具名执行（152个不同case名；nested_failure既有专用入口重复一次）全部通过，3项工程检查通过；无IT/E2E。",
+        "note": "common、configuration、planning_memory、transport直接UT补强完成，8个新增合同入口；LIST形状与枚举修复按用户授权完成。33UT入口、153次具名执行（152个不同case名）通过，module_boundaries/task_contracts/documentation三项check通过。已对接main新框架：GTest过滤器、独立batch fixture及UT→check分层；未运行IT/E2E。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -31941,11 +31941,12 @@
         "confirmed_gaps": [],
         "pending_verification": [],
         "existing_validation": [
-          "runs/test-runner/20261213T120933Z-09323a1c/report.html：33UT入口、153次具名执行全通过；module_boundaries/task_contracts/documentation三项工程检查通过。"
+          "runs/test-runner/20261213T121815Z-c9f4daed/report.html：合并67888de97上的全部33UT入口、153次具名执行与三项check通过。",
+          "runs/test-runner/20261213T120933Z-09323a1c/report.html：整合前foundation直接UT与三项原engineering检查通过；最终证据以上述新报告为准。"
         ],
-        "published": false,
-        "accepted": false,
-        "delivery": "当前worktree未提交候选，HEAD基线4ea47be8c；实现与本地验证完成，待统筹验收；未提交、未推送。",
+        "published": true,
+        "accepted": true,
+        "delivery": "用户授权发布至origin/main：实现6fc8f798f，整合远端b0eb5ca72的框架统一改动形成67888de97；本记录随收尾提交发布。合并后33UT入口和3项check全部通过。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -31995,16 +31996,20 @@
         },
         "verification_baseline": {
           "base_revision": "4ea47be8c70d285771e05dfae76f8b363d8c7db9",
-          "source_sha256": "79099dfba9f3b2063ea3b2671c5fc896e8e409105296da9dda7f0ffff4347bc1",
+          "source_sha256": "7b2731602bda9fc415d5012d18ded39fdaed66ae27e21832655e346e7d9b3d39",
           "artifact": "build/test-runner，当前worktree受管Debug/C++17制品；固定DuckDB2.0.0/gRPC1.76.0/cppgc，依赖经正式runner来源与文件校验复用；report.json含22项制品摘要。",
-          "selection": "foundation全部直接UT，另复用实际归foundation生产职责的log_record/partition_rows；SQL配置实际归query不纳入；不运行IT/E2E。",
-          "registration": "run_tests.py --suite all --list通过；planning_owner_executor由仅本模块真实实现证明归UT，原资源/时间预算保留。"
+          "selection": "33个foundation直接UT入口（含实际归foundation职责的log_record/partition_rows），3项check；新runner按UT→CHECK执行，具名XML完整。",
+          "registration": "run_tests.py --suite all --list通过；planning_owner_executor由仅本模块真实实现证明归UT，原资源/时间预算保留。",
+          "revision": "67888de97",
+          "source_registration": "正式run_tests.py --suite all --list通过；check替代engineering，GTest每case过滤器对接上游。"
         },
         "independent_review": {
           "method": "3个未参与实现agent，独立上下文、完整隔离只读源码快照；同宿主，不是机器隔离。",
           "final_code_manifest_sha256": "1d7e9b43928279aabb5bdbf32a645bfc6d75a293d6c1ef4aa9f6f8e4bbf1ad33",
           "result": "common取消drain保障缺口已补断言并复审关闭；其余分工和枚举/binary/协议说明增量复审无可操作finding。",
-          "evidence": "runs/foundation-ut-review/review-results.json"
+          "evidence": "runs/foundation-ut-review/review-results.json",
+          "merge_manifest_sha256": "20ae54ab34382008ce8f7075bf3e81f96ce120aef7839742d41317856a04462a",
+          "merge_result": "固定完整隔离快照由独立agent只读审查冲突解决：原断言、过滤器、8个新增入口和资源预算保留，无可操作finding；其余上游改动不冒称重新全面审查。"
         },
         "iteration_evidence": [
           {
@@ -32018,7 +32023,13 @@
           "timer窄替身控制真实DownloadTimeout状态转换，不证明gRPC内部计时器/网络竞争；真实RPC、Task执行、跨进程恢复和IT/E2E未执行。",
           "LIST wire枚举与形状修复不授予Task LIST执行资格，也不承诺旧节点接受LIST；节点需匹配制品。",
           "上游实际读取固定DuckDB2.0.0的ListTypeInfo/StructTypeInfo与构造及nested_list_extract测试；未运行上游测试，未迁移引擎计算/serde。"
-        ]
+        ],
+        "publication": {
+          "implementation_commit": "6fc8f798f9d7fe71ee6e561fe1cfc81f6f33abb4",
+          "upstream": "b0eb5ca7277574eba2d360aaa2f127e1829ef84b",
+          "tested_merge": "67888de97",
+          "standard_alignment": "module-ut-standard验收目标未变；贡献框架要求移除历史C++例外，工程检查归check、Python经pytest且分层执行。保留上游cancel/client/registry迁移、batch独立fixture与命名过滤器，owner保留八具名直接UT；新runner全选复验通过。"
+        }
       },
       {
         "id": "UT-STORAGE",
