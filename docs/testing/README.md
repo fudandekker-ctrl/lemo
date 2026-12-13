@@ -298,6 +298,19 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 断言依据为[模块与自有格式职责](../reference/modules.md#内部表自有-transaction)、生产公开值合同及原固定版本编码。UT 通过只返回字符串的 FileIO 替身控制输入，不执行数据库、网络、真实文件或 Parquet 扫描；校验的是 manifest 元信息摘要及携带的数据文件描述，不宣称验证了数据文件实际内容、文件发布或提交恢复。生产实现未修改。
 
+#### CatalogStore 直接 UT
+
+状态：本轮直接 UT 补强已完成。新增 15 个具名 UT、原有 6 个 UT 场景，以及文档/模块边界检查全部通过，报告为 runs/test-runner/20261213T064120Z-0e4cbb36；独立静态复审未发现剩余可操作问题。范围限 `lemo_catalog` 的 SQLite 持久化后端；不扩展 RPC、client、事务或 Iceberg provider，不查看或运行 IT/E2E。保留既有 `catalog`、`catalog_gc` 和写入意图直接 UT；新增 `catalog_store_contract`，仅链接生产 Store、SQLite 及测试框架，禁止服务、传输与引擎依赖。每个 case 使用独立临时数据库，成功清理，失败保留路径。
+
+| 职责与缺口 | 本轮直接断言 |
+|---|---|
+| 请求恢复读取 | 未知与历史无 intent 的回执分别处理；引号/反斜线身份、Schema 顺序和完整类型保真；Prepared/Committed/Aborted 与重建后的请求；损坏及非规范载荷拒绝且状态不变 |
+| rebase 状态转换 | 身份/Schema/修订号/metadata 变更约束、未来版本和历史 Schema 不匹配；失败保留旧载荷与 seal；成功仅清 seal、保留所有权/发布证据；缺失 intent 的恢复、终态精确重放及 aborted 围栏 |
+| 持久事务原子性 | 仅在测试数据库注入 SQLite trigger：提交回执失败回滚新快照、列、head、receipt 和 intent 状态；引用组成员后项失败回滚描述和前项，移除故障后允许新输入恢复 |
+| 预留、历史与引用组 | 输入拒绝不留意图/所有权；累计 URI 字节上限回滚整批；backfill 后项冲突不留部分索引；组发布摘要/表身份、禁止嵌套、seal 描述不匹配、重复组与层次重放规则 |
+
+依据为[Catalog 持久化合同](../reference/compatibility/catalog.md)、生产公开接口及现有 durable write/rebase/reference 约束；断言直接读取持久公开状态，不以覆盖率百分比验收。SQLite trigger 故障只证明相应语句失败时的事务回滚，不证明断电、进程中途崩溃或磁盘故障恢复。未修改生产实现。
+
 #### Dataset 输出选择
 
 状态：已补用例。原盘点基线为 `51205fde1`，范围限于 `dataset` 入口中的登记、完成、失效和替换。盘点覆盖状态根据源码断言判定。行为定义见 [Master 输出管理合同](../design/master.md)和 [OutputTracker 登记与失效实现](../../modules/query/runtime/master/src/query/output_tracker.cpp)。

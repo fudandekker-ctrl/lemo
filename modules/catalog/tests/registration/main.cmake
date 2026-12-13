@@ -28,6 +28,13 @@ macro(lemo_register_catalog_tests_part_082)
 endmacro()
 
 macro(lemo_register_catalog_tests_part_084)
+  add_executable(catalog_store_contract_test modules/catalog/metastore/tests/catalog_store_contract_test.cpp)
+  target_link_libraries(catalog_store_contract_test PRIVATE lemo_catalog SQLite::SQLite3)
+  lemo_forbid_dependencies(catalog_store_contract_test lemo_catalog_client lemo_catalog_rpc lemo_transport lemo_executor lemo_spark_read_application)
+  target_compile_options(catalog_store_contract_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME catalog_store_contract COMMAND catalog_store_contract_test)
+  lemo_use_googletest(catalog_store_contract_test catalog_store_contract)
+  set_tests_properties(catalog_store_contract PROPERTIES TIMEOUT 30)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(catalog_gc_test modules/catalog/metastore/tests/catalog_gc_test.cpp)
