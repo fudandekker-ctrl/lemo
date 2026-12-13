@@ -41,6 +41,38 @@ class Contracts(unittest.TestCase):
             with patch('nightly_remote.site_config', side_effect=AssertionError('local builds do not read nightly site')):
                 self.assertEqual(runner.Runner(runner.ROOT, args).args.build_jobs, local)
 
+    def test_core_coverage_requires_raw_profiles(self):
+        args = runner.parser().parse_args(['--core-coverage', '--build-dir', 'build/core-coverage'])
+        runtime = runner.Runner(runner.ROOT, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime.output = Path(temporary)
+            with self.assertRaisesRegex(environment.EnvironmentError, 'no raw profiles'):
+                runtime.collect_core_coverage()
+
+    def test_core_coverage_exports_selected_binary_and_source_evidence(self):
+        args = runner.parser().parse_args(['--core-coverage', '--build-dir', 'build/core-coverage'])
+        runtime = runner.Runner(runner.ROOT, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime.output = Path(temporary)
+            profiles = runtime.output / 'coverage' / 'profiles'
+            profiles.mkdir(parents=True)
+            (profiles / 'test.profraw').write_bytes(b'profile')
+            binary = runtime.output / 'native-test'
+            binary.write_bytes(b'binary')
+            runtime.report['main_registration'] = [{'command': [str(binary)]}]
+            commands = []
+            def command(argv, **kwargs):
+                commands.append(list(map(str, argv)))
+                return SimpleNamespace(stdout=json.dumps({'data': [{'files': [
+                    {'filename': 'task_runtime.cpp', 'summary': {'lines': {'count': 2, 'covered': 1}}}]}]}))
+            with patch.object(runtime, 'command', side_effect=command), patch.object(runner.shutil, 'which', side_effect=lambda name: '/llvm/' + name):
+                runtime.collect_core_coverage()
+            self.assertEqual(commands[0][1:3], ['merge', '-sparse'])
+            self.assertEqual(commands[1][1:3], ['export', str(binary)])
+            self.assertEqual(len(runtime.report['core_coverage']['sources_sha256']), 4)
+            self.assertEqual(runtime.report['core_coverage']['files']['task_runtime.cpp']['lines']['covered'], 1)
+            self.assertTrue(Path(runtime.report['core_coverage']['export']).is_file())
+
     def setUp(self):
         from unittest.mock import patch
         isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': ''})
@@ -457,6 +489,7 @@ class Contracts(unittest.TestCase):
                 root = Path(tmp)
                 args = runner.parser().parse_args(['--tests', 'module_boundaries', mode])
                 instance = runner.Runner(root, args)
+                instance.report['layers'] = {'module_boundaries': 'tooling'}
                 env = Mock(grpc_prefix='/verified/grpc')
                 env.identity.return_value = {}
                 del env.component_package_info

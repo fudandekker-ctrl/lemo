@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cluster/registry.hpp"
 #include <iostream>
 
@@ -6,9 +7,7 @@ void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 }
-int main(int argc, char **argv) {
-    try {
-        require(argc == 2, "expected a Registry identity case");
+void run_contract(const std::string &name) {
         unsigned reads = 0;
         lemo::ClusterRegistry registry(60000, 100, [&](const auto &, const auto &) {
             ++reads;
@@ -27,10 +26,18 @@ int main(int argc, char **argv) {
         const lemo::Endpoint endpoint{"127.0.0.1", 12345};
         const auto registration = registry.register_worker("worker-a", "incarnation-a", endpoint);
         const auto before = registry.members().front();
-        const std::string name = argv[1];
         if (name == "retry") {
             require(registry.register_worker("worker-a", "incarnation-a", endpoint) == registration &&
                 reads == 1, "lost ACK retry replaced registration or repeated verification");
+        } else if (name == "stale-incarnation" || name == "stale-registration") {
+            auto inventory = before.inventory;
+            inventory.resource_revision += 1;
+            require(!registry.heartbeat_report("worker-a",
+                name == "stale-incarnation" ? "incarnation-old" : "incarnation-a",
+                name == "stale-registration" ? "registration-old" : registration, inventory),
+                "stale sender updated the live member");
+            require(registry.members().front().inventory.resource_revision == before.inventory.resource_revision &&
+                reads == 1, "stale report changed inventory or invoked reverse verification");
         } else {
             bool rejected = false;
             try {
@@ -53,8 +60,13 @@ int main(int argc, char **argv) {
             members.front().reserved == before.reserved && members.front().occupied == before.occupied,
             "registration retry or conflict changed the existing member ledger");
         std::cout << "PASS " << name << '\n';
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+}
+TEST(RegistryIdentity, StaleIncarnation) { run_contract("stale-incarnation"); }
+TEST(RegistryIdentity, StaleRegistration) { run_contract("stale-registration"); }
+TEST(RegistryIdentity, Retry) { run_contract("retry"); }
+TEST(RegistryIdentity, EndpointConflict) { run_contract("endpoint-conflict"); }
+TEST(RegistryIdentity, IdentityConflict) { run_contract("identity-conflict"); }
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }
