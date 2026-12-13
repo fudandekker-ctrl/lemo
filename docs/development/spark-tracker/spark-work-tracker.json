@@ -31966,8 +31966,8 @@
         "owner_line": "模块 UT",
         "status": "已完成",
         "goal": "完成整个modules/storage的files/formats直接UT职责验收；全部约定职责/断言、独立审查及最终验证齐备才关闭。",
-        "scope_note": "仅storage全部生产职责及直接UT、配套注册和文档；必要外部依赖窄替身不修改生产transport/SDK；不运行或修复IT/E2E，不提交推送。",
-        "next": "整模块直接UT本地验收完成；提交/推送需另行授权。",
+        "scope_note": "仅storage全部生产职责及直接UT、配套注册和文档；必要外部依赖窄替身不修改生产transport/SDK；不运行或修复IT/E2E，不自动提交推送；本次用户已明确授权发布origin/main。",
+        "next": "整模块直接UT已完成并发布origin/main；其他模块沿各自任务卡选择。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
         "note": "用户授权完整storage模块UT，不以单批替代模块完成。基于996d68cc0，按15组完成15个生产cpp及相关helper职责盘点；新增10个独立GoogleTest入口、194个具名case。生产实现未改；16个既有+10个新入口按最终源码等价复用/聚焦复验，合计26入口、195 GTest+15既有standalone=210报告场景通过；独立隔离静态审查及最终夹具复审未发现可操作问题。",
         "current_baseline": {
@@ -32000,11 +32000,21 @@
             "report": "runs/test-runner/20261213T103128Z-42b782b5/report.json",
             "result": "passed",
             "scope": "最终工程检查：documentation、module_boundaries、file_io_contracts、file_io_binding_api全部通过。"
+          },
+          {
+            "report": "runs/test-runner/20261213T113328Z-e9b86795/report.html",
+            "result": "passed",
+            "scope": "合并main 5e954fe62后的整合制品a8570e0aa；storage26+cluster44共70直接UT入口、393 GTest+27既有standalone=420报告场景全部通过。新固定DuckDB2.0.0/static ICU组件09f8bbf82eaeab59bd2d25bc经runner校验复用。"
+          },
+          {
+            "report": "runs/test-runner/20261213T114303Z-1c172e27/report.json",
+            "result": "passed",
+            "scope": "合并后module_boundaries、task_contracts、file_io_contracts、file_io_binding_api和documentation工程检查通过。"
           }
         ],
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "整模块直接UT、独立隔离静态审查及正式runner验证完成；本轮未提交、未推送，未修改生产实现。",
+        "delivery": "代码已于2026-12-13发布至origin/main，源码提交8cc9af9ad、整合制品a8570e0aa。合并最新main 5e954fe62，Task124及静态ICU依赖基线的storage/cluster全部70直接UT入口420报告场景通过；模块边界、Task/FileIO工程检查与文档检查通过。未执行IT/E2E，不外推全仓或真实远端互操作。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32150,6 +32160,14 @@
           "method": "两名未参与实现的独立agent，完整隔离源码快照lemo-storage-ut-review-4u3gdhnc及V1/V2/V3 manifest；分别覆盖local/Parquet/注册与remote/native/external假件，最终小范围夹具修订复审。",
           "result": "未发现可操作问题；HDFS Connect/Open/BlockLocations失败恢复与延迟取消的初始证据缺口已补6个具名case并复审。",
           "limits": "静态审查未独立运行；不声称真实SDK ABI/network或S3多结果防御分支已测试。"
+        },
+        "publication": {
+          "source_revision": "8cc9af9ad",
+          "validated_merge_revision": "a8570e0aa9207712a54116ae43ef8f8d57f6617e",
+          "integrated_main": "5e954fe625249e68864a8bf09ea45cbd5fd0d113",
+          "target": "origin refs/heads/main",
+          "status": "pushed",
+          "standard_alignment": "最新main的module-ut-standard/test-contribution未变；新Task124和static ICU使原运行依赖证据需补验，已按两个模块全部直接UT重验。无冲突整合，原测试/私有RPC接缝行为保留。"
         }
       },
       {
@@ -32519,7 +32537,7 @@
         "status": "已完成",
         "goal": "完成整个modules/cluster的成员/容量、协议/客户端、Worker承载直接UT职责验收；逐项断言、独立审查及最终报告齐备才完成。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "整模块直接UT本地验收完成；提交/推送需另行授权。",
+        "next": "整模块直接UT已完成并发布origin/main；其他模块沿各自任务卡选择。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
         "note": "基于996d68cc0完成27个生产cpp及相关helper职责盘点；新增19个GoogleTest入口、182个具名case。原29个UT入口中4个实际网络入口改归IT，task_protocol内原网络子流程保留为独立IT case；本轮不运行IT。最终源码对应44个直接UT入口、198 GTest+12既有standalone=210报告场景通过。三个独立agent隔离静态审查及V6复审无遗留可操作问题。",
         "current_baseline": {
@@ -32547,11 +32565,21 @@
             "report": "runs/test-runner/20261213T112740Z-1cb08fc6/report.json",
             "result": "passed",
             "scope": "最终工程检查：documentation、module_boundaries、task_contracts通过。"
+          },
+          {
+            "report": "runs/test-runner/20261213T113328Z-e9b86795/report.html",
+            "result": "passed",
+            "scope": "合并main 5e954fe62后的整合制品a8570e0aa；storage26+cluster44共70直接UT入口、393 GTest+27既有standalone=420报告场景全部通过。新固定DuckDB2.0.0/static ICU组件09f8bbf82eaeab59bd2d25bc经runner校验复用。"
+          },
+          {
+            "report": "runs/test-runner/20261213T114303Z-1c172e27/report.json",
+            "result": "passed",
+            "scope": "合并后module_boundaries、task_contracts、file_io_contracts、file_io_binding_api和documentation工程检查通过。"
           }
         ],
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "直接UT、独立隔离审查与正式runner验证闭环。仅生产改动为Worker客户端私有RPC薄适配提取；公共接口、协议、状态、重试及资源预算保持原样。本轮未提交、未推送；上一轮storage未提交改动保留。",
+        "delivery": "代码已于2026-12-13发布至origin/main，源码提交8cc9af9ad、整合制品a8570e0aa。合并最新main 5e954fe62，Task124及静态ICU依赖基线的storage/cluster全部70直接UT入口420报告场景通过；模块边界、Task/FileIO工程检查与文档检查通过。未执行IT/E2E，不外推全仓或真实远端互操作。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32706,6 +32734,14 @@
           "method": "三名未参与实现的独立agent，完整隔离源码快照lemo-cluster-ut-review-m_6woa9e；V1-V6 manifest及修订复审；未运行测试，不冒称独立动态复验。",
           "result": "无遗留可操作问题；初始短退避时间窗、同步RPC假件回调时序、计数无锁读取已修订；非空scan交接与metadata header预算证据缺口已补齐。首轮暴露的异常类型及Range夹具Schema修订由对应reviewer定向复审。",
           "limits": "不证明真实transport/SDK/network或产品IT/E2E；不将审查无finding写成全面正确。"
+        },
+        "publication": {
+          "source_revision": "8cc9af9ad",
+          "validated_merge_revision": "a8570e0aa9207712a54116ae43ef8f8d57f6617e",
+          "integrated_main": "5e954fe625249e68864a8bf09ea45cbd5fd0d113",
+          "target": "origin refs/heads/main",
+          "status": "pushed",
+          "standard_alignment": "最新main的module-ut-standard/test-contribution未变；新Task124和static ICU使原运行依赖证据需补验，已按两个模块全部直接UT重验。无冲突整合，原测试/私有RPC接缝行为保留。"
         }
       },
       {
