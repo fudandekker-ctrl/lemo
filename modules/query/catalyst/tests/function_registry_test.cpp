@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -180,7 +181,23 @@ void registry_contract() {
     rejects<UnsupportedAnalysisPath>([&] { empty->clear(); });
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){identifier_and_node_contract();info_contract();registry_contract();}); std::cout << "Function registry contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystFunctionRegistry, IdentifierAndNodeContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { identifier_and_node_contract(); });
+}
+
+TEST(CatalystFunctionRegistry, InfoContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { info_contract(); });
+}
+
+TEST(CatalystFunctionRegistry, RegistryContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { registry_contract(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

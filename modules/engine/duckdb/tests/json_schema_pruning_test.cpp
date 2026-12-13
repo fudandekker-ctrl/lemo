@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -314,10 +315,33 @@ void round_trips(Fixture &f) {
     check(f.rule->apply(reverse_plan)->fast_equals(*reverse_plan), "to_json(from_json(text)) must retain parsing and serialization");
 }
 } // namespace
-int main() {
-    try {
-        lemo::test::initialize_planner_conf(); e::PlanningHeapHost heap;
-        heap.invoke([](e::PlanningOwnerAccess &) { Fixture f; scalar_and_struct(f); arrays_and_refusals(f); round_trips(f); });
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystJsonSchemaPruning, ScalarAndStruct) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        scalar_and_struct(f);
+    });
+}
+
+TEST(CatalystJsonSchemaPruning, ArraysAndRefusals) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        arrays_and_refusals(f);
+    });
+}
+
+TEST(CatalystJsonSchemaPruning, RoundTrips) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        round_trips(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

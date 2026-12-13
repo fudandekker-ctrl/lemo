@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_math.hpp"
 #include <cmath>
 #include <duckdb/function/cast/cast_function_set.hpp>
@@ -280,4 +281,71 @@ void restoration(){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;matrix(f);null_scale(f);contracts(f);cached_scale();native_precision_state(f);metadata_and_folding(f);restoration();});host.close();std::cout<<"Native RoundBase family passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystRound, Matrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystRound, NullScale) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        null_scale(f);
+    });
+    host.close();
+}
+
+TEST(CatalystRound, Contracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystRound, CachedScale) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        cached_scale();
+    });
+    host.close();
+}
+
+TEST(CatalystRound, NativePrecisionState) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        native_precision_state(f);
+    });
+    host.close();
+}
+
+TEST(CatalystRound, MetadataAndFolding) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        metadata_and_folding(f);
+    });
+    host.close();
+}
+
+TEST(CatalystRound, Restoration) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        restoration();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

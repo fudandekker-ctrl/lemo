@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/limit_push_down_through_window.hpp"
 #include "lemo/catalyst/optimizer/infer_window_group_limit.hpp"
@@ -266,4 +267,32 @@ void native_and_batch() {
     }
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){lemo::test::initialize_planner_conf();extraction();shapes();native_and_batch();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+
+TEST(CatalystInferWindowGroupLimit, Extraction) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        extraction();
+    });
+}
+
+TEST(CatalystInferWindowGroupLimit, Shapes) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        shapes();
+    });
+}
+
+TEST(CatalystInferWindowGroupLimit, NativeAndBatch) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        native_and_batch();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

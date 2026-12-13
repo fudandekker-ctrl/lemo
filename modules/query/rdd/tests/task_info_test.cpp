@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Oracle: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // scheduler/TaskInfo.scala, scheduler/TaskLocality.scala and TaskState.scala.
 // These assertions derive from those definitions, not a migrated Scala suite.
@@ -243,17 +244,28 @@ void real_event_payloads() {
     // Null fields above test no Task execution or scheduler handler.
 }
 }
-int main() {
-    try {
-        enumerations();
-        construction_and_states();
-        durations();
-        clones();
-        real_event_payloads();
-        std::cout << "TaskInfo, TaskState and TaskLocality metadata contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+
+TEST(TaskInfo, Enumerations) {
+    enumerations();
+}
+
+TEST(TaskInfo, ConstructionAndStates) {
+    construction_and_states();
+}
+
+TEST(TaskInfo, Durations) {
+    durations();
+}
+
+TEST(TaskInfo, Clones) {
+    clones();
+}
+
+TEST(TaskInfo, RealEventPayloads) {
+    real_event_payloads();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

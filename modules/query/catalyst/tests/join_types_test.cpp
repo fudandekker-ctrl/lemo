@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -101,7 +102,23 @@ void lateral_and_asof() {
     }
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){parser_and_inner_like(); wrappers_and_existence(); lateral_and_asof();}); std::cout << "Join type contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystJoinTypes, ParserAndInnerLike) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { parser_and_inner_like(); });
+}
+
+TEST(CatalystJoinTypes, WrappersAndExistence) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { wrappers_and_existence(); });
+}
+
+TEST(CatalystJoinTypes, LateralAndAsof) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { lateral_and_asof(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

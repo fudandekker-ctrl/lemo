@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/list_query.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
@@ -273,7 +274,20 @@ void join_gate() {
     check(gate(t) && gate(planning_node<Opaque>(t, true)), "deterministic nonfoldable ordinary expression remains join evaluable");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { nodes(); join_gate(); });host.close(); std::cout << "ListQuery/Exists and source canEvaluateWithinJoin contracts passed\n"; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystPredicateSubquery, Nodes) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { nodes(); });
+    host.close();
+}
+
+TEST(CatalystPredicateSubquery, JoinGate) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { join_gate(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

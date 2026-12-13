@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/execution/planning_heap.hpp"
@@ -117,4 +118,23 @@ void native_evaluation_boundary(){
     rejects([&]{make<GlobalLimit>(null,child)->stats({});},"non-NULL native INTEGER");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){output_sizes_and_widths();row_boundaries();native_evaluation_boundary();});std::cout<<"Unary size-only statistics and native constant contract passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystUnaryStatistics, OutputSizesAndWidths) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { output_sizes_and_widths(); });
+}
+
+TEST(CatalystUnaryStatistics, RowBoundaries) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { row_boundaries(); });
+}
+
+TEST(CatalystUnaryStatistics, NativeEvaluationBoundary) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { native_evaluation_boundary(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

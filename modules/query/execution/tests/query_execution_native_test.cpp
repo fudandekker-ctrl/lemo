@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <cstdlib>
 #include <unistd.h>
 #include "../../rdd/tests/context_fixture.hpp"
@@ -372,7 +373,8 @@ void failure_boundaries(const Directory &directory,const TableDefinition &fixed)
     }
 }
 }
-int main() {
+
+static int run_contract() {
     try {Directory directory;auto fixed=files(directory);
         e::PlanningHeapHost host;
         host.invoke([&](e::PlanningOwnerAccess &) {
@@ -380,5 +382,18 @@ int main() {
             actual_query(directory,fixed);cartesian_query(directory,fixed);failure_boundaries(directory,fixed);
         });
         directory.success=true;std::cout<<"native QueryExecution read chain passed\n";return 0;
-    } catch (const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+    } catch (const std::exception &error) {ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(SparkQueryExecutionNative, NativeQueryExecutionWithFixedSource) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

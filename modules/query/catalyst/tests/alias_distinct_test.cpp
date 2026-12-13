@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -110,4 +111,18 @@ void distinct_contracts(){
     check(dynamic_cast<const c::Aggregate*>(&*optimized)&&optimized->children()[0]==source&&optimized->missing_input().empty(),"real Once/FixedPoint batches consume both source rules in order");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){alias_contracts();distinct_contracts();});std::cout<<"Alias and distinct source-rule contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystAliasDistinct, AliasContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { alias_contracts(); });
+}
+
+TEST(CatalystAliasDistinct, DistinctContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { distinct_contracts(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

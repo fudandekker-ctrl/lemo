@@ -15,12 +15,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import uuid
 import xml.etree.ElementTree as ET
 
 from bootstrap_provenance import fingerprint
+from e2e_case_selection import declared_workflow_cases, workflow_commands
 from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +36,7 @@ def foundation_only(selection, prepare_targets=()):
 
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
+    'pg_frontend_contracts': ('ut', 'test_pg_frontend_contracts.py'),
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
     'hdfs_writer_contract': ('it', 'test_hdfs_writer_contract.py'),
     'duckdb_initialization': ('tooling', 'test_duckdb_initialization.py'),
@@ -69,6 +72,92 @@ AUXILIARY = {
 }
 
 
+# Existing standalone contracts are exempt by exact entry name and layer.
+# Keep native and non-C++ exceptions separate so native migrations can remove entries.
+NON_CPP_UT = {'console_diagnostics', 'hudi_adapter_unit'}
+LEGACY_FRAMEWORK_ENTRIES = {
+    'ut': {
+        'artifact_registry_batch_conflict',
+        'artifact_registry_revoke_drain',
+        'cancellation_callback_failure',
+        'cancellation_check_exception',
+        'cancellation_copied_context',
+        'cancellation_expired_wait',
+        'cancellation_revoke_all',
+        'catalog_write_abort_restart',
+        'catalog_write_payload_conflict',
+        'catalog_write_reservation_rollback',
+        'coordinator_admission_missing_hooks',
+        'coordinator_admission_missing_owner',
+        'coordinator_shared_domain',
+        'dag_installation_abort_fence',
+        'dag_installation_duplicate_stage',
+        'file_io_capability_failure',
+        'file_io_capability_metadata_only',
+        'file_io_capability_native',
+        'hdfs_file_io_identity',
+        'hdfs_file_io_namespace',
+        'hdfs_file_io_stopped_location',
+        'local_file_io_embedded_nul',
+        'local_file_io_empty',
+        'local_file_io_identity',
+        'local_file_io_non_normalized',
+        'local_file_io_remote',
+        'memory_admission_headroom_overflow',
+        'memory_admission_tiny_limit',
+        'memory_admission_unknown_rss_recovery',
+        'parameter_spellings_alias_conflict',
+        'parameter_spellings_repeatable',
+        'parameter_spellings_role_isolation',
+        'parameter_spellings_unknown',
+        'pg_adapter_missing_block',
+        'pg_adapter_null_query',
+        'pg_adapter_source_count',
+        'pg_session_partitions',
+        'pg_session_principal',
+        'planning_owner_nested_failure',
+        'resource_rejection_invalid_budget',
+        'resource_rejection_invalid_id',
+        'resource_rejection_oversized_id',
+        'resource_rejection_stale_revision',
+        'result_stream_empty_eof',
+        'result_stream_schema_name',
+        'result_stream_stop_after_eof',
+        'rpc_admission_cancelled',
+        'rpc_admission_count',
+        'rpc_admission_key',
+        'rpc_admission_size',
+        'rpc_admission_timeout',
+        's3_file_io_identity',
+        's3_file_io_invalid_bucket',
+        's3_file_io_missing_object',
+        's3_file_io_unsafe_selector',
+        'task_admission_context_failure',
+        'task_admission_reconciling',
+        'task_admission_registration_pending',
+        'task_admission_stale_registration',
+        'task_admission_stopping',
+        'transaction_admission_identity',
+        'transaction_admission_mode',
+        'transaction_admission_revision',
+    },
+    'it': {
+        'cluster_membership_gc',
+        'iceberg_partition_overwrite_hdfs_real',
+        'iceberg_upload_inode_hdfs_real',
+        'transport_channel_reuse_scale',
+    },
+}
+
+
+def require_test_framework(name, tier, *, googletest, pytest):
+    if tier == 'e2e' and not pytest:
+        raise EnvironmentError(f'E2E entry {name} must use run_e2e_pytest.py')
+    if tier in LEGACY_FRAMEWORK_ENTRIES and not googletest:
+        if name not in LEGACY_FRAMEWORK_ENTRIES[tier] and not (tier == 'ut' and name in NON_CPP_UT):
+            raise EnvironmentError(f'{tier.upper()} entry {name} must register GoogleTest')
+
+
 def source_tests(root):
     """The CMake source owns expected names; optional dependencies cannot hide them."""
     text = cmake_test_sources.source_text(root)
@@ -83,17 +172,47 @@ def source_tests(root):
                 raise EnvironmentError('Duplicate tier for ' + name)
             tiers[name] = tier
     commands = dict(re.findall(r'add_test\(NAME\s+(\w+)\s+COMMAND\s+(.*?)\)\s*', text, re.S))
+    workflows = re.findall(r'lemo_add_e2e_workflows\(\s*(\w+)\s+(--[\w-]+)\s+(.*?)\)', text, re.S)
+    for name, mode, arguments in workflows:
+        if name in commands:
+            raise EnvironmentError('Duplicate source test: ' + name)
+        try:
+            declaration = shlex.split(arguments)
+            if mode == '--fallback-workflow':
+                fallback_id, expanded_mode, *declaration = declaration
+                if not fallback_id or expanded_mode != '--cases':
+                    raise ValueError('A master scan replay fallback requires --cases')
+                workflow_commands(name, '--cases', declaration)
+            else:
+                workflow_commands(name, mode, declaration)
+        except ValueError as error:
+            raise EnvironmentError(f'Invalid E2E case declaration for {name}: {error}') from error
+        commands[name] = (
+            '"${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" '
+            f'{name} {mode} {arguments}'
+        )
     for name in commands:
         if name not in tiers:
             raise EnvironmentError('Unclassified source test: ' + name)
     service = root / 'modules/catalog/service/CMakeLists.txt'
-    metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', cmake_test_sources.source_text(root, service.relative_to(root)))) if service.exists() else set()
+    metadata_text = cmake_test_sources.source_text(root, service.relative_to(root)) if service.exists() else ''
+    metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', metadata_text))
     unknown = set(tiers) - set(commands) - metadata_names
     if unknown:
         raise EnvironmentError('Layer entries without source tests: ' + ', '.join(sorted(unknown)))
     for name in metadata_names:
         if name not in tiers:
             raise EnvironmentError('Unclassified metadata test: ' + name)
+    googletest_names = set()
+    for helper, arguments in re.findall(
+        r'(?m)^\s*(lemo_use_googletest|lemo_label_googletest)\(([^()]*)\)', text + '\n' + metadata_text
+    ):
+        registered = arguments.split()
+        googletest_names.update(registered[1:] if helper == 'lemo_use_googletest' else registered)
+    for name, tier in tiers.items():
+        command = commands.get(name, '')
+        pytest = bool(re.match(r'\S+\s+"?\$\{CMAKE_SOURCE_DIR\}/scripts/run_e2e_pytest\.py"?\s', command))
+        require_test_framework(name, tier, googletest=name in googletest_names, pytest=pytest)
     return commands, tiers
 
 
@@ -101,7 +220,11 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     for optional in ('pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
-                     'pg_hdfs_iceberg_master_scan_real', 'transport_channel_reuse_scale', 'cluster_membership_gc'):
+                     'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real',
+                     'pg_hdfs_iceberg_master_scan_join_pruning_real',
+                     'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real',
+                     'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'transport_channel_reuse_scale',
+                     'cluster_membership_gc'):
         if optional not in names:
             main.discard(optional)
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
@@ -137,7 +260,7 @@ def features_for(selection, commands, prepare_targets=()):
                 {'native', 'cppgc'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set())
     for name in selection['main']:
         body = commands[name]
-        for marker, feature in [('LEMO_S3_TEST_PYTHON', 'python'),
+        for marker, feature in [('LEMO_S3_TEST_PYTHON', 'python'), ('LEMO_PYTEST_PYTHON', 'pytest'),
                                 ('LEMO_DUCKDB_EXTENSIONS', 'extensions'),
                                 ('LEMO_HUDI', 'hudi'), ('LEMO_METADATA_ORACLE', 'oracle'),
                                 ('LEMO_METADATA_BINARY', 'metadata'), ('LEMO_ICEBERG_FIXTURE', 'fixture')]:
@@ -153,6 +276,8 @@ def features_for(selection, commands, prepare_targets=()):
         features.update({'native', 'hdfspp'})
     if selection['metadata']:
         features.add('metadata')
+    if any(AUXILIARY[name][0] == 'e2e' for name in selection['auxiliary']):
+        features.add('pytest')
     if {'resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python'} & set(selection['auxiliary']):
         features.add('python')
     if features & {'extensions', 'fixture'}:
@@ -184,6 +309,12 @@ def validate_registration(tests, expected, jobs, labelled=True, complete=False, 
         command = test.get('command', [])
         if not command or not Path(command[0]).is_file():
             raise EnvironmentError('Unbuilt test executable: ' + name)
+        if labelled:
+            tier = next(iter(labels & set(TIERS.values())))
+            require_test_framework(
+                name, tier, googletest='googletest' in labels,
+                pytest=len(command) > 1 and Path(command[1]).name == 'run_e2e_pytest.py',
+            )
     return [by_name[name] for name in expected]
 
 
@@ -253,6 +384,70 @@ def junit_results(path, namespace, expected):
     return results
 
 
+def googletest_cases(path):
+    if not path.is_file():
+        return []
+    try:
+        cases = ET.parse(path).iter('testcase')
+        results = []
+        for case in cases:
+            failures = case.findall('failure')
+            status = ('not-run' if case.get('status') == 'notrun'
+                      else 'failed' if failures else 'skipped'
+                      if case.find('skipped') is not None or case.get('result') == 'skipped'
+                      else 'passed')
+            results.append({
+                'name': case.attrib['classname'] + '.' + case.attrib['name'],
+                'status': status,
+                'detail': '\n'.join(failure.text or failure.get('message', '') for failure in failures),
+            })
+        return results
+    except (ET.ParseError, KeyError):
+        return []
+
+
+def attach_pytest_cases(result, output):
+    directory = output / 'pytest'
+    checkpoint = directory / (result['name'] + '.json')
+    case_xml = directory / (result['name'] + '.xml')
+    try:
+        cases = json.loads(checkpoint.read_text())
+    except (OSError, ValueError):
+        cases = []
+    # JUnit contains terminal outcomes, including aggregated teardown errors.
+    # The checkpoint keeps collection and progress when XML cannot be finalized.
+    try:
+        xml_cases = list(ET.parse(case_xml).iter('testcase'))
+    except (OSError, ET.ParseError):
+        xml_cases = []
+    if not cases:
+        for item in xml_cases:
+            failure = next((node for node in item if node.tag in ('failure', 'error')), None)
+            skipped = item.find('skipped')
+            case = {'name': item.get('name', ''),
+                    'status': 'failed' if failure is not None else 'skipped' if skipped is not None else 'passed',
+                    'seconds': float(item.get('time', '0'))}
+            if failure is not None:
+                case['detail'] = failure.text or failure.get('message', '')
+            cases.append(case)
+    for case in cases:
+        if case['status'] == 'running':
+            case['status'] = 'failed'
+            case['detail'] = 'Execution ended before pytest recorded case completion'
+    result['case_results'] = cases
+    if case_xml.is_file():
+        result['case_log'] = str(case_xml)
+        result['case_log_label'] = 'pytest JUnit XML'
+    elif checkpoint.is_file():
+        result['case_log'] = str(checkpoint)
+        result['case_log_label'] = 'pytest checkpoint'
+    if result['status'] == 'passed' and (not cases or any(
+        case['status'] in ('failed', 'not-run') for case in cases
+    )):
+        result['status'] = 'failed'
+        result['case_error'] = 'pytest case results are missing or incomplete'
+
+
 def auxiliary_timeout(name, env, default):
     """Only an explicit remote-observation config may opt out of its process deadline."""
     path = env.get('LEMO_TPCDS_REMOTE_CONFIG') if name == 'tpcds_remote' else None
@@ -302,9 +497,11 @@ def parser():
     result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Select remote native tests: prepare-only builds; execute-only runs; check-only validates readiness without compilation')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
+    result.add_argument('--pg-coverage', action='store_true', help='Collect LLVM coverage for PostgreSQL frontend owners; use a dedicated --build-dir')
+    result.add_argument('--core-coverage', action='store_true', help='Instrument core control-plane owners and collect LLVM coverage; use a dedicated --build-dir')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
-    result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
+    result.add_argument('--case', help='Select one case from pg_resident or a migrated Spark SQL entry')
     result.add_argument('--spark-sql-regression-manifest', type=Path,
                         help='Replay a pinned Spark SQL input with spark_sql_grouping')
     result.add_argument('--spark-sql-regression-input',
@@ -511,17 +708,48 @@ class Runner:
         for name in selection['auxiliary']:
             if not (self.root / 'scripts' / AUXILIARY[name][1]).is_file():
                 raise EnvironmentError('Missing auxiliary test module: ' + name)
-        if self.args.case and selection != {'main': ['pg_resident'], 'auxiliary': [], 'metadata': []}:
-            raise EnvironmentError('--case requires exactly --tests pg_resident')
         if self.args.case:
-            choices = []
-            for node in ast.walk(ast.parse((self.root / 'scripts/test_pg_resident.py').read_text())):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == 'add_argument' and node.args
-                        and isinstance(node.args[0], ast.Constant) and node.args[0].value == '--case'):
-                    choices = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'choices')
-            if self.args.case not in choices:
-                raise EnvironmentError('Unknown pg_resident case: ' + self.args.case)
+            from spark_sql_grouping_cases import GROUPING_ENTRY_CASES
+            from spark_sql_value_cases import VALUE_ENTRY_CASES
+            from spark_sql_insert_cases import INSERT_ENTRY_CASES
+            from spark_sql_range_cases import RANGE_CASE_IDS
+            from spark_sql_select_cases import SPARK_SQL_CASES
+            from spark_sql_session_cases import SESSION_ENTRY_CASES
+            from spark_sql_temporal_cases import TEMPORAL_CASES
+
+            spark_cases = {'spark_sql_range': RANGE_CASE_IDS, **INSERT_ENTRY_CASES}
+            spark_cases.update((entry, tuple(case[0] for case in cases))
+                               for entry, cases in SPARK_SQL_CASES.items())
+            spark_cases.update((entry, tuple(case.__name__ for case in cases))
+                               for entry, cases in SESSION_ENTRY_CASES.items())
+            spark_cases.update((entry, tuple(case[0] for case in cases))
+                               for entry, cases in TEMPORAL_CASES.items())
+            spark_cases.update((entry, tuple(case.__name__ for case in cases))
+                               for entry, cases in {**GROUPING_ENTRY_CASES, **VALUE_ENTRY_CASES}.items())
+            if self.args.spark_sql_regression_manifest:
+                if self.args.case != 'upstream_sql_replay':
+                    raise EnvironmentError('With --case, a Spark SQL regression manifest requires upstream_sql_replay')
+                spark_cases['spark_sql_grouping'] += ('upstream_sql_replay',)
+            names = selection['main']
+            entry = names[0] if len(names) == 1 and not selection['auxiliary'] and not selection['metadata'] else None
+            workflow_cases = declared_workflow_cases(shlex.split(commands[entry])) if entry in commands else ()
+            if workflow_cases:
+                if self.args.case not in workflow_cases:
+                    raise EnvironmentError(f'Unknown {entry} case: {self.args.case}')
+            elif entry in spark_cases:
+                if self.args.case not in spark_cases[entry]:
+                    raise EnvironmentError(f'Unknown {entry} case: {self.args.case}')
+            elif entry == 'pg_resident':
+                choices = []
+                for node in ast.walk(ast.parse((self.root / 'scripts/test_pg_resident.py').read_text())):
+                    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == 'add_argument' and node.args
+                            and isinstance(node.args[0], ast.Constant) and node.args[0].value == '--case'):
+                        choices = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'choices')
+                if self.args.case not in choices:
+                    raise EnvironmentError('Unknown pg_resident case: ' + self.args.case)
+            else:
+                raise EnvironmentError('--case requires exactly one entry with selectable cases')
         self.report['layers'] = {name: tiers[name] for name in selection['main'] + selection['metadata']}
         if (not self.args.prepare_target and self.args.build_dir == Path('build/test-runner') and selection['main']
                 and set(selection['main']) <= SCRIPT_ONLY_MAIN):
@@ -586,6 +814,13 @@ class Runner:
                            '-DLEMO_GRPC_PREFIX=' + dependency_prefix,
                            '-DLEMO_FAST_DEBUG_LINK=' + ('ON' if self.args.debug_link_mode == 'fast' else 'OFF'),
                            *compiler_arguments]
+        coverage = (getattr(self.args, 'core_coverage', False) or getattr(self.args, 'pg_coverage', False))
+        if coverage and self.build == self.root / 'build/test-runner':
+            raise EnvironmentError('--core-coverage requires a dedicated --build-dir')
+        if self.args.pg_coverage and self.args.core_coverage:
+            raise EnvironmentError('Select only one of --pg-coverage and --core-coverage')
+        cache_arguments.append('-DLEMO_PG_COVERAGE=' + ('ON' if self.args.pg_coverage else 'OFF'))
+        cache_arguments.append('-DLEMO_CORE_COVERAGE=' + ('ON' if self.args.core_coverage else 'OFF'))
         self.report['build_cache'] = {'compiler_launcher': cache_launcher, 'grpc_prefix': dependency_prefix}
         cache_status = ('enabled' if cache_launcher else
                         'disabled by request' if self.args.compiler_cache == 'off' else
@@ -652,6 +887,8 @@ class Runner:
             if (saved.get('debug_link_mode', 'standard') != self.args.debug_link_mode
                     or saved.get('compiler_cache', '') != cache_launcher
                     or saved.get('script_tests_only', False) != script_tests_only
+                    or saved.get('core_coverage', False) != self.args.core_coverage
+                    or saved.get('pg_coverage', False) != self.args.pg_coverage
                     or saved.get('foundation_tests_only', False) != foundation_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
@@ -690,7 +927,7 @@ class Runner:
                 'compiler_cache': cache_launcher, 'debug_link_mode': self.args.debug_link_mode,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
                 'build_type': self.args.build_type, 'optimization': self.args.optimization, 'script_tests_only': script_tests_only,
-                'foundation_tests_only': foundation_tests_only,
+                'foundation_tests_only': foundation_tests_only, 'core_coverage': self.args.core_coverage, 'pg_coverage': self.args.pg_coverage,
                 'metadata_configuration': environment.metadata_configuration() if 'metadata' in features else None,
                 'registration': registrations}, indent=2) + '\n')
         if selection['metadata']:
@@ -715,8 +952,57 @@ class Runner:
             elif any(saved.get('metadata_artifacts_sha256', {}).get(k) != v for k, v in metadata_artifacts.items()):
                 raise EnvironmentError('Prepared metadata binary changed; use --prepare-only')
 
+    def collect_core_coverage(self):
+        directory = self.output / 'coverage'
+        profiles = sorted((directory / 'profiles').glob('*.profraw'))
+        if not profiles:
+            raise EnvironmentError('Core coverage produced no raw profiles')
+        def llvm_tool(name):
+            path = shutil.which(name)
+            if path:
+                return path
+            xcrun = shutil.which('xcrun')
+            if xcrun:
+                return self.command([xcrun, '--find', name], capture=True).stdout.strip()
+            raise EnvironmentError('Core coverage requires ' + name)
+        profdata = directory / 'core.profdata'
+        self.command([llvm_tool('llvm-profdata'), 'merge', '-sparse', *profiles, '-o', profdata])
+        binaries = set()
+        for test in self.report['main_registration']:
+            command = test['command']
+            if Path(command[0]).name == 'lemo_it_scenario_test':
+                # Coverage lives in the original native process, not its test adapter.
+                command = command[command.index('--') + 1:]
+                binaries.update(arg for arg in command if Path(arg).is_file()
+                                and Path(arg).is_relative_to(self.build))
+            elif Path(command[0]).is_file():
+                binaries.add(command[0])
+        binaries = sorted(binaries)
+        if not binaries:
+            raise EnvironmentError('Core coverage requires native main tests')
+        sources = [self.root / path for path in
+                   (self.root / ('cmake/pg_coverage_sources.txt' if self.args.pg_coverage else 'cmake/core_coverage_sources.txt')).read_text().splitlines() if path]
+        objects = [arg for binary in binaries[1:] for arg in ('-object', binary)]
+        result = self.command([llvm_tool('llvm-cov'), 'export', binaries[0], *objects,
+                               '-instr-profile=' + str(profdata), *sources], capture=True)
+        exported = directory / 'coverage.json'
+        exported.write_text(result.stdout)
+        data = json.loads(result.stdout)
+        summaries = {item['filename']: item['summary'] for group in data['data']
+                     for item in group['files']}
+        self.report['pg_coverage' if self.args.pg_coverage else 'core_coverage'] = {
+            'export': str(exported), 'profile': str(profdata),
+            'sources_sha256': {str(path): digest(path) for path in sources},
+            'files': summaries,
+            'scope': 'Selected tests only; absent sources have no linked instrumentation',
+            'unlinked_sources': [str(path) for path in sources if str(path) not in summaries]}
+
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
+        if (getattr(self.args, 'core_coverage', False) or getattr(self.args, 'pg_coverage', False)):
+            profiles = self.output / 'coverage' / 'profiles'
+            profiles.mkdir(parents=True, exist_ok=True)
+            env['LLVM_PROFILE_FILE'] = str(profiles / '%m-%p.profraw')
         env.pop('LEMO_SPARK_SQL_REGRESSION_MANIFEST', None)
         env.pop('LEMO_SPARK_SQL_REGRESSION_INPUT', None)
         if self.args.spark_sql_regression_manifest:
@@ -726,39 +1012,110 @@ class Runner:
         env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['LEMO_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
             env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['LEMO_HUDI_BRIDGE'] = str(environment.hudi / 'run')
+        if 'pytest' in self.report['features']:
+            env['LEMO_PYTEST_REPORT_DIR'] = str(self.output / 'pytest')
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
             names = selection[namespace]
             if not names:
                 continue
             if namespace == 'main' and self.args.case:
                 test = self.report['main_registration'][0]
-                command = test['command'] + ['--case', self.args.case]
+                selector = '--select-case' if declared_workflow_cases(test['command']) else '--case'
+                command = test['command'] + [selector, self.args.case]
                 properties = {p['name']: p['value'] for p in test.get('properties', [])}
-                result = self.command(command, env=env, allow_failure=True, timeout=float(properties.get('TIMEOUT', 300)))
-                self.report['results'].append({'name': names[0], 'namespace': namespace, 'case': self.args.case,
-                                               'status': 'passed' if result.returncode == 0 else 'failed'})
+                case_env = env.copy()
+                timeout = float(properties.get('TIMEOUT', 300))
+                for assignment in properties.get('ENVIRONMENT', []):
+                    key, _, value = assignment.partition('=')
+                    if key == 'LEMO_E2E_CASE_TIMEOUT':
+                        case_env[key] = value
+                        case_budget = float(value)
+                        timeout = case_budget + 10 if case_budget else None
+                result = self.command(command, env=case_env, allow_failure=True, timeout=timeout)
+                record = {'name': names[0], 'namespace': namespace, 'case': self.args.case,
+                          'status': 'passed' if result.returncode == 0 else 'failed',
+                          'log': self.report['commands'][-1]['log']}
+                if self.report['layers'][names[0]] == 'e2e' and 'pytest' in self.report['features']:
+                    attach_pytest_cases(record, self.output)
+                self.report['results'].append(record)
                 continue
             xml = self.output / (namespace + '-results.xml')
             print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
             pattern = '^(' + '|'.join(re.escape(name) for name in names) + ')$'
+            googletest_names = {
+                test['name'] for test in self.report.get(namespace + '_registration', [])
+                if any(prop['name'] == 'LABELS' and 'googletest' in prop['value']
+                       for prop in test.get('properties', []))
+            }
+            test_env = env
+            if googletest_names:
+                test_env = {
+                    **env, 'LEMO_GTEST_REPORT_DIR': str(self.output / 'googletest'),
+                    'GTEST_FILTER': '*', 'GTEST_SHARD_INDEX': '0', 'GTEST_TOTAL_SHARDS': '1',
+                }
             self.command(['ctest', '--test-dir', build, '-j', self.args.jobs, '--no-tests=error',
                           '--output-on-failure', '--output-junit', xml, '-R', pattern],
-                         env=env, allow_failure=True)
-            self.report['results'].extend(junit_results(xml, namespace, names))
+                         env=test_env, allow_failure=True)
+            results = junit_results(xml, namespace, names)
+            for result in results:
+                if 'pytest' in self.report['features'] and self.report['layers'][result['name']] == 'e2e':
+                    attach_pytest_cases(result, self.output)
+                if result['name'] in googletest_names:
+                    case_xml = self.output / 'googletest' / (result['name'] + '.xml')
+                    result['case_results'] = googletest_cases(case_xml)
+                    if case_xml.is_file():
+                        result['case_log'] = str(case_xml)
+                    if result['status'] == 'not-run' and result['case_results'] and all(
+                        case['status'] == 'skipped' for case in result['case_results']
+                    ):
+                        result['status'] = 'skipped'
+                    if result['status'] == 'passed' and not result['case_results']:
+                        result['status'] = 'failed'
+                        result['case_error'] = 'GoogleTest produced no readable case results'
+            self.report['results'].extend(results)
         if 'hdfs_writer_contract' in selection['auxiliary']:
             env['LEMO_HDFS_WRITER_ROOT'] = str(environment.hdfs_writer)
         if 'hdfspp_contract' in selection['auxiliary']:
             env['LEMO_HDFSPP_ROOT'] = str(environment.hdfspp)
         for name in selection['auxiliary']:
+            tier, module = AUXILIARY[name]
+            if tier == 'e2e':
+                case_env = {**env, 'LEMO_REMOTE_E2E_DRIVER_PYTHON': sys.executable}
+                outcome = self.command(
+                    [environment.pytest_python, self.root / 'scripts/run_e2e_pytest.py',
+                     name, '--pytest', self.root / 'scripts' / module],
+                    env=case_env, allow_failure=True,
+                    timeout=auxiliary_timeout(name, env, self.args.prepare_timeout),
+                )
+                result = {'namespace': 'auxiliary', 'name': name,
+                          'status': 'failed' if outcome.returncode else 'passed',
+                          'log': self.report['commands'][-1]['log']}
+                attach_pytest_cases(result, self.output)
+                cases = result['case_results']
+                result['cases'] = len(cases)
+                result['skipped'] = sum(case['status'] == 'skipped' for case in cases)
+                if result['status'] == 'passed' and cases and result['skipped'] == len(cases):
+                    result['status'] = 'skipped'
+                self.report['results'].append(result)
+                continue
             python = environment.python if name in ('resident_binding', 'membership_remote', 'scheduler_remote', 'repository_downloads_python') else sys.executable
             result = self.command([python, '-m', 'unittest', 'discover', '-s', 'scripts',
-                                   '-p', AUXILIARY[name][1]], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
+                                   '-p', AUXILIARY[name][1], '-v'], env=env, allow_failure=True, timeout=auxiliary_timeout(name, env, self.args.prepare_timeout))
             output = Path(self.report['commands'][-1]['log']).read_text()
             count = re.search(r'Ran (\d+) tests?', output)
             skipped = re.search(r'skipped=(\d+)', output)
             status = ('failed' if result.returncode else 'not-run' if count is None or int(count[1]) == 0
                       else 'skipped' if skipped and int(skipped[1]) else 'passed')
+            case_results = [
+                {'name': label, 'status': {'ok': 'passed', 'FAIL': 'failed',
+                                          'ERROR': 'failed', 'skipped': 'skipped'}[outcome]}
+                for label, outcome in re.findall(
+                    r'^(.+? \([^\n]+\)) \.\.\. (ok|FAIL|ERROR|skipped)(?: .*)?$',
+                    output, flags=re.MULTILINE)
+            ]
             self.report['results'].append({'namespace': 'auxiliary', 'name': name,
+                                           'case_results': case_results,
+                                           'log': self.report['commands'][-1]['log'],
                                            'status': status, 'cases': int(count[1]) if count else 0,
                                            'skipped': int(skipped[1]) if skipped else 0})
         return all(r['status'] == 'passed' for r in self.report['results'])
@@ -923,6 +1280,8 @@ class Runner:
                 self.report['status'] = 'running'
                 phase_started = time.monotonic()
                 success = self.execute(environment, selection)
+                if (getattr(self.args, 'core_coverage', False) or getattr(self.args, 'pg_coverage', False)):
+                    self.collect_core_coverage()
                 self.report['timings']['test_seconds'] = round(time.monotonic() - phase_started, 3)
                 self.report['status'] = 'passed' if success else 'test-failure'
                 return 0 if success else 1
@@ -937,6 +1296,12 @@ class Runner:
                 if hasattr(environment, 'component_package_info'):
                     self.report['native_components'] = environment.component_package_info
                 self.save_report()
+                if {'ut', 'it', 'e2e'}.intersection(self.report.get('layers', {}).values()):
+                    from html_test_report import render
+                    temporary = self.output / 'report.html.tmp'
+                    temporary.write_text(render(self.report, self.output), encoding='utf-8')
+                    temporary.replace(self.output / 'report.html')
+                    print('HTML report: ' + str(self.output / 'report.html'), flush=True)
                 print('Result: ' + self.report['status'], flush=True)
         finally:
             lock.close()

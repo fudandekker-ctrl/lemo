@@ -146,8 +146,8 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--suite tooling` | 工程保障：CTest `engineering` 标签及部署/runner/文档等 Python 辅助检查；所选 helper 按需准备自己的依赖 |
 | `--suite all` | 默认选中全部主测试、独立 metadata 两项及默认辅助检查；远端专项、`transport_channel_reuse_scale`、`cluster_membership_gc` 按名称显式选择，手动 case 不自动加入。不允许可选依赖缺失而漏注册 |
 | `--tests NAME ...` | 所选范围内的精确名称；拼错、层级不匹配或空集合失败。独立服务可显式选择 iceberg_store / metadata_runtime |
-| `--case NAME` | 当前支持 `--tests pg_resident` 的具名 case，不把它报告成整个入口通过 |
-| `--spark-sql-regression-manifest PATH` | 与 `--tests spark_sql_grouping` 配合。使用 `scripts/spark_sql_inventory.py --file-index` 生成的清单，逐条对照 Spark 4.0.1 的结果值和输出列类型。有状态文件通过 CLI 的 `-f` 在同一会话中按原顺序执行。已确认无会话依赖的 `ceil-floor-with-scale-param.sql`、`inline-table.sql`、`cte-nested.sql`、`try_arithmetic.sql`、`try_cast.sql` 与 `try_aggregates.sql` 逐条启动会话，以核对中间的预期错误。逐条报告保存在本次夹具目录，回放失败时保留生成的 SQL 文件 |
+| `--case NAME` | 支持 `pg_resident`、具名 PG 和存储专项、已拆分的 Console 场景和原生 pytest 的 Spark SQL 入口。用 `--tests` 选择一个入口，再按 HTML 中的 ID 选跑单个用例。报告记录本次实际所选用例 |
+| `--spark-sql-regression-manifest PATH` | 与 `--tests spark_sql_grouping` 配合，可用 `--case upstream_sql_replay` 单选回放。使用 `scripts/spark_sql_inventory.py --file-index` 生成的清单，逐条对照 Spark 4.0.1 的结果值和输出列类型。有状态文件通过 CLI 的 `-f` 在同一会话中按原顺序执行。已确认无会话依赖的 `ceil-floor-with-scale-param.sql`、`inline-table.sql`、`cte-nested.sql`、`try_arithmetic.sql`、`try_cast.sql` 与 `try_aggregates.sql` 逐条启动会话，以核对中间的预期错误。逐条报告保存在本次夹具目录，回放失败时保留生成的 SQL 文件 |
 | `--spark-sql-regression-input NAME` | 选择清单中的输入相对路径，默认 `linear-regression.sql`。当前夹具仅支持无需配置指令且能在单个 CLI 会话回放的文件，其他文件可能需要补齐夹具或比较器 |
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
 | `--rerun-failed REPORT_JSON` | 只重跑该报告的失败/跳过/未运行项；核对所属 checkout，保留原报告，产生新报告。具名 case 会保留 |
@@ -170,6 +170,8 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 预期错误后的结果仍须逐条匹配，诊断与结果分别读取。
 
 UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试架构)。各层互斥，旧 `system` suite 已撤销；原名入口用 `--tests` 选择，不能将旧 system 集合视为新 E2E 集合。任一显式名称不属于所选层次即失败，即使同时有其他名称匹配，也不静默执行部分选择。
+
+普通 HTML 报告在顶部列出测试入口数、未采集用例的入口数，以及已采集用例的通过、失败、跳过和未执行数。接入 GoogleTest 的 C++ UT 由 CTest 按原入口调度。每个入口的 GoogleTest XML 记录具名用例，原始 XML 随本次报告保存。其余只提供入口级结果的 CTest 测试计入未采集用例的入口数。GoogleTest 为测试构建依赖，源码提交与归档 SHA-256 在 `cmake/GoogleTest.cmake` 中固定。
 
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。
 
@@ -218,18 +220,18 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | `pg_resident` | 公共 DECIMAL 往返/错误、绑定一致性、固定 Q96/Q19、统计/优化器及 DISTINCT ON、Join USING 代表检查 | `test_pg_resident.py` |
 | `pg_resident_windows` | 排名、整窗/累计窗、帧与 NULL/空输入、固定 Q49/Q51/Q63/Q12 | `pg_resident_windows.py` |
 | `pg_resident_relations` | 集合 DISTINCT/ALL、Outer Join、派生表/CTE、嵌套排序和 UNION 行袋 | `pg_resident_relations.py` |
-| `pg_resident_values`、`pg_resident_values_comparison`、`pg_resident_values_conditional`、`pg_resident_values_text`、`pg_resident_values_numeric`、`pg_resident_values_prepared` | 标量；比较与算术；条件表达式；文本；数值、聚合和时间；参数重绑定、跨关系值语义及固定 Q71。每组独立启动夹具，沿用 300 秒上限 | `pg_resident_values.py` |
+| `pg_resident_values` 与 `pg_resident_value_*` | 标量；比较与算术；条件表达式；文本；数值、聚合和时间；参数重绑定、跨关系值语义及固定 Q71。每组独立启动夹具，沿用 300 秒上限 | `pg_resident_values.py` |
 | `pg_resident_aqe` | live Portal 下的聚合/Join coalesce、物化快照、安装顺序、最终行袋及拒绝旧 resume 入口 | `pg_resident_aqe.py` |
 | `pg_resident_protocol` | PG 协议与故障生命周期 | `pg_resident_lifecycle.py` |
 
-语义入口使用 `--case resident-windows`、`resident-relations`、`resident-values`、`resident-values-comparison`、`resident-values-conditional`、`resident-values-text`、`resident-values-numeric`、`resident-values-prepared` 和 `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 活动检查归 `pg_resident`：正式 Transport.Stats 核对 executions/bytes_sent 为正，成功 Attempt 另从自有 Worker 日志按 endpoint/incarnation 核对；传输计数不冒称完成数或专属 Shuffle 消费字节，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
+语义入口使用 `--case resident-windows`、`resident-relations`、`resident-values` 和 `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 活动检查归 `pg_resident`：正式 Transport.Stats 核对 executions/bytes_sent 为正，成功 Attempt 另从自有 Worker 日志按 endpoint/incarnation 核对；传输计数不冒称完成数或专属 Shuffle 消费字节，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
 
 `pg_native_query` 大包也按行为拆为十八个独立 E2E 入口；每项仍经相同 PG/master/双 Worker fixture、五分区请求配置和原 180 秒期限（实际计划布局以 Explain 为准）。`pg_native_query_checks.py` 仅维护公共 codec/Explain 与 pinned DuckDB oracle 比较，场景通过显式参数接收所需 helper，不共享其他测试的连接、Prepared Statement 或权限状态。
 
 | 入口 | case / 源码 | 唯一场景责任 |
 |---|---|---|
 | `pg_native_query` | `native-query` / `pg_native_query_core.py` | 基础查询、编译/Explain/Analyze/CLI 一致性、单源扫描/聚合、缓存与关系/函数 ACL |
-| `pg_native_query_ordering` | `native-query-ordering` / `pg_native_query_ordering.py` | 排序/Top-N/LIMIT/OFFSET、NULL/空域、聚合/Join 排序消费者、CLI Explain、参数与负值错误。共享 CTE 对照原始行后备拒绝、局部候选、Range、真实单分区及归约输入 |
+| `pg_native_query_ordering` | `native-query-ordering` / `pg_native_query_ordering.py` | 排序/Top-N/LIMIT/OFFSET、NULL/空域、聚合/Join 排序消费者、CLI Explain、参数与负值错误。共享 CTE 对照单桶 Gather、双桶共享 Shuffle 接 Range、局部候选、真实单分区及归约输入 |
 | `pg_native_query_protocol` | `native-query-protocol` / `pg_native_query_protocol.py` | 原生查询 Portal 分批/回滚、真实 Join 已派发后取消、错误码和后续会话可用性 |
 | `pg_native_query_scalars` | `native-query-scalars` / `pg_native_query_scalars.py` | 公共标量计算、NULL/三值逻辑、整数除法、表达式参数重绑定及溢出后恢复 |
 | `pg_native_query_parameters` | `native-query-parameters` / `pg_native_query_parameters.py` | 混合标量表达式的 generic/custom 参数、非法输入、文本/二进制/NULL 绑定、Describe/Portal |
@@ -294,6 +296,12 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 本地默认并发在启动时按有效 CPU 容量与当前可用内存计算一次：CPU 取在线数量、进程 affinity 与可读取的容器 quota 中的较小值，预留至少 1 核或约 25%；macOS 用 `vm_stat` 的 free + inactive 页保守估算可用内存，Linux 用 `MemAvailable` 并受可读取的容器剩余内存限制，不把 swap 算作容量。可用内存预留至少 2 GiB 或约 25%，剩余预算按测试槽位每项 2 GiB、编译任务每项 3 GiB 计算；两者最低为 1，并分别保持 8／12 的上限。内存探测失败按 2 GiB 可用内存保守回退为 1 并发；显式 `--jobs` / `--build-jobs` 仍覆盖默认值。这是给系统和其他应用留余量的启动时启发式预算，不是动态限流或整机资源保证。远端 nightly 独立使用站点持久配置的 **16 CPU、48 GiB、16 并发**，不采用本地保守默认。
 
 资源槽位由 `cmake/TestResources.cmake` 的 `resource_1/2/4` 分类维护，与 UT/IT/E2E 分层独立；各入口保留迁移前的槽位需求，实际占用按本次 `--jobs` 上限截断。`external_catalog` 保留 `lemo_hudi_oracle` 资源锁，其他显式 RUN_SERIAL 继续由 CTest 遵守。层级迁移不修改超时、故障等待、数据规模或已有互斥关系。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
+
+脚本驱动的多 case E2E 将入口原有的 `TIMEOUT` 用作每个 case 的执行预算。整入口运行的 CTest 外层期限覆盖所有已声明 case 与收尾时间，单独使用 `--case` 时只分配所选用例的预算与收尾时间。用例超时由 pytest 记录为失败，清理后继续执行同入口的其他用例。资源槽位和串行约束仍以入口为单位。
+
+`DISTINCT ON`、排名窗口帧以及 `JOIN USING` / `NATURAL JOIN` 可通过 `pg_distinct_on*`、`pg_rank_frames*` 和 `pg_join_using_*` 各专项入口选择。
+
+`pg_resident_decimal` 和 `pg_resident_decimal_mapping` 提供 Decimal 计算及外表映射的单 case 入口。`pg_resident_pinned_queries` 分别提供固定 Q96 和 Q19 的选择入口。通用 `pg_resident` 保留 Q96、Q19 与双 Worker 统计及 Worker drain 的联合检查。
 
 ## 环境与隔离
 
@@ -629,3 +637,13 @@ Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通
 入口仅接受当前 checkout 的 package 阶段资源回执和精确构建容器名，确认原资源 owner 已退出，并经原标签检查确认容器已停止或仅运行 idle sleep 后，调用原清理逻辑；活动 owner、编译进程及无法确认的 Docker/SSH 状态均拒绝清理。资源登记仍由原 admission/prune 协调，不手工删除记录；此操作不执行 SQL、不删除构建缓存或基础包。
 
 选定 SQL trace 已有证据可用 `python3 scripts/run_tests.py --render-lemo-once <trace目录>` 重新生成报告，不构建、部署或执行 SQL。归档仅解出常规文件/目录；内部硬链接校验为同归档常规文件后物化为独立副本，拒绝符号链接、越界路径、缺失及循环目标，保留原始归档。
+
+### PostgreSQL 前端覆盖率
+
+本地 Clang 测试使用 `--pg-coverage --build-dir build/pg-coverage`，与 `--core-coverage` 互斥。沿正式 runner 准备、构建和执行，例如选择 `--tests pg_adapter pg_adapter_null_query pg_adapter_source_count pg_adapter_missing_block pg_session_partitions pg_session_principal pg_gateway_contract pg_adapter_contract pg_gateway_runtime pg_session pg_backend_contract pg_frontend_contracts`。独立目录及执行回执保留插桩模式，不能与普通构建混用。
+
+采集清单为 `cmake/pg_coverage_sources.txt`，包含 PG adapter、gateway、四个 PG 扩展 C 实现，以及直接 UT 调用的三个私有策略/模板头。模板和 inline 策略的三个直接 UT 翻译单元同样插桩，导出仍限定为生产清单，不将测试代码计入分母。`report.json` 的 `pg_coverage` 保存逐文件函数、行、分支摘要、源码哈希和 LLVM 导出；`unlinked_sources` 明确列出所选可执行文件未链接的实现。这些文件不计为已覆盖，也不从 PG 范围中消失。当前直接 UT 不加载 PG backend，四个扩展实现仍需正式 PG 场景提供独立 IT/E2E 证据；该入口不宣称已经支持跨 backend 的扩展 profile 采集。Python 启动/目录绑定脚本及 PG 上游补丁不属于此 C/C++ 插桩分母。UT 与真实 RPC/PG 场景分别执行和报告，不能用联合覆盖率代替 UT 基线。
+
+### 核心控制面覆盖率
+
+本地 Clang 测试可加 `--core-coverage --build-dir build/core-coverage`，必须使用独立构建目录。正式 runner 对 TaskRuntime、ClusterRegistry、OutputTracker、TaskSetManager 四个实现文件插桩；只统计本次精确选择的测试实际到达的代码，不代表全仓覆盖率。LLVM 工具从 PATH 或当前 Xcode 的 xcrun 查找。每次运行的 coverage 目录保留 raw profile、合并 profile 和 coverage.json，report.json 的 core_coverage 保存逐文件行/分支摘要、源码哈希及导出路径；未链接的源文件不会出现，不能当作覆盖完成。准备与 execute-only 回执区分是否插桩。

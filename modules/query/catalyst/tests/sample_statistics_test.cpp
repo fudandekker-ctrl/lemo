@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <cmath>
 #include <iostream>
@@ -84,4 +85,23 @@ void failures(){
     rejects([&]{EstimationUtils::ceil_count_product(1,std::numeric_limits<double>::quiet_NaN());},"non-finite statistics ratio");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_cases_and_fields();decimal_context();failures();});std::cout<<"Sample source statistics and native decimal context passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystSampleStatistics, SourceCasesAndFields) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { source_cases_and_fields(); });
+}
+
+TEST(CatalystSampleStatistics, DecimalContext) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { decimal_context(); });
+}
+
+TEST(CatalystSampleStatistics, Failures) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { failures(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -188,7 +189,23 @@ void variable_guard_and_descriptors() {
     check(again != v2_default && again->equals(*v2_default) && again->hash_code() == v2_default->hash_code(), "each source conversion returns fresh value-equal metadata");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){namespace_contract(); identifier_contract(); variable_guard_and_descriptors();}); std::cout << "ResolveCatalogs contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystResolveCatalogs, NamespaceContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { namespace_contract(); });
+}
+
+TEST(CatalystResolveCatalogs, IdentifierContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { identifier_contract(); });
+}
+
+TEST(CatalystResolveCatalogs, VariableGuardAndDescriptors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { variable_guard_and_descriptors(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

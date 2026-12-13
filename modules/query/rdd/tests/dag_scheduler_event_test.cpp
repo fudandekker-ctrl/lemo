@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Contract oracle: Apache Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // DAGSchedulerEvent.scala (all 22 nodes); DAGScheduler.scala:343-362,
 // 952-974,1118-1134,3130-3225. DAGSchedulerSuite.scala:5220-5233 supplies
@@ -351,11 +352,28 @@ void queued_consumer(Fixture &f) {
     check(weak_lease.expired(), "native result lease releases after fenced consumer drops last event");
 }
 }
-int main() {
-    try {
-        Fixture fixture;
-        submissions(fixture); cancellation_and_failures(); task_and_shuffle_nodes(fixture); queued_consumer(fixture);
-        std::cout << "DAGSchedulerEvent 22-node fields, references and queue contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(DagSchedulerEvent, Submissions) {
+    Fixture fixture;
+    submissions(fixture);
+}
+
+TEST(DagSchedulerEvent, CancellationAndFailures) {
+    Fixture fixture;
+    cancellation_and_failures();
+}
+
+TEST(DagSchedulerEvent, TaskAndShuffleNodes) {
+    Fixture fixture;
+    task_and_shuffle_nodes(fixture);
+}
+
+TEST(DagSchedulerEvent, QueuedConsumer) {
+    Fixture fixture;
+    queued_consumer(fixture);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/catalog/metadata_client.hpp"
@@ -135,16 +136,28 @@ void compiler_preserves_source_failure() {
     check(preserved, "query preparation must rethrow the original source failure");
 }
 }
-int main() {
-    try {
-        cancellation_precedes_authorization();
-        describe_rpc_cancellation();
-        read_context_source_cancellation();
-        copied_callbacks_keep_independent_state();
-        compiler_preserves_source_failure();
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+
+TEST(QueryPreparation, CancellationPrecedesAuthorization) {
+    cancellation_precedes_authorization();
+}
+
+TEST(QueryPreparation, DescribeRpcCancellation) {
+    describe_rpc_cancellation();
+}
+
+TEST(QueryPreparation, ReadContextSourceCancellation) {
+    read_context_source_cancellation();
+}
+
+TEST(QueryPreparation, CopiedCallbacksKeepIndependentState) {
+    copied_callbacks_keep_independent_state();
+}
+
+TEST(QueryPreparation, CompilerPreservesSourceFailure) {
+    compiler_preserves_source_failure();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

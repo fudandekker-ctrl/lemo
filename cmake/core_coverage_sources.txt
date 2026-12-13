@@ -1,0 +1,4 @@
+modules/cluster/worker/src/task_runtime.cpp
+modules/cluster/membership/src/registry.cpp
+modules/query/runtime/master/src/query/output_tracker.cpp
+modules/query/runtime/master/src/scheduling/task_set_manager.cpp

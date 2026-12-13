@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/plan/physical_lowering.hpp"
 #include "lemo/plan/capacity.hpp"
 #include <duckdb/common/optional_idx.hpp>
@@ -1514,21 +1515,127 @@ void hash_reuse_preparation_boundary() {
 }
 #include "physical_contract_groups.hpp"
 
+TEST(PhysicalCore, NativeTypeBoundaries) {
+    native_type_boundaries();
+}
+
+TEST(PhysicalCore, SourceRowGroupContract) {
+    source_row_group_contract();
+}
+
+TEST(PhysicalCore, SmallFilePackingContract) {
+    small_file_packing_contract();
+}
+
+TEST(PhysicalCore, StatisticsContract) {
+    statistics_contract();
+}
+
+TEST(PhysicalCore, ClosedEvaluationContract) {
+    closed_evaluation_contract();
+}
+
+TEST(PhysicalCore, ClosedSeedContract) {
+    closed_seed_contract();
+}
+
+TEST(PhysicalCore, PublicResultContract) {
+    public_result_contract();
+}
+
+TEST(PhysicalCore, SourcePartitionDomainContract) {
+    source_partition_domain_contract();
+}
+
+TEST(PhysicalCore, AdaptiveCompilationContract) {
+    adaptive_compilation_contract();
+}
+
+TEST(PhysicalCore, ExpandRowWitnessContract) {
+    expand_row_witness_contract();
+}
+
+TEST(PhysicalLayout, UnionContract) {
+    union_contract();
+}
+
+TEST(PhysicalLayout, SingleBranchUnionContract) {
+    single_branch_union_contract();
+}
+
+TEST(PhysicalLayout, HeterogeneousUnionContract) {
+    heterogeneous_union_contract();
+}
+
+TEST(PhysicalLayout, RepeatedBranchContract) {
+    repeated_branch_contract();
+}
+
+TEST(PhysicalLayout, NarrowContract) {
+    narrow_contract();
+}
+
+TEST(PhysicalLayout, RddPartitionCapacityDiagnostic) {
+    rdd_partition_capacity_diagnostic();
+}
+
+TEST(PhysicalLayout, MappedColumnsContract) {
+    mapped_columns_contract();
+}
+
+TEST(PhysicalDistribution, WindowTupleContract) {
+    window_tuple_contract();
+}
+
+TEST(PhysicalDistribution, SetTupleContract) {
+    set_tuple_contract();
+}
+
+TEST(PhysicalDistribution, AggregateRetainedHashContract) {
+    aggregate_retained_hash_contract();
+}
+
+TEST(PhysicalDistribution, RetainedHashContract) {
+    retained_hash_contract();
+}
+
+TEST(PhysicalDistribution, JoinRetainedHashContract) {
+    join_retained_hash_contract();
+}
+
+TEST(PhysicalDistribution, CompositeJoinPropertiesContract) {
+    composite_join_properties_contract();
+}
+
+TEST(PhysicalDistribution, HashReusePreparationBoundary) {
+    hash_reuse_preparation_boundary();
+}
+
+TEST(PhysicalDistribution, ExchangeWriterContract) {
+    exchange_writer_contract();
+}
+
+TEST(PhysicalDistribution, OrderedLocalContract) {
+    ordered_local_contract();
+}
+
 int main(int argc, char **argv) {
-    std::string group = "core";
-    if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
-    else if (argc != 1) { std::cerr << "expected --group core|layout|distribution\n"; return 1; }
-    try {
-        run_physical_contract_group(group);
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 3 && std::string(argv[1]) == "--group") {
+        const std::string group = argv[2];
         if (group == "core") {
-            source_partition_domain_contract();
-            adaptive_compilation_contract();
-            expand_row_witness_contract();
+            testing::GTEST_FLAG(filter) = "PhysicalCore.*";
+        } else if (group == "layout") {
+            testing::GTEST_FLAG(filter) = "PhysicalLayout.*";
+        } else if (group == "distribution") {
+            testing::GTEST_FLAG(filter) = "PhysicalDistribution.*";
+        } else {
+            return 1;
         }
-        std::cout << "PASS physical contract " << group << '\n';
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
+    } else if (argc != 1) {
         return 1;
+    } else if (testing::GTEST_FLAG(filter) == "*") {
+        testing::GTEST_FLAG(filter) = "PhysicalCore.*";
     }
+    return RUN_ALL_TESTS();
 }

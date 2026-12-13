@@ -1043,3 +1043,10 @@ RoundRobin 输出布局(3)要求一个普通 Shuffle 输出端口、至少两个
 Master 从固定表版本取得 Iceberg 分区规格。对单列 identity 或 day 写入，Task 携带规格 ID、源字段 ID、分区字段 ID、名称和变换，Worker 按该规格绑定写入列。Task119 文本封套校验内嵌任务的旧 identity 源字段与规格一致。Protobuf 使用结构化规格字段，派发要求 Worker 支持 Task119。旧 Task78/79 沿用原源字段解释。
 
 保存执行计划有固定规格时使用 v28，有固定规格和缓存输入时使用 v29。v26/v27 仍可读取。计划恢复和自适应复用比较完整规格。day 只接受 TIMESTAMP/TIMESTAMPTZ 源列及追加，普通及 HDFS 上传任务沿用原有候选文件和完整 Attempt 文件组合同。新增往返和能力门槛断言，未编译或运行。
+
+<a id="task83-empty-table-output-handoff"></a>
+## Task83 空写入交接待核查
+
+状态：L2 专项分析，待分配。`pg_iceberg_sql_ddl` 在 `INSERT INTO dates.events SELECT DATE '1970-01-01', user_id FROM business.input WHERE false` 返回 XX000：Task83 的 source-free empty 计算在 `modules/cluster/protocol/src/task.cpp` 拒绝 table_output。该拒绝与现有合同一致，但上游表写入生成了不能通过合同的请求；不能据此把合法空 INSERT 改成预期失败。PG UT 补强候选与恢复 HEAD `fe2a0a148` 的五个前端生产文件的控制制品均复现同一错误；单纯前端私有提取不是该拒绝的新增来源。
+
+下一步沿空关系 lowering、表写入目标和 Worker writer 核对合法空输出的承接者、调用形状及必要版本门槛，保留完整选中输出与提交语义。尚未完成对应固定 DuckDB/Spark 实现与测试的机制核查，不在 UT 目标中放宽协议或补写入能力。完成条件为合法空写入的生产形状与拒绝边界一致，正常/零行提交及真实交接有证据。PG 测试目标引用本条，不另建第二份修复待办。

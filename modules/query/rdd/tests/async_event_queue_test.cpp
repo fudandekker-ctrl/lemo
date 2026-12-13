@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Contract evidence: Spark 4.0.1 AsyncEventQueue.scala and SparkListenerSuite.scala;
 // Scala 2.13.16 ControlThrowable.scala. These fixtures supply only the posting,
 // removal and context-stop roles; they do not implement a LiveListenerBus host.
@@ -412,14 +413,53 @@ void native_ownership_and_reincarnation() {
     check(gauge->get_value() == 0 && listener->calls == 1, "retained gauge remains safe after worker and queue destruction");
 }
 }
-int main() {
-    try {
-        auto root = ThreadContext::bind_root();
-        capacities_and_lifecycle();bounded_queue_metrics_and_drain();stop_boundaries();
-        self_stop_and_bus_removal();failures_restore_marker_and_keep_pending_count();
-        utils_exception_policy();interrupted_take_and_control_exit();construction_capture_and_null_count();native_ownership_and_reincarnation();
-        std::cout << "async_event_queue: all contracts passed\n";return 0;
-    } catch (const std::exception &error) {
-        std::cerr << "async_event_queue: " << error.what() << '\n';return 1;
-    }
+
+TEST(AsyncEventQueue, CapacitiesAndLifecycle) {
+    auto root = ThreadContext::bind_root();
+    capacities_and_lifecycle();
+}
+
+TEST(AsyncEventQueue, BoundedQueueMetricsAndDrain) {
+    auto root = ThreadContext::bind_root();
+    bounded_queue_metrics_and_drain();
+}
+
+TEST(AsyncEventQueue, StopBoundaries) {
+    auto root = ThreadContext::bind_root();
+    stop_boundaries();
+}
+
+TEST(AsyncEventQueue, SelfStopAndBusRemoval) {
+    auto root = ThreadContext::bind_root();
+    self_stop_and_bus_removal();
+}
+
+TEST(AsyncEventQueue, FailuresRestoreMarkerAndKeepPendingCount) {
+    auto root = ThreadContext::bind_root();
+    failures_restore_marker_and_keep_pending_count();
+}
+
+TEST(AsyncEventQueue, UtilsExceptionPolicy) {
+    auto root = ThreadContext::bind_root();
+    utils_exception_policy();
+}
+
+TEST(AsyncEventQueue, InterruptedTakeAndControlExit) {
+    auto root = ThreadContext::bind_root();
+    interrupted_take_and_control_exit();
+}
+
+TEST(AsyncEventQueue, ConstructionCaptureAndNullCount) {
+    auto root = ThreadContext::bind_root();
+    construction_capture_and_null_count();
+}
+
+TEST(AsyncEventQueue, NativeOwnershipAndReincarnation) {
+    auto root = ThreadContext::bind_root();
+    native_ownership_and_reincarnation();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

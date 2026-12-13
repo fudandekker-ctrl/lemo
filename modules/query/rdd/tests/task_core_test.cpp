@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Oracle: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // scheduler/Task.scala fields/kill/collectAccumulatorUpdates and
 // TaskContextSuite.scala:430-478. No Task.run or task-local computation is installed.
@@ -249,11 +250,32 @@ void actual_task_set_and_event_consumers() {
     check(weak.expired() && second->body_calls == 0, "metadata consumer release introduces no Task owning cycle or execution");
 }
 }
-int main() {
-    try {
-        construction_and_refusals(); immediate_kill_and_monitor(); pending_interrupt_and_signal_publication();
-        receiver_lifetime(); accumulator_collection(); actual_task_set_and_event_consumers();
-        std::cout << "Task metadata, cancellation and accumulator contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(TaskCore, ConstructionAndRefusals) {
+    construction_and_refusals();
+}
+
+TEST(TaskCore, ImmediateKillAndMonitor) {
+    immediate_kill_and_monitor();
+}
+
+TEST(TaskCore, PendingInterruptAndSignalPublication) {
+    pending_interrupt_and_signal_publication();
+}
+
+TEST(TaskCore, ReceiverLifetime) {
+    receiver_lifetime();
+}
+
+TEST(TaskCore, AccumulatorCollection) {
+    accumulator_collection();
+}
+
+TEST(TaskCore, ActualTaskSetAndEventConsumers) {
+    actual_task_set_and_event_consumers();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

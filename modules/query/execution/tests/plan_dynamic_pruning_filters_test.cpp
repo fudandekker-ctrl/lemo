@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -201,13 +202,30 @@ void retained_graph() {
     root.reset(); host.collect(); host.close();
 }
 }
-int main() {
-    try {
-        e::PlanningHeapHost host;
-        host.invoke([](e::PlanningOwnerAccess &) {
-            auto root = lemo::util::ThreadContext::bind_root(); lemo::test::initialize_planner_conf();
-            logical_contracts(); planning_branches();
-        });
-        retained_graph();
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkPlanDynamicPruningFilters, LogicalContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        logical_contracts();
+    });
+}
+
+TEST(SparkPlanDynamicPruningFilters, PlanningBranches) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        planning_branches();
+    });
+}
+
+TEST(SparkPlanDynamicPruningFilters, RetainedGraph) {
+    retained_graph();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

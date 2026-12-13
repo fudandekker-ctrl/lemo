@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "../../../../../tests/selected_output_fixture.hpp"
@@ -884,14 +885,62 @@ void source_graph_installation() {
     }
 }
 }
-int main(int argc,char **argv) {
-    try {
-        if(argc==2 && std::string(argv[1])=="--exchange-preparation") {
-            exchange_preparation_handoff();std::cout<<"native Exchange preparation contracts passed\n";return 0;
+
+TEST(NativeJob, PartitionedSavedPlan) {
+    partitioned_saved_plan_contract(false);
+}
+
+TEST(NativeJob, PartitionedSavedPlanRecovery) {
+    partitioned_saved_plan_contract(true);
+}
+
+TEST(NativeJob, SourceGraphInstallation) {
+    source_graph_installation();
+}
+
+TEST(NativeJob, SourceGraphInstallationInflight) {
+    source_graph_installation_inflight();
+}
+
+TEST(NativeJob, ZeroResultJob) {
+    zero_result_job();
+}
+
+TEST(NativeJob, SuccessAndSelection) {
+    success_and_selection();
+}
+
+TEST(NativeJob, ExchangePreparationHandoff) {
+    exchange_preparation_handoff();
+}
+
+TEST(NativeJob, TableActionHandoff) {
+    table_action_handoff();
+}
+
+TEST(NativeJob, ListenerAndTerminalCleanup) {
+    listener_and_terminal_cleanup();
+}
+
+TEST(NativeJob, ResultActionTerminalHandoff) {
+    result_action_terminal_handoff();
+}
+
+TEST(NativeJob, ManagedResultActionHandoff) {
+    managed_result_action_handoff();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--exchange-preparation") {
+            testing::GTEST_FLAG(filter) = "NativeJob.ExchangePreparationHandoff";
+        } else {
+            return 1;
         }
-        if(argc!=1)throw std::invalid_argument("unknown native Job test selection");
-        partitioned_saved_plan_contract(false);
-        partitioned_saved_plan_contract(true);
-        source_graph_installation(); source_graph_installation_inflight(); zero_result_job(); success_and_selection(); exchange_preparation_handoff(); table_action_handoff(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } else if (argc != 1) {
+        return 1;
+    }
+    return RUN_ALL_TESTS();
 }

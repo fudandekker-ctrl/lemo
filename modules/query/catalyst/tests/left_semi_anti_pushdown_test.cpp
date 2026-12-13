@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
 #include "lemo/catalyst/optimizer/combine_filters.hpp"
@@ -258,11 +259,54 @@ void combined_batch() {
     same_output(original,actual);
 }
 }
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
-        project_and_union(); aggregates(connection); window_and_unary(); join_directions(); combined_batch();
-        });std::cout << "Left semi/anti pushdown contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystLeftSemiAntiPushdown, ProjectAndUnion) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection connection(database);
+        project_and_union();
+    });
+}
+
+TEST(CatalystLeftSemiAntiPushdown, Aggregates) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection connection(database);
+        aggregates(connection);
+    });
+}
+
+TEST(CatalystLeftSemiAntiPushdown, WindowAndUnary) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection connection(database);
+        window_and_unary();
+    });
+}
+
+TEST(CatalystLeftSemiAntiPushdown, JoinDirections) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection connection(database);
+        join_directions();
+    });
+}
+
+TEST(CatalystLeftSemiAntiPushdown, CombinedBatch) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection connection(database);
+        combined_batch();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

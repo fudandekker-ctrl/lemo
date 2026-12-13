@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -337,19 +338,49 @@ void metrics_and_nondeterminism(Fixture &f) {
         "INVALID_NON_DETERMINISTIC_EXPRESSIONS", "42K0E", {{"sqlExprs", quoted(*random)}});
 }
 } // namespace
-int main() {
-    lemo::test::initialize_planner_conf();
-    try {
-        lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture fixture;
+
+TEST(CatalystCheckAnalysisBody, LifecycleAndOperatorChecks) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture fixture;
         lifecycle_and_operator_checks(fixture);
+    });
+}
+
+TEST(CatalystCheckAnalysisBody, Limits) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture fixture;
         limits(fixture);
+    });
+}
+
+TEST(CatalystCheckAnalysisBody, DependencyGuards) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture fixture;
         dependency_guards(fixture);
+    });
+}
+
+TEST(CatalystCheckAnalysisBody, AggregationAndReferencePriority) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture fixture;
         aggregation_and_reference_priority(fixture);
+    });
+}
+
+TEST(CatalystCheckAnalysisBody, MetricsAndNondeterminism) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture fixture;
         metrics_and_nondeterminism(fixture);
-        });
-        std::cout << "CheckAnalysis ordered body contracts passed\n";
-        return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << '\n'; return 1;
-    }
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

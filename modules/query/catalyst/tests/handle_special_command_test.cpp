@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
@@ -131,8 +132,19 @@ void execution_failure_and_tree_boundary() {
     check(saved&&saved->children_to_analyze()[0]==nested&&!nested->is_analyzed(),"ordinary analysis never descends into hidden innerChildren");
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](lemo::execution::PlanningOwnerAccess &){traits_and_rule_contract();execution_failure_and_tree_boundary();});}
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
-    return 0;
+
+TEST(CatalystHandleSpecialCommand, TraitsAndRuleContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) { traits_and_rule_contract(); });
+}
+
+TEST(CatalystHandleSpecialCommand, ExecutionFailureAndTreeBoundary) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) { execution_failure_and_tree_boundary(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

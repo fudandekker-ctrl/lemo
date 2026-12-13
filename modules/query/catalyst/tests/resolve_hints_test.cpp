@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -219,7 +220,24 @@ void batch_and_cleanup_contract() {
     catch (const UnsupportedAnalysisPath &) {}
 }
 } // namespace
-int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){join_contract(); partition_contract(); batch_and_cleanup_contract();}); std::cout << "ResolveHints contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystResolveHints, JoinContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { join_contract(); });
+}
+
+TEST(CatalystResolveHints, PartitionContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { partition_contract(); });
+}
+
+TEST(CatalystResolveHints, BatchAndCleanupContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { batch_and_cleanup_contract(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

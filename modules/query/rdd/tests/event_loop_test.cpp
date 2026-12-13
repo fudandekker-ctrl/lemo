@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/event_loop.hpp"
 #include <chrono>
 #include <future>
@@ -112,7 +113,24 @@ void queue_lifetime() {
     check(entered && stopping && refused && retained && count==1 && weak.expired() && queued->visits==1,"queued reference survives source stop; only native post-termination release destroys it without dispatch");
 }
 }
-int main() {
-    try { ordered_and_parallel();errors_and_self_stop();native_fences();queue_lifetime();std::cout<<"EventLoop source and native lifecycle contracts passed\n";return 0; }
-    catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(EventLoop, OrderedAndParallel) {
+    ordered_and_parallel();
+}
+
+TEST(EventLoop, ErrorsAndSelfStop) {
+    errors_and_self_stop();
+}
+
+TEST(EventLoop, NativeFences) {
+    native_fences();
+}
+
+TEST(EventLoop, QueueLifetime) {
+    queue_lifetime();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

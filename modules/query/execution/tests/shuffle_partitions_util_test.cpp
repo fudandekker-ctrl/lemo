@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Static fixture oracle: Spark 4.0.1 ShufflePartitionsUtilSuite.scala,
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Not a distributed execution test.
 #include "lemo/execution/adaptive/shuffle_partitions_util.hpp"
@@ -20,7 +21,8 @@ void same(const std::vector<PartitionSpecs> &actual, const std::vector<Partition
 auto coalesce(const Stats &values, int64_t target = 100, int32_t minimum = 1, int64_t min_size = 0) {
     return ShufflePartitionsUtil::coalesce_partitions(values, std::vector<std::optional<PartitionSpecs>>(values.size()), target, minimum, min_size);
 }
-int main() {
+
+static int run_contract() {
     try {
         same(coalesce({stats({10,0,20,0,0})}), {{range(0,5,30)}});
         same(coalesce({stats({10,0,90,20,0})}), {{range(0,3,100), range(3,5,20)}});
@@ -88,5 +90,18 @@ int main() {
         try { ShufflePartitionsUtil::coalesce_partitions(values,{},100,1,0); }
         catch (const std::logic_error &) { rejected = true; }
         check(rejected, "source statistics/spec arity assertion retained");
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(SparkShufflePartitionsUtil, PartitionCoalescingAndPartialReducerSpecs) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

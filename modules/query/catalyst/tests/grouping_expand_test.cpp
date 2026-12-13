@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -132,8 +133,28 @@ void widths() {
     check(Expand::from_grouping_sets({},aliases,attrs,gid,child)->projections().empty(), "source width assertion occurs only when constructing a mask");
 }
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ symbols_and_rejection(); masks_and_identity(); duplicates(); widths(); }); }
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
-    return 0;
+
+TEST(CatalystGroupingExpand, SymbolsAndRejection) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { symbols_and_rejection(); });
+}
+
+TEST(CatalystGroupingExpand, MasksAndIdentity) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { masks_and_identity(); });
+}
+
+TEST(CatalystGroupingExpand, Duplicates) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { duplicates(); });
+}
+
+TEST(CatalystGroupingExpand, Widths) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { widths(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

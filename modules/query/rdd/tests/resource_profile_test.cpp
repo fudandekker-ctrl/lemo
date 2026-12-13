@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/rdd/resource_profile_manager.hpp"
 #include "lemo/rdd/rdd.hpp"
@@ -562,7 +563,32 @@ void rdd_association() {
     check(weak_input.expired(), "registration fixture does not retain RDD graph");
 }
 }
-int main() {
-    try { metadata(); resource_configuration(); request_sets(); default_profiles(); resource_slots(); rdd_association(); std::cout << "resource profile contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << "\n"; return 1; }
+
+TEST(ResourceProfile, Metadata) {
+    metadata();
+}
+
+TEST(ResourceProfile, ResourceConfiguration) {
+    resource_configuration();
+}
+
+TEST(ResourceProfile, RequestSets) {
+    request_sets();
+}
+
+TEST(ResourceProfile, DefaultProfiles) {
+    default_profiles();
+}
+
+TEST(ResourceProfile, ResourceSlots) {
+    resource_slots();
+}
+
+TEST(ResourceProfile, RddAssociation) {
+    rdd_association();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

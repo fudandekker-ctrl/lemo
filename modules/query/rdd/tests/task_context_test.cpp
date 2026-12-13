@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/iterator.hpp"
 #include <atomic>
 #include <condition_variable>
@@ -278,10 +279,40 @@ void native_metric_completion() {
     Context bad; intercept<std::logic_error>([&] { bad.record_native_metric({17, "bad", {}}); });
 }
 } // namespace
-int main() {
-    try {
-        identity_and_thread_local(); callbacks(); callback_failures(); callback_concurrency();
-        cancellation_and_resources(); interruptible_iterator(); native_execution_and_body(); native_metric_completion();
-        std::cout << "TaskContext lifecycle / InterruptibleIterator contracts passed\n";
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(TaskContext, IdentityAndThreadLocal) {
+    identity_and_thread_local();
+}
+
+TEST(TaskContext, Callbacks) {
+    callbacks();
+}
+
+TEST(TaskContext, CallbackFailures) {
+    callback_failures();
+}
+
+TEST(TaskContext, CallbackConcurrency) {
+    callback_concurrency();
+}
+
+TEST(TaskContext, CancellationAndResources) {
+    cancellation_and_resources();
+}
+
+TEST(TaskContext, InterruptibleIterator) {
+    interruptible_iterator();
+}
+
+TEST(TaskContext, NativeExecutionAndBody) {
+    native_execution_and_body();
+}
+
+TEST(TaskContext, NativeMetricCompletion) {
+    native_metric_completion();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

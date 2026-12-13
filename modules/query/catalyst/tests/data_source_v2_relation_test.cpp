@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -328,7 +329,8 @@ void full_product_descriptions() {
     raw_char->add_column(Column::create(access, "unqualified_char", AnnotatedType(duckdb::LogicalType(duckdb::LogicalTypeId::CHAR)), true));
     rejects<UnsupportedAnalysisPath>([&] { DataSourceV2Relation::create(access, raw_char); }, "unqualified source CHAR must refuse rather than inventing raw length metadata");
 }
-int main() {
+
+static int run_contract() {
     try {
         const auto conf = lemo::test::initialize_planner_conf();
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &access){
@@ -393,5 +395,18 @@ int main() {
         check(original_option, "diagnostics preserve original options");
         });metadata_gc_contracts(host);std::cout << "DataSourceV2Relation contracts passed\n";
         return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystDataSourceV2Relation, PreparedSourcesWithMetadataAndSnapshots) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

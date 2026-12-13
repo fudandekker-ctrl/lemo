@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
@@ -198,12 +199,19 @@ void scalar_lifetime() {
     host.close();
 }
 } // namespace
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::test::physical::owner_run([] { scalar_contract(); });
-        scalar_lifetime();
-        std::cout << "scalar_subquery_test passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkScalarSubquery, ScalarContract) {
+    lemo::test::physical::owner_run([] {
+        scalar_contract();
+    });
+}
+
+TEST(SparkScalarSubquery, ScalarLifetime) {
+    scalar_lifetime();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -99,7 +100,13 @@ void contracts() {
     rejects([&]{rule->apply({});});
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){contracts();}); } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
-    return 0;
+
+TEST(CatalystReplaceTranspose, StaticTransposeSourceRewrite) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &){contracts();});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

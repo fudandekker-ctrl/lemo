@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -254,4 +255,23 @@ f.scalar("upper",CaseConversionKind::Upper);
     try{f.functions->resolve_function(located);throw std::runtime_error("missing error");}catch(const AnalysisException &e){check(e.origin.line==17,"validation errors keep unresolved-call position");}
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){unresolved_generator_contract();binding_and_scope();clauses();});std::cout<<"Function resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystResolveFunctions, UnresolvedGeneratorContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { unresolved_generator_contract(); });
+}
+
+TEST(CatalystResolveFunctions, BindingAndScope) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { binding_and_scope(); });
+}
+
+TEST(CatalystResolveFunctions, Clauses) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { clauses(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

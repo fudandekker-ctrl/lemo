@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/aggregate/agg_utils.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
@@ -267,5 +268,12 @@ void run() {
     rejects([&] { null_factory.plan_aggregate_without_distinct({key},{normal},results,input); }, "no physical plan");
 }
 }
-int main() { try { lemo::test::physical::owner_run(run); std::cout << "AggUtils batch planning contracts passed\n"; return 0; }
-catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(SparkAggUtils, BatchAggregateConstructionAndPolicies) {
+    lemo::test::physical::owner_run(run);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

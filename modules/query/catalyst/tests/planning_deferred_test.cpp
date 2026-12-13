@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/util/iterator.hpp"
 #include "lemo/catalyst/trees/lazy_sequence.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
@@ -224,7 +225,20 @@ static_assert(!LegacyDeferredValueAllowed<PlanningClosure<int()>>::value);
 static_assert(!LegacyDeferredValueAllowed<PlanningIterator<int>>::value);
 static_assert(!LegacyDeferredValueAllowed<PlanningSequence<int>>::value);
 }
-int main() {
-    try { deferred_contracts();failure_and_publication_contracts();exhausted_cursor_releases_graphs();std::cout<<"planning deferred contracts passed\n"; }
-    catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(CatalystPlanningDeferred, DeferredContracts) {
+    deferred_contracts();
+}
+
+TEST(CatalystPlanningDeferred, FailureAndPublicationContracts) {
+    failure_and_publication_contracts();
+}
+
+TEST(CatalystPlanningDeferred, ExhaustedCursorReleasesGraphs) {
+    exhausted_cursor_releases_graphs();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

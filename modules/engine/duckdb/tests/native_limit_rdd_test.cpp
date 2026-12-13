@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
@@ -207,13 +208,23 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
     for(auto &action:native_actions)action();
 }
 }
-int main(){try{
-        lemo::test::initialize_planner_conf();
-    auto root=util::ThreadContext::bind_root();std::string pattern=(fs::temp_directory_path()/"lemo-base-limit-XXXXXX").string();
-    if(!mkdtemp(pattern.data()))throw std::runtime_error("Limit fixture directory");const fs::path directory=pattern;
-    DuckDBExecutor writer((directory/"writer").string());auto first=directory/"a.parquet",second=directory/"b.parquet";
+
+TEST(NativeLimitRdd, LimitFromFixedParquetPartitions) {
+    lemo::test::initialize_planner_conf();
+    auto root=util::ThreadContext::bind_root();
+    std::string pattern=(fs::temp_directory_path()/"lemo-base-limit-XXXXXX").string();
+    if(!mkdtemp(pattern.data()))throw std::runtime_error("Limit fixture directory");
+    const fs::path directory=pattern;
+    DuckDBExecutor writer((directory/"writer").string());
+    auto first=directory/"a.parquet",second=directory/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT i::BIGINT k,NULL::BIGINT v FROM range(4)t(i)) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
-    exercise(discover_parquet_table({first,second}),directory);std::error_code error;fs::remove_all(directory,error);
-    std::cout<<"Native BaseLimit RDD metadata/codec and local Task contracts passed\n";
-}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+    exercise(discover_parquet_table({first,second}),directory);
+    std::error_code error;
+    fs::remove_all(directory,error);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

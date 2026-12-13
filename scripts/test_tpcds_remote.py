@@ -28,7 +28,7 @@ class RemoteTpcds(unittest.TestCase):
             from nightly_report import validate_config
             validate_config(config)
             self.assertFalse((directory / 'comparison.json').exists(), 'nightly output must be fresh')
-        subprocess.run([sys.executable, str(driver)], cwd=ROOT, check=True)
+        subprocess.run([os.environ.get('LEMO_REMOTE_E2E_DRIVER_PYTHON', sys.executable), str(driver)], cwd=ROOT, check=True)
         report = json.loads((directory / 'comparison.json').read_text())
         self.assertEqual(report['status'], 'complete')
         self.assertEqual(report['main_commit'], config['main_commit'])

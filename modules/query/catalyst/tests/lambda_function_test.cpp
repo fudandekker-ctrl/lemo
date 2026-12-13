@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/lambda_function.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -105,12 +106,20 @@ void identity_across_frames() {
 }
 
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &) { run(); });
-        host.close();
-        identity_across_frames();
-        std::cout << "Lambda planning contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(LambdaFunction, SourceShapeAndBinding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        run();
+    });
+    host.close();
+}
+
+TEST(LambdaFunction, IdentityAcrossFrames) {
+    identity_across_frames();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

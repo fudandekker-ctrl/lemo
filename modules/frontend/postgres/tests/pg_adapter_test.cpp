@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/frontend/pg_bridge.h"
 #include "lemo/plan/statement.hpp"
 #include "lemo/plan/native_analysis.hpp"
@@ -13,7 +14,8 @@ bool current_layout_roundtrips(const NativeQuery &query) {
 }
 void check(bool ok,const char *m){if(!ok)throw std::runtime_error(m);}
 using Handle=std::unique_ptr<void,decltype(&lemo_pg_plan_free)>;
-int main(){
+
+static int run_contract() {
     try {
         {
             LemoPgExpr one{LEMO_PG_INTEGER,0,0,0,0,"1",nullptr},three=one;three.value="3";
@@ -866,5 +868,18 @@ int main(){
         right.slot=3;Handle invalid(lemo_pg_adapt_native_query(&q,&error),lemo_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");
         Handle malformed(lemo_pg_binding("malformed",&error),lemo_pg_plan_free);check(!malformed,"malformed binding accepted");
         std::cout<<"PASS native PG adapter, stable slots, nullable schema, typed queries and exception boundary\n";
-    }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
+    }catch(const std::exception &e){ADD_FAILURE() <<e.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(PgAdapter, NativeQueryAbiSourceIdentityAndValidation) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

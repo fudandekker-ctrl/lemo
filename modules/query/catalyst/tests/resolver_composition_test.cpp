@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -257,9 +258,44 @@ void helper_owner_guards(){
 }
 
 }
-int main() {
+
+TEST(CatalystResolverComposition, NamesAndIds) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { names_and_ids(); });
+}
+
+TEST(CatalystResolverComposition, SubqueryCopyAndAttributeMetadata) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { subquery_copy_and_attribute_metadata(); });
+}
+
+TEST(CatalystResolverComposition, LateralProjectChain) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { lateral_project_chain(); });
+}
+
+TEST(CatalystResolverComposition, DiagnosticsAndFailure) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { diagnostics_and_failure(); });
+}
+
+TEST(CatalystResolverComposition, ResultGuards) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { result_guards(); });
+}
+
+TEST(CatalystResolverComposition, ExtensionsAndLogging) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { extensions_and_logging(); });
+}
+
+TEST(CatalystResolverComposition, HelperOwnerGuards) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { helper_owner_guards(); });
+}
+
+int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){names_and_ids(); subquery_copy_and_attribute_metadata(); lateral_project_chain(); diagnostics_and_failure(); result_guards(); extensions_and_logging();helper_owner_guards();});
-          std::cout << "Single-pass resolver composition contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -188,7 +189,22 @@ auto aggregate_qualification(duckdb::Connection &connection) {
     return generic_aggregate;
 }
 }
-int main() {
-    try { duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){sort_contracts();repartition_and_join();return aggregate_qualification(connection);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto aggregate=access.borrow(root);check(make<EliminateSorts>()->apply(aggregate)==aggregate && aggregate->aggregate_expressions().size()==3 && bool(cast<const Sort>(aggregate->child())),"Root retains native scalar classification and actual aggregate sort barrier across frames");}); std::cout << "EliminateSorts structural and native qualification contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(EliminateSorts, SortContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { sort_contracts(); });
+}
+
+TEST(EliminateSorts, RepartitionAndJoin) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { repartition_and_join(); });
+}
+
+TEST(EliminateSorts, AggregateQualificationAcrossCollection) {
+    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){return aggregate_qualification(connection);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto aggregate=access.borrow(root);check(make<EliminateSorts>()->apply(aggregate)==aggregate && aggregate->aggregate_expressions().size()==3 && bool(cast<const Sort>(aggregate->child())),"Root retains native scalar classification and actual aggregate sort barrier across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

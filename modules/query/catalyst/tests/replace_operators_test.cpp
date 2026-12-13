@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -368,12 +369,49 @@ void invalid_inputs(const Backend &backend) {
     rejects([&] { make<RewriteIntersectAll>(backend)->apply(nullptr); }, "null INTERSECT ALL plan rejected");
 }
 } // namespace
-int main() {
-    try {lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
         d::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto connection=lease.get();
         auto backend=make<lemo::NativeSetOperationBackend>(lease);
-        distinct_rules(backend); except_filter_rule(backend, *connection); deduplicate_rule(backend, *connection); all_rules(backend, *connection);
-        generator_contract(*connection); native_formula_oracle(*connection); invalid_inputs(backend);
-        });std::cout << "ReplaceOperators source structure and native formula contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+        scenario(backend, connection);
+    });
+}
+} // namespace
+
+TEST(ReplaceOperators, DistinctRules) {
+    with_fixture([](auto &backend, const auto &) { distinct_rules(backend); });
+}
+
+TEST(ReplaceOperators, ExceptFilterRule) {
+    with_fixture([](auto &backend, const auto &connection) { except_filter_rule(backend, *connection); });
+}
+
+TEST(ReplaceOperators, DeduplicateRule) {
+    with_fixture([](auto &backend, const auto &connection) { deduplicate_rule(backend, *connection); });
+}
+
+TEST(ReplaceOperators, AllRules) {
+    with_fixture([](auto &backend, const auto &connection) { all_rules(backend, *connection); });
+}
+
+TEST(ReplaceOperators, GeneratorContract) {
+    with_fixture([](auto &, const auto &connection) { generator_contract(*connection); });
+}
+
+TEST(ReplaceOperators, NativeFormulaOracle) {
+    with_fixture([](auto &, const auto &connection) { native_formula_oracle(*connection); });
+}
+
+TEST(ReplaceOperators, InvalidInputs) {
+    with_fixture([](auto &backend, const auto &) { invalid_inputs(backend); });
+}
+
+int main(int argc, char **argv) {
+    lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

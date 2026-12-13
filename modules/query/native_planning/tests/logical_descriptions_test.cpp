@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
 #include "lemo/execution/datasources/logical_relation.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
@@ -1277,7 +1278,8 @@ void validate_supported_description_boundaries(d::Connection &connection) {
 }
 
 } // namespace
-int main() {
+
+static int run_contract() {
     try {
         const auto conf = lemo::test::initialize_planner_conf();
         d::DuckDB database(nullptr);
@@ -1298,7 +1300,20 @@ int main() {
         std::cout << "LP description admission passed\n";
         return 0;
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
+        ADD_FAILURE() << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(CatalystLogicalDescriptions, LogicalDescriptorsAndOwnerLifetime) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

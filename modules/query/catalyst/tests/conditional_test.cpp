@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -127,7 +128,20 @@ void if_case_contracts() {
 }
 
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { conditional_contracts(); if_case_contracts(); }); host.close(); std::cout << "Conditional expression/Coalesce contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystConditional, ConditionalContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { conditional_contracts(); });
+    host.close();
+}
+
+TEST(CatalystConditional, IfCaseContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { if_case_contracts(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

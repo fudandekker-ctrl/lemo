@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -112,7 +113,8 @@ private:mutable PlanningFields<int> fields_;
 template<class... Args>Column::Ptr make_column(Args &&...args){auto access=CurrentAccess::get();return Column::create(access,std::forward<Args>(args)...);}
 
 }
-int main() {
+
+static int run_contract() {
     try {
         using namespace lemo::catalyst;
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
@@ -183,5 +185,18 @@ int main() {
         });
         std::cout << "table catalog contracts passed\n";
         return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystTableCatalog, CatalogCommandResolutionAndWrites) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

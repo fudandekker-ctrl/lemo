@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/transport/client.hpp"
 #include "lemo/transport/grpc.hpp"
 #include <array>
@@ -14,7 +15,8 @@ void churn() {
         (void)transport_detail::channel_for({"unowned-" + std::to_string(i), 1});
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         const auto capacity = rpc_channel_cache_capacity();
         struct Restore { size_t capacity; ~Restore() { configure_rpc_channel_cache(capacity); } } restore{capacity};
@@ -65,5 +67,18 @@ int main() {
         for (const auto &channel : channels) check(channel.expired(), "released working set escaped idle bound");
         std::cout << "PASS transport channel ownership: promotion, shared owners, domains, 1000 peers, concurrent reuse, release and in-flight reference\n";
         return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(TransportChannelCache, ChannelOwnershipAndConcurrentReuse) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

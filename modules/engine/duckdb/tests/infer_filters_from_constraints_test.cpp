@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <duckdb/planner/binder.hpp>
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
@@ -273,4 +274,51 @@ void native_equivalence(Fixture &f){
     check(scenarios==45,"native inference scenario count");
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;filter_inference(f);join_directions(f);guards_and_alias(f);native_type_and_once_guards(f);batch_cascade(f);native_equivalence(f);});std::cout<<"InferFiltersFromConstraints source direction, constraint sets and native Tasks passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystInferFilters, FilterInference) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        filter_inference(f);
+    });
+}
+
+TEST(CatalystInferFilters, JoinDirections) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        join_directions(f);
+    });
+}
+
+TEST(CatalystInferFilters, GuardsAndAlias) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        guards_and_alias(f);
+    });
+}
+
+TEST(CatalystInferFilters, NativeTypeAndOnceGuards) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_type_and_once_guards(f);
+    });
+}
+
+TEST(CatalystInferFilters, BatchCascade) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        batch_cascade(f);
+    });
+}
+
+TEST(CatalystInferFilters, NativeEquivalence) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_equivalence(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

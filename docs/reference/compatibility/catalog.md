@@ -25,7 +25,7 @@ SQLite 写事务使用 `BEGIN IMMEDIATE`，在同一事务内检查当前版本�
 
 构建通过 CMake 的 `find_package(SQLite3)` 查找 SQLite 开发库。测试选择和运行入口见[测试运行器](../../testing/runner.md)。
 
-`catalog` 测试覆盖创建、稳定身份、Schema 历史、固定版本读取、提交幂等、旧请求重试、错误请求 ID 复用、两个线程独立连接竞争、冲突无记录，以及全新子进程重新打开并提交。该测试未覆盖故障注入或断电。
+`catalog` 测试覆盖创建、稳定身份、Schema 历史、固定版本读取、提交幂等、旧请求重试、错误请求 ID 复用、两个线程独立连接竞争、冲突无记录，以及全新子进程重新打开并提交。该入口未注入故障；新增 `catalog_store_contract` 直接 UT 在独立 SQLite 夹具中注入提交回执和引用组成员语句失败，验证事务回滚及后续恢复，并补请求恢复读取、rebase 和引用索引拒绝边界。完整范围与验证状态见[CatalogStore 直接 UT](../../testing/README.md#catalogstore-直接-ut)。未验证断电或事务中途进程崩溃。
 
 旧 Catalog 读取适配及固定版本的扫描规划见[扫描计划](../scan-planning.md)。标准 Iceberg 内表的能力由[受管内表设计](../../design/managed-tables.md)维护。
 

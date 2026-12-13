@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -419,20 +420,50 @@ void capability_failures() {
     rejects([&] { e::validate_native_batch_preparation_input({}); }, "requires a physical plan");
 }
 }
-int main() {
-    try {
-        lemo::test::physical::owner_run([] {
-            lemo::test::initialize_planner_conf();
-            source_order_and_required_preparation();
-            join_and_limit_requirements();
-            computed_join_key_at_shuffle();
-            nested_existence_join_requirements();
-            semi_join_exchange_reuse();
-            capability_failures();
-        });
-        std::cout << "native batch preparations passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n'; return 1;
-    }
+
+TEST(SparkNativePreparations, SourceOrderAndRequiredPreparation) {
+    lemo::test::physical::owner_run([] {
+        lemo::test::initialize_planner_conf();
+        source_order_and_required_preparation();
+    });
+}
+
+TEST(SparkNativePreparations, JoinAndLimitRequirements) {
+    lemo::test::physical::owner_run([] {
+        lemo::test::initialize_planner_conf();
+        join_and_limit_requirements();
+    });
+}
+
+TEST(SparkNativePreparations, ComputedJoinKeyAtShuffle) {
+    lemo::test::physical::owner_run([] {
+        lemo::test::initialize_planner_conf();
+        computed_join_key_at_shuffle();
+    });
+}
+
+TEST(SparkNativePreparations, NestedExistenceJoinRequirements) {
+    lemo::test::physical::owner_run([] {
+        lemo::test::initialize_planner_conf();
+        nested_existence_join_requirements();
+    });
+}
+
+TEST(SparkNativePreparations, SemiJoinExchangeReuse) {
+    lemo::test::physical::owner_run([] {
+        lemo::test::initialize_planner_conf();
+        semi_join_exchange_reuse();
+    });
+}
+
+TEST(SparkNativePreparations, CapabilityFailures) {
+    lemo::test::physical::owner_run([] {
+        lemo::test::initialize_planner_conf();
+        capability_failures();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

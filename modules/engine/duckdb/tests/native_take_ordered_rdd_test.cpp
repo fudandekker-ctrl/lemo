@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
@@ -340,7 +341,9 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
     heap.collect();heap.close();
 }
 }
-int main(){try{
+
+static int run_contract() {
+try{
     lemo::test::initialize_planner_conf();
     auto root=util::ThreadContext::bind_root();std::string pattern=(fs::temp_directory_path()/"lemo-take-ordered-XXXXXX").string();
     if(!mkdtemp(pattern.data()))throw std::runtime_error("TakeOrdered fixture directory");const fs::path directory=pattern;
@@ -351,4 +354,18 @@ int main(){try{
     catch(...) { std::cerr<<"TakeOrdered fixture retained: "<<directory<<'\n';throw; }
     std::error_code error;fs::remove_all(directory,error);
     std::cout<<"Native TakeOrdered internal RDD phase contracts passed\n";
-}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+}catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(NativeTakeOrderedRdd, TakeOrderedPartialAndFinalPhases) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

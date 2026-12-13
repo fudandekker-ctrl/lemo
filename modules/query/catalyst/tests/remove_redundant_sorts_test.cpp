@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/remove_redundant_sorts.hpp"
 #include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
@@ -143,7 +144,18 @@ auto original_batch() {
     return original;
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){direct_rule();return original_batch();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto sort=access.borrow(root);auto result=as<Sort>(make<RemoveRedundantSorts>(PartitionExpressionOptions{17})->apply(sort));check(!result->global() && as<RepartitionByExpression>(result->child())->num_partitions()==17 && result->order()==sort->order(),"Root retains original sort fields for actual redundant-sort consumer across frames");}); std::cout << "RemoveRedundantSorts and original batch contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(RemoveRedundantSorts, DirectRule) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { direct_rule(); });
+}
+
+TEST(RemoveRedundantSorts, OriginalBatchAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){return original_batch();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto sort=access.borrow(root);auto result=as<Sort>(make<RemoveRedundantSorts>(PartitionExpressionOptions{17})->apply(sort));check(!result->global() && as<RepartitionByExpression>(result->child())->num_partitions()==17 && result->order()==sort->order(),"Root retains original sort fields for actual redundant-sort consumer across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

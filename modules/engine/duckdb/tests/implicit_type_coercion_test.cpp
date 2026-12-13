@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -149,7 +150,27 @@ void service_errors() {
     rejects([&] { (void)RuleIdCollection().get_rule_id(planning_node<ImplicitTypeCasts>(native)->rule_name()); }, "not registered");
 }
 }
-int main() {
-    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{declared_function_and_real_lookup(); binary_and_null_requirements(); service_errors();}); std::cout << "implicit coercion native contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystImplicitTypeCoercion, DeclaredFunctionAndRealLookup) {
+    lemo::test::physical::owner_run([] {
+        declared_function_and_real_lookup();
+    });
+}
+
+TEST(CatalystImplicitTypeCoercion, BinaryAndNullRequirements) {
+    lemo::test::physical::owner_run([] {
+        binary_and_null_requirements();
+    });
+}
+
+TEST(CatalystImplicitTypeCoercion, ServiceErrors) {
+    lemo::test::physical::owner_run([] {
+        service_errors();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

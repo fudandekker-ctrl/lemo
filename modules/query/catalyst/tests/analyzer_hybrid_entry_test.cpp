@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -22,7 +23,6 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/execution/planning_heap.hpp"
-#include <iostream>
 #include <type_traits>
 namespace {
 using namespace lemo::catalyst;
@@ -164,8 +164,24 @@ void fresh_resolver_extensions_and_failure() {
     context->set_single_pass_resolver_bridge_state({});
 }
 } // namespace
-int main() { lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){analyzed_shortcut();real_paths_and_scope();fresh_resolver_extensions_and_failure();}); }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(AnalyzerHybridEntry, AnalyzedShortcut) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { analyzed_shortcut(); });
+}
+
+TEST(AnalyzerHybridEntry, RealPathsAndScope) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { real_paths_and_scope(); });
+}
+
+TEST(AnalyzerHybridEntry, FreshResolverExtensionsAndFailure) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { fresh_resolver_extensions_and_failure(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

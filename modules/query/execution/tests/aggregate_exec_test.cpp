@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/python/python_sql_metrics.hpp"
@@ -775,7 +776,13 @@ void run() {
     rejects([&] { local->execute(); }, "SparkPlan native RDD backend unavailable");
 }
 }
-int main() { try {
-        lemo::test::initialize_planner_conf();
-         lemo::test::physical::owner_run(run); std::cout << "Aggregate planning contracts passed\n"; return 0; }
-catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(SparkAggregateExec, AggregateExecutionPlanning) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run(run);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

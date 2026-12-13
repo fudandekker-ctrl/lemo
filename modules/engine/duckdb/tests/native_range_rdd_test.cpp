@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "native_rdd_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
@@ -272,7 +273,8 @@ void run_region_recipe(e::PlanningHeapHost &heap, const std::shared_ptr<Services
 }
 
 }
-int main() {
+
+static int run_contract() {
     auto pattern=(std::filesystem::temp_directory_path()/"lemo-native-range-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
     try {
@@ -490,6 +492,19 @@ int main() {
         heap.collect(); heap.close();
         services.reset();std::filesystem::remove_all(pattern);return 0;
     } catch(const std::exception &error) {
-        std::cerr<<error.what()<<"; fixture retained: "<<pattern<<'\n';return 1;
+        ADD_FAILURE() <<error.what()<<"; fixture retained: "<<pattern<<'\n';return 1;
     }
+    return 0;
+}
+
+TEST(NativeRangeRdd, SourceRangeLifecycleAndNativeTaskConsumption) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/expression_builders.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "lemo/plan/native_analysis.hpp"
@@ -23,7 +24,8 @@ void check_rejected(const std::function<void()> &action, int line) {
 }
 #define rejects(...) check_rejected((__VA_ARGS__), __LINE__)
 }
-int main(){
+
+static int run_contract() {
     try {
         for(bool parallel:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
             const auto query=test::layered_project_set_query_fixture(parallel,type);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
@@ -600,5 +602,18 @@ int main(){
 
         }
         std::cout<<"PASS native query codecs, current layout, invalid descriptors and analysis isolation\n";
-    }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+    }catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(NativeQueryContract, NativeQueryValidationAndWireRoundTrips) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

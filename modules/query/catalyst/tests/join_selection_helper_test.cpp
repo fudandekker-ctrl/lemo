@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
@@ -134,4 +135,27 @@ auto patterns_and_backend_support(){
     return anti;
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){source_hint_matrix();types_and_nested_loop();sizes_thresholds_and_bigints();return patterns_and_backend_support();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto anti=access.borrow(root);auto keys=ExtractSingleColumnNullAwareAntiJoin::unapply(*anti);JoinSelectionOptions options;options.auto_broadcast_join_threshold=-1;check(keys && keys->first.size()==1 && keys->second.size()==1 && H::can_plan_as_broadcast_hash_join(*anti,options,{},{}),"Root retains native comparison, complete null-aware keys and original source selection across frames");});std::cout<<"JoinSelectionHelper fixed-source contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(JoinSelectionHelper, SourceHintMatrix) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { source_hint_matrix(); });
+}
+
+TEST(JoinSelectionHelper, TypesAndNestedLoop) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { types_and_nested_loop(); });
+}
+
+TEST(JoinSelectionHelper, SizesThresholdsAndBigints) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { sizes_thresholds_and_bigints(); });
+}
+
+TEST(JoinSelectionHelper, PatternsAndBackendSupportAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){return patterns_and_backend_support();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto anti=access.borrow(root);auto keys=ExtractSingleColumnNullAwareAntiJoin::unapply(*anti);JoinSelectionOptions options;options.auto_broadcast_join_threshold=-1;check(keys && keys->first.size()==1 && keys->second.size()==1 && H::can_plan_as_broadcast_hash_join(*anti,options,{},{}),"Root retains native comparison, complete null-aware keys and original source selection across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "../../rdd/tests/context_fixture.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
@@ -280,7 +281,8 @@ void concurrent_mapping() {
 }
 
 }
-int main() {
+
+static int run_contract() {
     try {
         lemo::test::initialize_planner_conf();
         lemo::test::physical::owner_run([] {
@@ -291,7 +293,20 @@ int main() {
         concurrent_mapping();
         std::cout << "Exchange and reuse contracts passed\n";
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
+        ADD_FAILURE() << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(SparkExchange, ExchangePlanningAndExecutionDelegation) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

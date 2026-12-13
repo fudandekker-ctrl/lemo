@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/rdd/resource_profile_manager.hpp"
 #include "lemo/rdd/rdd.hpp"
@@ -231,11 +232,38 @@ void actual_rdd_consumer() {
         "RDD field and manager index remain published on downstream limiting failure");
 }
 }
-int main() {
-    try {
-        ScopedTestingEnvironment controlled(nullptr);
-        struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
-        testing_identity();supported_modes();registration_and_failure();sequential_equivalence();actual_rdd_consumer();
-        std::cout << "resource manager contracts passed\n";return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << "\n";return 1; }
+
+TEST(ResourceProfileManager, TestingIdentity) {
+    ScopedTestingEnvironment controlled(nullptr);
+    struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
+    testing_identity();
+}
+
+TEST(ResourceProfileManager, SupportedModes) {
+    ScopedTestingEnvironment controlled(nullptr);
+    struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
+    supported_modes();
+}
+
+TEST(ResourceProfileManager, RegistrationAndFailure) {
+    ScopedTestingEnvironment controlled(nullptr);
+    struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
+    registration_and_failure();
+}
+
+TEST(ResourceProfileManager, SequentialEquivalence) {
+    ScopedTestingEnvironment controlled(nullptr);
+    struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
+    sequential_equivalence();
+}
+
+TEST(ResourceProfileManager, ActualRddConsumer) {
+    ScopedTestingEnvironment controlled(nullptr);
+    struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
+    actual_rdd_consumer();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

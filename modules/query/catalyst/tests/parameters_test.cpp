@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/analysis/parameters.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/cte_substitution.hpp"
@@ -125,4 +126,23 @@ void arguments_and_errors(){
     rejects<std::invalid_argument>([&]{(void)compiler.compile(named("unbound"));},"resolved expression");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){descriptors_and_basic_binding();scopes_and_supervision();arguments_and_errors();});std::cout<<"parameter contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystParameters, DescriptorsAndBasicBinding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { descriptors_and_basic_binding(); });
+}
+
+TEST(CatalystParameters, ScopesAndSupervision) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { scopes_and_supervision(); });
+}
+
+TEST(CatalystParameters, ArgumentsAndErrors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { arguments_and_errors(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

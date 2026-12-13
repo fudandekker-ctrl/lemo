@@ -1,7 +1,7 @@
+#include "gtest_runner.hpp"
 #include "lemo/configuration/spark_conf.hpp"
 #include <atomic>
 #include <cstdlib>
-#include <iostream>
 #include <thread>
 namespace {
 namespace c = lemo::internal::config;
@@ -144,7 +144,24 @@ void spark_conf_consumer() {
     check(!failed, "concurrent first access safely publishes one lazy reader");
 }
 }
-int main() {
-    try { substitution(); defaults_and_fallback(); read_order_and_registration(); spark_conf_consumer(); std::cout << "ConfigReader/Entry contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << "\n"; return 1; }
+
+TEST(ConfigReader, Substitution) {
+    substitution();
+}
+
+TEST(ConfigReader, DefaultsAndFallback) {
+    defaults_and_fallback();
+}
+
+TEST(ConfigReader, ReadOrderAndRegistration) {
+    read_order_and_registration();
+}
+
+TEST(ConfigReader, SparkConfConsumer) {
+    spark_conf_consumer();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

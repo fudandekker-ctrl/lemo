@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -136,5 +137,20 @@ void execution_boundaries() {
         "counterexample: successful DISTINCT state export does not perform global cross-partition deduplication");
 }
 }
-int main() { try { facts(); native_state_recovery(); execution_boundaries(); std::cout << "Native aggregate semantics passed\n"; return 0; }
-catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(NativeAggregateSemantics, Facts) {
+    facts();
+}
+
+TEST(NativeAggregateSemantics, NativeStateRecovery) {
+    native_state_recovery();
+}
+
+TEST(NativeAggregateSemantics, ExecutionBoundaries) {
+    execution_boundaries();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

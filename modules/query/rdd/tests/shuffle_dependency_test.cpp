@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
 #include <algorithm>
@@ -263,5 +264,20 @@ void failures() {
     check(*context->events==std::vector<std::string>{"default processor"},"explicit null serializer does not invoke its unused default");
 }
 } // namespace
-int main() { try { normal();failures();native_carrier();std::cout<<"ShuffleDependency registration control contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; } }
+
+TEST(ShuffleDependency, Normal) {
+    normal();
+}
+
+TEST(ShuffleDependency, Failures) {
+    failures();
+}
+
+TEST(ShuffleDependency, NativeCarrier) {
+    native_carrier();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

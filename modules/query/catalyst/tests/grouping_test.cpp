@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -123,8 +124,32 @@ void ordinals() {
     throw std::runtime_error("expected grouping ordinal range error");
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { sets_and_order(); copying_and_legacy(); products(); ordinals(); }); host.close(); }
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
-    return 0;
+
+TEST(CatalystGrouping, SetsAndOrder) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { sets_and_order(); });
+    host.close();
+}
+
+TEST(CatalystGrouping, CopyingAndLegacy) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { copying_and_legacy(); });
+    host.close();
+}
+
+TEST(CatalystGrouping, Products) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { products(); });
+    host.close();
+}
+
+TEST(CatalystGrouping, Ordinals) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { ordinals(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

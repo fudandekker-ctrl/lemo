@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "field_contract.h"
 #include <utils/timestamp.h>
 #include <common/int.h>
 #include <utils/fmgroids.h>
@@ -248,7 +249,9 @@ void lemo_pg_check_parameters(Query *query) {
     (void)query_tree_walker(query,check_parameter,NULL,QTW_EXAMINE_SORTGROUP);
 }
 Oid lemo_pg_output_type(uint32_t type) {
-    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;case 10:return BYTEAOID;case 11:return TIMESTAMPOID;case 12:return TIMEOID;case 13:return TIMESTAMPTZOID;case 14:case 15:return INT2OID;case 16:return INT4OID;case 17:return INT8OID;case 18:return NUMERICOID;default:lemo_pg_unsupported("invalid owned output type");}return InvalidOid;
+    const Oid oid=lemo_pg_owned_type_oid(type);
+    if(!OidIsValid(oid))lemo_pg_unsupported("invalid owned output type");
+    return oid;
 }
 typedef struct QueryScope {
     Query *query;
@@ -1930,12 +1933,10 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
 /* Native preparation assembles PG metadata from the public Binder response. */
 typedef struct NativeApplyContext {ParseState *pstate;QueryScope *scope;List *observations;} NativeApplyContext;
 static int32 native_declared_typmod(const LemoPgField *field) {
-    if (field->type == 1) return ((field->precision << 16) | field->scale) + VARHDRSZ;
-    return -1;
+    return lemo_pg_declared_field_typmod(field,VARHDRSZ);
 }
-
 int32 lemo_pg_output_typmod(const LemoPgField *field) {
-    return field->type == 18 ? (20 << 16) + VARHDRSZ : native_declared_typmod(field);
+    return lemo_pg_public_field_typmod(field,VARHDRSZ);
 }
 static Node *native_declared_boundary(ParseState *pstate,Node *value,const LemoPgField *field){
     Oid oid=lemo_pg_output_type(field->type);int32 typmod=native_declared_typmod(field);

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
@@ -198,7 +199,8 @@ void publication() {
     host.collect(); host.close();
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
@@ -207,6 +209,19 @@ int main() {
         }
         publication();
     }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
     return 0;
+    return 0;
+}
+
+TEST(SparkOptimizer, OptimizerRulePublicationAndCanonicalBatches) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

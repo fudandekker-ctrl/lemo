@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -49,4 +50,24 @@ void compiler_boundary(){
     // The description intentionally exposes no C++ eval or fallback calculation.
 }
 } // namespace
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){contracts();compiler_boundary();});host.close();std::cout<<"AssertNotNull/NonSQLExpression source descriptions and native compilation boundary passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystAssertNotNull, Contracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        contracts();
+    });
+    host.close();
+}
+
+TEST(CatalystAssertNotNull, CompilerBoundary) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        compiler_boundary();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
@@ -150,7 +151,20 @@ void expand_contracts() {
           "source SPARK-37689 empty Expand propagation retains output and streaming marker");
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){sample_contracts();expand_contracts();});host.close(); std::cout << "Sample and Expand contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystSampleExpand, SampleContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { sample_contracts(); });
+    host.close();
+}
+
+TEST(CatalystSampleExpand, ExpandContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { expand_contracts(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

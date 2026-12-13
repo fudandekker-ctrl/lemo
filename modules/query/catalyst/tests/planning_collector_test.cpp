@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Standalone cppgc public-API consumption contract.
 // V8 12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1.
 // This checks the dependency and its owner-thread lifetime contract, not the
@@ -142,29 +143,29 @@ void run_owner_contract(const std::shared_ptr<cppgc::Platform> &platform) {
 }
 } // namespace
 
-int main() {
-    // Process metadata outlives every heap. InitializeProcess's default page
-    // allocator also avoids retaining a pointer into a shorter-lived Platform.
-    cppgc::InitializeProcess();
-    int result = 0;
-    {
-        auto platform = std::make_shared<cppgc::DefaultPlatform>();
-        try {
-            for (unsigned iteration = 0; iteration < 3; ++iteration) {
-                std::exception_ptr failure;
-                std::thread owner([&] {
-                    try { run_owner_contract(platform); }
-                    catch (...) { failure = std::current_exception(); }
-                });
-                owner.join();
-                if (failure) std::rethrow_exception(failure);
+TEST(PlanningCollector, RepeatedOwnerLifetime) {
+    auto platform = std::make_shared<cppgc::DefaultPlatform>();
+    for (unsigned iteration = 0; iteration < 3; ++iteration) {
+        std::exception_ptr failure;
+        std::thread owner([&] {
+            try {
+                run_owner_contract(platform);
+            } catch (...) {
+                failure = std::current_exception();
             }
-            std::cout << "standalone planning collector contracts passed\n";
-        } catch (const std::exception &error) {
-            std::cerr << error.what() << '\n';
-            result = 1;
+        });
+        owner.join();
+        if (failure) {
+            std::rethrow_exception(failure);
         }
     }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    // Process metadata and its default allocator outlive all owner heaps.
+    cppgc::InitializeProcess();
+    const int result = RUN_ALL_TESTS();
     cppgc::ShutdownProcess();
     return result;
 }

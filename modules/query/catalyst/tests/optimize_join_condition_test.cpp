@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/optimize_join_condition.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
@@ -10,7 +11,6 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
-#include <iostream>
 
 // Spark 4.0.1 / 29434ea: OptimizeJoinCondition.scala and its suite.
 // Extra context eligibility is the explicitly approved native adaptation.
@@ -259,5 +259,29 @@ void native_truth() {
     }
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_shapes();contexts_and_failures();condition_lifetime_and_native_sql();native_truth();});std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
-catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(OptimizeJoinCondition, SourceShapes) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { source_shapes(); });
+}
+
+TEST(OptimizeJoinCondition, ContextsAndFailures) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { contexts_and_failures(); });
+}
+
+TEST(OptimizeJoinCondition, ConditionLifetimeAndNativeSql) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { condition_lifetime_and_native_sql(); });
+}
+
+TEST(OptimizeJoinCondition, NativeTruth) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { native_truth(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

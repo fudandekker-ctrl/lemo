@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/sql/internal/read_only_sql_conf.hpp"
 #include "lemo/catalyst/sql_conf_helper.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
@@ -325,8 +326,62 @@ void helper_contracts() {
     SQLConf::set_sql_conf_getter([] { return SQLConf::get_fallback_conf(); });
 }
 }
-int main() {
-    try { task_contracts(); native_task_tls_contracts(); readonly_batch_monitor(); scope_and_host_contracts(std::make_shared<Runtime>()); ownable_existing_scopes(); helper_contracts(); }
-    catch (const std::exception &error) { lemo::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(SqlConfScope, TaskContracts) {
+    try {
+        task_contracts();
+    } catch (...) {
+        lemo::TaskContext::unset();
+        throw;
+    }
+}
+
+TEST(SqlConfScope, NativeTaskTlsContracts) {
+    try {
+        native_task_tls_contracts();
+    } catch (...) {
+        lemo::TaskContext::unset();
+        throw;
+    }
+}
+
+TEST(SqlConfScope, ReadonlyBatchMonitor) {
+    try {
+        readonly_batch_monitor();
+    } catch (...) {
+        lemo::TaskContext::unset();
+        throw;
+    }
+}
+
+TEST(SqlConfScope, ScopeAndHostContracts) {
+    try {
+        scope_and_host_contracts(std::make_shared<Runtime>());
+    } catch (...) {
+        lemo::TaskContext::unset();
+        throw;
+    }
+}
+
+TEST(SqlConfScope, OwnableExistingScopes) {
+    try {
+        ownable_existing_scopes();
+    } catch (...) {
+        lemo::TaskContext::unset();
+        throw;
+    }
+}
+
+TEST(SqlConfScope, HelperContracts) {
+    try {
+        helper_contracts();
+    } catch (...) {
+        lemo::TaskContext::unset();
+        throw;
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

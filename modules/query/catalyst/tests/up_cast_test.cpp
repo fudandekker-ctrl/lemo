@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/analysis/resolve_up_cast.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -188,13 +189,26 @@ void decimal_and_contracts() {
     rejects<UnsupportedAnalysisPath>([&] { (void)resolver->resolve(planning_node<UpCast>(integer, d::LogicalType::BIGINT)); }, "not qualified");
 }
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
-            descriptors_and_traversal(); qualification_and_errors(); decimal_and_contracts();
-        });
-        host.close();
-        std::cout << "UpCast contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystUpCast, DescriptorsAndTraversal) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { descriptors_and_traversal(); });
+    host.close();
+}
+
+TEST(CatalystUpCast, QualificationAndErrors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { qualification_and_errors(); });
+    host.close();
+}
+
+TEST(CatalystUpCast, DecimalAndContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { decimal_and_contracts(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

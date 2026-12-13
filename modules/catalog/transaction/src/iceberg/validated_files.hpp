@@ -22,8 +22,6 @@ public:
     void save(const MetadataWrite &, const std::vector<MetadataFile> &,
               const ValidatedFileSet &, std::shared_ptr<iceberg::Schema>, const std::shared_ptr<iceberg::PartitionSpec> &) const;
 private:
-    bool enabled() const;
-    std::string key(const MetadataWrite &, const std::vector<MetadataFile> &) const;
     std::filesystem::path root_;
     std::shared_ptr<Warehouse> warehouse_;
 };

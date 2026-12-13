@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -166,4 +167,26 @@ void keys_and_statistics(){
     check(make<c::Tail>(integer(1),source)->stats({}).row_count.has_value(),"Tail produces source row count estimate");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){bounds_and_ordering();extractors();keys_and_statistics();});host.close();std::cout<<"Row boundary contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystLimits, BoundsAndOrdering) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { bounds_and_ordering(); });
+    host.close();
+}
+
+TEST(CatalystLimits, Extractors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { extractors(); });
+    host.close();
+}
+
+TEST(CatalystLimits, KeysAndStatistics) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { keys_and_statistics(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

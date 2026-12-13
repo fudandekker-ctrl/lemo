@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
@@ -63,4 +64,14 @@ void run(){
     check(!wrong->resolved(),"arity change requires binding again");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){run();});host.close();std::cout<<"ApplyFunctionExpression contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystApplyFunction, SourceBodyAndNativeEvaluation) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &){run();});
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

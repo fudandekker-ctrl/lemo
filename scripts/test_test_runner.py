@@ -41,6 +41,67 @@ class Contracts(unittest.TestCase):
             with patch('nightly_remote.site_config', side_effect=AssertionError('local builds do not read nightly site')):
                 self.assertEqual(runner.Runner(runner.ROOT, args).args.build_jobs, local)
 
+    def test_core_coverage_requires_raw_profiles(self):
+        args = runner.parser().parse_args(['--core-coverage', '--build-dir', 'build/core-coverage'])
+        runtime = runner.Runner(runner.ROOT, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime.output = Path(temporary)
+            with self.assertRaisesRegex(environment.EnvironmentError, 'no raw profiles'):
+                runtime.collect_core_coverage()
+
+    def test_core_coverage_exports_selected_binary_and_source_evidence(self):
+        args = runner.parser().parse_args(['--core-coverage', '--build-dir', 'build/core-coverage'])
+        runtime = runner.Runner(runner.ROOT, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime.output = Path(temporary)
+            profiles = runtime.output / 'coverage' / 'profiles'
+            profiles.mkdir(parents=True)
+            (profiles / 'test.profraw').write_bytes(b'profile')
+            binary = runtime.output / 'native-test'
+            binary.write_bytes(b'binary')
+            runtime.report['main_registration'] = [{'command': [str(binary)]}]
+            commands = []
+            def command(argv, **kwargs):
+                commands.append(list(map(str, argv)))
+                return SimpleNamespace(stdout=json.dumps({'data': [{'files': [
+                    {'filename': 'task_runtime.cpp', 'summary': {'lines': {'count': 2, 'covered': 1}}}]}]}))
+            with patch.object(runtime, 'command', side_effect=command), patch.object(runner.shutil, 'which', side_effect=lambda name: '/llvm/' + name):
+                runtime.collect_core_coverage()
+            self.assertEqual(commands[0][1:3], ['merge', '-sparse'])
+            self.assertEqual(commands[1][1:3], ['export', str(binary)])
+            self.assertEqual(len(runtime.report['core_coverage']['sources_sha256']), 4)
+            self.assertEqual(runtime.report['core_coverage']['files']['task_runtime.cpp']['lines']['covered'], 1)
+            self.assertTrue(Path(runtime.report['core_coverage']['export']).is_file())
+
+    def test_pg_coverage_exports_pg_manifest_and_unlinked_sources(self):
+        args = runner.parser().parse_args(['--pg-coverage', '--build-dir', 'build/pg-coverage'])
+        runtime = runner.Runner(runner.ROOT, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime.output = Path(temporary)
+            profiles = runtime.output / 'coverage' / 'profiles'
+            profiles.mkdir(parents=True)
+            (profiles / 'test.profraw').write_bytes(b'profile')
+            binary = runtime.output / 'native-test'
+            binary.write_bytes(b'binary')
+            runtime.report['main_registration'] = [{'command': [str(binary)]}]
+            commands = []
+            def command(argv, **kwargs):
+                commands.append(list(map(str, argv)))
+                return SimpleNamespace(stdout=json.dumps({'data': [{'files': [
+                    {'filename': str(runner.ROOT / 'modules/frontend/postgres/src/pg_gateway.cpp'), 'summary': {'lines': {'count': 2, 'covered': 1}}},
+                    {'filename': str(runner.ROOT / 'modules/frontend/postgres/src/pg_session.hpp'), 'summary': {'lines': {'count': 4, 'covered': 3}}}]}]}))
+            with patch.object(runtime, 'command', side_effect=command), patch.object(runner.shutil, 'which', side_effect=lambda name: '/llvm/' + name):
+                runtime.collect_core_coverage()
+            self.assertEqual(commands[0][1:3], ['merge', '-sparse'])
+            self.assertEqual(commands[1][1:3], ['export', str(binary)])
+            self.assertEqual(len(runtime.report['pg_coverage']['sources_sha256']), 9)
+            self.assertEqual(runtime.report['pg_coverage']['files'][str(runner.ROOT / 'modules/frontend/postgres/src/pg_gateway.cpp')]['lines']['covered'], 1)
+            self.assertEqual(runtime.report['pg_coverage']['files'][str(runner.ROOT / 'modules/frontend/postgres/src/pg_session.hpp')]['lines']['covered'], 3)
+            self.assertEqual(len(runtime.report['pg_coverage']['unlinked_sources']), 7)
+            self.assertTrue(all('/frontend/postgres/' in source for source in runtime.report['pg_coverage']['sources_sha256']))
+            self.assertIn(str(runner.ROOT / 'modules/frontend/postgres/src/pg_session.hpp'), runtime.report['pg_coverage']['sources_sha256'])
+            self.assertTrue(Path(runtime.report['pg_coverage']['export']).is_file())
+
     def setUp(self):
         from unittest.mock import patch
         isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': ''})
@@ -457,6 +518,7 @@ class Contracts(unittest.TestCase):
                 root = Path(tmp)
                 args = runner.parser().parse_args(['--tests', 'module_boundaries', mode])
                 instance = runner.Runner(root, args)
+                instance.report['layers'] = {'module_boundaries': 'tooling'}
                 env = Mock(grpc_prefix='/verified/grpc')
                 env.identity.return_value = {}
                 del env.component_package_info
@@ -1248,7 +1310,7 @@ class Contracts(unittest.TestCase):
         explicit_it = {'cluster_membership_gc', 'transport_channel_reuse_scale'}
         for name in sorted(explicit_it):
             self.assertEqual(runner.select_tests(commands, tiers, 'it', [name])['main'], [name])
-        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition'})
+        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])
@@ -1272,10 +1334,10 @@ class Contracts(unittest.TestCase):
         self.assertEqual(runner.features_for(initialization, commands), set())
         tpcds_remote = runner.select_tests(commands, tiers, 'all', ['tpcds_remote'])
         self.assertEqual(tpcds_remote['auxiliary'], ['tpcds_remote'])
-        self.assertEqual(runner.features_for(tpcds_remote, commands), set())
+        self.assertEqual(runner.features_for(tpcds_remote, commands), {'pytest'})
         s3_cancel = runner.select_tests(commands, tiers, 'all', ['s3_cancel_remote'])
         self.assertEqual(s3_cancel['auxiliary'], ['s3_cancel_remote'])
-        self.assertEqual(runner.features_for(s3_cancel, commands), set())
+        self.assertEqual(runner.features_for(s3_cancel, commands), {'pytest'})
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['membership_remote'])['auxiliary'], ['membership_remote'])
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])['auxiliary'], ['scheduler_remote'])
         scheduler_remote = runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])
@@ -1368,6 +1430,41 @@ class Contracts(unittest.TestCase):
         for suite in ('ut', 'it', 'e2e', 'tooling', 'all'):
             selected = runner.select_tests(commands, tiers, suite, [])
             self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
+
+    def test_test_framework_registration_rejects_new_unwrapped_entries(self):
+        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest')):
+            with self.subTest(tier=tier), self.assertRaisesRegex(runner.EnvironmentError, framework):
+                runner.require_test_framework('new_contract', tier, googletest=False, pytest=False)
+        runner.require_test_framework('console_diagnostics', 'ut', googletest=False, pytest=False)
+        runner.require_test_framework('pg_adapter_null_query', 'ut', googletest=False, pytest=False)
+        with self.assertRaisesRegex(runner.EnvironmentError, 'GoogleTest'):
+            runner.require_test_framework('pg_adapter_null_query', 'it', googletest=False, pytest=False)
+
+    def test_source_registration_rejects_duplicate_e2e_case_ids(self):
+        source_text = runner.cmake_test_sources.source_text
+
+        def invalid_workflow(root, entry='CMakeLists.txt'):
+            text = source_text(root, entry)
+            if entry == 'CMakeLists.txt':
+                text += '\nlemo_add_e2e_workflows(duplicate_contract --cases repeated repeated -- python fixture.py)\n'
+            return text
+
+        with patch.object(runner.cmake_test_sources, 'source_text', side_effect=invalid_workflow):
+            with self.assertRaisesRegex(runner.EnvironmentError, 'Invalid E2E case declaration for duplicate_contract'):
+                runner.source_tests(runner.ROOT)
+
+    def test_actual_registration_requires_framework_evidence(self):
+        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest')):
+            labels = [tier, 'worker']
+            entry = {'name': 'new_contract', 'command': [sys.executable],
+                     'properties': [{'name': 'LABELS', 'value': labels}]}
+            with self.subTest(tier=tier), self.assertRaisesRegex(runner.EnvironmentError, framework):
+                runner.validate_registration([entry], ['new_contract'], 4)
+            if tier == 'e2e':
+                entry['command'].append(str(runner.ROOT / 'scripts/run_e2e_pytest.py'))
+            else:
+                labels.append('googletest')
+            self.assertEqual(runner.validate_registration([entry], ['new_contract'], 4), [entry])
 
     def test_registered_layer_must_match_source(self):
         entry = {'name': 'a', 'command': [sys.executable],
@@ -1613,6 +1710,67 @@ class Contracts(unittest.TestCase):
             path.write_text('<truncated')
             self.assertEqual(runner.junit_results(path, 'main', ['missing'])[0]['status'], 'not-run')
 
+    def test_pytest_checkpoint_distinguishes_finished_interrupted_and_pending_cases(self):
+        from html_test_report import render
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            directory = output / 'pytest'
+            directory.mkdir()
+            checkpoint = directory / 'example.json'
+            checkpoint.write_text(json.dumps([
+                {'name': 'completed', 'status': 'passed', 'seconds': 0.1},
+                {'name': 'interrupted', 'status': 'running', 'seconds': 0.2},
+                {'name': 'pending', 'status': 'not-run', 'seconds': 0},
+            ]))
+            result = {'namespace': 'main', 'name': 'example', 'status': 'failed'}
+            runner.attach_pytest_cases(result, output)
+            self.assertEqual([case['status'] for case in result['case_results']], ['passed', 'failed', 'not-run'])
+            html = render({'status': 'failed', 'suite': 'e2e', 'commands': [],
+                           'selection': {'main': ['example']}, 'layers': {'example': 'e2e'},
+                           'results': [result]}, output)
+            self.assertIn('interrupted · 失败', html)
+            self.assertIn('pending · 未执行', html)
+            self.assertIn('pytest checkpoint', html)
+
+            checkpoint.unlink()
+            (directory / 'example.xml').write_text(
+                '<testsuites><testsuite><testcase name="broken" time="0.1">'
+                '<error message="fixture failed"/></testcase></testsuite></testsuites>')
+            runner.attach_pytest_cases(result, output)
+            self.assertEqual(result['case_results'][0]['detail'], 'fixture failed')
+            self.assertEqual(result['case_log_label'], 'pytest JUnit XML')
+
+    def test_googletest_failure_is_visible_in_html(self):
+        from html_test_report import render
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            path = output / 'catalyst_eliminate_limits_test.xml'
+            path.write_text(
+                '<testsuites><testsuite>'
+                '<testcase classname="EliminateLimits" name="BoundsAndZero" status="run"/>'
+                '<testcase classname="EliminateLimits" name="Combinations" status="run">'
+                '<failure message="expected bound &lt; 10"/></testcase>'
+                '<testcase classname="EliminateLimits" name="Failures" status="notrun"/>'
+                '</testsuite></testsuites>'
+            )
+            cases = runner.googletest_cases(path)
+            self.assertEqual([case['status'] for case in cases], ['passed', 'failed', 'not-run'])
+            report = {
+                'status': 'failed', 'suite': 'ut', 'commands': [],
+                'selection': {'main': ['catalyst_eliminate_limits', 'legacy']},
+                'layers': {'catalyst_eliminate_limits': 'ut', 'legacy': 'ut'},
+                'results': [{'namespace': 'main', 'name': 'catalyst_eliminate_limits',
+                             'status': 'failed', 'case_results': cases, 'case_log': str(path)}],
+            }
+            html = render(report, output)
+            self.assertIn('EliminateLimits.Combinations · 失败', html)
+            self.assertIn('expected bound &lt; 10', html)
+            self.assertIn('<td>UT</td><td>2</td><td>1</td><td>3</td><td>1</td><td>1</td><td>0</td><td>1</td>', html)
+            path.write_text('<truncated')
+            self.assertEqual(runner.googletest_cases(path), [])
+
 
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ctest') and shutil.which('ninja'), 'CMake/CTest/Ninja required')
 class RealDriver(unittest.TestCase):
@@ -1644,6 +1802,10 @@ lemo_label_tests(engineering
 )
 lemo_label_tests(tooling ok bad)
 ''')
+        # These process fixtures use Python stand-ins for all test commands.
+        # Framework enforcement is exercised against registration records in Contracts.
+        framework_gate = patch('run_tests.require_test_framework')
+        framework_gate.start(); self.addCleanup(framework_gate.stop)
         # A real CTest process is used, while dependency downloads/builds are
         # replaced by an explicit empty environment owned by this fixture.
         class EmptyEnvironment:
@@ -2012,8 +2174,8 @@ emit('start');time.sleep(.3);emit('end')
         self.assertTrue(properties['RUN_SERIAL'])
 
     def test_production_manifest_registers_layers_owners_and_independent_costs(self):
-        commands, tiers = runner.source_tests(runner.ROOT)
-        names = sorted(set(commands) | {'iceberg_store', 'metadata_runtime'})
+        _, tiers = runner.source_tests(runner.ROOT)
+        names = sorted(tiers)
         for filename in ('TestLabels.cmake', 'TestResources.cmake'):
             shutil.copyfile(runner.ROOT / 'cmake' / filename, self.root / 'cmake' / filename)
         (self.root / 'CMakeLists.txt').write_text(

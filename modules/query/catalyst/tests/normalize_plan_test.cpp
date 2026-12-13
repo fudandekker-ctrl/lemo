@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -133,7 +134,28 @@ void unsupported_data() {
     throw std::runtime_error("nonempty native data must not silently compare as normalized rows");
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){identity_and_replacement();predicates_and_sample();subqueries_and_cte();unsupported_data();}); std::cout << "NormalizePlan contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystNormalizePlan, IdentityAndReplacement) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { identity_and_replacement(); });
+}
+
+TEST(CatalystNormalizePlan, PredicatesAndSample) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { predicates_and_sample(); });
+}
+
+TEST(CatalystNormalizePlan, SubqueriesAndCte) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { subqueries_and_cte(); });
+}
+
+TEST(CatalystNormalizePlan, UnsupportedData) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { unsupported_data(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Oracles: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // MetricsSystem.scala:97-120,181-242; MetricsSystemSuite's source-count and
 // SPARK-37078 constructor assertions; StaticSources.scala's definitions.
@@ -419,14 +420,44 @@ void unsupported_and_null_objects() {
     unsupported.stop();
 }
 }
-int main() {
-    try {
-        static_sources(); normal_lifecycle_and_restart(); skip_sources_and_never_started_stop();
-        failures_preserve_source_state(); source_errors_and_missing_constructors();
-        callback_failures_and_reentry(); callback_releases_last_external_system_owner();
-        source_argument_owns_original_object_across_getter();
-        unsupported_and_null_objects();
-        std::cout << "MetricsSystem lifecycle, source and sink construction contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(MetricsSystemLifecycle, StaticSources) {
+    static_sources();
+}
+
+TEST(MetricsSystemLifecycle, NormalLifecycleAndRestart) {
+    normal_lifecycle_and_restart();
+}
+
+TEST(MetricsSystemLifecycle, SkipSourcesAndNeverStartedStop) {
+    skip_sources_and_never_started_stop();
+}
+
+TEST(MetricsSystemLifecycle, FailuresPreserveSourceState) {
+    failures_preserve_source_state();
+}
+
+TEST(MetricsSystemLifecycle, SourceErrorsAndMissingConstructors) {
+    source_errors_and_missing_constructors();
+}
+
+TEST(MetricsSystemLifecycle, CallbackFailuresAndReentry) {
+    callback_failures_and_reentry();
+}
+
+TEST(MetricsSystemLifecycle, CallbackReleasesLastExternalSystemOwner) {
+    callback_releases_last_external_system_owner();
+}
+
+TEST(MetricsSystemLifecycle, SourceArgumentOwnsOriginalObjectAcrossGetter) {
+    source_argument_owns_original_object_across_getter();
+}
+
+TEST(MetricsSystemLifecycle, UnsupportedAndNullObjects) {
+    unsupported_and_null_objects();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

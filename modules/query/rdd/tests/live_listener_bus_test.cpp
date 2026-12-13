@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Contract adaptation of Apache Spark 4.0.1, commit
  * 29434ea766b0fc3c3bf6eaadb43a8f931133649e, SparkListenerSuite.scala,
@@ -514,23 +515,58 @@ void actual_resource_profile_producer() {
         "real manager event passes through actual async bus and typed SparkListener dispatch unchanged");
 }
 }
-int main() {
-    try {
-        auto root = lemo::util::ThreadContext::bind_root();
-        basic_buffer_and_lifecycle();
-        named_queues_and_exact_classes();
-        stop_drain_and_native_keepalive();
-        bounded_fifo_and_buffer_flush();
-        interrupts_remove_across_queues();
-        stop_does_not_hold_monitor_spark_30285();
-        registration_reentry_and_live_queue_publication();
-        callbacks_modify_listener_snapshot();
-        listener_created_child_restores_inherited_marker();
-        actual_resource_profile_producer();
-        std::cout << "live_listener_bus: all contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << "live_listener_bus: " << error.what() << '\n';
-        return 1;
-    }
+
+TEST(LiveListenerBus, BasicBufferAndLifecycle) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    basic_buffer_and_lifecycle();
+}
+
+TEST(LiveListenerBus, NamedQueuesAndExactClasses) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    named_queues_and_exact_classes();
+}
+
+TEST(LiveListenerBus, StopDrainAndNativeKeepalive) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    stop_drain_and_native_keepalive();
+}
+
+TEST(LiveListenerBus, BoundedFifoAndBufferFlush) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    bounded_fifo_and_buffer_flush();
+}
+
+TEST(LiveListenerBus, InterruptsRemoveAcrossQueues) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    interrupts_remove_across_queues();
+}
+
+TEST(LiveListenerBus, StopDoesNotHoldMonitorSpark30285) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    stop_does_not_hold_monitor_spark_30285();
+}
+
+TEST(LiveListenerBus, RegistrationReentryAndLiveQueuePublication) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    registration_reentry_and_live_queue_publication();
+}
+
+TEST(LiveListenerBus, CallbacksModifyListenerSnapshot) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    callbacks_modify_listener_snapshot();
+}
+
+TEST(LiveListenerBus, ListenerCreatedChildRestoresInheritedMarker) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    listener_created_child_restores_inherited_marker();
+}
+
+TEST(LiveListenerBus, ActualResourceProfileProducer) {
+    auto root = lemo::util::ThreadContext::bind_root();
+    actual_resource_profile_producer();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

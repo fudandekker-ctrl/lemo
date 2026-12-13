@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include <iostream>
@@ -164,4 +165,29 @@ void ordering_root_and_errors() {
     check(V::validate(*mixed), "source all-clustered gate excludes mixed requirements");
 }
 }
-int main() { try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { upstream_flat_matrix(); upstream_nested_matrix(); ordering_root_and_errors(); }); host.collect(); host.close(); std::cout << "ValidateRequirements source contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(SparkValidateRequirements, UpstreamFlatMatrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { upstream_flat_matrix(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkValidateRequirements, UpstreamNestedMatrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { upstream_nested_matrix(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkValidateRequirements, OrderingRootAndErrors) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { ordering_root_and_errors(); });
+    host.collect();
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

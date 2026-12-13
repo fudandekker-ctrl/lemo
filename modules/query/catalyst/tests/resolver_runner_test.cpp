@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -151,10 +152,30 @@ void failure_boundaries() {
     check(metadata_probe->calls().empty() && AnalysisContext::get()==parent,"metadata failure does not reach validation/post-processing/check success");
 }
 }
-int main() {
+
+TEST(ResolverRunner, ContextCleanupAndChecks) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        AnalysisContext::with_new_analysis_context([] { context_cleanup_and_checks(); });
+    });
+}
+
+TEST(ResolverRunner, ValidationPrecedesPostprocessing) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        AnalysisContext::with_new_analysis_context([] { validation_precedes_postprocessing(); });
+    });
+}
+
+TEST(ResolverRunner, FailureBoundaries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        AnalysisContext::with_new_analysis_context([] { failure_boundaries(); });
+    });
+}
+
+int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) {
-        AnalysisContext::with_new_analysis_context([] {context_cleanup_and_checks();validation_precedes_postprocessing();failure_boundaries();});
-    });std::cout<<"ResolverRunner contracts passed\n";return 0;}
-    catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

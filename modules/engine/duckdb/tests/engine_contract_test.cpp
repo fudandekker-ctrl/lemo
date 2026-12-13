@@ -1,0 +1,441 @@
+#include "gtest_runner.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
+#include "lemo/common/task_metrics_state.hpp"
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/function/table_function.hpp>
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+
+namespace {
+namespace d = duckdb;
+using namespace lemo;
+using Expr = d::unique_ptr<d::Expression>;
+Expr value(d::Value v) { return d::make_uniq<d::BoundConstantExpression>(std::move(v)); }
+Expr ref(const d::LogicalType &t, d::idx_t n = 0) { return d::make_uniq<d::BoundReferenceExpression>(t, n); }
+class EngineContract : public testing::Test {
+protected:
+    d::DuckDB database{nullptr};
+    d::Connection connection{database};
+    void sql(const std::string &text) {
+        auto r = connection.Query(text); r->Complete();
+        ASSERT_FALSE(r->HasError()) << r->GetError();
+    }
+    d::Value evaluate(const Expr &e) { return evaluate_native_constant(connection, *e); }
+    d::Value execute(const Expr &e) {
+        d::Value result;
+        connection.context->RunFunctionInTransaction([&] {
+            result = d::ExpressionExecutor::EvaluateScalar(*connection.context,*e);
+        });
+        return result;
+    }
+    Expr list(std::initializer_list<int> numbers = {3, 1, 2}) {
+        d::vector<d::Value> values;
+        for (auto n : numbers) values.push_back(d::Value::INTEGER(n));
+        return value(d::Value::LIST(d::LogicalType::INTEGER, std::move(values)));
+    }
+    Expr add(Expr a, Expr b) {
+        d::vector<Expr> args; args.push_back(std::move(a)); args.push_back(std::move(b));
+        return bind_native_scalar(connection, "main", "+", std::move(args), true);
+    }
+};
+
+using PublicTypeCase = std::pair<TypeKind, d::LogicalType>;
+const std::vector<PublicTypeCase> &public_type_cases() {
+    static const std::vector<std::pair<TypeKind, d::LogicalType>> cases{
+        {TypeKind::BigInt,d::LogicalType::BIGINT},{TypeKind::Integer,d::LogicalType::INTEGER},
+        {TypeKind::SmallInt,d::LogicalType::SMALLINT},{TypeKind::TinyInt,d::LogicalType::TINYINT},
+        {TypeKind::UTinyInt,d::LogicalType::UTINYINT},{TypeKind::USmallInt,d::LogicalType::USMALLINT},
+        {TypeKind::UInteger,d::LogicalType::UINTEGER},{TypeKind::UBigInt,d::LogicalType::UBIGINT},
+        {TypeKind::Boolean,d::LogicalType::BOOLEAN},{TypeKind::Varchar,d::LogicalType::VARCHAR},
+        {TypeKind::Date,d::LogicalType::DATE},{TypeKind::Double,d::LogicalType::DOUBLE},
+        {TypeKind::Float,d::LogicalType::FLOAT},{TypeKind::Uuid,d::LogicalType::UUID},
+        {TypeKind::Blob,d::LogicalType::BLOB},{TypeKind::Timestamp,d::LogicalType::TIMESTAMP},
+        {TypeKind::Time,d::LogicalType::TIME},{TypeKind::TimestampTz,d::LogicalType::TIMESTAMP_TZ}};
+    return cases;
+}
+class EnginePublicType : public testing::TestWithParam<PublicTypeCase> {};
+TEST_P(EnginePublicType, ExactFixedMapping) {
+    const auto &entry = GetParam();
+    EXPECT_TRUE(decode_duckdb_type({entry.first}).EqualsIncludingCollation(entry.second));
+    EXPECT_EQ(encode_duckdb_type(entry.second).kind, entry.first);
+}
+INSTANTIATE_TEST_SUITE_P(PublicTypes, EnginePublicType,
+    testing::ValuesIn(public_type_cases()), [](const testing::TestParamInfo<PublicTypeCase> &info) {
+        std::string name = info.param.second.ToString();
+        for (auto &c : name) if (c < 'A' || c > 'Z') c = '_';
+        return name;
+    });
+struct DecimalCase { uint32_t precision, scale; bool valid; };
+class EngineDecimalType : public testing::TestWithParam<DecimalCase> {};
+TEST_P(EngineDecimalType, ExactParametersOrExplicitRejection) {
+    const auto &shape = GetParam();
+    if (!shape.valid) {
+        EXPECT_THROW(decode_duckdb_type({TypeKind::Decimal,shape.precision,shape.scale}), std::invalid_argument);
+        return;
+    }
+    const auto native = d::LogicalType::DECIMAL(shape.precision,shape.scale);
+    const auto encoded = encode_duckdb_type(native);
+    EXPECT_EQ(encoded.precision,shape.precision);
+    EXPECT_EQ(encoded.scale,shape.scale);
+    EXPECT_EQ(decode_duckdb_type({TypeKind::Decimal,shape.precision,shape.scale}),native);
+}
+INSTANTIATE_TEST_SUITE_P(DecimalParameters, EngineDecimalType,
+    testing::Values(DecimalCase{1,0,true},DecimalCase{18,9,true},DecimalCase{38,38,true},
+        DecimalCase{39,0,false},DecimalCase{3,4,false}),
+    [](const testing::TestParamInfo<DecimalCase> &info) {
+        return "Precision"+std::to_string(info.param.precision)+"Scale"+std::to_string(info.param.scale);
+    });
+TEST(EngineTypes, PublicEncodingRejectsLossyAndNestedTypes) {
+    for (const auto &type : std::vector<d::LogicalType>{d::LogicalType::SQLNULL,d::LogicalType::HUGEINT,
+            d::LogicalType::LIST(d::LogicalType::INTEGER),d::LogicalType::VARCHAR_COLLATION("nocase")})
+        EXPECT_THROW(encode_duckdb_type(type), UnsupportedTypeEncoding);
+    EXPECT_TRUE(same_duckdb_types({d::LogicalType::INTEGER},{d::LogicalType::INTEGER}));
+    EXPECT_FALSE(same_duckdb_types({d::LogicalType::INTEGER},{}));
+    EXPECT_FALSE(same_duckdb_types({d::LogicalType::INTEGER},{d::LogicalType::BIGINT}));
+    EXPECT_FALSE(same_duckdb_types({d::LogicalType::VARCHAR},{d::LogicalType::VARCHAR_COLLATION("nocase")}));
+}
+TEST(EngineTypes, StorageNestedShapeAndSchemaMetadataStayExact) {
+    const auto native = d::LogicalType::STRUCT({{"xs",d::LogicalType::LIST(d::LogicalType::DECIMAL(9,2))}});
+    const auto encoded = encode_duckdb_storage_type(native);
+    ASSERT_EQ(encoded.kind, TypeKind::InternalStruct);
+    ASSERT_EQ(encoded.child_names, std::vector<std::string>{"xs"});
+    ASSERT_EQ(encoded.children.size(), 1u);
+    EXPECT_EQ(encoded.children[0].kind, TypeKind::InternalList);
+    EXPECT_TRUE(decode_duckdb_type(encoded).EqualsIncludingCollation(native));
+    Schema source{{7,"key",{TypeKind::BigInt},false},{19,"label",{TypeKind::Varchar},true}};
+    const auto restored = encode_duckdb_schema(decode_duckdb_schema(source));
+    ASSERT_EQ(restored.size(),2u);
+    EXPECT_EQ(restored[0].id,7u);
+    EXPECT_EQ(restored[0].name,"key");
+    EXPECT_FALSE(restored[0].nullable);
+    EXPECT_EQ(restored[1].id,19u);
+    EXPECT_EQ(restored[1].name,"label");
+    EXPECT_TRUE(restored[1].nullable);
+    source[1].id = 7;
+    EXPECT_THROW(decode_duckdb_schema(source),std::invalid_argument);
+    EXPECT_THROW(encode_duckdb_storage_type(d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER)),UnsupportedTypeEncoding);
+    d::LogicalType deep = d::LogicalType::INTEGER;
+    for (int n=0;n<34;++n) deep=d::LogicalType::LIST(deep);
+    EXPECT_THROW(encode_duckdb_storage_type(deep),UnsupportedTypeEncoding);
+}
+TEST_F(EngineContract, BindingEnvironmentAdoptionIsLocalAndIdempotent) {
+    sql("SET default_order='DESC'"); sql("SET integer_division=true");
+    const auto env = capture_native_binding_environment(connection);
+    d::Connection target(database), sibling(database);
+    const auto original = capture_native_binding_environment(sibling);
+    adopt_native_binding_environment(target,env);
+    adopt_native_binding_environment(target,env);
+    EXPECT_EQ(capture_native_binding_environment(target),env);
+    EXPECT_EQ(capture_native_binding_environment(sibling),original);
+    EXPECT_THROW(adopt_native_binding_environment(target,original),std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(target),env);
+    EXPECT_THROW(validate_native_binding_environment(sibling,env),std::invalid_argument);
+}
+TEST_F(EngineContract, MalformedEnvironmentDoesNotAttachOrMutateConnection) {
+    const auto env = capture_native_binding_environment(connection);
+    for (const auto &bad : {std::string{},env+" ",env+" trailing",std::string(65537,'x'),std::string("LEMO_BINDING_ENVIRONMENT 99")}) {
+        EXPECT_THROW(adopt_native_binding_environment(connection,bad),std::invalid_argument);
+        EXPECT_EQ(capture_native_binding_environment(connection),env);
+    }
+    adopt_native_binding_environment(connection,env);
+    EXPECT_EQ(capture_native_binding_environment(connection),env);
+}
+TEST_F(EngineContract, FrozenEnvironmentDetectsMutationAndPinsInheritedDefaults) {
+    d::Connection admin(database);
+    const auto env = capture_native_binding_environment(connection);
+    freeze_native_binding_environment(connection);
+    auto changed = admin.Query("SET GLOBAL default_order='DESC'");
+    ASSERT_FALSE(changed->HasError());
+    EXPECT_EQ(capture_native_binding_environment(connection),env);
+    sql("SET SESSION default_order='DESC'");
+    EXPECT_THROW(capture_native_binding_environment(connection),std::invalid_argument);
+}
+TEST_F(EngineContract, PlanningConnectionOwnsIdentityAndChecksCancellation) {
+    EXPECT_THROW(NativePlanningConnection{}.get(),std::logic_error);
+    EXPECT_THROW(NativePlanningConnection::create({}),std::invalid_argument);
+    auto owner = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto copy = owner;
+    EXPECT_EQ(owner.get(),copy.get());
+    std::weak_ptr<d::Connection> weak = owner.get();
+    owner = {};
+    EXPECT_FALSE(weak.expired()); copy = {};
+    EXPECT_TRUE(weak.expired());
+    CancellationSource source;
+    NativePlanningConnection escaped;
+    {
+        NativePlanningCancellationScope scope(CancellationContext{}.with(source.token()));
+        escaped = scope.create_connection(std::make_unique<d::Connection>(database));
+        ASSERT_TRUE(escaped);
+        source.cancel();
+        EXPECT_THROW(escaped.get(),Cancelled);
+        EXPECT_THROW(scope.create_connection(std::make_unique<d::Connection>(database)),Cancelled);
+    }
+    // Scope teardown drains subscriptions; escaped connections only retain a weak check.
+    EXPECT_NO_THROW(escaped.get());
+}
+class EngineSnapshotContract : public EngineContract, public testing::WithParamInterface<int> {};
+TEST_P(EngineSnapshotContract, RoundTripAndMetadataTampering) {
+    auto expression = add(value(d::Value::INTEGER(2)),value(d::Value::INTEGER(3)));
+    const auto snapshot = snapshot_native_expression(connection,*expression);
+    EXPECT_EQ(evaluate_native_constant(connection,*restore_native_expression(connection,snapshot)).GetValue<int32_t>(),5);
+    const int field = GetParam();
+    {
+        auto changed=snapshot;
+        switch(field) {
+        case 0: ++changed.version; break;
+        case 1: changed.build="other"; break;
+        case 2: changed.dialect_compatibility_mode=-999; break;
+        case 3: changed.payload.clear(); break;
+        case 4: changed.payload+='x'; break;
+        case 5: changed.properties.type=d::LogicalType::VARCHAR; break;
+        case 6: changed.properties.foldable=!changed.properties.foldable; break;
+        case 7: changed.properties.consistent=!changed.properties.consistent; break;
+        case 8: changed.properties.can_throw=!changed.properties.can_throw; break;
+        }
+        SCOPED_TRACE(field);
+        EXPECT_THROW(restore_native_expression(connection,changed),std::exception);
+    }
+    EXPECT_EQ(evaluate_native_constant(connection,*restore_native_expression(connection,snapshot)).GetValue<int32_t>(),5);
+    sql("SET integer_division=true");
+    EXPECT_THROW(restore_native_expression(connection,snapshot),std::invalid_argument);
+}
+INSTANTIATE_TEST_SUITE_P(SnapshotFields, EngineSnapshotContract, testing::Range(0,9),
+    ([](const testing::TestParamInfo<int> &info) {
+        const char *names[] = {"Version","Build","Dialect","EmptyPayload","TrailingPayload",
+            "Type","Foldable","Consistent","CanThrow"};
+        return std::string(names[info.param]);
+    }));
+TEST_F(EngineContract, NativeMetricsCopyOwnsLongStringsNullsAndSelection) {
+    d::DataChunk chunk; chunk.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::VARCHAR});
+    chunk.SetCardinality(3); chunk.SetValue(0,0,d::Value("old")); chunk.SetValue(0,1,d::Value(d::LogicalType::VARCHAR));
+    chunk.SetValue(0,2,d::Value(std::string(4096,'z')));
+    d::SelectionVector selection(2); selection.set_index(0,2); selection.set_index(1,1); chunk.Slice(selection,2);
+    auto copy=NativeMetricsStateData::copy(chunk);
+    chunk.Reset();
+    ASSERT_EQ(copy->batch().size(),2u);
+    EXPECT_EQ(copy->batch().GetValue(0,0).GetValue<std::string>(),std::string(4096,'z'));
+    EXPECT_TRUE(copy->batch().GetValue(0,1).IsNull());
+}
+TEST_F(EngineContract, FixedBuiltinIdentitiesRemainStableAfterProducerDestruction) {
+    { d::Connection producer(database); initialize_builtin_identities(producer); }
+    ASSERT_TRUE(builtin_identities_ready());
+    const auto *series=&fixed_integer_series_identity(), *range=&fixed_integer_range_identity();
+    initialize_builtin_identities(connection);
+    EXPECT_EQ(series,&fixed_integer_series_identity());
+    EXPECT_EQ(range,&fixed_integer_range_identity());
+    EXPECT_NE(series,range);
+
+}
+
+TEST_F(EngineContract, SetAndSubqueryTypeFoldsHaveDifferentContracts) {
+    EXPECT_EQ(find_native_set_operation_type(connection,{d::LogicalType::INTEGER,d::LogicalType::BIGINT}),d::LogicalType::BIGINT);
+    EXPECT_EQ(find_native_set_operation_type(connection,{d::LogicalType::INTEGER,d::LogicalType::VARCHAR}),d::LogicalType::VARCHAR);
+    EXPECT_FALSE(find_native_subquery_comparison_type(connection,d::LogicalType::INTEGER,d::LogicalType::VARCHAR));
+    auto promoted=find_native_subquery_comparison_type(connection,d::LogicalType::INTEGER,d::LogicalType::BIGINT);
+    ASSERT_TRUE(promoted);
+    EXPECT_EQ(*promoted,d::LogicalType::BIGINT);
+    EXPECT_THROW(find_native_set_operation_type(connection,{}),std::invalid_argument);
+    EXPECT_THROW(find_native_set_operation_type(connection,{d::LogicalType::INVALID}),std::invalid_argument);
+    EXPECT_THROW(find_native_subquery_comparison_type(connection,d::LogicalType::INVALID,d::LogicalType::INTEGER),std::invalid_argument);
+}
+TEST_F(EngineContract, StructComparisonAndInPreserveNullSemantics) {
+    d::vector<Expr> fields;fields.push_back(value(d::Value::INTEGER(4)));fields.push_back(value(d::Value(d::LogicalType::VARCHAR)));
+    auto structure=bind_native_struct(connection,{"x","s"},std::move(fields));
+    auto result=evaluate(structure);
+    EXPECT_EQ(d::StructValue::GetChildren(result)[0].GetValue<int32_t>(),4);
+    EXPECT_TRUE(d::StructValue::GetChildren(result)[1].IsNull());
+    auto equal=bind_native_comparison(connection,value(d::Value(d::LogicalType::INTEGER)),value(d::Value(d::LogicalType::INTEGER)),d::ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+    EXPECT_TRUE(evaluate(equal).GetValue<bool>());
+    EXPECT_THROW(bind_native_comparison(connection,value(d::Value::INTEGER(1)),value(d::Value::BIGINT(1)),d::ExpressionType::COMPARE_EQUAL),std::invalid_argument);
+    d::vector<Expr> empty;empty.push_back(value(d::Value(d::LogicalType::INTEGER)));
+    EXPECT_TRUE(evaluate(bind_native_in(connection,std::move(empty),true)).IsNull());
+    d::vector<Expr> modern;modern.push_back(value(d::Value(d::LogicalType::INTEGER)));
+    EXPECT_FALSE(evaluate(bind_native_in(connection,std::move(modern),false)).GetValue<bool>());
+    d::vector<Expr> options;options.push_back(value(d::Value::INTEGER(2))); options.push_back(value(d::Value::INTEGER(1)));options.push_back(value(d::Value(d::LogicalType::INTEGER)));
+    EXPECT_TRUE(evaluate(bind_native_in(connection,std::move(options))).IsNull());
+    EXPECT_THROW(bind_native_in(connection,{}),std::invalid_argument);
+}
+TEST_F(EngineContract, TryRepeatabilityDistinguishesPureErrorFromVolatility) {
+    auto error=bind_native_error(connection,value(d::Value("fixed failure")));
+    EXPECT_TRUE(native_expression_properties(*error).volatile_expression);
+    EXPECT_TRUE(native_try_child_is_repeatable(connection,*error));
+    auto random=bind_native_scalar(connection,"main","random",{});
+    EXPECT_FALSE(native_try_child_is_repeatable(connection,*random));
+    EXPECT_THROW(bind_native_error(connection,value(d::Value::INTEGER(1))),std::invalid_argument);
+}
+TEST_F(EngineContract, ArrayItemUsesZeroBasedBoundsAndNullShortCircuit) {
+    for (int index : {-1,0,2,3}) {
+        auto e=bind_native_array_item(connection,list(),value(d::Value::INTEGER(index)),{},false);
+        const auto actual=evaluate(e);
+        if(index<0 || index>=3) EXPECT_TRUE(actual.IsNull());
+        else EXPECT_EQ(actual.GetValue<int32_t>(),index==0?3:2);
+    }
+    try {
+        execute(bind_native_array_item(connection,list(),value(d::Value::INTEGER(3)),{},true));
+        FAIL() << "out-of-range array index accepted";
+    } catch (const std::exception &error) {
+        EXPECT_NE(std::string(error.what()).find("INVALID_ARRAY_INDEX"),std::string::npos);
+    }
+    auto bad=bind_native_cast(connection,value(d::Value("not an index")),d::LogicalType::BIGINT);
+    EXPECT_TRUE(execute(bind_native_array_item(connection,value(d::Value(d::LogicalType::LIST(d::LogicalType::INTEGER))),std::move(bad),{},true)).IsNull());
+    EXPECT_THROW(bind_native_array_item(connection,list(),value(d::Value("x")),{},false),std::invalid_argument);
+}
+TEST_F(EngineContract, TransformFilterFoldAndInvokeExecuteNativeBodies) {
+    auto transformed=bind_native_list_transform(connection,list(),add(ref(d::LogicalType::INTEGER),value(d::Value::INTEGER(10))),1);
+    const auto output=d::ListValue::GetChildren(evaluate(transformed));
+    ASSERT_EQ(output.size(),3u);
+    EXPECT_EQ(output[0].GetValue<int32_t>(),13);
+    EXPECT_EQ(output[1].GetValue<int32_t>(),11);
+    EXPECT_EQ(output[2].GetValue<int32_t>(),12);
+    auto predicate=bind_native_comparison(connection,ref(d::LogicalType::INTEGER),value(d::Value::INTEGER(1)),d::ExpressionType::COMPARE_GREATERTHAN);
+    auto filtered=evaluate(bind_native_list_filter(connection,list(),std::move(predicate),1));
+    const auto kept=d::ListValue::GetChildren(filtered);
+    ASSERT_EQ(kept.size(),2u);
+    EXPECT_EQ(kept[0].GetValue<int32_t>(),3);
+    EXPECT_EQ(kept[1].GetValue<int32_t>(),2);
+    auto folded=bind_native_list_fold(connection,list(),value(d::Value::INTEGER(10)),add(ref(d::LogicalType::INTEGER,0),ref(d::LogicalType::INTEGER,1)));
+    EXPECT_EQ(evaluate(folded).GetValue<int32_t>(),16);
+    EXPECT_EQ(evaluate(bind_native_lambda_invoke(connection,value(d::Value::INTEGER(4)),add(ref(d::LogicalType::INTEGER),value(d::Value::INTEGER(5))))).GetValue<int32_t>(),9);
+}
+TEST_F(EngineContract, QuantifiersPreserveEmptyNullAndUnknown) {
+    for (bool empty : {false,true}) {
+        auto exists=bind_native_list_exists(connection,empty?list({}):list(),value(d::Value(d::LogicalType::BOOLEAN)),true);
+        auto forall=bind_native_list_for_all(connection,empty?list({}):list(),value(d::Value(d::LogicalType::BOOLEAN)));
+        if(empty) { EXPECT_FALSE(evaluate(exists).GetValue<bool>());
+    EXPECT_TRUE(evaluate(forall).GetValue<bool>()); }
+        else { EXPECT_TRUE(evaluate(exists).IsNull());
+    EXPECT_TRUE(evaluate(forall).IsNull()); }
+    }
+    EXPECT_FALSE(evaluate(bind_native_list_exists(connection,list(),value(d::Value(d::LogicalType::BOOLEAN)),false)).GetValue<bool>());
+    EXPECT_TRUE(evaluate(bind_native_list_for_all(connection,value(d::Value(d::LogicalType::LIST(d::LogicalType::INTEGER))),value(d::Value::BOOLEAN(true)))).IsNull());
+}
+TEST_F(EngineContract, LambdaLayoutsRejectInvalidReferencesAndPredicateTypes) {
+    EXPECT_THROW(bind_native_list_transform(connection,list(),ref(d::LogicalType::INTEGER,1),1),std::invalid_argument);
+    EXPECT_THROW(bind_native_list_transform(connection,list(),ref(d::LogicalType::VARCHAR),1),std::invalid_argument);
+    EXPECT_THROW(bind_native_list_transform(connection,list(),ref(d::LogicalType::INTEGER),0),std::invalid_argument);
+    EXPECT_THROW(bind_native_list_filter(connection,list(),value(d::Value::INTEGER(1)),1),std::invalid_argument);
+    EXPECT_THROW(bind_native_list_fold(connection,list(),value(d::Value::INTEGER(0)),value(d::Value::BIGINT(1))),std::invalid_argument);
+    EXPECT_THROW(bind_native_lambda_invoke(connection,value(d::Value::INTEGER(1)),ref(d::LogicalType::INTEGER,1)),std::invalid_argument);
+}
+TEST_F(EngineContract, NativeSortAndGroupingPreparationDoNotEvaluateUserInput) {
+    auto error=bind_native_cast(connection,bind_native_error(connection,value(d::Value("must not execute"))),d::LogicalType::INTEGER);
+    EXPECT_NO_THROW(prepare_native_order_key(connection,error->Copy()));
+    EXPECT_NO_THROW(prepare_native_grouping_key(connection,error->Copy()));
+    EXPECT_TRUE(native_grouping_type_supported(connection,d::LogicalType::LIST(d::LogicalType::INTEGER)));
+    EXPECT_THROW(prepare_native_order_key(connection,nullptr),std::invalid_argument);
+}
+TEST_F(EngineContract, ComparatorSortPreservesStableValuesAndRejectsNullComparator) {
+    d::vector<Expr> args;
+    args.push_back(ref(d::LogicalType::INTEGER,1));
+    args.push_back(ref(d::LogicalType::INTEGER,0));
+    auto comparator=bind_native_scalar(connection,"main","-",std::move(args),true);
+    auto sorted=bind_native_list_sort(connection,list({3,1,2,1}),std::move(comparator),false);
+    const auto result=d::ListValue::GetChildren(evaluate(sorted));
+    ASSERT_EQ(result.size(),4u);
+    for (unsigned i=0;i<4;++i) EXPECT_EQ(result[i].GetValue<int32_t>(),(std::vector<int>{1,1,2,3})[i]);
+    EXPECT_THROW(execute(bind_native_list_sort(connection,list(),value(d::Value(d::LogicalType::INTEGER)),false)),std::exception);
+    auto unchanged=execute(bind_native_list_sort(connection,list(),value(d::Value(d::LogicalType::INTEGER)),true));
+    EXPECT_EQ(d::ListValue::GetChildren(unchanged)[0].GetValue<int32_t>(),3);
+    EXPECT_THROW(bind_native_list_sort(connection,list(),value(d::Value::BIGINT(1)),false),std::invalid_argument);
+}
+TEST_F(EngineContract, LambdaCapturesAndIndexesUseDeclaredSlots) {
+    d::vector<Expr> captures;
+    captures.push_back(value(d::Value::INTEGER(10)));
+    auto expression=bind_native_list_transform(connection,list(),add(ref(d::LogicalType::INTEGER,0),ref(d::LogicalType::INTEGER,1)),1,std::move(captures));
+    EXPECT_EQ(d::ListValue::GetChildren(evaluate(expression))[0].GetValue<int32_t>(),13);
+    auto index=bind_native_zero_based_lambda_index(connection);
+    auto indexed=bind_native_list_transform(connection,list(),std::move(index),2);
+    const auto result=d::ListValue::GetChildren(evaluate(indexed));
+    ASSERT_EQ(result.size(),3u);
+    for(unsigned i=0;i<3;++i) EXPECT_EQ(result[i].GetValue<int32_t>(),int32_t(i));
+    EXPECT_THROW(bind_native_list_filter(connection,value(d::Value::ARRAY(d::LogicalType::INTEGER,{d::Value::INTEGER(1)})),value(d::Value::BOOLEAN(true)),1),std::invalid_argument);
+}
+TEST_F(EngineContract, EmptyAggregateDefaultsAndArgumentLayoutAreNative) {
+    auto count=bind_native_aggregate(connection,"main","count",{});
+    EXPECT_EQ(evaluate_native_empty_aggregate(connection,*count,{}).GetValue<int64_t>(),0);
+    d::vector<Expr> args;args.push_back(ref(d::LogicalType::INTEGER));
+    auto sum=bind_native_aggregate(connection,"main","sum",std::move(args));
+    EXPECT_TRUE(evaluate_native_empty_aggregate(connection,*sum,{d::LogicalType::INTEGER}).IsNull());
+    EXPECT_THROW(evaluate_native_empty_aggregate(connection,*sum,{d::LogicalType::VARCHAR}),std::invalid_argument);
+    EXPECT_THROW(export_native_aggregate_state(connection,{}),std::invalid_argument);
+}
+TEST_F(EngineContract, ValueWindowValidationAcceptsBuiltinAndRejectsChangedArguments) {
+    for (const std::string name : {"lead(k,1,0)","lag(k,1,0)","last_value(k)","nth_value(k,1)"}) {
+        SCOPED_TRACE(name);
+        d::Parser parser(*connection.context);
+        parser.ParseQuery("SELECT "+name+" OVER (ORDER BY k) FROM (VALUES (1),(2)) t(k)");
+        d::unique_ptr<d::LogicalOperator> root;
+        connection.context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*connection.context);
+            root=binder->Bind(*parser.statements[0]).plan;
+        });
+        d::BoundWindowExpression *window=nullptr;
+        const auto find=[&](const auto &self,d::LogicalOperator &node)->void {
+            for(auto &expression:node.expressions)
+                if(expression->GetExpressionClass()==d::ExpressionClass::BOUND_WINDOW)
+                    window=&expression->Cast<d::BoundWindowExpression>();
+            for(auto &child:node.children) self(self,*child);
+        };
+        find(find,*root);
+        ASSERT_NE(window,nullptr);
+        const auto validate=[&] {
+            if(name.find("nth_value")==0) validate_native_nth_value_window(*window);
+            else if(name.find("last_value")==0) validate_native_last_value_window(*window);
+            else validate_native_lead_lag_window(*window);
+        };
+        EXPECT_NO_THROW(validate());
+        auto original=std::move(window->GetChildrenMutable()[0]);
+        window->GetChildrenMutable()[0]=value(d::Value("wrong type"));
+        EXPECT_THROW(validate(),std::invalid_argument);
+        window->GetChildrenMutable()[0]=std::move(original);
+        EXPECT_NO_THROW(validate());
+        window->WindowFunctionMutable().reset();
+        EXPECT_THROW(validate(),std::invalid_argument);
+    }
+}
+TEST_F(EngineContract, QuantifiersShortCircuitBeforeUnreachedErrors) {
+    const auto predicate=[&](bool first) -> Expr {
+        auto condition=bind_native_comparison(connection,ref(d::LogicalType::INTEGER),value(d::Value::INTEGER(1)),d::ExpressionType::COMPARE_EQUAL);
+        auto failure=bind_native_cast(connection,bind_native_error(connection,value(d::Value("unreached predicate"))),d::LogicalType::BOOLEAN);
+        return d::make_uniq<d::BoundCaseExpression>(std::move(condition),value(d::Value::BOOLEAN(first)),std::move(failure));
+    };
+    EXPECT_TRUE(execute(bind_native_list_exists(connection,list({1,2}),predicate(true),true)).GetValue<bool>());
+    EXPECT_FALSE(execute(bind_native_list_for_all(connection,list({1,2}),predicate(false))).GetValue<bool>());
+    EXPECT_THROW(execute(bind_native_list_exists(connection,list({2,1}),predicate(true),true)),std::exception);
+    EXPECT_THROW(execute(bind_native_list_for_all(connection,list({2,1}),predicate(false))),std::exception);
+}
+TEST_F(EngineContract, FoldUsesPositionalStructNamesWithoutTypeWidening) {
+    const auto initial_type=d::LogicalType::STRUCT({{"left",d::LogicalType::INTEGER},{"right",d::LogicalType::VARCHAR}});
+    const auto merge_type=d::LogicalType::STRUCT({{"different",d::LogicalType::INTEGER},{"names",d::LogicalType::VARCHAR}});
+    auto initial=value(d::Value::STRUCT(initial_type,{d::Value::INTEGER(0),d::Value("initial")}));
+    auto merge=value(d::Value::STRUCT(merge_type,{d::Value::INTEGER(7),d::Value("merged")}));
+    auto folded=bind_native_list_fold(connection,list(),std::move(initial),std::move(merge));
+    auto actual=evaluate(folded);
+    EXPECT_TRUE(actual.type().EqualsIncludingCollation(initial_type));
+    const auto &fields=d::StructValue::GetChildren(actual);
+    EXPECT_EQ(fields[0].GetValue<int32_t>(),7);
+    EXPECT_EQ(fields[1].GetValue<std::string>(),"merged");
+}
+TEST_F(EngineContract, FailedEnvironmentInstallationPoisonsOnlyThatAttachment) {
+    const auto original=capture_native_binding_environment(connection);
+    auto malformed=original;
+    const auto marker=std::string("\"default_collation\" 1 \"\"");
+    const auto at=malformed.find(marker);
+    ASSERT_NE(at,std::string::npos);
+    malformed.replace(at,marker.size(),"\"default_collation\" 1 \"__missing_unit_collation\"");
+    EXPECT_THROW(adopt_native_binding_environment(connection,malformed),std::exception);
+    EXPECT_THROW(capture_native_binding_environment(connection),std::invalid_argument);
+    EXPECT_THROW(adopt_native_binding_environment(connection,original),std::invalid_argument);
+    d::Connection sibling(database);
+    EXPECT_EQ(capture_native_binding_environment(sibling),original);
+}
+} // namespace
+int main(int argc,char **argv) { lemo::test::initialize_googletest(argc,argv); return RUN_ALL_TESTS(); }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -302,7 +303,44 @@ void invalid_schemas_and_properties() {
     rejects<std::runtime_error>([&] { c::validate_scan_output(*scan, description->output()); });
 }
 } // namespace
-int main() {
-    try { const auto conf = lemo::test::initialize_planner_conf(); lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){metadata_and_identity(); reported_statistics(); invalid_schemas_and_properties();wide_source_descriptions();statistics_without_schema();}); std::cout << "DataSourceV2 batch scan contracts passed\n"; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystDataSourceV2ScanRelation, MetadataAndIdentity) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        metadata_and_identity();
+    });
+}
+
+TEST(CatalystDataSourceV2ScanRelation, ReportedStatistics) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        reported_statistics();
+    });
+}
+
+TEST(CatalystDataSourceV2ScanRelation, InvalidSchemasAndProperties) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        invalid_schemas_and_properties();
+    });
+}
+
+TEST(CatalystDataSourceV2ScanRelation, WideSourceDescriptions) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        wide_source_descriptions();
+    });
+}
+
+TEST(CatalystDataSourceV2ScanRelation, StatisticsWithoutSchema) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        statistics_without_schema();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

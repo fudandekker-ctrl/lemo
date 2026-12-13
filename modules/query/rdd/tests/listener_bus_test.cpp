@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/listener_bus.hpp"
 #include "lemo/rdd/spark_listener_bus.hpp"
 #include <chrono>
@@ -338,9 +339,36 @@ void typed_dispatch() {
     check(listener->other == custom.get() && custom->log_event(), "custom event reaches onOtherEvent and base event log flag");
 }
 }
-int main() {
-    try {
-        registration();clear_reentrant_destruction();snapshot_dispatch();errors_and_interrupts();timers_and_finally();slow_configuration();typed_dispatch();
-        std::cout << "ListenerBus source dispatch, snapshot, failure and timing contracts passed\n";return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
+
+TEST(ListenerBus, Registration) {
+    registration();
+}
+
+TEST(ListenerBus, ClearReentrantDestruction) {
+    clear_reentrant_destruction();
+}
+
+TEST(ListenerBus, SnapshotDispatch) {
+    snapshot_dispatch();
+}
+
+TEST(ListenerBus, ErrorsAndInterrupts) {
+    errors_and_interrupts();
+}
+
+TEST(ListenerBus, TimersAndFinally) {
+    timers_and_finally();
+}
+
+TEST(ListenerBus, SlowConfiguration) {
+    slow_configuration();
+}
+
+TEST(ListenerBus, TypedDispatch) {
+    typed_dispatch();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -230,14 +231,32 @@ void using_hidden_keys_do_not_expose_scan_metadata() {
         "hidden join-key request does not expose either scan's unrelated metadata");
 }
 } // namespace
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost heap;
-        auto root=heap.export_root([](PlanningOwnerAccess &){auto result=project_propagation_and_fixed_point();
-        filter_schema_and_annotation_recovery();
-        guards_and_existing_input();
-        using_hidden_keys_do_not_expose_scan_metadata();return result;});
-        heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto result=access.borrow(root);make<Checker>()->check_analysis0(result);check(result->project_list().size()==1 && source_of(project_of(result->child())->child())->exposed() && make<AddMetadataColumns>()->apply(result)==result,"Root retains propagated metadata and descriptor trait across frames");});
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(AddMetadataColumns, FilterSchemaAndAnnotationRecovery) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { filter_schema_and_annotation_recovery(); });
+}
+
+TEST(AddMetadataColumns, GuardsAndExistingInput) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { guards_and_existing_input(); });
+}
+
+TEST(AddMetadataColumns, UsingHiddenKeysDoNotExposeScanMetadata) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { using_hidden_keys_do_not_expose_scan_metadata(); });
+}
+
+TEST(AddMetadataColumns, ProjectPropagationAndFixedPointAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;
+    auto root=heap.export_root([](PlanningOwnerAccess &){auto result=project_propagation_and_fixed_point();
+
+
+    return result;});
+    heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto result=access.borrow(root);make<Checker>()->check_analysis0(result);check(result->project_list().size()==1 && source_of(project_of(result->child())->child())->exposed() && make<AddMetadataColumns>()->apply(result)==result,"Root retains propagated metadata and descriptor trait across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

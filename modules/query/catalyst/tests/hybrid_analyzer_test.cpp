@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -426,11 +427,56 @@ void nested_bridge_real_resolver_and_tracker() {
     AnalysisContext::get()->set_single_pass_resolver_bridge_state({});
 }
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){lemo::test::initialize_planner_conf();
-        routing_and_state(); failure_precedence_and_cause(); fatal_and_interruption(); comparison_and_timing();
-        testing_defaults_and_checked_cause(); nested_bridge_real_resolver_and_tracker();
+
+TEST(CatalystHybridAnalyzer, RoutingAndState) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        routing_and_state();
     });
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+}
+
+TEST(CatalystHybridAnalyzer, FailurePrecedenceAndCause) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        failure_precedence_and_cause();
+    });
+}
+
+TEST(CatalystHybridAnalyzer, FatalAndInterruption) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        fatal_and_interruption();
+    });
+}
+
+TEST(CatalystHybridAnalyzer, ComparisonAndTiming) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        comparison_and_timing();
+    });
+}
+
+TEST(CatalystHybridAnalyzer, TestingDefaultsAndCheckedCause) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        testing_defaults_and_checked_cause();
+    });
+}
+
+TEST(CatalystHybridAnalyzer, NestedBridgeRealResolverAndTracker) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        nested_bridge_real_resolver_and_tracker();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

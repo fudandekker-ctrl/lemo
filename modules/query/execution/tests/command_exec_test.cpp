@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
@@ -5234,4 +5235,20 @@ void path_guard(){
     rejects<std::invalid_argument>([&]{files.exists("hdfs://authority/path");});
 }
 }
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){auto root=lemo::util::ThreadContext::bind_root();lemo::test::initialize_planner_conf();contracts();path_guard();});retained_result();retained_v2_role_result();retained_v2_table_write_definition();retained_v2_existing_write_definition();}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+static int run_contract() {
+try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){auto root=lemo::util::ThreadContext::bind_root();lemo::test::initialize_planner_conf();contracts();path_guard();});retained_result();retained_v2_role_result();retained_v2_table_write_definition();retained_v2_existing_write_definition();}catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(SparkCommandExec, CommandExecutionAndRetainedResultLifetime) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_local_relation_sql.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -153,7 +154,32 @@ void statistics() {
           "new instance has independent stats computation");
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { relation_contracts(); complete_diagnostics_and_sql(); statistics(); }); host.close(); std::cout << "LocalRelation contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystLocalRelation, RelationContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        relation_contracts();
+    });
+    host.close();
+}
+
+TEST(CatalystLocalRelation, CompleteDiagnosticsAndSql) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        complete_diagnostics_and_sql();
+    });
+    host.close();
+}
+
+TEST(CatalystLocalRelation, Statistics) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        statistics();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

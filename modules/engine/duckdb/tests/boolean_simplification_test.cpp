@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -184,4 +185,44 @@ void native_negations(Fixture &f){
     }
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;balanced_contract();source_shapes();nondeterminism();native_three_valued(f);native_negations(f);});std::cout<<"BooleanSimplification source branches, balanced predicate and native truth tables passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystBooleanSimplification, BalancedContract) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        balanced_contract();
+    });
+}
+
+TEST(CatalystBooleanSimplification, SourceShapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        source_shapes();
+    });
+}
+
+TEST(CatalystBooleanSimplification, Nondeterminism) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        nondeterminism();
+    });
+}
+
+TEST(CatalystBooleanSimplification, NativeThreeValued) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_three_valued(f);
+    });
+}
+
+TEST(CatalystBooleanSimplification, NativeNegations) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_negations(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

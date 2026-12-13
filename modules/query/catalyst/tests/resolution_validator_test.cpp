@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -135,9 +136,44 @@ void mappings() {
 }
 
 }
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ visibility();native_types();unions_and_cte();scopes();mappings(); });std::cout<<"Resolution validation contracts passed\n";return 0; }
-    catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(CatalystResolutionValidator, Visibility) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        visibility();
+    });
+}
+
+TEST(CatalystResolutionValidator, NativeTypes) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        native_types();
+    });
+}
+
+TEST(CatalystResolutionValidator, UnionsAndCte) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        unions_and_cte();
+    });
+}
+
+TEST(CatalystResolutionValidator, Scopes) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        scopes();
+    });
+}
+
+TEST(CatalystResolutionValidator, Mappings) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        mappings();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

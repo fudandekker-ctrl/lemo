@@ -5,7 +5,7 @@
   "sync": "讨论中由用户提出检查，不设定时任务",
   "branch_check": "0778c15e1b7745e56d826b7f3af23c720f4dc1ec",
   "branch_check_scope": "读取六工作线及验收聊天的最新可见轮次，核对发布祖先关系及相关文档；非全仓实现审计，未触发工作线、构建或测试。",
-  "updated": "2026-11-27",
+  "updated": "2026-12-13",
   "risks": [
     {
       "id": "R1",
@@ -4711,6 +4711,26 @@
           "handoff": "推动到可验收交付或带建议的具体阻塞；基础能力随方言真实需求完善，单个切片通过不等于整个Epic完成。",
           "owner": "docs/design/planning/spark-framework.md#dialect-semantic-binding"
         }
+      },
+      {
+        "id": "EPIC-MODULE-UT",
+        "title": "模块直接 UT 完善",
+        "component": "测试质量",
+        "goal": "按八个模块完善可隔离生产职责的直接 UT，保护输入输出、不变量和适用的状态/失败恢复边界。",
+        "done": "各模块按统一标准交付职责盘点、直接断言、独立审查和最终制品报告；范围内阻塞缺口闭合，独立后续项明确转交。统筹按限定证据验收，不按覆盖率或用例比例自动关闭。",
+        "scope_pending": false,
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks"
+        ],
+        "delegation": {
+          "creation": "目标和标准已明确；接手先核对原任务基线和实际职责。",
+          "principles": "唯一规则正文：docs/testing/README.md#module-ut-standard；入口数和覆盖率不作为完成指标。",
+          "execution": "本次只登记；实际派单须明确指定模块及实现/验证授权。只做该模块 UT，不查看、运行或修复 IT/E2E。允许必要的最小可测试性提取；产品缺陷扩展修复先讨论。",
+          "recording": "在同编号任务补职责与断言、已验证/缺口/待核实、实际报告和提交发布状态；详细合同归原 owner。",
+          "handoff": "先集中写代码、自检和独立静态审查，再通过正式入口统一编译测试。完成到可验收交付或带证据的具体阻塞。提交/推送另行授权。",
+          "owner": "docs/README.md#task-delegation"
+        }
       }
     ],
     "components": [
@@ -4719,7 +4739,8 @@
       "基础执行",
       "AQE",
       "类型与方言",
-      "链路退役"
+      "链路退役",
+      "测试质量"
     ],
     "issues": [
       {
@@ -31894,6 +31915,522 @@
         ],
         "reports": [],
         "updated": "2026-11-26"
+      },
+      {
+        "id": "UT-FOUNDATION",
+        "type": "Task",
+        "title": "foundation 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "待分配",
+        "owner_line": "模块 UT",
+        "status": "方案成型",
+        "goal": "完善 modules/foundation 中 common、configuration、planning_memory、transport 的约定直接 UT。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "先盘点公共值/错误、配置作用域、规划内存、通信适配和准入，对照实际断言形成补强清单，再按统一标准推进。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 32 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点公共值/错误、配置作用域、规划内存、通信适配和准入，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 32,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "confirmed_gaps": [],
+        "pending_verification": [
+          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        ],
+        "existing_validation": [],
+        "published": false,
+        "accepted": false,
+        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织"
+        ],
+        "target_branch": "main",
+        "source": "modules/foundation"
+      },
+      {
+        "id": "UT-STORAGE",
+        "type": "Task",
+        "title": "storage 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "待分配",
+        "owner_line": "模块 UT",
+        "status": "方案成型",
+        "goal": "完善 modules/storage 中 files、formats 的约定直接 UT。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "先盘点FileIO、URI/身份、不可变发布及格式访问，对照实际断言形成补强清单，再按统一标准推进。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 16 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点FileIO、URI/身份、不可变发布及格式访问，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 16,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "confirmed_gaps": [],
+        "pending_verification": [
+          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        ],
+        "existing_validation": [],
+        "published": false,
+        "accepted": false,
+        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织"
+        ],
+        "target_branch": "main",
+        "source": "modules/storage"
+      },
+      {
+        "id": "UT-CATALOG",
+        "type": "Task",
+        "title": "catalog 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "待分配",
+        "owner_line": "模块 UT",
+        "status": "已完成",
+        "goal": "完善 modules/catalog 中 model、metastore、transaction、service、adapters 的约定直接 UT。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "保留限定完成结论和两个独立未闭合项；出现相关源码变化时再核对证据，不重复整模块补强。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 27 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 约定直接 UT 补强已完成并进入 main：新增186个C++具名UT和9个Java场景；本模块276个产品GTest、6个既有standalone和9个Java，共291场景通过；独立静态复审未发现新增可操作问题。 保留限定完成结论和两个独立未闭合项；出现相关源码变化时再核对证据，不重复整模块补强。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：默认空参数漏查、原生Avro writer超时未修，唯一正文见docs/reference/metadata-service.md#catalog-ut-发现的未闭合项；显式空值/fake codec通过不覆盖它们。；完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复未执行，不属于限定UT完成声明。 既有报告：runs/test-runner/20261213T080820Z-411ccf38/report.html（27个UT入口，291直接场景；另6个工程入口不计产品场景。只适用该被测源码与配置。）；报告路径相对被测工作区，其他窗口如不可访问应标为证据不可取得，不能声称已复验。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 27,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "约定直接 UT 补强已完成并进入 main：新增186个C++具名UT和9个Java场景；本模块276个产品GTest、6个既有standalone和9个Java，共291场景通过；独立静态复审未发现新增可操作问题。",
+        "confirmed_gaps": [],
+        "pending_verification": [
+          "默认空参数漏查、原生Avro writer超时未修，唯一正文见docs/reference/metadata-service.md#catalog-ut-发现的未闭合项；显式空值/fake codec通过不覆盖它们。",
+          "完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复未执行，不属于限定UT完成声明。"
+        ],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T080820Z-411ccf38/report.html",
+            "result": "passed",
+            "scope": "27个UT入口，291直接场景；另6个工程入口不计产品场景。只适用该被测源码与配置。"
+          }
+        ],
+        "published": true,
+        "accepted": true,
+        "delivery": "315e5d70615117004db3413003da9c7012eaf287 已核实进入远端main；用户已接受限定UT交付，不代表独立问题已修复。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织",
+          "docs/reference/metadata-service.md#catalog-ut-发现的未闭合项"
+        ],
+        "target_branch": "main",
+        "source": "modules/catalog",
+        "acceptance_report": "runs/test-runner/20261213T080820Z-411ccf38/report.html"
+      },
+      {
+        "id": "UT-FRONTEND",
+        "type": "Task",
+        "title": "frontend 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "待分配",
+        "owner_line": "模块 UT",
+        "status": "方案成型",
+        "goal": "完善 modules/frontend 中 postgres、spark_sql 的约定直接 UT。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "先盘点复用 PG 限定证据，盘点 spark_sql 和其余职责，对照实际断言形成补强清单，再按统一标准推进。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 11 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 仅PG限定直接UT补强已交付：65个C++ GTest、5个ABI和9个Python，共79场景通过。额外Python入口不在11个CTest入口内；四个PG runtime C文件未直接链接。 先盘点复用 PG 限定证据，盘点 spark_sql 和其余职责，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：spark_sql及其余职责待逐项盘点；复用PG证据前核对相关源码差异。；PG runtime未直接链接部分及真实服务交接不纳入直接UT绿测声明。 既有报告：runs/test-runner/20261213T051311Z-22267278/report.html（历史PG制品的限定直接UT证据，接手核对源码变化；不代表整个frontend完成。）；报告路径相对被测工作区，其他窗口如不可访问应标为证据不可取得，不能声称已复验。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 11,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "仅PG限定直接UT补强已交付：65个C++ GTest、5个ABI和9个Python，共79场景通过。额外Python入口不在11个CTest入口内；四个PG runtime C文件未直接链接。",
+        "confirmed_gaps": [],
+        "pending_verification": [
+          "spark_sql及其余职责待逐项盘点；复用PG证据前核对相关源码差异。",
+          "PG runtime未直接链接部分及真实服务交接不纳入直接UT绿测声明。"
+        ],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T051311Z-22267278/report.html",
+            "result": "passed",
+            "scope": "历史PG制品的限定直接UT证据，接手核对源码变化；不代表整个frontend完成。"
+          }
+        ],
+        "published": false,
+        "accepted": false,
+        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织"
+        ],
+        "target_branch": "main",
+        "source": "modules/frontend",
+        "acceptance_report": "runs/test-runner/20261213T051311Z-22267278/report.html"
+      },
+      {
+        "id": "UT-ENGINE",
+        "type": "Task",
+        "title": "engine 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "当前 executor UT 工作窗口",
+        "owner_line": "模块 UT",
+        "status": "已完成",
+        "goal": "完成 modules/engine 的 duckdb、executor 全部生产职责直接UT盘点与补强；逐项断言/适用边界、独立审查和正式验证齐备后才关闭模块任务。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "完整模块直接UT已验收并按用户授权发布main；后续源码变化按影响复核，不重复整模块补强。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "完整engine模块直接UT验收完成；发布前已接入远端bebfde6ff测试新增与验收标准。类型18项、DECIMAL5项、快照9项改为稳定命名TEST_P；不扩展生产职责。完整engine生产职责已按15组逐项盘点，覆盖16个生产cpp及output_fingerprint.hpp。首批executor生命周期10场景已发布f686826f7；本轮新增84个具名场景（engine_contract55、engine_output_contract23、output_fingerprint4、本地切片1、native CTAS1），未修改生产实现。独立隔离静态审查未发现可操作问题。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 26,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "完整engine生产职责已按15组逐项盘点，覆盖16个生产cpp及output_fingerprint.hpp。首批executor生命周期10场景已发布f686826f7；本轮新增84个具名场景（engine_contract55、engine_output_contract23、output_fingerprint4、本地切片1、native CTAS1），未修改生产实现。独立隔离静态审查未发现可操作问题。",
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T092740Z-fa4d708a/report.html",
+            "result": "passed",
+            "scope": "31个模块注册UT入口通过：104具名GTest+3独立lifecycle场景。所选最终测试源码与审查候选一致；随后只新增独立fingerprint入口，不改变已验入口。 该历史报告中的engine_contract25场景由发布衔接阶段最终55场景报告替换；其余入口源码未变。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093217Z-d14616f3/report.html",
+            "result": "passed",
+            "scope": "新增output_fingerprint入口4具名GTest通过。与前项合计32入口、108 GTest+3 standalone；其中核心engine直接职责91场景，原有适配入口20个聚合场景另列。只对本地固定DuckDB2.0.0配置有效。 参数化后当前登记共138 GTest+3 standalone=141场景（核心engine直接121、既有适配20）；新增30是独立具名拆分，不冒称新增30项生产能力。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093315Z-99665a30/report.json",
+            "result": "passed",
+            "scope": "documentation及module_boundaries工程检查通过，单独计数，不并入产品UT场景。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093803Z-8bbc4606/report.html",
+            "result": "passed",
+            "scope": "接入远端新runner后3个新增入口52场景通过；runner固定GTEST_FILTER=*，不是单case执行证据。"
+          },
+          {
+            "report": "runs/test-runner/20261213T094104Z-cf6cd0a4/report.html",
+            "result": "passed",
+            "scope": "最终参数化engine_contract55场景通过；独立ID为18个公共类型、5组DECIMAL参数及9个快照元字段，替代对应历史聚合case；其余断言保留。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093828Z-b1a53150/report.json",
+            "result": "passed",
+            "scope": "新runner合同94项、documentation12项及module_boundaries工程检查通过；不计产品UT。"
+          },
+          {
+            "report": "runs/test-runner/20261213T094200Z-262e6651/report.json",
+            "result": "passed",
+            "scope": "标准衔接及最终任务卡文档检查通过。"
+          }
+        ],
+        "published": true,
+        "accepted": true,
+        "delivery": "完整engine直接UT交付已提交并按用户授权发布main；已接入bebfde6ff测试标准，参数化适配经独立隔离审查无finding。生产实现未改；最终受影响入口55场景及工程检查通过，其余源码等价复用；远端提交身份以本次交付回执为准。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织"
+        ],
+        "target_branch": "main",
+        "source": "modules/engine",
+        "responsibility_assertions": [
+          {
+            "sources": "duckdb/src/types.cpp",
+            "behavior": "公共类型精确映射、Decimal参数、lossy拒绝、内部嵌套和schema身份",
+            "evidence": "PublicTypes/EnginePublicType18项、DecimalParameters/EngineDecimalType5项，以及公共拒绝/schema存储合同；固定TypeKind↔LogicalType表、固定schema字段和深度拒绝。",
+            "boundary": "公共编码与内部storage编码分开；不新增SQL类型"
+          },
+          {
+            "sources": "duckdb/src/binding_environment.cpp",
+            "behavior": "环境捕获、冻结、校验、接入幂等/隔离、坏元数据无副作用及失败安装poison",
+            "evidence": "EngineContract环境四项及FailedEnvironmentInstallationPoisonsOnlyThatAttachment",
+            "boundary": "版本/大小/尾随输入拒绝；全函数目录/扩展部署不在本服务声明"
+          },
+          {
+            "sources": "duckdb/src/planning_connection.cpp",
+            "behavior": "连接所有权、复制身份、空连接拒绝、取消检查及scope退出",
+            "evidence": "PlanningConnectionOwnsIdentityAndChecksCancellation",
+            "boundary": "只测试本地连接和取消订阅；真实编译入口交接归IT"
+          },
+          {
+            "sources": "duckdb/src/builtin_identity.cpp",
+            "behavior": "固定内建身份捕获、幂等和producer销毁后保留",
+            "evidence": "FixedBuiltinIdentitiesRemainStableAfterProducerDestruction",
+            "boundary": "固定DuckDB2.0.0；不是用户函数部署机制"
+          },
+          {
+            "sources": "duckdb/src/task_metrics_state.cpp",
+            "behavior": "选区/NULL/长字符串批次独立拷贝",
+            "evidence": "NativeMetricsCopyOwnsLongStringsNullsAndSelection",
+            "boundary": "只负责本地native批次，指标事件交接归query"
+          },
+          {
+            "sources": "duckdb/src/expression_definition.cpp",
+            "behavior": "快照恢复精确语义和版本/build/dialect/properties/尾随输入拒绝",
+            "evidence": "SnapshotFields/EngineSnapshotContract九项稳定字段ID，每项独立数据库/连接并保留恢复成功对照；既有NativeAggregateSemantics.ExecutionBoundaries。",
+            "boundary": "编译器元数据，不是行数据codec；不新增恢复语义"
+          },
+          {
+            "sources": "duckdb/src/semantic.cpp",
+            "behavior": "标量/CAST/TRY_CAST/aggregate/属性/常量求值；类型fold、struct/comparison/IN、TRY资格、窗口身份",
+            "evidence": "既有DuckdbSemantics和NativeAggregateSemantics；新增类型fold/struct-IN/TRY/empty aggregate/window用例",
+            "boundary": "固定native内核；NULL/错误和不适用输入由合同区分"
+          },
+          {
+            "sources": "duckdb/src/array_item.cpp",
+            "behavior": "零基索引、边界和NULL短路",
+            "evidence": "ArrayItemUsesZeroBasedBoundsAndNullShortCircuit",
+            "boundary": "执行通过DuckDB runtime，包含error的树不冒称常量可折叠"
+          },
+          {
+            "sources": "duckdb/src/lambda.cpp",
+            "behavior": "transform/filter/fold/invoke/exists/forall/comparator sort、captures/index/layout",
+            "evidence": "EngineContract集合正常、空/NULL/UNKNOWN、短路、错误、捕获、位置struct fold及非法布局用例",
+            "boundary": "内核拥有值计算；不复制第二执行器"
+          },
+          {
+            "sources": "duckdb/src/order.cpp、grouping.cpp",
+            "behavior": "排序/分组准备、collation/hash能力、不可在准备期执行用户数据",
+            "evidence": "既有GroupingKeyPreparation；新增NativeSortAndGroupingPreparationDoNotEvaluateUserInput",
+            "boundary": "类型能力和代表值要求，不外推完整关系排序"
+          },
+          {
+            "sources": "duckdb/src/local_relation_data.cpp",
+            "behavior": "immutable backing/精确相等/NULL重复/空与零列、切片、prefix、cursor和批次owner",
+            "evidence": "既有4个DuckdbLocalRelationData用例；新增SlicesClipPrefixesAndIteratorsOwnReturnedBatches",
+            "boundary": "row domain边界、重复has_next/close、EOF和input销毁后租约"
+          },
+          {
+            "sources": "executor/src/executor.cpp",
+            "behavior": "SQL批次/错误/回调/计算取消/永久停止、资源配置/预算、内存观察、共享初始化/文件系统与detach",
+            "evidence": "既有Executor；新增EngineOutput资源收敛、invalid无副作用、初始化retry、文件系统identity、detach、memory_used和SQL quoting",
+            "boundary": "无远端网络/进程集群；原HTTP取消fixture不建立连接"
+          },
+          {
+            "sources": "executor/src/native_plan.cpp",
+            "behavior": "native绑定/提交/流式执行、顺序设置恢复、错误阶段/查询互斥/EOF/关闭/租约及CTAS源",
+            "evidence": "既有NativePlan和上一批ExecutorLifecycle10项；本轮新增NativeCreateTableStatementConsumesBoundSource",
+            "boundary": "绑定/顺序/lease与写语句adapter；不包含Task wire/全局规划"
+          },
+          {
+            "sources": "executor/src/result_stream.cpp",
+            "behavior": "schema/类型/公开文本、NULL、Blob/时区/BC、transfer限额、deferred/取消与EOF",
+            "evidence": "既有ResultStream12项和3个独立生命周期入口",
+            "boundary": "本地Parquet为本模块adapter依赖；无PG/网络入口"
+          },
+          {
+            "sources": "executor/src/output_writer.cpp、executor/src/output_fingerprint.hpp",
+            "behavior": "普通/hash/composite/direct/sidecar/buffered/container/memory候选输出、schema、metadata/fieldid/statistics、回执/停止/失败和路径退休",
+            "evidence": "EngineOutput和Modes/EnginePartitionedOutput：独立固定行值与重复次数、分桶身份、重读bytes fingerprint、空sha固定oracle、sink窄替身故障；OutputFingerprint四项直接helper断言：固定abc SHA256、重复注册保持原身份/数量、重叠写abort无回执、缺前序写的取消及回执拒绝。",
+            "boundary": "候选发布/删除归调用方；不承诺远端持久化。诊断实验配置与极端容量/真实spill规模不作为本地功能UT证明"
+          }
+        ],
+        "out_of_scope": [
+          "IT/E2E、真实远端存储与Task/Shuffle交接、并发fetch和跨实例活查询恢复不属于本轮模块直接UT验收；未测试不代表这些能力已实现。",
+          "Trace诊断实验组合、极端规模/真实spill容量不是本轮本地功能UT声明；DuckDB内核自有全部功能/类型也不由本模块UT重复验收。"
+        ],
+        "review": {
+          "method": "独立agent，完整隔离源码快照lemo-engine-final-review-uelf6faz及review-manifest.json；基线f686826f7；生产未改；最终helper仅补直接cancelled.hpp include并复核。",
+          "result": "未发现可操作问题；三个纠正分层入口的实际边界、15组职责及新增断言已核查。 最终helper V2直接include复核通过；审查对象摘要见review-manifest，测试行为无后续变更。",
+          "limit": "静态审查不代替运行报告，不声称逐行审计全部既有UT或内核功能。"
+        },
+        "iteration_evidence": [
+          {
+            "report": "runs/test-runner/20261213T091712Z-938b223a/report.html",
+            "result": "environment-failure",
+            "reason": "新入口缺owner/resource标签；配置阶段拦截，已补齐。"
+          },
+          {
+            "report": "runs/test-runner/20261213T091900Z-9b466f78/report.html",
+            "result": "environment-failure",
+            "reason": "测试编译：同一行重复EXPECT_THROW导致宏标签冲突，已修正测试布局。"
+          },
+          {
+            "report": "runs/test-runner/20261213T091931Z-700abec9/report.html",
+            "result": "environment-failure",
+            "reason": "测试编译：native LogicalType/enum与窄化、访问器写法不匹配，已修正夹具。"
+          },
+          {
+            "report": "runs/test-runner/20261213T092016Z-b7bbced0/report.html",
+            "result": "test-failure",
+            "reason": "数组含error树被确定性常量接口合法拒绝，改为原生运行时执行检验NULL短路/越界诊断；未改生产。"
+          },
+          {
+            "report": "runs/test-runner/20261213T092400Z-5da9143d/report.html",
+            "result": "test-failure",
+            "reason": "sink测试过度要求异步诊断字符串；按生产失败回执合同验证实际注入、异常、无成功回执及路径复用，保留成功对照。"
+          },
+          {
+            "report": "runs/test-runner/20261213T093134Z-ef67e61c/report.html",
+            "result": "environment-failure",
+            "reason": "helper测试编译缺cancelled.hpp直接include，已补齐；未进入产品断言。"
+          },
+          {
+            "report": "runs/test-runner/20261213T094021Z-4591f72e/report.html",
+            "result": "environment-failure",
+            "reason": "TEST_P命名lambda的初始化列表逗号被宏拆参；括住lambda后编译并通过最终55场景；未进入产品断言。"
+          }
+        ],
+        "standard_alignment": {
+          "upstream": "origin/main bebfde6ff；docs/testing/README.md#test-contribution",
+          "source_registration": "正式run_tests.py --suite all --list通过，源码选择保存在runs/engine-publication-registration.json。",
+          "case_contract": "新增入口GoogleTest逐case XML、stable TEST_P名称、每项独立fixture；关联状态流程仍保留完整case。",
+          "evidence_reuse": "main未改engine生产实现与原UT源码；合并无冲突。仅按新runner/参数化变化补3入口、最终受影响入口及工程检查，不重跑无关E2E。",
+          "review": "V2隔离快照逐项审查18类型/5 DECIMAL/9快照参数化，无finding；最终测试文件SHA256 fb45ac5d1d46db5a0ba0a9450dcd112080fedfe677f890b309296000533234b5。"
+        }
+      },
+      {
+        "id": "UT-QUERY",
+        "type": "Task",
+        "title": "query 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "待分配",
+        "owner_line": "模块 UT",
+        "status": "方案成型",
+        "goal": "完善 modules/query 中 分析/规划、RDD/Stage/Task、调度、Shuffle、AQE、结果与集成适配 的约定直接 UT。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "先盘点按实际子职责分批，不把大量注册等同于完整，对照实际断言形成补强清单，再按统一标准推进。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 297 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点按实际子职责分批，不把大量注册等同于完整，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 297,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "confirmed_gaps": [],
+        "pending_verification": [
+          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        ],
+        "existing_validation": [],
+        "published": false,
+        "accepted": false,
+        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织"
+        ],
+        "target_branch": "main",
+        "source": "modules/query"
+      },
+      {
+        "id": "UT-CLUSTER",
+        "type": "Task",
+        "title": "cluster 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "待分配",
+        "owner_line": "模块 UT",
+        "status": "方案成型",
+        "goal": "完善 modules/cluster 中 成员/容量、协议/客户端、Worker 承载 的约定直接 UT。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "先盘点身份/注册代次、容量、任务准入/取消、输出承载与退出，对照实际断言形成补强清单，再按统一标准推进。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 29 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点身份/注册代次、容量、任务准入/取消、输出承载与退出，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 29,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "confirmed_gaps": [],
+        "pending_verification": [
+          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        ],
+        "existing_validation": [],
+        "published": false,
+        "accepted": false,
+        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织"
+        ],
+        "target_branch": "main",
+        "source": "modules/cluster"
+      },
+      {
+        "id": "UT-APPLICATION",
+        "type": "Task",
+        "title": "application 模块直接 UT 完善",
+        "epic": "EPIC-MODULE-UT",
+        "component": "测试质量",
+        "owner": "待分配",
+        "owner_line": "模块 UT",
+        "status": "方案成型",
+        "goal": "完善 modules/application 中 命令、Console、部署、角色组装与生命周期 的约定直接 UT。",
+        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
+        "next": "先盘点配置注入、诊断和组装/退出；部署脚本工程检查单独计数，对照实际断言形成补强清单，再按统一标准推进。",
+        "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
+        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 5 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点配置注入、诊断和组装/退出；部署脚本工程检查单独计数，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "current_baseline": {
+          "at": "2026-12-13",
+          "branch": "main",
+          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "ctest_ut_entries": 5,
+          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+        },
+        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "confirmed_gaps": [],
+        "pending_verification": [
+          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        ],
+        "existing_validation": [],
+        "published": false,
+        "accepted": false,
+        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "depends_on": [],
+        "related_task_ids": [],
+        "documents": [
+          "docs/testing/README.md#module-ut-standard",
+          "docs/testing/README.md#module-ut-tasks",
+          "docs/reference/modules.md#模块构建声明的组织"
+        ],
+        "target_branch": "main",
+        "source": "modules/application"
       }
     ],
     "legacy_entries": [

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -117,7 +118,23 @@ void subqueries_and_recursion() {
     check(!contains_cte(make<InlineCTE>()->apply(with(make<Union>(LogicalPlan::Children{cte_ref(outer),cte_ref(outer)}),{outer}))), "direct outer reference remains eligible");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){policy_and_output(); reference_counts(); subqueries_and_recursion();}); std::cout << "inline CTE contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystInlineCte, PolicyAndOutput) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { policy_and_output(); });
+}
+
+TEST(CatalystInlineCte, ReferenceCounts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { reference_counts(); });
+}
+
+TEST(CatalystInlineCte, SubqueriesAndRecursion) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { subqueries_and_recursion(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -179,5 +180,32 @@ void join_null_equivalence() {
 }
 
 }
-int main() { try { lemo::execution::PlanningHeapHost host; host.invoke([](c::PlanningOwnerAccess &) { contracts(); native_batches(); join_null_equivalence(); }); host.close(); std::cout << "Comparison family contracts and native execution passed\n"; return 0; }
-catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+
+TEST(CatalystComparison, Contracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        contracts();
+    });
+    host.close();
+}
+
+TEST(CatalystComparison, NativeBatches) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        native_batches();
+    });
+    host.close();
+}
+
+TEST(CatalystComparison, JoinNullEquivalence) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        join_null_equivalence();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/query_execution.hpp"
@@ -299,7 +300,27 @@ void recursive_planning() {
         "non-root unsorted Limit falls through SpecialLimits to real BasicOperators Global/Local planning");
 }
 } // namespace
-int main() {
-    try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([] { strategy_shapes(); node_contracts(); recursive_planning(); }); std::cout << "Special Limit planning/rejection contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkSpecialLimits, StrategyShapes) {
+    lemo::test::physical::owner_run([] {
+        strategy_shapes();
+    });
+}
+
+TEST(SparkSpecialLimits, NodeContracts) {
+    lemo::test::physical::owner_run([] {
+        node_contracts();
+    });
+}
+
+TEST(SparkSpecialLimits, RecursivePlanning) {
+    lemo::test::physical::owner_run([] {
+        recursive_planning();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -187,6 +188,29 @@ void retained_handler(lemo::execution::PlanningHeapHost &host){
 }
 
 }
-int main(){try{
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){hint_nodes_and_rule();set_operations();subquery_policy();});retained_handler(host);std::cout<<"Hint elimination and set-operation contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystHintElimination, HintNodesAndRule) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { hint_nodes_and_rule(); });
+}
+
+TEST(CatalystHintElimination, SetOperations) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { set_operations(); });
+}
+
+TEST(CatalystHintElimination, SubqueryPolicy) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { subquery_policy(); });
+}
+
+TEST(CatalystHintElimination, RetainedHandler) {
+    lemo::execution::PlanningHeapHost host;
+    retained_handler(host);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

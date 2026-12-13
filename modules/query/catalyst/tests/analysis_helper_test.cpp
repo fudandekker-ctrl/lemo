@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -429,7 +430,33 @@ void subquery_scope_contracts() {
         "subquery outerAttrs remain ordinary expressions for stripping");
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) { resolve_and_analyzed_contracts(); context_and_transform_contracts(); metadata_pruning_contracts(); output_and_subquery_contracts(); subquery_scope_contracts(); }); std::cout << "AnalysisHelper contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystAnalysisHelper, ResolveAndAnalyzedContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { resolve_and_analyzed_contracts(); });
+}
+
+TEST(CatalystAnalysisHelper, ContextAndTransformContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { context_and_transform_contracts(); });
+}
+
+TEST(CatalystAnalysisHelper, MetadataPruningContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { metadata_pruning_contracts(); });
+}
+
+TEST(CatalystAnalysisHelper, OutputAndSubqueryContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { output_and_subquery_contracts(); });
+}
+
+TEST(CatalystAnalysisHelper, SubqueryScopeContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { subquery_scope_contracts(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

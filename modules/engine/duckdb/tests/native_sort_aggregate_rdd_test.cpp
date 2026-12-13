@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "../../../../tests/native_sort_aggregate_fixture.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -584,7 +585,8 @@ void one_partition_is_not_single(const TableDefinition &fixed) {
     f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),parent);});
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
@@ -613,5 +615,18 @@ int main() {
         });
         heap.collect();heap.close();directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";
-    } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+    } catch(const std::exception &error) {ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(NativeSortAggregateRdd, SortedAggregatePhasesAndRetainedPartialState) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

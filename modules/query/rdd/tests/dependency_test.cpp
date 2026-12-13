@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/partition.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <iostream>
@@ -48,4 +49,12 @@ void run() {
     check(RangeDependency<int>({}, maximum, 0, 2).get_parents(1) == std::vector<int32_t>{minimum}, "parent offset wraps without C++ signed overflow");
 }
 }
-int main() { try { run(); std::cout << "Partition and narrow dependency source contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(RddDependency, PartitionAndNarrowDependencySource) {
+    run();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

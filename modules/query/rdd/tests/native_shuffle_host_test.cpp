@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
@@ -141,10 +142,23 @@ void unsupported_without_host() {
     rejects([] { ExternalShuffleDriver driver({}); },"requires actual driver");
 }
 }
-int main() {
-    try {
-        auto binding=util::ThreadContext::bind_root();
-        unsupported_without_host();declarations();registration_hooks();
-        std::cout<<"Native Shuffle declaration host contracts passed\n";return 0;
-    } catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(NativeShuffleHost, UnsupportedWithoutHost) {
+    auto binding = util::ThreadContext::bind_root();
+    unsupported_without_host();
+}
+
+TEST(NativeShuffleHost, Declarations) {
+    auto binding = util::ThreadContext::bind_root();
+    declarations();
+}
+
+TEST(NativeShuffleHost, RegistrationHooks) {
+    auto binding = util::ThreadContext::bind_root();
+    registration_hooks();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

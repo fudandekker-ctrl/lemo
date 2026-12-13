@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/statistics.hpp"
 #include <cmath>
 #include <iostream>
@@ -73,4 +74,24 @@ void overlap_cases_and_pair_order(){
     check(E::get_overlapped_ranges({100,{}},right,0,10).empty(),"empty histogram product stays empty");
 }
 }
-int main(){try{source_join_suite_fixtures();inclusive_edges_and_assertions();trimming_and_language_counts();overlap_cases_and_pair_order();std::cout<<"Fixed-source histogram range trim and overlap helpers passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystHistogramEstimation, SourceJoinSuiteFixtures) {
+    source_join_suite_fixtures();
+}
+
+TEST(CatalystHistogramEstimation, InclusiveEdgesAndAssertions) {
+    inclusive_edges_and_assertions();
+}
+
+TEST(CatalystHistogramEstimation, TrimmingAndLanguageCounts) {
+    trimming_and_language_counts();
+}
+
+TEST(CatalystHistogramEstimation, OverlapCasesAndPairOrder) {
+    overlap_cases_and_pair_order();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

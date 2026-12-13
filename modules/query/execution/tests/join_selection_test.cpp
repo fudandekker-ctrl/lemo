@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -360,7 +361,8 @@ void internal_join_hint_diagnostic_laziness(){
 }
 
 }
-int main() {
+
+static int run_contract() {
     class TestingHost final : public lemo::sql::internal::SQLConfRuntime {
     public:
         bool is_scheduler_event_loop_thread() const override { return false; }
@@ -378,7 +380,20 @@ int main() {
         });
         std::cout << "JoinSelection fixed-source contracts passed\n";
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
+        ADD_FAILURE() << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(SparkJoinSelection, JoinStrategySelectionAndInapplicableHints) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

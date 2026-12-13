@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cli/query_write_preparation.hpp"
 #include <type_traits>
 namespace lemo { class CatalogClient; class CatalogStore; class NativePlanningRuntime; }
@@ -216,7 +217,28 @@ void schema_rejects_before_dispatch() {
     check(unavailable && authorized == 1, "DDL authorization must precede metadata availability checks");
 }
 }
-int main() {
-    try { target_description_cancellation(); cancellation_and_authorization(); receipt_lookup_cancellation(); copied_receipt_callbacks(); schema_rejects_before_dispatch(); return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(QueryWritePreparation, TargetDescriptionCancellation) {
+    target_description_cancellation();
+}
+
+TEST(QueryWritePreparation, CancellationAndAuthorization) {
+    cancellation_and_authorization();
+}
+
+TEST(QueryWritePreparation, ReceiptLookupCancellation) {
+    receipt_lookup_cancellation();
+}
+
+TEST(QueryWritePreparation, CopiedReceiptCallbacks) {
+    copied_receipt_callbacks();
+}
+
+TEST(QueryWritePreparation, SchemaRejectsBeforeDispatch) {
+    schema_rejects_before_dispatch();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

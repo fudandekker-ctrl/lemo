@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/limit.hpp"
@@ -930,7 +931,8 @@ void binding_and_empty(const Directory &directory) {
     missing_task_services->mark_task_completed();
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         auto root = util::ThreadContext::bind_root();
         lemo::test::initialize_planner_conf();
@@ -952,5 +954,18 @@ int main() {
         run("collect metrics", [&] { collect_metrics(directory); });
         run("binding and empty", [&] { binding_and_empty(directory); });
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
-    } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() <<error.what()<<'\n';return 1; }
+    return 0;
+}
+
+TEST(SparkNativeRdd, NativeRddPlanningAndExecutionLifecycle) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

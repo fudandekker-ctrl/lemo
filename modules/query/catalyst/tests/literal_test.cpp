@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -238,14 +239,44 @@ void rooted_literal_survives_collection() {
     host.close(); // Real teardown verifies that typed live objects reached zero.
 }
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](PlanningOwnerAccess &) { flags_and_identity(); prepared_literal_real_entry(); native_bound_values(); native_owned_normalization(); });
-        host.close();
-        rooted_literal_survives_collection();
-        std::cout << "Literal/native value descriptor contracts passed\n";
-        return 0;
-    }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(Literal, FlagsAndIdentity) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        flags_and_identity();
+    });
+    host.close();
+}
+
+TEST(Literal, PreparedLiteralRealEntry) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        prepared_literal_real_entry();
+    });
+    host.close();
+}
+
+TEST(Literal, NativeBoundValues) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        native_bound_values();
+    });
+    host.close();
+}
+
+TEST(Literal, NativeOwnedNormalization) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        native_owned_normalization();
+    });
+    host.close();
+}
+
+TEST(Literal, RootedLiteralSurvivesCollection) {
+    rooted_literal_survives_collection();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

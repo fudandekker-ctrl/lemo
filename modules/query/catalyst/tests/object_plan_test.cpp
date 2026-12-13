@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -281,4 +282,15 @@ auto run(){
     return composite;
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->references().contains(*plan->input_obj_attr()) && plan->produced_attributes().contains(*plan->output_obj_attr()) && plan->clone()->fast_equals(*plan),"Root retains object consumer/producer scope and identities across frames");});std::cout<<"Object plan schema contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystObjectPlan, ObjectInputOutputIdentityAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;
+    auto root=heap.export_root([](PlanningOwnerAccess &){return run();});
+    heap.collect();
+    heap.invoke([&](PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->references().contains(*plan->input_obj_attr()) && plan->produced_attributes().contains(*plan->output_obj_attr()) && plan->clone()->fast_equals(*plan),"Root retains object consumer/producer scope and identities across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

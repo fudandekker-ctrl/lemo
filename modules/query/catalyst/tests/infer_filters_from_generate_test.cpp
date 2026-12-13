@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/infer_filters_from_generate.hpp"
@@ -25,7 +26,6 @@
 #include <duckdb/planner/expression_iterator.hpp>
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
-#include <iostream>
 namespace {
 using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -196,4 +196,19 @@ void native_data() {
     }
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){structure();native_data();});std::cout<<"InferFiltersFromGenerate contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(InferFiltersFromGenerate, Structure) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { structure(); });
+}
+
+TEST(InferFiltersFromGenerate, NativeData) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { native_data(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

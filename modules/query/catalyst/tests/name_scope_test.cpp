@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -93,7 +94,28 @@ void stacks() {
     check(stack->top()==outer,"exception restores name scope stack");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_names();fields_and_lca();diagnostics();stacks();});std::cout<<"Name scope contracts passed\n";return 0; }
-    catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(CatalystNameScope, OrdinaryNames) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { ordinary_names(); });
+}
+
+TEST(CatalystNameScope, FieldsAndLca) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { fields_and_lca(); });
+}
+
+TEST(CatalystNameScope, Diagnostics) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { diagnostics(); });
+}
+
+TEST(CatalystNameScope, Stacks) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { stacks(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

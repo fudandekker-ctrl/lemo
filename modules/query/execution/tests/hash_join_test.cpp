@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/joins/hash_join.hpp"
 #include "lemo/execution/joins/shuffled_join.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
@@ -202,4 +203,30 @@ void concurrent_mapping() {
 }
 
 }
-int main(){try{lemo::test::physical::owner_run([]{sides_and_properties();mixin_selection();lazy_types_and_failures();});concurrent_mapping();std::cout<<"HashJoin planning contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(SparkHashJoin, SidesAndProperties) {
+    lemo::test::physical::owner_run([] {
+        sides_and_properties();
+    });
+}
+
+TEST(SparkHashJoin, MixinSelection) {
+    lemo::test::physical::owner_run([] {
+        mixin_selection();
+    });
+}
+
+TEST(SparkHashJoin, LazyTypesAndFailures) {
+    lemo::test::physical::owner_run([] {
+        lazy_types_and_failures();
+    });
+}
+
+TEST(SparkHashJoin, ConcurrentMapping) {
+    concurrent_mapping();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

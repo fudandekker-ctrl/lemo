@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/update_fields.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -290,11 +291,35 @@ void failure_boundary(Fixture &f) {
         execute_branch(f, project(one, leaf), leaf, rows) == execute_branch(f, simplified, leaf, rows), "already overwritten error is not evaluated before or after dedup");
 }
 } // namespace
-int main() {
-    try {
-        e::PlanningHeapHost host;
-        host.invoke([](e::PlanningOwnerAccess &) { Fixture f; source_shapes(f); task_matrix(f); failure_boundary(f); });
-        host.close();
-        std::cout << "UpdateFields source rules and native Task boundaries passed\n"; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystOptimizeUpdateFields, SourceShapes) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        source_shapes(f);
+    });
+    host.close();
+}
+
+TEST(CatalystOptimizeUpdateFields, TaskMatrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        task_matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystOptimizeUpdateFields, FailureBoundary) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        failure_boundary(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

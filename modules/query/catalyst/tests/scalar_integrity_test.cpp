@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -282,8 +283,23 @@ void schema_and_reference_contracts() {
 }
 
 } // namespace
-int main() {
+
+TEST(ScalarIntegrity, IntegrityContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { integrity_contracts(); });
+}
+
+TEST(ScalarIntegrity, SchemaAndReferenceContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { schema_and_reference_contracts(); });
+}
+
+TEST(ScalarIntegrity, ScalarContractsAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){auto scalar=scalar_contracts();return scalar;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto scalar=access.borrow(root);check(scalar->data_type()==d::LogicalType::BOOLEAN && scalar->may_have_count_bug()==true && scalar->need_single_join()==false && scalar->hint() && *scalar->hint()==HintInfo{BROADCAST} && scalar->clone()->fast_equals(*scalar),"Root retains scalar plan, flags, hint and exact clone identity across frames");});
+}
+
+int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){auto scalar=scalar_contracts();integrity_contracts();schema_and_reference_contracts();return scalar;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto scalar=access.borrow(root);check(scalar->data_type()==d::LogicalType::BOOLEAN && scalar->may_have_count_bug()==true && scalar->need_single_join()==false && scalar->hint() && *scalar->hint()==HintInfo{BROADCAST} && scalar->clone()->fast_equals(*scalar),"Root retains scalar plan, flags, hint and exact clone identity across frames");}); std::cout << "Scalar subquery and ExprId integrity contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

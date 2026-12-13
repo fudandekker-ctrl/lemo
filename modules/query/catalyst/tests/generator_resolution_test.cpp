@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -210,8 +211,23 @@ void errors_and_aggregate() {
     error([&] { f.resolve->apply(preexisting); }, "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS", "42K0E");
 }
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ project_contract(); schema_and_generate(); errors_and_aggregate(); }); }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystGeneratorResolution, ProjectContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { project_contract(); });
+}
+
+TEST(CatalystGeneratorResolution, SchemaAndGenerate) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { schema_and_generate(); });
+}
+
+TEST(CatalystGeneratorResolution, ErrorsAndAggregate) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { errors_and_aggregate(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

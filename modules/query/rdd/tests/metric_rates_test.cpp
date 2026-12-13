@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/counter.hpp"
 #include "lemo/rdd/meter.hpp"
 #include <atomic>
@@ -216,9 +217,32 @@ void real_clock_contract() {
     m::Meter real;real.mark();check(real.get_count() == 1, "default meter uses actual clock and moving averages");
 }
 }
-int main() {
-    try {
-        counter_contracts();ewma_contracts();moving_average_contracts();meter_contracts();collaborator_contracts();real_clock_contract();
-        std::cout << "Metric Counter/Clock/EWMA/Meter contracts passed\n";return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
+
+TEST(MetricRates, CounterContracts) {
+    counter_contracts();
+}
+
+TEST(MetricRates, EwmaContracts) {
+    ewma_contracts();
+}
+
+TEST(MetricRates, MovingAverageContracts) {
+    moving_average_contracts();
+}
+
+TEST(MetricRates, MeterContracts) {
+    meter_contracts();
+}
+
+TEST(MetricRates, CollaboratorContracts) {
+    collaborator_contracts();
+}
+
+TEST(MetricRates, RealClockContract) {
+    real_clock_contract();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

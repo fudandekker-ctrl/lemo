@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/catalyst/util/schema_utils.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -56,4 +57,20 @@ void run(){
     auto stable=make<RemoveNoopOperators>()->apply(restored);check(stable->fast_equals(*restored),"computed projection remains stable after name restoration");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){run();});std::cout<<"RemoveNoopOperators source shapes and SchemaUtils naming contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+static int run_contract() {
+try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){run();});std::cout<<"RemoveNoopOperators source shapes and SchemaUtils naming contracts passed\n";}catch(const std::exception &e){ADD_FAILURE() <<e.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(CatalystRemoveNoopOperators, NoopPruningAndSchemaIdentity) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

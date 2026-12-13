@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -263,8 +264,32 @@ void context_contracts() {
     check(SQLFunctionContext::get().nested_sql_function_depth() == 0, "scope cleanup restores original context after reset");
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){descriptor_contracts(); expression_contracts(); plan_and_cleanup_contracts();description_diagnostics_contracts();});context_contracts();}
-    catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystSqlFunctionWrappers, DescriptorContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { descriptor_contracts(); });
+}
+
+TEST(CatalystSqlFunctionWrappers, ExpressionContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { expression_contracts(); });
+}
+
+TEST(CatalystSqlFunctionWrappers, PlanAndCleanupContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { plan_and_cleanup_contracts(); });
+}
+
+TEST(CatalystSqlFunctionWrappers, DescriptionDiagnosticsContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { description_diagnostics_contracts(); });
+}
+
+TEST(CatalystSqlFunctionWrappers, ContextContracts) {
+    context_contracts();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

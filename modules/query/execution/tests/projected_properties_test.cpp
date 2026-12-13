@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/alias_aware_output_expression.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
@@ -160,4 +161,39 @@ void canonical_host_services() {
 }
 
 }
-int main(){try{e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &){limits_and_composition();pruning_flattening_and_nonexpressions();complex_aliases_dedup_and_bounded_expansion();});host.collect();host.close();canonical_host_services();std::cout<<"physical alias-aware properties passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(SparkProjectedProperties, LimitsAndComposition) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        limits_and_composition();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkProjectedProperties, PruningFlatteningAndNonexpressions) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        pruning_flattening_and_nonexpressions();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkProjectedProperties, ComplexAliasesDedupAndBoundedExpansion) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        complex_aliases_dedup_and_bounded_expansion();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkProjectedProperties, CanonicalHostServices) {
+    canonical_host_services();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/accumulator.hpp"
 #include "lemo/rdd/rdd_base.hpp"
 #include "lemo/rdd/shuffle_services.hpp"
@@ -154,7 +155,28 @@ void concurrent_registry() {
     values.clear();check(u::AccumulatorContext::num_accums()==800,"expiration preserves source weak slots");u::AccumulatorContext::clear();
 }
 }
-int main() {
-    try { long_values();registration();lifecycle_hooks();native_task_registration_contracts();concurrent_registry();std::cout<<"Accumulator source contracts passed\n";return 0; }
-    catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(Accumulator, LongValues) {
+    long_values();
+}
+
+TEST(Accumulator, Registration) {
+    registration();
+}
+
+TEST(Accumulator, LifecycleHooks) {
+    lifecycle_hooks();
+}
+
+TEST(Accumulator, NativeTaskRegistrationContracts) {
+    native_task_registration_contracts();
+}
+
+TEST(Accumulator, ConcurrentRegistry) {
+    concurrent_registry();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

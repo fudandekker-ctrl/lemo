@@ -33,12 +33,16 @@ def identity_cases():
     return cases
 
 
-def exercise_types(query, failed, location, concurrent, restart):
+def exercise_types(query, failed, location, concurrent, restart, case=None):
     cases = identity_cases()
+    if case is not None and case not in ('shortints', *(row[0] for row in cases)):
+        raise ValueError(f'Unknown typed overwrite case: {case}')
     query('CREATE SCHEMA dates')
     receipts = {}
     evidence = {}
     for index, (name, kind, first, second) in enumerate(cases):
+        if case not in (None, name):
+            continue
         target = 'dates.' + name
         query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
         query(f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
@@ -108,16 +112,17 @@ def exercise_types(query, failed, location, concurrent, restart):
         evidence[name] = dict(metadata=location(name, 'dates'), null_scope=True,
                               single_and_set_overwrite=True, empty_clear=True, empty_noop=True,
                               outside_scope_rejected=True)
-    query("CREATE TABLE dates.shortints (part_key SMALLINT, v BIGINT) "
-          "WITH (lemo_partition_by = 'part_key')")
-    query("INSERT INTO dates.shortints SELECT CASE user_id WHEN 1 THEN -32768 "
-          "WHEN 2 THEN 32767 END, user_id FROM business.input")
-    query("WITH lemo_overwrite_partitions AS (VALUES ('-32768'::SMALLINT)) "
-          "INSERT INTO dates.shortints SELECT '-32768'::SMALLINT::INTEGER, 11::BIGINT "
-          "FROM business.input WHERE user_id=1")
-    assert query('SELECT part_key,v FROM dates.shortints ORDER BY part_key NULLS LAST') == [
-        ['-32768', '11'], ['32767', '2'], [None, None],
-    ]
+    if case in (None, 'shortints'):
+        query("CREATE TABLE dates.shortints (part_key SMALLINT, v BIGINT) "
+              "WITH (lemo_partition_by = 'part_key')")
+        query("INSERT INTO dates.shortints SELECT CASE user_id WHEN 1 THEN -32768 "
+              "WHEN 2 THEN 32767 END, user_id FROM business.input")
+        query("WITH lemo_overwrite_partitions AS (VALUES ('-32768'::SMALLINT)) "
+              "INSERT INTO dates.shortints SELECT '-32768'::SMALLINT::INTEGER, 11::BIGINT "
+              "FROM business.input WHERE user_id=1")
+        assert query('SELECT part_key,v FROM dates.shortints ORDER BY part_key NULLS LAST') == [
+            ['-32768', '11'], ['32767', '2'], [None, None],
+        ]
     restart()
     for operation, receipt in receipts.items():
         assert json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0]) == receipt
@@ -127,7 +132,7 @@ def exercise_types(query, failed, location, concurrent, restart):
     return evidence
 
 
-def exercise_day_overwrite(query, failed, location, concurrent, restart):
+def exercise_day_overwrite(query, failed, location, concurrent, restart, case=None):
     query('CREATE SCHEMA dates')
     evidence, receipts = {}, {}
     first_day, second_day = "DATE '1969-12-31'", "DATE '1970-01-01'"
@@ -137,7 +142,11 @@ def exercise_day_overwrite(query, failed, location, concurrent, restart):
         ('overwrite_utc_days', 'timestamptz', "TIMESTAMPTZ '1970-01-01 07:59:59.999999+08'",
          "TIMESTAMPTZ '1970-01-01 08:00:00+08'", "TIMESTAMPTZ '1969-12-30 16:00:00-08'"),
     ]
+    if case is not None and case not in {row[0] for row in layouts}:
+        raise ValueError(f'Unknown day overwrite case: {case}')
     for index, (name, kind, last, next_day, midnight) in enumerate(layouts):
+        if case not in (None, name):
+            continue
         target = f'dates.{name}'
         query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) "
               "WITH (lemo_partition_by = 'part_key', lemo_partition_transform = 'day')")
@@ -192,7 +201,7 @@ def exercise_day_overwrite(query, failed, location, concurrent, restart):
     return evidence
 
 
-def exercise_rewrites(query, location, rewrite):
+def exercise_rewrites(query, location, rewrite, case=None):
     query('CREATE SCHEMA dates')
     evidence = {}
     day_cases = [
@@ -201,7 +210,12 @@ def exercise_rewrites(query, location, rewrite):
         ('day_instants', 'timestamptz', "TIMESTAMPTZ '1970-01-01 07:59:59.999999+08'",
          "TIMESTAMPTZ '1970-01-01 08:00:00+08'"),
     ]
-    for index, (name, kind, first, second) in enumerate(identity_cases() + day_cases):
+    cases = identity_cases() + day_cases
+    if case is not None and case not in ('rewrite_multi', 'rewrite_unpartitioned', *(row[0] for row in cases)):
+        raise ValueError(f'Unknown typed rewrite case: {case}')
+    for index, (name, kind, first, second) in enumerate(cases):
+        if case not in (None, name):
+            continue
         table_name = 'rewrite_' + name
         target = 'dates.' + table_name
         transform = ", lemo_partition_transform = 'day'" if name.startswith('day_') else ''
@@ -244,50 +258,52 @@ def exercise_rewrites(query, location, rewrite):
         assert Counter(map(tuple, query(f'SELECT v FROM {target}'))) == expected
         evidence[name] = dict(row_count=6, old_snapshot_readable=True, outside_files_preserved=True,
                               cross_partition_rejected=True, automatic_preview=True)
-    name = 'rewrite_multi'
-    query("CREATE TABLE dates.rewrite_multi (a BIGINT, b TEXT, c BIGINT, v BIGINT) "
-          "WITH (lemo_partition_spec = 'identity(a), identity(b), identity(c)')")
-    for _ in range(2):
-        query("INSERT INTO dates.rewrite_multi "
-              "SELECT CASE WHEN user_id IS NULL THEN 2 ELSE 1 END::bigint, "
-              "'x'::text, COALESCE(user_id, 3::bigint), "
-              "COALESCE(user_id, 3::bigint) FROM business.input")
-    before = StaticTable.from_metadata(location(name, 'dates'))
-    groups = {}
-    for task in before.scan().plan_files():
-        key = tuple(task.file.partition[i] for i in range(3))
-        groups.setdefault(key, []).append(task.file.file_path)
-    assert set(groups) == {(1, 'x', 1), (1, 'x', 2), (2, 'x', 3)}
-    assert all(len(paths) == 2 for paths in groups.values()), groups
-    index = len(identity_cases()) + len(day_cases)
-    rewrite(name, index, [groups[1, 'x', 1][0], groups[1, 'x', 2][0]], 'cross-partition')
-    assert location(name, 'dates') == before.metadata_location
-    rewrite(name, index, groups[1, 'x', 1], None)
-    live = {task.file.file_path for task in StaticTable.from_metadata(location(name, 'dates')).scan().plan_files()}
-    assert len(live) == 5 and set(groups[1, 'x', 2] + groups[2, 'x', 3]) <= live, live
-    rewrite(name, index, [], 'preview')
-    after = StaticTable.from_metadata(location(name, 'dates'))
-    assert len(list(after.scan().plan_files())) == 4
-    assert sorted(after.scan().to_arrow()['v'].to_pylist()) == [1, 1, 2, 2, 3, 3]
-    evidence[name] = dict(row_count=6, cross_partition_rejected=True, automatic_preview=True)
-    name = 'rewrite_unpartitioned'
-    query(f'CREATE TABLE dates.{name} (v BIGINT)')
-    for value in (1, 2):
-        query(f'INSERT INTO dates.{name} SELECT {value}::bigint FROM business.input WHERE user_id=1')
-    before = StaticTable.from_metadata(location(name, 'dates'))
-    paths = [task.file.file_path for task in before.scan().plan_files()]
-    assert len(paths) == 2
-    rewrite(name, index + 1, paths, None)
-    after = StaticTable.from_metadata(location(name, 'dates'))
-    live = {task.file.file_path for task in after.scan().plan_files()}
-    assert len(live) == 1 and not live.intersection(paths), live
-    assert query(f'SELECT v FROM dates.{name} ORDER BY v') == [['1'], ['2']]
-    assert sorted(before.scan().to_arrow()['v'].to_pylist()) == [1, 2]
-    evidence[name] = dict(row_count=2, old_snapshot_readable=True)
+    index = len(cases)
+    if case in (None, 'rewrite_multi'):
+        name = 'rewrite_multi'
+        query("CREATE TABLE dates.rewrite_multi (a BIGINT, b TEXT, c BIGINT, v BIGINT) "
+              "WITH (lemo_partition_spec = 'identity(a), identity(b), identity(c)')")
+        for _ in range(2):
+            query("INSERT INTO dates.rewrite_multi "
+                  "SELECT CASE WHEN user_id IS NULL THEN 2 ELSE 1 END::bigint, "
+                  "'x'::text, COALESCE(user_id, 3::bigint), "
+                  "COALESCE(user_id, 3::bigint) FROM business.input")
+        before = StaticTable.from_metadata(location(name, 'dates'))
+        groups = {}
+        for task in before.scan().plan_files():
+            key = tuple(task.file.partition[i] for i in range(3))
+            groups.setdefault(key, []).append(task.file.file_path)
+        assert set(groups) == {(1, 'x', 1), (1, 'x', 2), (2, 'x', 3)}
+        assert all(len(paths) == 2 for paths in groups.values()), groups
+        rewrite(name, index, [groups[1, 'x', 1][0], groups[1, 'x', 2][0]], 'cross-partition')
+        assert location(name, 'dates') == before.metadata_location
+        rewrite(name, index, groups[1, 'x', 1], None)
+        live = {task.file.file_path for task in StaticTable.from_metadata(location(name, 'dates')).scan().plan_files()}
+        assert len(live) == 5 and set(groups[1, 'x', 2] + groups[2, 'x', 3]) <= live, live
+        rewrite(name, index, [], 'preview')
+        after = StaticTable.from_metadata(location(name, 'dates'))
+        assert len(list(after.scan().plan_files())) == 4
+        assert sorted(after.scan().to_arrow()['v'].to_pylist()) == [1, 1, 2, 2, 3, 3]
+        evidence[name] = dict(row_count=6, cross_partition_rejected=True, automatic_preview=True)
+    if case in (None, 'rewrite_unpartitioned'):
+        name = 'rewrite_unpartitioned'
+        query(f'CREATE TABLE dates.{name} (v BIGINT)')
+        for value in (1, 2):
+            query(f'INSERT INTO dates.{name} SELECT {value}::bigint FROM business.input WHERE user_id=1')
+        before = StaticTable.from_metadata(location(name, 'dates'))
+        paths = [task.file.file_path for task in before.scan().plan_files()]
+        assert len(paths) == 2
+        rewrite(name, index + 1, paths, None)
+        after = StaticTable.from_metadata(location(name, 'dates'))
+        live = {task.file.file_path for task in after.scan().plan_files()}
+        assert len(live) == 1 and not live.intersection(paths), live
+        assert query(f'SELECT v FROM dates.{name} ORDER BY v') == [['1'], ['2']]
+        assert sorted(before.scan().to_arrow()['v'].to_pylist()) == [1, 2]
+        evidence[name] = dict(row_count=2, old_snapshot_readable=True)
     return evidence
 
 
-def exercise_automatic_rewrites(query, location, checked_directory, checks, restart_selector=None):
+def exercise_automatic_rewrites(query, location, checked_directory, checks, restart_selector=None, case=None):
     query('CREATE SCHEMA dates')
     layouts = [
         ('auto_unpartitioned', '', '1::bigint', None),
@@ -295,8 +311,12 @@ def exercise_automatic_rewrites(query, location, checked_directory, checks, rest
         ('auto_day', "WITH (lemo_partition_by = 'part_key', lemo_partition_transform = 'day')",
          "TIMESTAMPTZ '1970-01-01 07:59:59.999999+08'", "TIMESTAMPTZ '1970-01-01 08:00:00+08'"),
     ]
+    if case is not None and case not in ('auto_multi', *(row[0] for row in layouts)):
+        raise ValueError(f'Unknown automatic rewrite case: {case}')
     evidence = {}
     for name, options, selected, adjacent in layouts:
+        if case not in (None, name):
+            continue
         target = 'dates.' + name
         kind = 'timestamptz' if name == 'auto_day' else 'bigint'
         query(f'CREATE TABLE {target} (part_key {kind}, v BIGINT) {options}')
@@ -356,25 +376,26 @@ def exercise_automatic_rewrites(query, location, checked_directory, checks, rest
         assert sorted(before.scan().to_arrow()['v'].to_pylist()) == [v for v in expected if v != 3], name
         evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live),
                           'rows': expected, 'unchanged_snapshot_previews': checks.count(preview)}
-    name = 'auto_multi'
-    query("CREATE TABLE dates.auto_multi (a BIGINT, b TEXT, c BIGINT, v BIGINT) "
-          "WITH (lemo_partition_spec = 'identity(a), identity(b), identity(c)')")
-    query("INSERT INTO dates.auto_multi SELECT 1::bigint, 'x'::text, user_id + 1::bigint, "
-          "user_id + 97::bigint FROM business.input WHERE user_id IS NOT NULL")
-    outside = {task.file.file_path for task in StaticTable.from_metadata(location(name, 'dates')).scan().plan_files()}
-    for value in (1, 2, 3):
-        query(f"INSERT INTO dates.auto_multi SELECT 1::bigint, 'x'::text, 1::bigint, {value}::bigint "
-              "FROM business.input WHERE user_id = 1")
-    deadline = time.monotonic() + 45
-    while True:
-        after = StaticTable.from_metadata(location(name, 'dates'))
-        if after.current_snapshot().summary.operation.value == 'replace':
-            break
-        assert time.monotonic() < deadline, (name, after.current_snapshot())
-        time.sleep(.1)
-    live = {task.file.file_path for task in after.scan().plan_files()}
-    assert outside <= live and len(live) == 3, (live, outside)
-    expected = [1, 2, 3, 98, 99]
-    assert sorted(after.scan().to_arrow()['v'].to_pylist()) == expected
-    evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live), 'rows': expected}
+    if case in (None, 'auto_multi'):
+        name = 'auto_multi'
+        query("CREATE TABLE dates.auto_multi (a BIGINT, b TEXT, c BIGINT, v BIGINT) "
+              "WITH (lemo_partition_spec = 'identity(a), identity(b), identity(c)')")
+        query("INSERT INTO dates.auto_multi SELECT 1::bigint, 'x'::text, user_id + 1::bigint, "
+              "user_id + 97::bigint FROM business.input WHERE user_id IS NOT NULL")
+        outside = {task.file.file_path for task in StaticTable.from_metadata(location(name, 'dates')).scan().plan_files()}
+        for value in (1, 2, 3):
+            query(f"INSERT INTO dates.auto_multi SELECT 1::bigint, 'x'::text, 1::bigint, {value}::bigint "
+                  "FROM business.input WHERE user_id = 1")
+        deadline = time.monotonic() + 45
+        while True:
+            after = StaticTable.from_metadata(location(name, 'dates'))
+            if after.current_snapshot().summary.operation.value == 'replace':
+                break
+            assert time.monotonic() < deadline, (name, after.current_snapshot())
+            time.sleep(.1)
+        live = {task.file.file_path for task in after.scan().plan_files()}
+        assert outside <= live and len(live) == 3, (live, outside)
+        expected = [1, 2, 3, 98, 99]
+        assert sorted(after.scan().to_arrow()['v'].to_pylist()) == expected
+        evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live), 'rows': expected}
     return evidence

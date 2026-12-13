@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <utility>
 #include "lemo/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -202,4 +203,48 @@ void native_typed_statistics(Fixture &f){
     check(timestamp_result.row_count==4 && timestamp_result.attribute_stats.get(*timestamp)->max==millis,"native timestamp precision uses its own epoch units");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){Fixture fixture;source_single_and_boolean(fixture);in_and_missing(fixture);nulls_and_two_columns(fixture);histograms_and_counts(fixture);native_typed_statistics(fixture);});std::cout<<"FilterEstimation source mechanisms and statistics integration passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystFilterEstimation, SourceSingleAndBoolean) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture fixture;
+        source_single_and_boolean(fixture);
+    });
+}
+
+TEST(CatalystFilterEstimation, InAndMissing) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture fixture;
+        in_and_missing(fixture);
+    });
+}
+
+TEST(CatalystFilterEstimation, NullsAndTwoColumns) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture fixture;
+        nulls_and_two_columns(fixture);
+    });
+}
+
+TEST(CatalystFilterEstimation, HistogramsAndCounts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture fixture;
+        histograms_and_counts(fixture);
+    });
+}
+
+TEST(CatalystFilterEstimation, NativeTypedStatistics) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        Fixture fixture;
+        native_typed_statistics(fixture);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

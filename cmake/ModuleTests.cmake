@@ -1,3 +1,24 @@
+if(NOT LEMO_PYTEST_PYTHON)
+  set(LEMO_PYTEST_PYTHON "${Python3_EXECUTABLE}")
+endif()
+
+function(lemo_add_e2e_workflows name mode)
+  set(arguments "${ARGN}")
+  list(FIND arguments "--" case_count)
+  if(mode STREQUAL "--fallback-workflow")
+    math(EXPR case_count "${case_count} - 2")
+  endif()
+  if(case_count LESS 1)
+    message(FATAL_ERROR "Missing workflow cases for ${name}")
+  endif()
+  add_test(NAME "${name}" COMMAND "${LEMO_PYTEST_PYTHON}"
+    "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" "${name}" "${mode}" ${ARGN})
+  set_property(TEST "${name}" PROPERTY LEMO_E2E_WORKFLOW_COUNT "${case_count}")
+  set_property(GLOBAL APPEND PROPERTY LEMO_E2E_WORKFLOW_ENTRIES "${name}")
+endfunction()
+
+lemo_enable_it_scenarios()
+
 # Load ownership declarations, then preserve the original registration order.
 include(tests/registration/main.cmake)
 include(modules/query/tests/registration/main.cmake)
@@ -113,3 +134,18 @@ lemo_register_query_tests_part_102()
 lemo_register_cluster_tests_part_103()
 lemo_register_query_tests_part_104()
 lemo_register_integration_tests_part_105()
+
+get_property(workflow_entries GLOBAL PROPERTY LEMO_E2E_WORKFLOW_ENTRIES)
+foreach(entry IN LISTS workflow_entries)
+  get_property(case_budget TEST "${entry}" PROPERTY TIMEOUT)
+  if("${case_budget}" STREQUAL "")
+    set(case_budget 300)
+  endif()
+  get_property(case_count TEST "${entry}" PROPERTY LEMO_E2E_WORKFLOW_COUNT)
+  set_property(TEST "${entry}" APPEND PROPERTY ENVIRONMENT "LEMO_E2E_CASE_TIMEOUT=${case_budget}")
+  if(case_budget GREATER 0)
+    # Allow each case to use its original timeout, finish cleanup and record its result.
+    math(EXPR entry_budget "(${case_budget} + 10) * ${case_count} + 10")
+    set_property(TEST "${entry}" PROPERTY TIMEOUT "${entry_budget}")
+  endif()
+endforeach()

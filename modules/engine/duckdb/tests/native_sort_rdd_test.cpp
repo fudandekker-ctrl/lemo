@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -238,7 +239,8 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
 }
 
 }
-int main() {
+
+static int run_contract() {
     fs::path directory;
     try {
         lemo::test::initialize_planner_conf();
@@ -253,6 +255,19 @@ int main() {
         fs::remove_all(directory);
         std::cout << "native Sort narrow RDD and checked native Task contracts passed\n"; return 0;
     } catch (const std::exception &error) {
-        std::cerr << error.what() << " fixture retained: " << directory << '\n'; return 1;
+        ADD_FAILURE() << error.what() << " fixture retained: " << directory << '\n'; return 1;
     }
+    return 0;
+}
+
+TEST(NativeSortRdd, LocalSortAndNativeTaskCompilation) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

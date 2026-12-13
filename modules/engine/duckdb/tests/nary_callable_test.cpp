@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -123,4 +124,32 @@ void real_function_resolution(){
     check(result->resolved()&&lemo::CatalystExpressionCompiler(connection,AttributeSeq({})).evaluate_constant(expression)==d::Value::INTEGER(9),"real function lookup/builder to complete native scalar expression");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){arity_and_binding();cross_instance_and_rows();real_function_resolution();});host.close();std::cout<<"nary native scalar contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystNaryCallable, ArityAndBinding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        arity_and_binding();
+    });
+    host.close();
+}
+
+TEST(CatalystNaryCallable, CrossInstanceAndRows) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        cross_instance_and_rows();
+    });
+    host.close();
+}
+
+TEST(CatalystNaryCallable, RealFunctionResolution) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        real_function_resolution();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

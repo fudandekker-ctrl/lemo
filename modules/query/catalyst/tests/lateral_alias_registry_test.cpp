@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -79,7 +80,23 @@ void disabled() {
     rejects<CatalystInternalError>([&] { registry->is_attribute_laterally_referenced(alias->to_attribute()); });
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){chains();ambiguity_and_failures();disabled();});std::cout<<"Lateral alias registry contracts passed\n";return 0; }
-    catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(CatalystLateralAliasRegistry, Chains) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { chains(); });
+}
+
+TEST(CatalystLateralAliasRegistry, AmbiguityAndFailures) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { ambiguity_and_failures(); });
+}
+
+TEST(CatalystLateralAliasRegistry, Disabled) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { disabled(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

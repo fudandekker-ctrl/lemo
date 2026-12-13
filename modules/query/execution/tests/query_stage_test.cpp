@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp"
 #include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
@@ -3333,46 +3334,261 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 }
 
 }
+
+TEST(QueryStage, StageContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::stage_contract();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, DebugBroadcastForwarding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::debug_broadcast_forwarding();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, ConcreteShuffleStage) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::concrete_shuffle_stage();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, OrdinaryShuffleReader) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::ordinary_shuffle_reader();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, ConcreteBroadcastStage) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::concrete_broadcast_stage();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, LogicalStageStrategy) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::logical_stage_strategy();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, DynamicJoinSelection) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::dynamic_join_selection();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveStageCreation) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_stage_creation();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveInsertionAndHelpers) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_insertion_and_helpers();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveDppPlanning) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_dpp_planning();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveAssemblyDependencies) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_assembly_dependencies();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveReplanningCore) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_replanning_core();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveMaterializationEvents) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_materialization_events();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveFinalPlanAction) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_final_plan_action();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AqeShuffleCoalescing) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::aqe_shuffle_coalescing();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, OptimizeShuffleWithLocalRead) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::optimize_shuffle_with_local_read();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, OptimizeSkewInRebalancePartitions) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::optimize_skew_in_rebalance_partitions();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, OptimizeSkewedJoin) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::optimize_skewed_join();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, LogicalStats) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::logical_stats();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, AdaptiveEmptyPropagation) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        stage_fixture::adaptive_empty_propagation();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(QueryStage, QueryStageIdScope) {
+    stage_fixture::query_stage_id_scope();
+}
+
+TEST(QueryStage, SkewJoinWrapperLifetime) {
+    stage_fixture::skew_join_wrapper_lifetime();
+}
+
+TEST(QueryStage, AdaptiveAssemblyLifetime) {
+    stage_fixture::adaptive_assembly_lifetime();
+}
+
+TEST(QueryStage, AdaptiveReplanningLifetime) {
+    stage_fixture::adaptive_replanning_lifetime();
+}
+
+TEST(QueryStage, MaterializationFailureGroupLifetime) {
+    stage_fixture::materialization_failure_group_lifetime();
+}
+
+TEST(QueryStage, AdaptiveEventQueueLifetime) {
+    stage_fixture::adaptive_event_queue_lifetime();
+}
+
+TEST(QueryStage, AdaptiveFinalActionLifetime) {
+    stage_fixture::adaptive_final_action_lifetime();
+}
+
+TEST(QueryStage, ResultHandlerStage) {
+    stage_fixture::result_handler_stage();
+}
+
+TEST(QueryStage, PublicationConcurrency) {
+    stage_fixture::publication_concurrency();
+}
+
+TEST(QueryStage, PinnedBackLinkLifetime) {
+    stage_fixture::pinned_back_link_lifetime();
+}
+
+TEST(QueryStage, FutureLifetimeContract) {
+    stage_fixture::future_lifetime_contract();
+}
+
+TEST(QueryStage, ManagedFailureFuture) {
+    stage_fixture::managed_failure_future();
+}
+
+TEST(QueryStage, ProducerCloseDuringCollection) {
+    stage_fixture::producer_close_during_collection();
+}
+
 int main(int argc, char **argv) {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost host;
-        if (argc == 2 && std::string(argv[1]) == "--broadcast-forwarding") {
-            host.invoke([](lemo::execution::PlanningOwnerAccess &) {
-                stage_fixture::stage_contract();
-                stage_fixture::debug_broadcast_forwarding();
-            });
-            host.collect(); host.close();
-            return 0;
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--broadcast-forwarding") {
+            testing::GTEST_FLAG(filter) = "QueryStage.StageContract:QueryStage.DebugBroadcastForwarding";
+        } else if (mode == "--broadcast-hash-key-admission") {
+            testing::GTEST_FLAG(filter) = "QueryStage.LogicalStageStrategy";
+        } else if (mode == "--adaptive-dpp-planning") {
+            testing::GTEST_FLAG(filter) = "QueryStage.AdaptiveDppPlanning";
+        } else if (mode == "--shuffle-stage") {
+            testing::GTEST_FLAG(filter) = "QueryStage.ConcreteShuffleStage:QueryStage.OrdinaryShuffleReader";
+        } else if (mode == "--skew-join") {
+            testing::GTEST_FLAG(filter) = "QueryStage.OptimizeSkewedJoin";
+        } else if (mode == "--local-shuffle-read") {
+            testing::GTEST_FLAG(filter) = "QueryStage.OptimizeShuffleWithLocalRead";
+        } else {
+            return 1;
         }
-        if (argc == 2 && std::string(argv[1]) == "--broadcast-hash-key-admission") {
-            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::logical_stage_strategy(); });
-            host.collect(); host.close();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--adaptive-dpp-planning") {
-            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::adaptive_dpp_planning(); });
-            host.collect(); host.close();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--shuffle-stage") {
-            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::concrete_shuffle_stage(); stage_fixture::ordinary_shuffle_reader(); });
-            host.collect(); host.close();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--skew-join") {
-            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::optimize_skewed_join(); });
-            host.collect(); host.close();
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--local-shuffle-read") {
-            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::optimize_shuffle_with_local_read(); });
-            host.collect(); host.close();
-            return 0;
-        }
-        if (argc != 1) throw std::invalid_argument("unknown QueryStage test selection");
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::debug_broadcast_forwarding();stage_fixture::concrete_shuffle_stage();stage_fixture::ordinary_shuffle_reader();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_insertion_and_helpers();stage_fixture::adaptive_dpp_planning();stage_fixture::adaptive_assembly_dependencies();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::optimize_skewed_join();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
-        host.collect();host.close();
-        stage_fixture::query_stage_id_scope();stage_fixture::skew_join_wrapper_lifetime();stage_fixture::adaptive_assembly_lifetime();stage_fixture::adaptive_replanning_lifetime();stage_fixture::materialization_failure_group_lifetime();stage_fixture::adaptive_event_queue_lifetime();stage_fixture::adaptive_final_action_lifetime();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
-    } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+    } else if (argc != 1) {
+        return 1;
+    }
+    return RUN_ALL_TESTS();
 }

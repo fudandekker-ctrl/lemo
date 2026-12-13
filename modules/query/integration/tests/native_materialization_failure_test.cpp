@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/plan/physical_types.hpp"
 #include "lemo/common/cancelled.hpp"
@@ -160,8 +161,20 @@ void rejects_custom_categories_unknown_plugins_and_nested_errors() {
     unknown.clear(); category.reset(); root = {}; host.collect(); host.close();
 }
 } // namespace
-int main() {
-    try { closed_stock_runtime_producers(); typed_failure_replay_stays_outside_owner_future(); rejects_custom_categories_unknown_plugins_and_nested_errors(); }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "native materialization failure boundary passed\n";
+
+TEST(NativeMaterializationFailure, ClosedStockRuntimeProducers) {
+    closed_stock_runtime_producers();
+}
+
+TEST(NativeMaterializationFailure, TypedFailureReplayStaysOutsideOwnerFuture) {
+    typed_failure_replay_stays_outside_owner_future();
+}
+
+TEST(NativeMaterializationFailure, RejectsCustomCategoriesUnknownPluginsAndNestedErrors) {
+    rejects_custom_categories_unknown_plugins_and_nested_errors();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

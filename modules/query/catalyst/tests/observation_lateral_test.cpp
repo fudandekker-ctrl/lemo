@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
@@ -137,7 +138,17 @@ auto lateral_contracts() {
     return join;
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metrics_contracts();return lateral_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->right()->hint() && *join->right()->hint()==HintInfo{BROADCAST} && join->subqueries().size()==1 && join->clone()->fast_equals(*join),"Root retains lateral held plan, hint and ordinary child across frames");}); std::cout << "CollectMetrics and lateral planning contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(ObservationLateral, MetricsContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { metrics_contracts(); });
+}
+
+TEST(ObservationLateral, LateralContractsAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){return lateral_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->right()->hint() && *join->right()->hint()==HintInfo{BROADCAST} && join->subqueries().size()==1 && join->clone()->fast_equals(*join),"Root retains lateral held plan, hint and ordinary child across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

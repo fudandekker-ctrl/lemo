@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -180,21 +181,45 @@ void zero_tuple_values(duckdb::Connection&connection,const DecorrelateInnerQuery
  auto invalid=closure<ConstantEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr&){return ConstantEvaluation::evaluated(duckdb::Value("wrong"));});rejects([&]{RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate,invalid);},"wrong native return type rejected");
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
- lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
- auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
- s.domain.bind_comparison=closure<CorrelationComparisonBinder>(std::tuple{backend},[](PlanningOwnerAccess &,const auto &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
- auto evaluator=closure<ConstantEvaluator>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
- s.eval_aggregate_on_zero_tuples=closure<decltype(s.eval_aggregate_on_zero_tuples)>(std::tuple{evaluator},[](PlanningOwnerAccess &,const auto &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
- const auto scenario=[](const char *name, const auto &run) {
-     try { run(); }
-     catch(const std::exception &error) { throw std::runtime_error(std::string(name)+": "+error.what()); }
- };
- scenario("filters and projections",[&]{filters_and_projects(s);});
- scenario("aggregate and COUNT",[&]{aggregate_and_count(*lease.get(),s);});
- scenario("joins and set operations",[&]{joins_and_sets(s);});
- scenario("LIMIT, OFFSET and Generate",[&]{limits_and_generate(s,lease);});
- scenario("zero-row aggregates",[&]{zero_tuple_values(*lease.get(),s);});
- });
- std::cout<<"DecorrelateInnerQuery recursive and native zero-input contracts passed\n";return 0;
-}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    duckdb::DuckDB db(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
+        s.domain.bind_comparison=closure<CorrelationComparisonBinder>(std::tuple{backend},[](PlanningOwnerAccess &,const auto &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
+        auto evaluator=closure<ConstantEvaluator>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
+        s.eval_aggregate_on_zero_tuples=closure<decltype(s.eval_aggregate_on_zero_tuples)>(std::tuple{evaluator},[](PlanningOwnerAccess &,const auto &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
+        scenario(s, lease);
+    });
+}
+} // namespace
+
+TEST(DecorrelateApply, FiltersAndProjects) {
+    with_fixture([](auto &s, auto &) { filters_and_projects(s); });
+}
+
+TEST(DecorrelateApply, AggregateAndCount) {
+    with_fixture([](auto &s, auto &lease) { aggregate_and_count(*lease.get(),s); });
+}
+
+TEST(DecorrelateApply, JoinsAndSets) {
+    with_fixture([](auto &s, auto &) { joins_and_sets(s); });
+}
+
+TEST(DecorrelateApply, LimitsAndGenerate) {
+    with_fixture([](auto &s, auto &lease) { limits_and_generate(s,lease); });
+}
+
+TEST(DecorrelateApply, ZeroTupleValues) {
+    with_fixture([](auto &s, auto &lease) { zero_tuple_values(*lease.get(),s); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

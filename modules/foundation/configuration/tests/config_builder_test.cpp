@@ -1,7 +1,7 @@
+#include "gtest_runner.hpp"
 #include "lemo/configuration/config_builder.hpp"
 #include "lemo/configuration/spark_conf.hpp"
 #include "lemo/configuration/java_utils.hpp"
-#include <iostream>
 #include <limits>
 #include <cmath>
 #include <locale>
@@ -240,7 +240,40 @@ void reentrant_on_create() {
     check(*count == 1 && weak.expired() && c::ConfigEntryNode::find_entry(entry->key) == entry, "onCreate snapshot releases replaced callback after it returns");
 }
 }
-int main() {
-    try { primitives();doubles();bytes();times(); parents_and_transforms(); validations_and_publication(); sequences_prepend_and_fallback(); reentrant_on_create(); std::cout << "ConfigBuilder contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << "\n";return 1; }
+
+TEST(ConfigBuilder, Primitives) {
+    primitives();
+}
+
+TEST(ConfigBuilder, Doubles) {
+    doubles();
+}
+
+TEST(ConfigBuilder, Bytes) {
+    bytes();
+}
+
+TEST(ConfigBuilder, Times) {
+    times();
+}
+
+TEST(ConfigBuilder, ParentsAndTransforms) {
+    parents_and_transforms();
+}
+
+TEST(ConfigBuilder, ValidationsAndPublication) {
+    validations_and_publication();
+}
+
+TEST(ConfigBuilder, SequencesPrependAndFallback) {
+    sequences_prepend_and_fallback();
+}
+
+TEST(ConfigBuilder, ReentrantOnCreate) {
+    reentrant_on_create();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

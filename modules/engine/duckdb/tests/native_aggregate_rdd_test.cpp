@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -414,7 +415,8 @@ void exercise(const TableDefinition &fixed,bool grouped) {
     heap.collect();heap.close();
 }
 }
-int main(){
+
+static int run_contract() {
     try{
         auto root=util::ThreadContext::bind_root();
         std::string pattern=(fs::temp_directory_path()/"lemo-aggregate-rdd-XXXXXX").string();
@@ -442,5 +444,18 @@ int main(){
             sample_distinct_metadata(other_fixed,grouped,fraction,3);
         std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
-    }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+    }catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(NativeAggregateRdd, PartialAggregateBindingsAndSampledMetadata) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

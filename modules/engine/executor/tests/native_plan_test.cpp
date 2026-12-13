@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/executor/native_plan.hpp"
 #include "duckdb/main/relation.hpp"
@@ -336,7 +337,8 @@ void streaming_union_contract(const std::filesystem::path &directory) {
         "streaming Union cancellation did not release the connection or restore settings");
 }
 }
-int main() {
+
+static int run_contract() {
     namespace fs = std::filesystem;
     const auto directory = fs::temp_directory_path() / ("lemo-native-plan-" + std::to_string(getpid()));
     try {
@@ -446,6 +448,19 @@ int main() {
         try { executor.query(scan(input, 0)); } catch (const lemo::Cancelled &) { cancelled = true; }
         require(cancelled, "native permanent stop");
         std::cout << "PASS native scan/filter/project/aggregate, NULL, empty, batches, cancel, cleanup\n";
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; fs::remove_all(directory); return 1; }
+    } catch (const std::exception &e) { ADD_FAILURE() << e.what() << '\n'; fs::remove_all(directory); return 1; }
     fs::remove_all(directory);
+    return 0;
+}
+
+TEST(NativePlan, NativePlanExecutionAndInterruption) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

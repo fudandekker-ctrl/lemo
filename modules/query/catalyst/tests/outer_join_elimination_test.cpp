@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/eliminate_outer_join.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_join.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -222,9 +223,32 @@ void aggregate_and_keys(lemo::NativePlanningConnection lease) {
 
 }
 }
-int main() {
-    try {duckdb::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){filter_contracts(lease);lazy_and_constraints(lease);aggregate_and_keys(lease);});
-        std::cout << "Outer join elimination contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    duckdb::DuckDB database(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        scenario(lease);
+    });
+}
+} // namespace
+
+TEST(OuterJoinElimination, FilterContracts) {
+    with_fixture([](auto &lease) { filter_contracts(lease); });
+}
+
+TEST(OuterJoinElimination, LazyAndConstraints) {
+    with_fixture([](auto &lease) { lazy_and_constraints(lease); });
+}
+
+TEST(OuterJoinElimination, AggregateAndKeys) {
+    with_fixture([](auto &lease) { aggregate_and_keys(lease); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

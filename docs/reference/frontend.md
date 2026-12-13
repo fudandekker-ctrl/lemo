@@ -63,3 +63,12 @@ trace 模式的 `startup_cost` 记录重复解码、聚合空间预留的墙钟�
 参数按既有 PG OID/typmod 映射读取当前 Portal 私有 Const；缓存描述使用类型化 NULL，当前值不写回缓存 Query。日期、UUID、BYTEA 和时间值通过规范化载体及显式目标 CAST 交原生 Binder，不把显示文本当作目标类型。固定 NUMERIC precision/scale 与输出签名保持稳定；无约束 NUMERIC 的准入见[类型差异](type-semantics-differences.md)，不因参数接入而放开无限精度或新类型。
 
 Simple/Extended、Describe、generic/custom 缓存及 NULL/text/binary 绑定须共享声明类型。TIMESTAMPTZ 规范到 UTC 时间点，会话时区仅影响显示；真实二进制参数测试应使用 PG 编码，不能转成文本绕测。既有依据为 PG 17.4 `execExprInterp.c`（paramFetch/ptype）、`numeric.c`（typmod/定标）、`timestamp.c::timestamp2tm` 及 `date_send/time_send/timestamp_send/numeric_send/uuid_send`；DuckDB 2.0.0 `Value::DefaultCastAs`、`bind_constant_expression.cpp`、`string_cast.cpp` 和 `test_blob_cast.test` 提供原生 CAST/NULL/逐字节值依据。此处归位既有源码对照，未重新审计或运行上游测试。
+
+<a id="insert-target-projection-followup"></a>
+## 新建类型表的 INSERT target projection 待核查
+
+状态：L2 专项分析，待分配。`pg_iceberg_schema_recovery` 在 `metadata_create_sql_cases.py` 的六列 `basic_column_types` 创建、目录身份、字段类型和 Describe 断言通过后，执行 `INSERT INTO created.basic_column_types AS target SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', -12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1` 返回 0A000：`INSERT target mapping/defaults/generated columns are unsupported`。PG UT 候选与将五个改动的前端生产文件恢复到 HEAD `fe2a0a148` 的控制制品均复现。控制报告为 `runs/pg-ut-baseline-matrix/report/report.html`；这不是完整干净 HEAD 测试，支持用例保留当前夹具修正。
+
+`pg/plan_adapter.c` 的 `plan_insert()` 要求每个目标 TargetEntry 是按顺序的 Var，且不是 dropped/generated/identity 列。窄诊断已采集 PG rewritten Query：前五列为 Var，第六列为内置 NUMERIC typmod 转换 FuncExpr（函数 OID 1703、目标 NUMERIC(12,2)），因非纯 Var 被拒绝；日志在 `runs/pg-iceberg-apdalwn9/frontend/postgres.log`，正式失败报告为 `runs/pg-ut-insert-shape/report.html`。固定 PG 17.4 的 [INSERT 分析](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/analyze.c)、[目标赋值转换](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/parse_target.c)和 [typmod coercion 识别](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/nodes/nodeFuncs.c)保留目标转换；不能通过删除转换或放松列序/身份校验修复。NUMERIC [实现](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/adt/numeric.c)与[回归用例](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/numeric.sql)提供先定标、再检查溢出的语义依据。本轮只核查来源，没有移植 PG ModifyTable 或 NUMERIC 执行器。
+
+独立 `pg_iceberg_create_recovery` 已运行通过 CREATE 竞争、退出、名称/Schema 冲突、PG/metadata 重启及 retired 身份围栏，报告为 `runs/test-runner/20261213T044705Z-34ca8b4d/report.html`；它不执行前置类型写入和动态数据生命周期，不能证明上述六列写入正确。用户最新将目标收回到直接 UT，E2E 后续修复另行处理；尚未验证的目标适配产品修改已撤回，当前机制未修复。

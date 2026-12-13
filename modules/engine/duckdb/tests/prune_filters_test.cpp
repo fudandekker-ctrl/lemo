@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -198,4 +199,30 @@ void native_execution(Fixture &f) {
     }
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;constants(f);constraints_and_batch(f);native_execution(f);});std::cout<<"PruneFilters source literals, constraints, streaming guard and native Tasks passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystPruneFilters, Constants) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        constants(f);
+    });
+}
+
+TEST(CatalystPruneFilters, ConstraintsAndBatch) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        constraints_and_batch(f);
+    });
+}
+
+TEST(CatalystPruneFilters, NativeExecution) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_execution(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

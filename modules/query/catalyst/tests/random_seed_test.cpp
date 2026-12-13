@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/analysis/unresolved_seed.hpp"
@@ -154,7 +155,29 @@ void normalization_and_native_rejection() {
     rejects<std::invalid_argument>([&] { (void)compiler.compile(make_node<Randn>(make_node<Literal>(d::Value::BIGINT(1)))); }, "Randn");
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){permanent_descriptors(); rule_and_owner(); analysis_seed_validation(); normalization_and_native_rejection();}); std::cout << "random seed contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystRandomSeed, PermanentDescriptors) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { permanent_descriptors(); });
+}
+
+TEST(CatalystRandomSeed, RuleAndOwner) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { rule_and_owner(); });
+}
+
+TEST(CatalystRandomSeed, AnalysisSeedValidation) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { analysis_seed_validation(); });
+}
+
+TEST(CatalystRandomSeed, NormalizationAndNativeRejection) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { normalization_and_native_rejection(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

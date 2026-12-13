@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/worker/shuffle_io.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "../src/staging_cleanup.hpp"
@@ -25,6 +26,18 @@ void cancellation_event_contracts() {
     CancellationEvent event;std::mutex mutex;
     const auto before=event.version();event.notify_all();
     {std::unique_lock<std::mutex> lock(mutex);event.wait(lock,before);require(lock.owns_lock(),"event wait lost its owner lock");}
+    for (const bool cancel_first : {true, false}) {
+        CancellationSource first, second;
+        const auto combined = CancellationContext{}.with(first.token()).with(second.token());
+        unsigned wakes = 0;
+        auto subscription = combined.subscribe([&] { ++wakes; });
+        combined();
+        (cancel_first ? first : second).cancel();
+        require(wakes == 1, "one of the combined cancellation sources did not wake the subscriber");
+        bool cancelled = false;
+        try { combined(); } catch (const Cancelled &) { cancelled = true; }
+        require(cancelled, "one of the combined cancellation sources did not cancel the context");
+    }
     CancellationSource early;early.cancel();unsigned notified=0;
     auto early_subscription=early.token().subscribe([&]{++notified;});
     early.cancel();require(notified==1,"early cancellation was lost or delivered twice");
@@ -61,7 +74,11 @@ void cancellation_event_contracts() {
 }
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 void shuffle_busy_contracts(const std::filesystem::path &,bool);
-namespace lemo::test {void artifact_lifecycle_contracts(const std::filesystem::path &);}
+namespace lemo::test {
+void artifact_lifecycle_contracts(const std::filesystem::path &);
+void resource_configuration_contracts(const std::filesystem::path &);
+void task_runtime_contracts();
+}
 void staging_wait_diagnostics() {
     using namespace lemo;
     using namespace std::chrono_literals;
@@ -111,26 +128,58 @@ void staging_wait_diagnostics() {
     require(bool(reused),"staging diagnostic leaked quota");
 }
 #include "input_admission_contracts.hpp"
-int main(int argc,char **argv) {
-    using namespace lemo;
-    const auto directory=std::filesystem::temp_directory_path()/("lemo-input-budget-"+std::to_string(getpid()));
-    try {
+namespace {
+class WorkerInputBudget : public testing::Test {
+protected:
+    std::filesystem::path directory;
+
+    void SetUp() override {
+        const auto *test = testing::UnitTest::GetInstance()->current_test_info();
+        directory = std::filesystem::temp_directory_path() /
+            ("lemo-input-budget-" + std::to_string(getpid()) + "-" + test->name());
         std::filesystem::create_directories(directory);
-        if(argc==2 && std::string(argv[1])=="--multi-fetch-cost-only") {
-            multi_fetch_contracts(directory/"multi-cost",false,true);
-            std::filesystem::remove_all(directory);return 0;
-        }
-        if(argc==2 && (std::string(argv[1])=="--busy-contract-only" || std::string(argv[1])=="--io-retry-contract-only")) {
-            shuffle_busy_contracts(directory/"busy-contract",std::string(argv[1])=="--io-retry-contract-only");
-            std::filesystem::remove_all(directory);return 0;
-        }
-        require(argc==1,"unexpected input budget argument");
-        cancellation_event_contracts();
-        staging_wait_diagnostics();
-        test::artifact_lifecycle_contracts(directory/"artifact-lifecycle");
-        multi_fetch_contracts(directory/"multi-contract",true,false);
-        admission_fairness_contracts(directory/"fair-admission");
-        ShuffleReadBudget budget(100, 1);
+    }
+
+    void TearDown() override {
+        std::filesystem::remove_all(directory);
+    }
+};
+} // namespace
+
+
+TEST_F(WorkerInputBudget, CancellationEvents) {
+    using namespace lemo;
+    cancellation_event_contracts();
+}
+
+
+TEST_F(WorkerInputBudget, StagingWaitDiagnostics) {
+    using namespace lemo;
+    staging_wait_diagnostics();
+}
+
+
+TEST_F(WorkerInputBudget, ArtifactLifecycle) {
+    using namespace lemo;
+    test::artifact_lifecycle_contracts(directory / "artifact-lifecycle");
+}
+
+
+TEST_F(WorkerInputBudget, MultiFetch) {
+    using namespace lemo;
+    multi_fetch_contracts(directory / "multi-contract", true, false);
+}
+
+
+TEST_F(WorkerInputBudget, AdmissionFairness) {
+    using namespace lemo;
+    admission_fairness_contracts(directory / "fair-admission");
+}
+
+
+TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
+    using namespace lemo;
+    ShuffleReadBudget budget(100, 1);
         {
             using namespace worker_detail;
             auto store=std::make_shared<ShuffleInputStore>(8,"memory-budget");
@@ -159,6 +208,18 @@ int main(int argc,char **argv) {
             full.hold.reset();fallback.hold.reset();
             auto disk=quota.reserve_task_staging(96*mib,32*mib,64*mib,[]{});
             require(disk.bytes==64*mib,"complete residency ignored available disk");disk.hold.reset();
+            bool disk_short = false;
+            try {
+                quota.reserve_task_staging(96*mib, 32*mib, 64*mib-1, [] {});
+            } catch (const std::runtime_error &error) {
+                disk_short = std::string(error.what()) == "insufficient free disk for task inputs";
+            }
+            require(disk_short, "Task window accepted disk one byte below its requirement");
+            int admission_checks = 0;
+            auto after_disk_rejection = quota.reserve_task_staging(160*mib, 160*mib, 160*mib, [&] {
+                require(++admission_checks == 1, "disk rejection retained staging quota");
+            });
+            after_disk_rejection.hold.reset();
             auto large=quota.reserve_task_staging(192*mib,32*mib,256*mib,[]{});
             require(large.bytes==64*mib,"oversized total did not retain the legal window fallback");large.hold.reset();
             // Competing complete requests must atomically reserve or fall back,
@@ -616,6 +677,11 @@ int main(int argc,char **argv) {
         using Clock=worker_detail::CancellationMarks::Clock;
         const auto start=Clock::time_point{};
         const auto lifetime=worker_detail::CancellationMarks::retention;
+        marks.remember("expiry-boundary",start);
+        require(marks.contains("expiry-boundary",start+lifetime-Clock::duration{1}),
+            "cancellation mark expired before its deadline");
+        require(!marks.contains("expiry-boundary",start+lifetime),
+            "contains retained a cancellation mark at its deadline");
         marks.remember("cancel-before-launch",start);
         require(marks.contains("cancel-before-launch",start+lifetime/2),"early cancellation mark disappeared");
         require(!marks.contains("another-attempt",start),"cancellation crossed Attempt identity");
@@ -732,9 +798,57 @@ int main(int argc,char **argv) {
     try { budget.reserve_read([]{throw Cancelled();}); } catch (const Cancelled &) { cancelled = true; }
     require(cancelled, "read admission ignored cancellation");
     reading.reset();
-        std::filesystem::remove_all(directory);
-        return 0;
-    } catch(const std::exception &error) {
-        std::cerr<<error.what()<<'\n';std::filesystem::remove_all(directory);return 1;
+}
+
+
+TEST_F(WorkerInputBudget, MultiFetchCost) {
+    using namespace lemo;
+    multi_fetch_contracts(directory / "multi-cost", false, true);
+}
+
+
+TEST_F(WorkerInputBudget, ShuffleBusy) {
+    using namespace lemo;
+    shuffle_busy_contracts(directory / "busy-contract", false);
+}
+
+
+TEST_F(WorkerInputBudget, ShuffleIoRetry) {
+    using namespace lemo;
+    shuffle_busy_contracts(directory / "busy-contract", true);
+}
+
+TEST_F(WorkerInputBudget, TaskRuntime) {
+    lemo::test::task_runtime_contracts();
+}
+
+TEST_F(WorkerInputBudget, ResourceConfiguration) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration");
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--multi-fetch-cost-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.MultiFetchCost";
+        } else if (mode == "--busy-contract-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ShuffleBusy";
+        } else if (mode == "--io-retry-contract-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ShuffleIoRetry";
+        } else if (mode == "--task-runtime-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.TaskRuntime";
+        } else if (mode == "--resource-configuration-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ResourceConfiguration";
+        } else {
+            return 1;
+        }
+    } else if (argc != 1) {
+        return 1;
+    } else if (testing::GTEST_FLAG(filter) == "*") {
+        testing::GTEST_FLAG(filter) =
+            "*-WorkerInputBudget.MultiFetchCost:WorkerInputBudget.ShuffleBusy:WorkerInputBudget.ShuffleIoRetry:"
+            "WorkerInputBudget.TaskRuntime:WorkerInputBudget.ResourceConfiguration";
     }
+    return RUN_ALL_TESTS();
 }

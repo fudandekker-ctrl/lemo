@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/rdd/task_metrics.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
@@ -241,14 +242,32 @@ void unbound_and_required_provider() {
     check(context.get_local_property("kept") == "original", "rejected binding cannot replace current properties");
 }
 }
-int main() {
-    try {
-        unbound_and_required_provider();
-        property_inheritance();
-        allocation_failure_boundaries(); default_profile_and_registered_metrics();
-        descendant_and_dynamic_identity();
-        context_ids_and_provenance();
-        std::cout << "Native SparkContext host and inherited properties passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(NativeSparkContext, UnboundAndRequiredProvider) {
+    unbound_and_required_provider();
+}
+
+TEST(NativeSparkContext, PropertyInheritance) {
+    property_inheritance();
+}
+
+TEST(NativeSparkContext, AllocationFailureBoundaries) {
+    allocation_failure_boundaries();
+}
+
+TEST(NativeSparkContext, DefaultProfileAndRegisteredMetrics) {
+    default_profile_and_registered_metrics();
+}
+
+TEST(NativeSparkContext, DescendantAndDynamicIdentity) {
+    descendant_and_dynamic_identity();
+}
+
+TEST(NativeSparkContext, ContextIdsAndProvenance) {
+    context_ids_and_provenance();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

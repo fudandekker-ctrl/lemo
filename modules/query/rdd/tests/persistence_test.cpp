@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/rdd/rdd.hpp"
 #include <iostream>
@@ -117,7 +118,20 @@ void parameter_boundaries() {
     rejects([&] { unbound->unpersist(); },"block removal and deregistration are not connected");
 }
 } // namespace
-int main() {
-    try { lifecycle();failure_order();parameter_boundaries();std::cout<<"RDD persistence control contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(RddPersistence, Lifecycle) {
+    lifecycle();
+}
+
+TEST(RddPersistence, FailureOrder) {
+    failure_order();
+}
+
+TEST(RddPersistence, ParameterBoundaries) {
+    parameter_boundaries();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

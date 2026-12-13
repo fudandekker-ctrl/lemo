@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <utility>
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/stats_estimation/project_estimation.hpp"
@@ -143,4 +144,28 @@ void none_and_fallback(){
     rejects([&]{ProjectEstimation::estimate(*make_node<Project>(Project::ProjectList{a},bad),cbo());},"child facts failed");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){project_alias_and_constants();aggregate_counts_and_propagation();alias_evaluation_contract();none_and_fallback();});std::cout<<"ProjectEstimation AggregateEstimation and alias facts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystProjectAggregateEstimation, ProjectAliasAndConstants) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { project_alias_and_constants(); });
+}
+
+TEST(CatalystProjectAggregateEstimation, AggregateCountsAndPropagation) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { aggregate_counts_and_propagation(); });
+}
+
+TEST(CatalystProjectAggregateEstimation, AliasEvaluationContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { alias_evaluation_contract(); });
+}
+
+TEST(CatalystProjectAggregateEstimation, NoneAndFallback) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { none_and_fallback(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

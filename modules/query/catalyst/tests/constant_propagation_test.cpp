@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/constant_propagation.hpp"
 #include "lemo/catalyst/optimizer/constant_folding.hpp"
@@ -248,7 +249,18 @@ auto combinations_and_native(duckdb::DuckDB &database) {
     return executor;
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try { duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){source_structure();return combinations_and_native(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=make<Filter>(make<And>(Literal::true_literal(),Literal::false_literal()),make<OneRowRelation>());auto output=access.borrow(root)->execute(plan);check(condition(output)->fast_equals(*Literal::false_literal()),"Root retains actual executor and native closure captures across frames");}); std::cout<<"constant propagation contracts passed\n"; return 0; }
-    catch(const std::exception &error) { std::cerr<<error.what()<<'\n'; return 1; }
+
+TEST(ConstantPropagation, SourceStructure) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { source_structure(); });
+}
+
+TEST(ConstantPropagation, CombinationsAndNativeAcrossCollection) {
+    duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){return combinations_and_native(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=make<Filter>(make<And>(Literal::true_literal(),Literal::false_literal()),make<OneRowRelation>());auto output=access.borrow(root)->execute(plan);check(condition(output)->fast_equals(*Literal::false_literal()),"Root retains actual executor and native closure captures across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

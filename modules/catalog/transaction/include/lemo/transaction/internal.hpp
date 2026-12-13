@@ -34,7 +34,6 @@ public:
     void abort(const std::string &operation);
     uint64_t reclaim(const std::string &operation);
 private:
-    void prepare_impl(const InternalWrite &, bool abandon_failure);
     CatalogClient &catalog_;
     std::filesystem::path warehouse_;
 };

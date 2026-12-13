@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/remove_redundant_aggregates.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
@@ -219,4 +220,30 @@ void native_compositions(){
     }
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_contracts();distinct_key_contracts();native_compositions();});std::cout<<"redundant aggregate contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystRemoveRedundantAggregates, SourceContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        source_contracts();
+    });
+}
+
+TEST(CatalystRemoveRedundantAggregates, DistinctKeyContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        distinct_key_contracts();
+    });
+}
+
+TEST(CatalystRemoveRedundantAggregates, NativeCompositions) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        native_compositions();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

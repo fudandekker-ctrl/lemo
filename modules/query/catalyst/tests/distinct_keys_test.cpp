@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -154,7 +155,28 @@ void concurrent_owner_readers(lemo::execution::PlanningHeapHost &host){
 }
 
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){minimal_key_sets(); projection_and_aliases(); lazy_configuration_and_retry();});concurrent_owner_readers(host); std::cout << "Distinct-key foundation contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystDistinctKeys, MinimalKeySets) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { minimal_key_sets(); });
+}
+
+TEST(CatalystDistinctKeys, ProjectionAndAliases) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { projection_and_aliases(); });
+}
+
+TEST(CatalystDistinctKeys, LazyConfigurationAndRetry) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { lazy_configuration_and_retry(); });
+}
+
+TEST(CatalystDistinctKeys, ConcurrentOwnerReaders) {
+    lemo::execution::PlanningHeapHost host;
+    concurrent_owner_readers(host);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

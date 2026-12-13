@@ -16,7 +16,7 @@ from pyiceberg.table import StaticTable
 from test_iceberg_partition_overwrite_hdfs import rpc
 
 
-def exercise(root, endpoint, new_client, query, reads_drained, location, object_path, faults):
+def exercise(root, endpoint, new_client, query, reads_drained, location, object_path, faults, *, case=None):
     def exists(uri):
         try:
             return object_path(uri).is_file()
@@ -36,8 +36,12 @@ def exercise(root, endpoint, new_client, query, reads_drained, location, object_
     old_metadata = {old_snapshot.manifest_list}
     old_metadata.update(m.manifest_path for m in old_snapshot.manifests(original.io))
     assert len(old_files) == 3
-    faults['legacy_master_read'] = True
-    assert query(select) == [['9']] and 'legacy_master_read' not in faults
+    if case in (None, 'legacy_master_read_fallback'):
+        faults['legacy_master_read'] = True
+        assert query(select) == [['9']] and 'legacy_master_read' not in faults
+        if case is not None:
+            reads_drained()
+            return
 
     reader = new_client()
     entered, release = Event(), Event()
@@ -82,7 +86,8 @@ def exercise(root, endpoint, new_client, query, reads_drained, location, object_
         'pinned_snapshot': old_snapshot.snapshot_id, 'old_rows': 9, 'latest_rows': 6,
         'protected_metadata_objects': len(old_metadata), 'retired_data_files_reclaimed': len(retired),
     }, indent=2) + '\n')
-    partition_cases(root, query)
+    if case is None:
+        partition_cases(root, query)
 
 
 def trace_events(path, offset=0):
@@ -146,26 +151,12 @@ def verify_partition_hash_join(root, query, sql, expected):
     return {'rows': rows, 'inputs': inputs, 'blocks': blocks, 'join_stage': completed[-1]}
 
 
-def exercise_partition_key_operations(root, query, location, client):
+def exercise_partition_key_operations(root, query, location, client, case=None):
     from metadata_partition_sql_cases import (
         BINARY_KEYS, DECIMAL_KEYS, TEXT_KEYS, TIMESTAMP_KEYS, TIMESTAMPTZ_KEYS, UUID_KEYS,
         binary_sql, exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
         exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint,
     )
-
-    exercise_date(query, location)
-    exercise_day(query, location)
-    exercise_integer(query, location)
-    exercise_text(query, location)
-    exercise_boolean_decimal(query, location)
-    exercise_temporal_binary_float(query, location)
-    exercise_time_uuid_smallint(query, location, client)
-    query("CREATE TABLE dates.bigints (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-    query('INSERT INTO dates.bigints SELECT part_key::bigint, v FROM dates.integers')
-    query("INSERT INTO dates.day_instants SELECT TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', "
-          "user_id FROM business.input WHERE user_id = 1")
-    query("SET TimeZone='UTC'")
-
 
     # Group cardinalities exclude NULL so we can check ordinary equality joins
     # and NULL grouping independently. Floating-point zero has two encodings.
@@ -192,11 +183,51 @@ def exercise_partition_key_operations(root, query, location, client):
         'reals': "'0'::real", 'doubles': "'0'::double precision",
         'day_timestamps': TIMESTAMP_KEYS[0], 'day_instants': TIMESTAMPTZ_KEYS[0],
     }
+    table_cases = {
+        f'{table}_{operation}': (table, operation)
+        for table in groups
+        for operation in ('join', 'group', 'expression', 'join_plan')
+    }
+    table_cases.update({
+        'uuids_group_keys_and_plan': ('uuids', 'group_keys_and_plan'),
+        'instants_group_keys_and_plan': ('instants', 'group_keys_and_plan'),
+        'day_instants_group_keys_and_plan': ('day_instants', 'group_keys_and_plan'),
+        'uuids_join_keys': ('uuids', 'join_keys'),
+    })
+    if case is not None and case not in table_cases:
+        raise ValueError(f'Unknown Iceberg partition key operation: {case}')
+    table_filter, operation_filter = table_cases.get(case, (None, None))
+
+    if table_filter in (None, 'events'):
+        exercise_date(query, location)
+    else:
+        query('CREATE SCHEMA dates')
+    if table_filter in (None, 'day_timestamps', 'day_instants'):
+        exercise_day(query, location)
+    if table_filter in (None, 'integers', 'bigints'):
+        exercise_integer(query, location)
+    if table_filter in (None, 'strings'):
+        exercise_text(query, location)
+    if table_filter in (None, 'booleans', 'decimals9', 'decimals18', 'decimals38'):
+        exercise_boolean_decimal(query, location)
+    if table_filter in (None, 'timestamps', 'instants', 'blobs', 'reals', 'doubles'):
+        exercise_temporal_binary_float(query, location)
+    if table_filter in (None, 'times', 'uuids', 'shortints'):
+        exercise_time_uuid_smallint(query, location, client)
+    if table_filter in (None, 'bigints'):
+        query("CREATE TABLE dates.bigints (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+        query('INSERT INTO dates.bigints SELECT part_key::bigint, v FROM dates.integers')
+    if table_filter in (None, 'day_instants'):
+        query("INSERT INTO dates.day_instants SELECT TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', "
+              "user_id FROM business.input WHERE user_id = 1")
+    query("SET TimeZone='UTC'")
     query('SET lemo.query_partitions=3')
     coordinator_log, = root.glob('coordinator-*.log')
     evidence = {}
     failures = []
     for table, sizes in groups.items():
+        if table_filter not in (None, table):
+            continue
         key = 'biz_date' if table == 'events' else 'part_key'
         source = f'dates.{table}'
         join = f'SELECT count(*) FROM {source} a JOIN {source} b ON a.{key}=b.{key}'
@@ -210,6 +241,8 @@ def exercise_partition_key_operations(root, query, location, client):
         ]
         evidence[table] = {}
         for operation, sql, expected in operations:
+            if operation_filter not in (None, operation):
+                continue
             offset = coordinator_log.stat().st_size
             try:
                 rows = query(sql)
@@ -227,17 +260,18 @@ def exercise_partition_key_operations(root, query, location, client):
             except AssertionError as error:
                 evidence[table][operation] = {'error': str(error)}
                 failures.append((table, operation, str(error)))
-        try:
-            plan = [line for line, in query('EXPLAIN ' + join)]
-            evidence[table]['join_plan'] = plan
-            hash_outputs = [line for line in plan if line.startswith('output_summary ')
-                            and ' layout 1 buckets 3 ' in line]
-            hash_inputs = [line for line in plan if line.startswith('input_summary ')
-                           and ' kind 2 exchange ' in line]
-            assert len(hash_outputs) == len(hash_inputs) == 2, (hash_outputs, hash_inputs)
-            evidence[table]['hash_exchanges'] = len(hash_outputs)
-        except AssertionError as error:
-            failures.append((table, 'join_plan', str(error)))
+        if operation_filter in (None, 'join_plan'):
+            try:
+                plan = [line for line, in query('EXPLAIN ' + join)]
+                evidence[table]['join_plan'] = plan
+                hash_outputs = [line for line in plan if line.startswith('output_summary ')
+                                and ' layout 1 buckets 3 ' in line]
+                hash_inputs = [line for line in plan if line.startswith('input_summary ')
+                               and ' kind 2 exchange ' in line]
+                assert len(hash_outputs) == len(hash_inputs) == 2, (hash_outputs, hash_inputs)
+                evidence[table]['hash_exchanges'] = len(hash_outputs)
+            except AssertionError as error:
+                failures.append((table, 'join_plan', str(error)))
         print(f'PARTITION KEY OPERATIONS {table}: ' + json.dumps({
             key: value for key, value in evidence[table].items() if key != 'join_plan'
         }), flush=True)
@@ -251,6 +285,8 @@ def exercise_partition_key_operations(root, query, location, client):
                          ('1970-01-01 00:00:00+00', '1'), (None, '1')],
     }
     for table, expected in group_keys.items():
+        if table_filter not in (None, table) or operation_filter not in (None, 'group_keys_and_plan'):
+            continue
         group_sql = f'SELECT part_key, count(*) FROM dates.{table} GROUP BY part_key'
         try:
             rows = query(group_sql)
@@ -263,120 +299,125 @@ def exercise_partition_key_operations(root, query, location, client):
             evidence[table]['group_keys_and_plan'] = {'rows': rows, 'plan': plan}
         except AssertionError as error:
             failures.append((table, 'group_keys_and_plan', str(error)))
-    try:
-        rows = query('SELECT a.part_key, b.part_key FROM dates.uuids a JOIN dates.uuids b '
-                     'ON a.part_key = b.part_key')
-        expected = Counter({(key, key): 4 if index == 0 else 1
-                            for index, key in enumerate(UUID_KEYS)})
-        assert Counter(map(tuple, rows)) == expected, (rows, expected)
-        evidence['uuids']['join_keys'] = rows
-    except AssertionError as error:
-        failures.append(('uuids', 'join_keys', str(error)))
+    if operation_filter in (None, 'join_keys'):
+        try:
+            rows = query('SELECT a.part_key, b.part_key FROM dates.uuids a JOIN dates.uuids b '
+                         'ON a.part_key = b.part_key')
+            expected = Counter({(key, key): 4 if index == 0 else 1
+                                for index, key in enumerate(UUID_KEYS)})
+            assert Counter(map(tuple, rows)) == expected, (rows, expected)
+            evidence['uuids']['join_keys'] = rows
+        except AssertionError as error:
+            failures.append(('uuids', 'join_keys', str(error)))
     (root / 'partition-key-operations.json').write_text(json.dumps(evidence, indent=2) + '\n')
     assert not failures, failures
 
 
-def typed_partition_cases(log, query):
+def typed_partition_cases(log, query, case=None):
     date_cases = [
-        ("biz_date = DATE '1969-12-31'", 2, 2, False),
-        ("biz_date >= DATE '1970-01-01'", 1, 1, True),
-        ("biz_date IN (DATE '1970-01-02', DATE '1970-01-03')", 1, 1, True),
-        ("biz_date IS NULL", 1, 1, True),
-        ("biz_date = DATE '1969-12-31' OR v = 2", 3, 4, False),
+        ('typed_pruning_events__epoch_eve', "biz_date = DATE '1969-12-31'", 2, 2, False),
+        ('typed_pruning_events__epoch_or_later', "biz_date >= DATE '1970-01-01'", 1, 1, True),
+        ('typed_pruning_events__in_dates', "biz_date IN (DATE '1970-01-02', DATE '1970-01-03')", 1, 1, True),
+        ('typed_pruning_events__is_null', "biz_date IS NULL", 1, 1, True),
+        ('typed_pruning_events__or_payload', "biz_date = DATE '1969-12-31' OR v = 2", 3, 4, False),
     ]
     integer_cases = [
-        ('part_key = 2147483647', 1, 1, True),
-        ('part_key < 0', 2, 2, False),
-        ('part_key IN (2147483647, NULL)', 1, 1, True),
-        ('part_key IS NULL', 1, 1, True),
-        ('part_key = 2147483648::bigint', 0, 4, False),
+        ('typed_pruning_integers__maximum', 'part_key = 2147483647', 1, 1, True),
+        ('typed_pruning_integers__negative', 'part_key < 0', 2, 2, False),
+        ('typed_pruning_integers__in_maximum_or_null', 'part_key IN (2147483647, NULL)', 1, 1, True),
+        ('typed_pruning_integers__is_null', 'part_key IS NULL', 1, 1, True),
+        ('typed_pruning_integers__out_of_range_bigint', 'part_key = 2147483648::bigint', 0, 4, False),
     ]
     from metadata_partition_sql_cases import TEXT_KEYS
     first, second = TEXT_KEYS
     text_cases = [
-        (f"part_key = '{first}'", 2, 2, False),
-        (f"part_key = '{second}'", 1, 1, True),
-        ("part_key = ''", 1, 1, True),
-        (f"part_key IN ('', '{second}', NULL)", 2, 2, True),
-        ("part_key IS NULL", 1, 1, True),
-        (f"part_key = '{first}' AND part_key = '{second}'", 0, 0, True),
-        (f"part_key = '{first}' OR part_key IS NULL", 3, 3, False),
-        (f"part_key = '{first}' OR v = 2", 3, 5, False),
-        (f"part_key < '{second}'", 3, 5, False),
+        ('typed_pruning_strings__first', f"part_key = '{first}'", 2, 2, False),
+        ('typed_pruning_strings__second', f"part_key = '{second}'", 1, 1, True),
+        ('typed_pruning_strings__empty', "part_key = ''", 1, 1, True),
+        ('typed_pruning_strings__in_empty_second_null', f"part_key IN ('', '{second}', NULL)", 2, 2, True),
+        ('typed_pruning_strings__is_null', "part_key IS NULL", 1, 1, True),
+        ('typed_pruning_strings__contradictory_keys', f"part_key = '{first}' AND part_key = '{second}'", 0, 0, True),
+        ('typed_pruning_strings__key_or_null', f"part_key = '{first}' OR part_key IS NULL", 3, 3, False),
+        ('typed_pruning_strings__key_or_payload', f"part_key = '{first}' OR v = 2", 3, 5, False),
+        ('typed_pruning_strings__less_than_second', f"part_key < '{second}'", 3, 5, False),
     ]
     from metadata_partition_sql_cases import DECIMAL_KEYS
     decimal_first, decimal_second = DECIMAL_KEYS
     boolean_cases = [
-        ('part_key = true', 1, 1, True),
-        ('part_key = false', 2, 2, False),
-        ('part_key IS NULL', 1, 1, True),
+        ('typed_pruning_booleans__true', 'part_key = true', 1, 1, True),
+        ('typed_pruning_booleans__false', 'part_key = false', 2, 2, False),
+        ('typed_pruning_booleans__is_null', 'part_key IS NULL', 1, 1, True),
     ]
     decimal_cases = [
-        (f"part_key = '{decimal_first}'::numeric(38,6)", 2, 2, False),
-        (f"part_key = '{decimal_second}'::numeric(38,6)", 1, 1, True),
-        ("part_key < 0::numeric(38,6)", 2, 2, False),
-        ("part_key IS NULL", 1, 1, True),
-        (f"part_key IN ('{decimal_second}'::numeric(38,6), NULL)", 1, 1, True),
+        ('typed_pruning_decimals38__first', f"part_key = '{decimal_first}'::numeric(38,6)", 2, 2, False),
+        ('typed_pruning_decimals38__second', f"part_key = '{decimal_second}'::numeric(38,6)", 1, 1, True),
+        ('typed_pruning_decimals38__negative', "part_key < 0::numeric(38,6)", 2, 2, False),
+        ('typed_pruning_decimals38__is_null', "part_key IS NULL", 1, 1, True),
+        ('typed_pruning_decimals38__in_second_or_null', f"part_key IN ('{decimal_second}'::numeric(38,6), NULL)", 1, 1, True),
     ]
     from metadata_partition_sql_cases import BINARY_KEYS, TIMESTAMP_KEYS, TIMESTAMPTZ_KEYS, binary_sql
     timestamps = [
-        (f'part_key < {TIMESTAMP_KEYS[1]}', 2, 2, False),
-        (f'part_key = {TIMESTAMP_KEYS[1]}', 1, 1, True),
-        ('part_key IS NULL', 1, 1, True),
+        ('typed_pruning_timestamps__less_than_second', f'part_key < {TIMESTAMP_KEYS[1]}', 2, 2, False),
+        ('typed_pruning_timestamps__second', f'part_key = {TIMESTAMP_KEYS[1]}', 1, 1, True),
+        ('typed_pruning_timestamps__is_null', 'part_key IS NULL', 1, 1, True),
     ]
     instants = [
-        (f'part_key IN ({TIMESTAMPTZ_KEYS[1]}, NULL)', 1, 1, True),
-        (f'part_key = {TIMESTAMPTZ_KEYS[0]}', 2, 2, False),
+        ('typed_pruning_instants__in_second_or_null', f'part_key IN ({TIMESTAMPTZ_KEYS[1]}, NULL)', 1, 1, True),
+        ('typed_pruning_instants__first', f'part_key = {TIMESTAMPTZ_KEYS[0]}', 2, 2, False),
     ]
     blobs = [
-        (f'part_key = {binary_sql(BINARY_KEYS[1])}', 1, 1, True),
-        ("part_key IN (''::bytea, NULL)", 1, 1, True),
-        ('part_key IS NULL', 1, 1, True),
+        ('typed_pruning_blobs__second', f'part_key = {binary_sql(BINARY_KEYS[1])}', 1, 1, True),
+        ('typed_pruning_blobs__empty_or_null', "part_key IN (''::bytea, NULL)", 1, 1, True),
+        ('typed_pruning_blobs__is_null', 'part_key IS NULL', 1, 1, True),
     ]
     numeric = [
         (table, [
-            (f"part_key = '0'::{sql_type}", 2, 2, False),
-            (f"part_key = 'NaN'::{sql_type}", 1, 1, False),
-            (f"part_key IN ('NaN'::{sql_type}, 'Infinity'::{sql_type})", 2, 2, False),
-            ('part_key IS NULL', 1, 1, False),
+            (f'typed_pruning_{table}__signed_zero', f"part_key = '0'::{sql_type}", 2, 2, False),
+            (f'typed_pruning_{table}__nan', f"part_key = 'NaN'::{sql_type}", 1, 1, False),
+            (f'typed_pruning_{table}__nan_or_infinity', f"part_key IN ('NaN'::{sql_type}, 'Infinity'::{sql_type})", 2, 2, False),
+            (f'typed_pruning_{table}__is_null', 'part_key IS NULL', 1, 1, False),
         ]) for table, sql_type in [('reals', 'real'), ('doubles', 'double precision')]
     ]
     from metadata_partition_sql_cases import UUID_KEYS
     times = [
-        ("part_key = TIME '00:00:00.000001'", 1, 1, True),
-        ("part_key < TIME '00:00:00.000001'", 2, 2, True),
-        ("part_key IN (TIME '23:59:59.999999', NULL)", 1, 1, True),
-        ('part_key IS NULL', 1, 1, True),
-        ('part_key IS NOT NULL', 4, 4, False),
+        ('typed_pruning_times__first_microsecond', "part_key = TIME '00:00:00.000001'", 1, 1, True),
+        ('typed_pruning_times__before_first_microsecond', "part_key < TIME '00:00:00.000001'", 2, 2, True),
+        ('typed_pruning_times__in_last_or_null', "part_key IN (TIME '23:59:59.999999', NULL)", 1, 1, True),
+        ('typed_pruning_times__is_null', 'part_key IS NULL', 1, 1, True),
+        ('typed_pruning_times__is_not_null', 'part_key IS NOT NULL', 4, 4, False),
     ]
     uuids = [
-        (f"part_key = '{UUID_KEYS[0]}'::uuid", 2, 2, True),
-        (f"part_key = '{UUID_KEYS[1]}'::uuid", 1, 1, True),
-        (f"part_key IN ('{UUID_KEYS[2].upper()}'::uuid, NULL)", 1, 1, True),
-        (f"part_key = '{UUID_KEYS[3]}'::uuid", 1, 1, True),
-        ('part_key IS NULL', 1, 1, True),
+        ('typed_pruning_uuids__first', f"part_key = '{UUID_KEYS[0]}'::uuid", 2, 2, True),
+        ('typed_pruning_uuids__second', f"part_key = '{UUID_KEYS[1]}'::uuid", 1, 1, True),
+        ('typed_pruning_uuids__uppercase_third_or_null', f"part_key IN ('{UUID_KEYS[2].upper()}'::uuid, NULL)", 1, 1, True),
+        ('typed_pruning_uuids__fourth', f"part_key = '{UUID_KEYS[3]}'::uuid", 1, 1, True),
+        ('typed_pruning_uuids__is_null', 'part_key IS NULL', 1, 1, True),
     ]
     shorts = [
-        ('part_key = 32767', 1, 1, True),
-        ('part_key < 0', 2, 2, False),
-        ('part_key IS NULL', 1, 1, True),
+        ('typed_pruning_shortints__maximum', 'part_key = 32767', 1, 1, True),
+        ('typed_pruning_shortints__negative', 'part_key < 0', 2, 2, False),
+        ('typed_pruning_shortints__is_null', 'part_key IS NULL', 1, 1, True),
     ]
     day_cases = [
-        ("part_key < TIMESTAMP '1970-01-01 00:00:00'", 2, 1, True),
-        ("part_key = TIMESTAMP '1969-12-31 23:59:59.999999'", 1, 1, True),
-        ("part_key >= TIMESTAMP '1970-01-01 00:00:00'", 1, 1, True),
-        ("part_key IS NULL", 1, 1, True),
+        ('typed_pruning_day_timestamps__before_epoch', "part_key < TIMESTAMP '1970-01-01 00:00:00'", 2, 1, True),
+        ('typed_pruning_day_timestamps__epoch_eve_last_microsecond', "part_key = TIMESTAMP '1969-12-31 23:59:59.999999'", 1, 1, True),
+        ('typed_pruning_day_timestamps__epoch_or_later', "part_key >= TIMESTAMP '1970-01-01 00:00:00'", 1, 1, True),
+        ('typed_pruning_day_timestamps__is_null', "part_key IS NULL", 1, 1, True),
     ]
     day_instants = [
-        ("part_key >= TIMESTAMPTZ '1970-01-01 00:00:00+00'", 1, 1, True),
-        ("part_key = TIMESTAMPTZ '1969-12-31 23:59:59.999999+00'", 1, 1, True),
+        ('typed_pruning_day_instants__epoch_or_later', "part_key >= TIMESTAMPTZ '1970-01-01 00:00:00+00'", 1, 1, True),
+        ('typed_pruning_day_instants__epoch_eve_last_microsecond', "part_key = TIMESTAMPTZ '1969-12-31 23:59:59.999999+00'", 1, 1, True),
     ]
+    matched = False
     for table, cases in [('day_timestamps', day_cases), ('day_instants', day_instants),
                          ('events', date_cases), ('integers', integer_cases), ('strings', text_cases),
                          ('booleans', boolean_cases), ('decimals38', decimal_cases),
                          ('timestamps', timestamps), ('instants', instants), ('blobs', blobs),
                          ('times', times), ('uuids', uuids), ('shortints', shorts), *numeric]:
-        for predicate, count, selected, skips_manifest in cases:
+        for case_id, predicate, count, selected, skips_manifest in cases:
+            if case not in (None, case_id):
+                continue
+            matched = True
             offset = log.stat().st_size
             assert query(f'SELECT count(*) FROM dates.{table} WHERE {predicate}') == [[str(count)]], predicate
             events = [event for event in trace_events(log, offset)
@@ -384,40 +425,50 @@ def typed_partition_cases(log, query):
             assert events and all(event['files_selected'] == selected for event in events), (predicate, events)
             if skips_manifest:
                 assert all(event['manifests_read'] < event['manifest_count'] for event in events), (predicate, events)
+    if not matched:
+        raise ValueError(f'Unknown typed partition pruning case: {case}')
 
 
-def partition_cases(root, query):
+def seed_partition_cases(query):
     query('CREATE SCHEMA prune')
     query("""CREATE TABLE prune.events (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')""")
     query('INSERT INTO prune.events SELECT -1::bigint,user_id FROM business.input WHERE user_id = 1')
     query('INSERT INTO prune.events SELECT user_id,user_id FROM business.input WHERE user_id = 2 OR user_id IS NULL')
+
+
+def partition_cases(root, query, case=None):
+    seed_partition_cases(query)
     log, = root.glob('coordinator-*.log')
     # Counts, selected files, whether a domain was applied, and whether a
     # complete manifest must also be skipped for this fixture.
     cases = [
-        ('SELECT count(*) FROM prune.events WHERE part_key = -1', 1, 1, True, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key = -10', 0, 0, True, True),
-        ('SELECT count(*) FROM prune.events WHERE -2 < part_key AND part_key < 2', 1, 1, True, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key BETWEEN -1 AND 2', 2, 2, True, False),
-        ('SELECT count(*) FROM prune.events WHERE part_key IN (-1, -1, 99, NULL)', 1, 1, True, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key IS NULL', 1, 1, True, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key IS NOT NULL', 2, 2, True, False),
-        ('SELECT count(*) FROM prune.events WHERE part_key = -1 AND part_key = 2', 0, 0, True, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key > 9223372036854775807', 0, 0, True, True),
-        ("SELECT count(*) FROM prune.events WHERE part_key < '-9223372036854775808'::bigint", 0, 0, True, True),
-        ('SELECT count(*) FROM prune.events WHERE part_key = -1 OR part_key IS NULL', 2, 2, True, False),
-        ('SELECT count(*) FROM prune.events WHERE (part_key = -1 AND v = 9) OR (part_key = 2 AND v = 2)',
+        ('static_pruning_equality_hit', 'SELECT count(*) FROM prune.events WHERE part_key = -1', 1, 1, True, True),
+        ('static_pruning_equality_miss', 'SELECT count(*) FROM prune.events WHERE part_key = -10', 0, 0, True, True),
+        ('static_pruning_reversed_range', 'SELECT count(*) FROM prune.events WHERE -2 < part_key AND part_key < 2', 1, 1, True, True),
+        ('static_pruning_between', 'SELECT count(*) FROM prune.events WHERE part_key BETWEEN -1 AND 2', 2, 2, True, False),
+        ('static_pruning_in_duplicates_and_null', 'SELECT count(*) FROM prune.events WHERE part_key IN (-1, -1, 99, NULL)', 1, 1, True, True),
+        ('static_pruning_is_null', 'SELECT count(*) FROM prune.events WHERE part_key IS NULL', 1, 1, True, True),
+        ('static_pruning_is_not_null', 'SELECT count(*) FROM prune.events WHERE part_key IS NOT NULL', 2, 2, True, False),
+        ('static_pruning_contradictory_equalities', 'SELECT count(*) FROM prune.events WHERE part_key = -1 AND part_key = 2', 0, 0, True, True),
+        ('static_pruning_above_bigint_max', 'SELECT count(*) FROM prune.events WHERE part_key > 9223372036854775807', 0, 0, True, True),
+        ('static_pruning_below_bigint_min', "SELECT count(*) FROM prune.events WHERE part_key < '-9223372036854775808'::bigint", 0, 0, True, True),
+        ('static_pruning_key_or_null', 'SELECT count(*) FROM prune.events WHERE part_key = -1 OR part_key IS NULL', 2, 2, True, False),
+        ('static_pruning_disjunction_with_residual', 'SELECT count(*) FROM prune.events WHERE (part_key = -1 AND v = 9) OR (part_key = 2 AND v = 2)',
          1, 2, True, False),
-        ('SELECT count(*) FROM prune.events WHERE part_key = -1 OR v = 2', 2, 3, False, False),
-        ('SELECT count(*) FROM prune.events WHERE v = 1', 1, 3, False, False),
-        ('SELECT count(*) FROM prune.events p JOIN business.input i ON p.v=i.user_id AND p.part_key = -1',
+        ('static_pruning_key_or_payload', 'SELECT count(*) FROM prune.events WHERE part_key = -1 OR v = 2', 2, 3, False, False),
+        ('static_pruning_payload_only', 'SELECT count(*) FROM prune.events WHERE v = 1', 1, 3, False, False),
+        ('static_pruning_inner_join_predicate', 'SELECT count(*) FROM prune.events p JOIN business.input i ON p.v=i.user_id AND p.part_key = -1',
          1, 1, True, True),
-        ('SELECT count(*) FROM prune.events a CROSS JOIN prune.events b WHERE a.part_key = -1',
+        ('static_pruning_cross_join_shared_source', 'SELECT count(*) FROM prune.events a CROSS JOIN prune.events b WHERE a.part_key = -1',
          3, 3, False, False),
-        ('SELECT count(*) FROM business.input i LEFT JOIN prune.events p ON p.v=i.user_id AND p.part_key = -1',
+        ('static_pruning_left_join_predicate', 'SELECT count(*) FROM business.input i LEFT JOIN prune.events p ON p.v=i.user_id AND p.part_key = -1',
          3, 3, False, False),
     ]
-    for sql, count, selected, applied, skips_manifest in cases:
+    if case is not None and case not in {row[0] for row in cases}:
+        raise ValueError(f'Unknown Iceberg partition pruning case: {case}')
+    for case_id, sql, count, selected, applied, skips_manifest in cases:
+        if case not in (None, case_id):
+            continue
         offset = log.stat().st_size
         assert query(sql) == [[str(count)]], sql
         events = [event for event in trace_events(log, offset)
@@ -428,7 +479,7 @@ def partition_cases(root, query):
             assert all(event['manifests_read'] < event['manifest_count'] for event in events), (sql, events)
 
 
-def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled):
+def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled, case=None):
     join = 'SELECT p.part_key, p.v FROM prune.events p JOIN business.input i ON '
     keys = 'p.part_key = i.user_id'
     range_queries = (
@@ -437,30 +488,35 @@ def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled)
         + keys + ' AND i.user_id BETWEEN 2 AND 4',
     )
     cases = [
-        (sql, [['2', '2']], 1, 3, False) for sql in range_queries
+        (case_id, sql, [['2', '2']], 1, 3, False)
+        for case_id, sql in zip(('join_pruning_explicit_range', 'join_pruning_implicit_range'), range_queries)
     ] + [
-        (join + keys + ' WHERE i.user_id IS NULL', [], 0, 3, False),
-        (join + keys + ' WHERE i.user_id = 2 AND p.part_key IN (-1, 2)', [['2', '2']], 1, 2, True),
-        (join + keys + ' AND i.user_id = 2', [['2', '2']], 1, 3, False),
-        ('SELECT p.part_key, p.v FROM prune.events p JOIN prune.keys d ON p.part_key = d.k '
+        ('join_pruning_null_right_key', join + keys + ' WHERE i.user_id IS NULL', [], 0, 3, False),
+        ('join_pruning_explicit_partition_filter', join + keys + ' WHERE i.user_id = 2 AND p.part_key IN (-1, 2)', [['2', '2']], 1, 2, True),
+        ('join_pruning_on_clause_equality', join + keys + ' AND i.user_id = 2', [['2', '2']], 1, 3, False),
+        ('join_pruning_transitive_inner_chain', 'SELECT p.part_key, p.v FROM prune.events p JOIN prune.keys d ON p.part_key = d.k '
          'JOIN business.input i ON d.k = i.user_id WHERE i.user_id = 2', [['2', '2']], 1, 3, False),
-        ('SELECT p.part_key, p.v FROM prune.events p JOIN prune.keys d ON p.part_key = d.k '
+        ('join_pruning_transitive_cross_chain', 'SELECT p.part_key, p.v FROM prune.events p JOIN prune.keys d ON p.part_key = d.k '
          'CROSS JOIN business.input i WHERE d.k = i.user_id AND i.user_id = 2', [['2', '2']], 1, 3, False),
-        (join + keys + ' OR p.v = i.user_id WHERE i.user_id = 1', [['-1', '1']], 3, 3, False),
-        ('SELECT p.part_key, p.v FROM prune.events p, business.input i WHERE (' + keys +
+        ('join_pruning_disjunctive_on', join + keys + ' OR p.v = i.user_id WHERE i.user_id = 1', [['-1', '1']], 3, 3, False),
+        ('join_pruning_disjunctive_where', 'SELECT p.part_key, p.v FROM prune.events p, business.input i WHERE (' + keys +
          ' OR p.v = i.user_id) AND i.user_id = 1', [['-1', '1']], 3, 3, False),
-        (join + 'p.part_key = i.user_id::integer WHERE i.user_id = 2', [['2', '2']], 3, 3, False),
-        (join + 'p.part_key IS NOT DISTINCT FROM i.user_id WHERE i.user_id IS NULL', [[None, None]], 3, 3, False),
-        ('SELECT p.part_key, p.v FROM prune.events p LEFT JOIN business.input i ON '
+        ('join_pruning_cast_join_key', join + 'p.part_key = i.user_id::integer WHERE i.user_id = 2', [['2', '2']], 3, 3, False),
+        ('join_pruning_null_safe_null', join + 'p.part_key IS NOT DISTINCT FROM i.user_id WHERE i.user_id IS NULL', [[None, None]], 3, 3, False),
+        ('join_pruning_left_join_on', 'SELECT p.part_key, p.v FROM prune.events p LEFT JOIN business.input i ON '
          'p.part_key = i.user_id AND i.user_id = 2', [['-1', '1'], ['2', '2'], [None, None]], 3, 3, False),
-        ('SELECT p.part_key, p.v FROM prune.events p LEFT JOIN business.input i ON ' + keys +
+        ('join_pruning_left_join_where', 'SELECT p.part_key, p.v FROM prune.events p LEFT JOIN business.input i ON ' + keys +
          ' WHERE i.user_id = 2', [['2', '2']], 3, 3, False),
     ]
     table = StaticTable.from_metadata(metadata_uri)
     paths = {task.file.file_path.removeprefix('file://'): task.file.partition[0]
              for task in table.scan().plan_files()}
     worker_logs = list(root.glob('worker-*.log'))
-    for sql, expected, on_files, off_files, direct in cases:
+    if case is not None and case not in {row[0] for row in cases}:
+        raise ValueError(f'Unknown Iceberg partition pruning case: {case}')
+    for case_id, sql, expected, on_files, off_files, direct in cases:
+        if case not in (None, case_id):
+            continue
         offset = log.stat().st_size
         worker_offsets = {path: path.stat().st_size for path in worker_logs}
         assert Counter(map(tuple, query(sql))) == Counter(map(tuple, expected)), sql

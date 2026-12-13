@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "native_rdd_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -543,7 +544,9 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
     for(auto &action:native_actions)action();
 }
 }
-int main(){try{
+
+static int run_contract() {
+try{
     auto binding=util::ThreadContext::bind_root();
     lemo::test::initialize_planner_conf();
     Directory directory;
@@ -555,4 +558,18 @@ int main(){try{
         sql_string(nullable.string())+" (FORMAT PARQUET)");
     exercise(discover_parquet_table({a,b}),discover_parquet_table({a}),discover_parquet_table({nullable}));directory.success=true;
     std::cout<<"Actual UnionRDD occurrence/range/native branch contracts passed\n";
-}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+}catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(NativeUnionRdd, UnionOccurrencesAndNativeInputLineage) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -311,4 +312,33 @@ void bucket_preparations() {
 }
 
 }
-int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([] { projects(); sorts(); aggregates(); bucket_preparations(); }); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+
+TEST(SparkPhysicalPreparationRules, Projects) {
+    lemo::test::physical::owner_run([] {
+        projects();
+    });
+}
+
+TEST(SparkPhysicalPreparationRules, Sorts) {
+    lemo::test::physical::owner_run([] {
+        sorts();
+    });
+}
+
+TEST(SparkPhysicalPreparationRules, Aggregates) {
+    lemo::test::physical::owner_run([] {
+        aggregates();
+    });
+}
+
+TEST(SparkPhysicalPreparationRules, BucketPreparations) {
+    lemo::test::physical::owner_run([] {
+        bucket_preparations();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

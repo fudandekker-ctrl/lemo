@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -198,7 +199,28 @@ void thread_isolation(lemo::execution::PlanningHeapHost &heap) {
     });
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ nested_contexts(); cache_keys(); tracked_dispatch(); }); thread_isolation(heap); std::cout << "AnalysisContext passed\n"; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystAnalysisContext, NestedContexts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { nested_contexts(); });
+}
+
+TEST(CatalystAnalysisContext, CacheKeys) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { cache_keys(); });
+}
+
+TEST(CatalystAnalysisContext, TrackedDispatch) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { tracked_dispatch(); });
+}
+
+TEST(CatalystAnalysisContext, ThreadIsolation) {
+    lemo::execution::PlanningHeapHost heap;
+    thread_isolation(heap);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

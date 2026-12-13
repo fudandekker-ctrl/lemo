@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
@@ -160,4 +161,30 @@ void native_results(){
     }
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([](lemo::execution::PlanningOwnerAccess &){source_shapes_and_qualification();native_results();restore_and_empty();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+
+TEST(CatalystOptimizeWindowFunctions, SourceShapesAndQualification) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        source_shapes_and_qualification();
+    });
+}
+
+TEST(CatalystOptimizeWindowFunctions, NativeResults) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        native_results();
+    });
+}
+
+TEST(CatalystOptimizeWindowFunctions, RestoreAndEmpty) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        restore_and_empty();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,4 +1,5 @@
   add_executable(catalyst_trees_test modules/query/catalyst/tests/trees_test.cpp)
   target_link_libraries(catalyst_trees_test PRIVATE lemo_catalyst)
   add_test(NAME catalyst_trees COMMAND catalyst_trees_test)
+  lemo_use_googletest(catalyst_trees_test catalyst_trees)
   set_tests_properties(catalyst_trees PROPERTIES TIMEOUT 30)

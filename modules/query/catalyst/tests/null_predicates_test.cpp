@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -106,7 +107,20 @@ void rewrite_and_identity_contracts() {
     check(rejected, "unary arity cannot be lost during rewrite");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { type_and_nullability_contracts(); rewrite_and_identity_contracts(); });host.close(); std::cout << "Null predicate descriptor contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystNullPredicates, TypeAndNullabilityContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { type_and_nullability_contracts(); });
+    host.close();
+}
+
+TEST(CatalystNullPredicates, RewriteAndIdentityContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { rewrite_and_identity_contracts(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

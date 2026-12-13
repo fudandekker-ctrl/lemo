@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -282,13 +283,21 @@ void exercise(const TableDefinition &table) {
     for(auto &action:native_actions)action();
 }
 }
-int main() { try {
-    auto binding=util::ThreadContext::bind_root();Directory directory;
-    DuckDBExecutor writer((directory.path/"writer").string());std::vector<fs::path> files;
+
+TEST(NativeCoalescedRdd, CoalescedReadFromFixedParquetPartitions) {
+    auto binding=util::ThreadContext::bind_root();
+    Directory directory;
+    DuckDBExecutor writer((directory.path/"writer").string());
+    std::vector<fs::path> files;
     for(int i=0;i<10;++i) {
-        files.push_back(directory.path/("part-"+std::to_string(i)+".parquet"));
-        writer.query("COPY (SELECT "+std::to_string(i)+"::BIGINT k,42::BIGINT v) TO "+sql_string(files.back().string())+" (FORMAT PARQUET)");
+            files.push_back(directory.path/("part-"+std::to_string(i)+".parquet"));
+    writer.query("COPY (SELECT "+std::to_string(i)+"::BIGINT k,42::BIGINT v) TO "+sql_string(files.back().string())+" (FORMAT PARQUET)");
     }
-    exercise(discover_parquet_table(files));directory.success=true;
-    std::cout<<"Actual CoalescedRDD no-locality grouping/native output contracts passed\n";
-} catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; } }
+        exercise(discover_parquet_table(files));
+    directory.success=true;
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
@@ -59,4 +60,15 @@ auto run(){
     return plan;
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->script()=="descriptor-only" && plan->ioschema().input_row_format==c::ScriptInputOutputSchema::Properties({{"k","v"},{"k","duplicate"}}) && plan->references()==plan->child()->output_set() && plan->clone()->fast_equals(*plan),"Root retains complete script descriptor and input scope across frames");});std::cout<<"ScriptTransformation/schema source description and visitor contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystScriptTransformation, DescriptorAndSchemaAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;
+    auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});
+    heap.collect();
+    heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->script()=="descriptor-only" && plan->ioschema().input_row_format==c::ScriptInputOutputSchema::Properties({{"k","v"},{"k","duplicate"}}) && plan->references()==plan->child()->output_set() && plan->clone()->fast_equals(*plan),"Root retains complete script descriptor and input scope across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,7 +1,10 @@
+#include "gtest_runner.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/native_plan.hpp"
 #include <duckdb/planner/logical_operator.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/parser/parser.hpp>
 #include <duckdb.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/main/http/http_transport_manager.hpp>
@@ -121,7 +124,7 @@ void permanent_stop_during_binding(const std::filesystem::path &root) {
 }
 }
 
-int main() {
+static int run_contract() {
     const auto temp = std::filesystem::temp_directory_path() / ("lemo-executor-" + std::to_string(getpid()));
     try {
         http_cancellation_contracts();
@@ -265,9 +268,252 @@ int main() {
         std::cout << "PASS batches, empty input, errors, callback cleanup, cancellation; DuckDB "
                   << lemo::DuckDBExecutor::version() << '\n';
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
+        ADD_FAILURE() << error.what() << '\n';
         return 1;
     }
     std::filesystem::remove_all(temp);
     return 0;
+    return 0;
+}
+
+TEST(Executor, ComputeCancellationAndBackgroundResourceDrain) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+namespace {
+class ExecutorLifecycle : public ::testing::Test {
+protected:
+    void SetUp() override {
+        auto pattern = (std::filesystem::temp_directory_path() / "lemo-executor-ut-XXXXXX").string();
+        const auto created = mkdtemp(pattern.data());
+        ASSERT_NE(created, nullptr);
+        directory_ = created;
+        executor_ = std::make_shared<lemo::DuckDBExecutor>((directory_ / "spill").string());
+    }
+    void TearDown() override {
+        executor_.reset();
+        std::error_code error;
+        std::filesystem::remove_all(directory_, error);
+    }
+    static lemo::DuckDBPlan plan(const std::string &sql = "SELECT i::BIGINT FROM range(9000) t(i) ORDER BY i") {
+        // SQL constructs fixture input; the production entry consumes a bound native tree.
+        return {[sql](duckdb::Connection &connection) {
+            duckdb::Parser parser(*connection.context);
+            parser.ParseQuery(sql);
+            duckdb::unique_ptr<duckdb::LogicalOperator> root;
+            connection.context->RunFunctionInTransaction([&] {
+                auto binder = duckdb::Binder::CreateBinder(*connection.context);
+                root = binder->Bind(*parser.statements.at(0)).plan;
+            });
+            return root;
+        }};
+    }
+    void expect_reusable() {
+        int64_t value = 0;
+        const auto stats = executor_->query("SELECT 42::BIGINT", [&](duckdb_data_chunk chunk) {
+            value = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, 0).GetValue<int64_t>();
+            return true;
+        });
+        EXPECT_EQ(value, 42);
+        EXPECT_EQ(stats.rows, 1u);
+    }
+    std::filesystem::path directory_;
+    std::shared_ptr<lemo::DuckDBExecutor> executor_;
+};
+
+TEST_F(ExecutorLifecycle, InvalidPlansReleaseQueryGuard) {
+    EXPECT_THROW(lemo::NativeQueryStream::open(executor_, {}), std::invalid_argument);
+    for (bool null_statement : {false, true}) {
+        auto invalid = null_statement ? plan() : lemo::DuckDBPlan{
+            [](duckdb::Connection &) { return duckdb::unique_ptr<duckdb::LogicalOperator>{}; }};
+        if (null_statement) invalid.statement = [](duckdb::Connection &,
+                duckdb::unique_ptr<duckdb::LogicalOperator>) {
+            return duckdb::unique_ptr<duckdb::SQLStatement>{};
+        };
+        try {
+            auto stream = lemo::NativeQueryStream::open(executor_, invalid);
+            FAIL() << "invalid native plan accepted";
+        } catch (const lemo::DuckDBQueryError &error) {
+            EXPECT_EQ(error.phase(), lemo::DuckDBQueryPhase::Prepare);
+            EXPECT_FALSE(error.type().has_value());
+            EXPECT_EQ(std::string(error.what()), null_statement ?
+                "missing native write statement" : "native plan binder returned no root");
+        }
+        expect_reusable();
+    }
+}
+
+TEST_F(ExecutorLifecycle, RejectedSecondCursorLeavesFirstUsable) {
+    auto first = lemo::NativeQueryStream::open(executor_, plan());
+    EXPECT_THROW(lemo::NativeQueryStream::open(executor_, plan()), std::logic_error);
+    EXPECT_THROW(executor_->query("SELECT 0"), std::logic_error);
+    int64_t next = 0;
+    while (auto chunk = first->fetch()) {
+        for (duckdb::idx_t row = 0; row < chunk->size(); ++row)
+            ASSERT_EQ(chunk->GetValue(0, row).GetValue<int64_t>(), next++);
+    }
+    EXPECT_EQ(next, 9000);
+    EXPECT_EQ(first->stats().rows, 9000u);
+    expect_reusable();
+}
+
+TEST_F(ExecutorLifecycle, CloseBeforeFetchIsIdempotentAndDoesNotCountRows) {
+    auto stream = lemo::NativeQueryStream::open(executor_, plan());
+    stream->close();
+    stream->close();
+    EXPECT_FALSE(stream->fetch());
+    EXPECT_EQ(stream->stats().rows, 0u);
+    EXPECT_EQ(stream->stats().batches, 0u);
+    expect_reusable();
+}
+
+TEST_F(ExecutorLifecycle, EarlyClosePreservesDeliveredStatisticsAndBatch) {
+    auto stream = lemo::NativeQueryStream::open(executor_, plan());
+    auto batch = stream->fetch();
+    ASSERT_TRUE(batch);
+    const auto rows = batch->size();
+    ASSERT_GT(rows, 0u);
+    ASSERT_LT(rows, 9000u);
+    stream->close();
+    expect_reusable();
+    EXPECT_EQ(stream->stats().rows, rows);
+    EXPECT_EQ(stream->stats().batches, 1u);
+    EXPECT_FALSE(stream->fetch());
+    for (duckdb::idx_t row = 0; row < rows; ++row)
+        EXPECT_EQ(batch->GetValue(0, row).GetValue<int64_t>(), int64_t(row));
+}
+
+TEST_F(ExecutorLifecycle, DrainedBatchesRetainNullsDuplicatesAndNativeOwnership) {
+    auto stream = lemo::NativeQueryStream::open(executor_, plan(
+        "SELECT i::BIGINT, CASE WHEN i%7=0 THEN NULL ELSE repeat('z',1024) END, (i%3)::BIGINT "
+        "FROM range(9000) t(i) ORDER BY i"));
+    std::shared_ptr<duckdb::DataChunk> retained;
+    int64_t next = 0;
+    uint64_t batches = 0;
+    while (auto chunk = stream->fetch()) {
+        if (!retained) retained = chunk;
+        ++batches;
+        for (duckdb::idx_t row = 0; row < chunk->size(); ++row, ++next) {
+            ASSERT_EQ(chunk->GetValue(0, row).GetValue<int64_t>(), next);
+            EXPECT_EQ(chunk->GetValue(1, row).IsNull(), next % 7 == 0);
+            if (next % 7) EXPECT_EQ(chunk->GetValue(1, row).GetValue<std::string>(), std::string(1024, 'z'));
+            EXPECT_EQ(chunk->GetValue(2, row).GetValue<int64_t>(), next % 3);
+        }
+    }
+    EXPECT_EQ(next, 9000);
+    EXPECT_GT(batches, 1u);
+    EXPECT_EQ(stream->stats().rows, 9000u);
+    EXPECT_EQ(stream->stats().batches, batches);
+    EXPECT_FALSE(stream->fetch());
+    expect_reusable();
+    std::weak_ptr<lemo::DuckDBExecutor> owner = executor_;
+    executor_.reset();
+    stream.reset();
+    ASSERT_TRUE(retained);
+    ASSERT_GT(retained->size(), 1u);
+    EXPECT_FALSE(owner.expired());
+    EXPECT_TRUE(retained->GetValue(1, 0).IsNull());
+    EXPECT_EQ(retained->GetValue(1, 1).GetValue<std::string>(), std::string(1024, 'z'));
+    retained.reset();
+    EXPECT_TRUE(owner.expired());
+}
+
+TEST_F(ExecutorLifecycle, EmptyEofAndUnfetchedDestructionReleaseGuard) {
+    auto empty = lemo::NativeQueryStream::open(executor_, plan("SELECT NULL::BIGINT WHERE false"));
+    EXPECT_FALSE(empty->fetch());
+    EXPECT_FALSE(empty->fetch());
+    EXPECT_EQ(empty->stats().rows, 0u);
+    EXPECT_EQ(empty->stats().batches, 0u);
+    expect_reusable();
+    {
+        auto abandoned = lemo::NativeQueryStream::open(executor_, plan());
+    }
+    expect_reusable();
+}
+
+TEST_F(ExecutorLifecycle, CancellationBeforeFirstFetchClosesCursor) {
+    auto stream = lemo::NativeQueryStream::open(executor_, plan());
+    executor_->request_cancel();
+    EXPECT_THROW(stream->fetch(), lemo::Cancelled);
+    EXPECT_FALSE(stream->fetch());
+    EXPECT_EQ(stream->stats().rows, 0u);
+    EXPECT_EQ(stream->stats().batches, 0u);
+    stream->close();
+    expect_reusable();
+}
+
+TEST_F(ExecutorLifecycle, IdleCancellationDoesNotPoisonNextQuery) {
+    executor_->request_cancel();
+    expect_reusable();
+    executor_->request_cancel();
+    auto stream = lemo::NativeQueryStream::open(executor_, plan("SELECT 7::BIGINT"));
+    auto batch = stream->fetch();
+    ASSERT_TRUE(batch);
+    ASSERT_EQ(batch->size(), 1u);
+    EXPECT_EQ(batch->GetValue(0, 0).GetValue<int64_t>(), 7);
+    EXPECT_FALSE(stream->fetch());
+}
+
+TEST_F(ExecutorLifecycle, PermanentStopRejectsBindingAndLeavesSharedInstanceHealthy) {
+    auto instance = std::make_shared<lemo::DuckDBInstance>((directory_ / "shared").string(), lemo::ExecutorResources{});
+    executor_ = std::make_shared<lemo::DuckDBExecutor>(instance);
+    lemo::DuckDBExecutor sibling(instance);
+    executor_->request_stop();
+    bool bound = false;
+    auto stopped_plan = plan();
+    const auto bind = stopped_plan.bind;
+    stopped_plan.bind = [&](duckdb::Connection &connection) {
+        bound = true;
+        return bind(connection);
+    };
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        EXPECT_THROW(lemo::NativeQueryStream::open(executor_, stopped_plan), lemo::Cancelled);
+        EXPECT_THROW(executor_->query("SELECT 42"), lemo::Cancelled);
+    }
+    EXPECT_FALSE(bound);
+    int64_t value = 0;
+    sibling.query("SELECT 17::BIGINT", [&](duckdb_data_chunk chunk) {
+        value = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, 0).GetValue<int64_t>();
+        return true;
+    });
+    EXPECT_EQ(value, 17);
+}
+
+TEST_F(ExecutorLifecycle, ConsumerExceptionRetainsIdentityAndReleasesQuery) {
+    struct ConsumerFailure {};
+    unsigned callbacks = 0;
+    EXPECT_THROW(executor_->query(plan(), [&](duckdb_data_chunk) -> bool {
+        ++callbacks;
+        throw ConsumerFailure{};
+    }), ConsumerFailure);
+    EXPECT_EQ(callbacks, 1u);
+    expect_reusable();
+}
+TEST_F(ExecutorLifecycle, NativeCreateTableStatementConsumesBoundSource) {
+    auto source = plan("SELECT i::BIGINT k FROM range(3) t(i)");
+    source.statement = [](duckdb::Connection &connection,
+            duckdb::unique_ptr<duckdb::LogicalOperator> root) {
+        return lemo::native_create_table_statement(connection,
+            "CREATE TABLE native_output AS SELECT * FROM lemo_native_write_source()",
+            std::move(root), {duckdb::Identifier("k")});
+    };
+    executor_->query(source);
+    std::vector<int64_t> values;
+    executor_->query("SELECT k FROM native_output ORDER BY k", [&](duckdb_data_chunk chunk) {
+        auto &batch = *reinterpret_cast<duckdb::DataChunk *>(chunk);
+        for (duckdb::idx_t row=0;row<batch.size();++row)
+            values.push_back(batch.GetValue(0,row).GetValue<int64_t>());
+        return true;
+    });
+    EXPECT_EQ(values, (std::vector<int64_t>{0,1,2}));
+    expect_reusable();
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

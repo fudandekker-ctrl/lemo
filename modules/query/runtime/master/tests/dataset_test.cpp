@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../../tests/schema_fixture.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "../../../../../tests/plan_task_fixture.hpp"
@@ -158,6 +159,21 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
         check(indexed->output_index(output.port,output.partition)==i);
     }
     const auto consumer1=tracker.block(ref),consumer2=tracker.block(ref);
+    const auto resolved = resolver.block(ref);
+    check(resolved && resolved->producer == consumer1->producer &&
+        resolved->source.key == consumer1->source.key);
+    const auto rejects_layout = [&](const ProducerPartition &invalid, const char *message) {
+        try {
+            (void)resolver.block(invalid);
+        } catch (const std::invalid_argument &error) {
+            check(std::string(error.what()) == message);
+            return;
+        }
+        check(false);
+    };
+    rejects_layout({stage, 99, ref.partition, ref.port}, "shuffle: unknown producing task");
+    rejects_layout({stage, ref.task_id, shuffle.exchange(1).buckets, ref.port},
+        "shuffle: bucket outside Exchange layout");
     check(consumer1->producer==consumer2->producer && consumer1->source.key==consumer2->source.key &&
         consumer1->sha256==consumer2->sha256 && consumer1->epoch==consumer2->epoch);
     check(consumer1->output.bytes==consumer1->source.bytes && consumer1->source.fallback.port==9002);
@@ -181,6 +197,18 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     check(tracker.block(ref)->source.key!=consumer1->source.key && tracker.block(ref)->epoch>consumer1->epoch);
     check(tracker.outputs_on_worker(first.worker.endpoint,"worker-a").size()==1 &&
         tracker.outputs_on_worker(first.worker.endpoint,"worker-new").size()==1);
+    OutputTracker fenced(plan, "q", std::string(64, 'a'));
+    check(fenced.register_selected(first) && fenced.register_selected(second));
+    check(fenced.complete(stage)->generation == 1);
+    rejects([&] { fenced.register_selected(replacement); });
+    check(fenced.selected(stage, ref.task_id)->local.identity == first.local.identity &&
+        fenced.epoch() == 2 && fenced.materialization(stage)->generation == 1);
+
+    OutputTracker latest_only(plan, "q", std::string(64, 'a'));
+    check(latest_only.register_selected(replacement));
+    check(latest_only.invalidate(replacement.local.identity));
+    rejects([&] { latest_only.register_selected(first); });
+    check(!latest_only.selected(stage, ref.task_id) && !latest_only.ready(stage) && latest_only.epoch() == 2);
     // Rebuild accepts only caller-verified records; runtime generations are not evidence.
     OutputTracker restored(plan,"q",std::string(64,'a'));
     restored.register_selected(replacement);restored.register_selected(second);
@@ -190,6 +218,99 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     check(released.expired());
     rejects([&] { restored.block(ref); });
     rejects([&] { restored.register_selected(replacement); });
+}
+
+void tracker_input_snapshot(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(plan, "q", std::string(64, 'a'));
+    const auto producer = manifests.front().identity.stage_id;
+    const auto consumer = plan.stages.back().id;
+    rejects([&]{tracker.inputs(consumer);});
+    for (const auto &manifest : manifests) tracker.register_selected(tracked(manifest));
+    tracker.complete(producer);
+    auto inputs = tracker.inputs(consumer);
+    check(inputs.size() == manifests.size());
+    const auto key = std::make_pair(producer, manifests.front().identity.task_id);
+    const auto old = inputs.at(key);
+    check(old.get() == tracker.selected(key.first, key.second));
+    const auto epoch = tracker.epoch();
+    check(tracker.invalidate(old->local.identity));
+    rejects([&]{tracker.inputs(consumer);});
+    auto replacement = manifests.front(); ++replacement.identity.attempt_id;
+    tracker.register_selected(tracked(replacement)); tracker.complete(producer);
+    auto current = tracker.inputs(consumer);
+    check(current.size() == inputs.size() && current.at(key)->local.identity == replacement.identity &&
+        old->local.identity == manifests.front().identity && tracker.epoch() == epoch + 2);
+    tracker.release();
+    check(inputs.at(key) == old && current.at(key)->local.identity == replacement.identity);
+    rejects([&]{tracker.inputs(consumer);});
+}
+
+void tracker_job_rebinding(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(make_plan_snapshot(plan, "q"), "q", std::string(64, 'a'));
+    const auto stage = manifests.front().identity.stage_id;
+    for (const auto &manifest : manifests) tracker.register_selected(tracked(manifest));
+    tracker.complete(stage);
+    const auto snapshot = tracker.materialization_snapshot(stage);
+    const auto epoch = tracker.epoch();
+    rejects([&]{tracker.begin_job({});});
+    rejects([&]{tracker.begin_job(make_plan_snapshot(plan, "foreign"));});
+    check(tracker.ready(stage) && tracker.materialization_snapshot(stage) == snapshot && tracker.epoch() == epoch);
+    auto next = plan; ++next.stages.back().id; next.result_stage = next.stages.back().id;
+    tracker.begin_job(make_plan_snapshot(next, "q"));
+    check(!tracker.ready(stage) && tracker.selected_count(stage) == manifests.size() && tracker.epoch() == epoch);
+    check(tracker.complete(stage)->generation == snapshot->generation + 1);
+    check(snapshot->blocks.size() == 8 && snapshot->generation == 1);
+    tracker.release();
+    rejects([&]{tracker.begin_job(make_plan_snapshot(plan, "q"));});
+}
+
+void tracker_location_rejections(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(plan, "q", std::string(64, 'a'));
+    const auto valid = tracked(manifests.front());
+    const auto stage = valid.local.identity.stage_id;
+    std::vector<SelectedTaskOutput> invalid;
+    auto bad = valid; bad.worker.incarnation.clear(); invalid.push_back(bad);
+    bad = valid; bad.worker.endpoint.port = 0; invalid.push_back(bad);
+    bad = valid; bad.sha256[0] = std::string(64, 'G'); invalid.push_back(bad);
+    bad = valid; bad.sources[0].owner.port++; invalid.push_back(bad);
+    bad = valid; bad.sources[0].key += "-foreign"; invalid.push_back(bad);
+    bad = valid; bad.sources[0].fallback.port = 0; invalid.push_back(bad);
+    for (const auto &candidate : invalid) {
+        rejects([&]{tracker.register_selected(candidate);});
+        check(tracker.epoch() == 0 && tracker.selected_count(stage) == 0 && !tracker.ready(stage));
+    }
+    check(tracker.register_selected(valid));
+    for (auto candidate : {valid}) {
+        candidate.worker.registration += "-changed";
+        rejects([&]{tracker.register_selected(candidate);});
+        check(tracker.epoch() == 1 && tracker.selected_count(stage) == 1 &&
+            tracker.selected(stage, valid.local.identity.task_id)->worker.registration == valid.worker.registration);
+    }
+    check(!tracker.register_selected(valid) && tracker.epoch() == 1);
+}
+
+void tracker_snapshot_lifetime(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(plan, "q", std::string(64, 'a'));
+    for (const auto &manifest : manifests) tracker.register_selected(tracked(manifest));
+    const auto stage = manifests.front().identity.stage_id;
+    tracker.complete(stage);
+    auto snapshot = tracker.materialization_snapshot(stage);
+    check(snapshot && snapshot->blocks.size() == 8 && snapshot->generation == 1);
+    const auto epoch = tracker.epoch();
+    std::weak_ptr<const ResultManifest> old = snapshot->blocks.producers.front();
+    check(tracker.invalidate(manifests.front().identity));
+    check(!tracker.ready(stage) && snapshot->blocks.size() == 8 &&
+        snapshot->blocks.producers.front()->identity == manifests.front().identity);
+    auto replacement = manifests.front();
+    ++replacement.identity.attempt_id;
+    check(tracker.register_selected(tracked(replacement)));
+    check(tracker.complete(stage)->generation == 2 && tracker.epoch() == epoch + 2);
+    check(snapshot->generation == 1 && snapshot->blocks.producers.front()->identity == manifests.front().identity);
+    tracker.release();
+    check(!old.expired() && snapshot->blocks.size() == 8);
+    snapshot.reset();
+    check(old.expired());
+    std::cout << "PASS immutable materialization snapshot survives invalidation replacement and owner release\n";
 }
 
 void tracker_table_handoff() {
@@ -239,86 +360,106 @@ void native_range_contracts() {
     for(auto &input:bad.stages[2].tasks[0].inputs)input.producer->stage_id=5;bad.stages[2].tasks[0].input_ports[0].exchange=5;rejects([&]{validate_plan(bad);});
 }
 
-int main() {
-    try {
+TEST(Dataset, CoalesceTargetsAndBoundaries) {
+    constexpr uint64_t mib = 1024 * 1024;
+    check(coalesce_group_parallelism({90,10},16) == std::vector<uint32_t>({14,2}));
+    check(coalesce_group_parallelism({0,0},16) == std::vector<uint32_t>({16,16}));
+    check(coalesce_group_parallelism({UINT64_MAX,UINT64_MAX},16) == std::vector<uint32_t>({8,8}));
+    check(coalesce_shuffle_targets({32*mib},64*mib,mib,16) == std::vector<uint64_t>({2*mib}));
+    check(coalesce_shuffle_targets({32*mib},64*mib,mib,4) == std::vector<uint64_t>({8*mib}));
+    check(coalesce_shuffle_targets({mib,0},64*mib,mib,16) == std::vector<uint64_t>({mib,mib}));
+    check(coalesce_shuffle_targets({1024*mib},64*mib,mib,1) == std::vector<uint64_t>({64*mib}));
+    check(coalesce_shuffle_targets({UINT64_MAX},UINT64_MAX,1,2) == std::vector<uint64_t>({uint64_t(1)<<63}));
+    check(coalesce_shuffle_boundaries(std::vector<uint64_t>(16,2*mib),2*mib,mib).size()==17);
+    rejects([&] { coalesce_shuffle_targets({1},0,1,1); });
+    rejects([&] { coalesce_shuffle_targets({1},1,0,1); });
+    rejects([&] { coalesce_group_parallelism({1},0); });
 
-        constexpr uint64_t mib = 1024 * 1024;
-        check(coalesce_group_parallelism({90,10},16) == std::vector<uint32_t>({14,2}));
-        check(coalesce_group_parallelism({0,0},16) == std::vector<uint32_t>({16,16}));
-        check(coalesce_group_parallelism({UINT64_MAX,UINT64_MAX},16) == std::vector<uint32_t>({8,8}));
-        check(coalesce_shuffle_targets({32*mib},64*mib,mib,16) == std::vector<uint64_t>({2*mib}));
-        check(coalesce_shuffle_targets({32*mib},64*mib,mib,4) == std::vector<uint64_t>({8*mib}));
-        check(coalesce_shuffle_targets({mib,0},64*mib,mib,16) == std::vector<uint64_t>({mib,mib}));
-        check(coalesce_shuffle_targets({1024*mib},64*mib,mib,1) == std::vector<uint64_t>({64*mib}));
-        check(coalesce_shuffle_targets({UINT64_MAX},UINT64_MAX,1,2) == std::vector<uint64_t>({uint64_t(1)<<63}));
-        check(coalesce_shuffle_boundaries(std::vector<uint64_t>(16,2*mib),2*mib,mib).size()==17);
-        rejects([&] { coalesce_shuffle_targets({1},0,1,1); });
-        rejects([&] { coalesce_shuffle_targets({1},1,0,1); });
-        rejects([&] { coalesce_group_parallelism({1},0); });
+    check(coalesce_shuffle_boundaries({10,0,90,20,0},100,0) == std::vector<uint32_t>({0,3,5}));
+    check(coalesce_shuffle_boundaries({0,0,0},100,0) == std::vector<uint32_t>({0,3}));
+    check(coalesce_shuffle_boundaries({100,110,100},100,0) == std::vector<uint32_t>({0,1,2,3}));
+    check(coalesce_shuffle_boundaries({64,1,64},64,2) == std::vector<uint32_t>({0,1,3}));
+    check(coalesce_shuffle_boundaries({64,1},64,2) == std::vector<uint32_t>({0,2}));
+    rejects([&] { coalesce_shuffle_boundaries({1},0,0); });
+}
 
-        check(coalesce_shuffle_boundaries({10,0,90,20,0},100,0) == std::vector<uint32_t>({0,3,5}));
-        check(coalesce_shuffle_boundaries({0,0,0},100,0) == std::vector<uint32_t>({0,3}));
-        check(coalesce_shuffle_boundaries({100,110,100},100,0) == std::vector<uint32_t>({0,1,2,3}));
-        check(coalesce_shuffle_boundaries({64,1,64},64,2) == std::vector<uint32_t>({0,1,3}));
-        check(coalesce_shuffle_boundaries({64,1},64,2) == std::vector<uint32_t>({0,2}));
-        rejects([&] { coalesce_shuffle_boundaries({1},0,0); });
+TEST(Dataset, NativeRange) {
+    native_range_contracts();
+}
 
-        native_range_contracts();
-        tracker_table_handoff();
-        const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
-        const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
-        ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
-        const TableDefinition source({inputs[0].uri.substr(7),inputs[1].uri.substr(7)},schema);
-        const auto fragment=lemo::test::fixed_task_fragment(
-            lemo::test::scan_query_fixture("coalesced_input",source),{{"coalesced_input",source}});
-        check(fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.sources.size()==1);
-        const auto input_port=fragment.sources.front().port;
-        PlanStage map;map.id=7;map.native_fragment=fragment;map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
-        for(uint32_t i=0;i<inputs.size();++i) {
-            auto task=lemo::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1});
-            task.input_ports.front().port=input_port;map.tasks.push_back(std::move(task));
+TEST(Dataset, TrackerTableHandoff) {
+    tracker_table_handoff();
+}
+
+void selected_output_contract(const std::string &scenario) {
+    const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
+    const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
+    ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
+    const TableDefinition source({inputs[0].uri.substr(7),inputs[1].uri.substr(7)},schema);
+    const auto fragment=lemo::test::fixed_task_fragment(
+        lemo::test::scan_query_fixture("coalesced_input",source),{{"coalesced_input",source}});
+    check(fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.sources.size()==1);
+    const auto input_port=fragment.sources.front().port;
+    PlanStage map;map.id=7;map.native_fragment=fragment;map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
+    for(uint32_t i=0;i<inputs.size();++i) {
+        auto task=lemo::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1});
+        task.input_ports.front().port=input_port;map.tasks.push_back(std::move(task));
+    }
+    PlanStage merge;merge.id=11;merge.native_fragment=fragment;
+    for(uint32_t i=0;i<2;++i) {
+        PlanTask task;task.id=i;PlanInputPort port;port.port=input_port;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
+        for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2}) {
+            port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back({{},ProducerPartition{7,producer,bucket,0}});
         }
-        PlanStage merge;merge.id=11;merge.native_fragment=fragment;
-        for(uint32_t i=0;i<2;++i) {
-            PlanTask task;task.id=i;PlanInputPort port;port.port=input_port;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
-            for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2}) {
-                port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back({{},ProducerPartition{7,producer,bucket,0}});
-            }
-            task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};merge.tasks.push_back(task);
-        }
-        coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
-        shuffle_plan_adoption(coalesced_plan);
-        check(encode_plan(decode_plan(encode_plan(coalesced_plan,"q"),"q"),"q")==encode_plan(coalesced_plan,"q"));
-        auto split=coalesced_plan;std::swap(split.stages[1].tasks[0].inputs[0],split.stages[1].tasks[1].inputs[0]);
-        rejects([&]{validate_plan(split);});
-        auto incomplete=coalesced_plan;incomplete.stages[1].tasks[0].inputs.pop_back();
-        rejects([&]{validate_plan(incomplete);});
-        OutputTracker runtime(coalesced_plan, "q", std::string(64, 'a'));
-        std::vector<ResultManifest> selected;
-        for (uint32_t task = 0; task < 2; ++task) {
-            ResultManifest manifest{{"q", 7, task, 0}, {}};
-            for (uint32_t bucket = 0; bucket < 4; ++bucket)
-                manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
-            selected.push_back(manifest);
-        }
-        tracker_contract(coalesced_plan,selected);
-        check(!runtime.ready(7));
-        for (const auto &manifest : selected) runtime.register_selected(tracked(manifest));
-        const auto &materialized = *runtime.complete(7);
-        check(materialized.generation == 1 && materialized.blocks.size() == 8 &&
-            materialized.statistics.port_partitions.at({0,3}).rows == 6);
-        check(runtime.complete(7)->generation == 1);
-        auto changed = selected; changed[0].outputs[0].bytes++;
-        rejects([&] { runtime.register_selected(tracked(changed.front())); });
-        check(runtime.materialization(7)->generation == 1);
-        check(!runtime.invalidate({"q", 7, 0, 9}));
-        check(runtime.invalidate(selected[0].identity) && !runtime.ready(7));
-        rejects([&] { runtime.register_selected(tracked(selected.front())); });
-        selected[0].identity.attempt_id = 1;
-        runtime.register_selected(tracked(selected.front()));
-        check(runtime.complete(7)->generation == 2);
-        check(!runtime.invalidate({"q", 7, 0, 0}));
-        std::cout << "PASS materialization, output tracking, source partitions and adaptive contracts\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+        task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};merge.tasks.push_back(task);
+    }
+    coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
+    shuffle_plan_adoption(coalesced_plan);
+    check(encode_plan(decode_plan(encode_plan(coalesced_plan,"q"),"q"),"q")==encode_plan(coalesced_plan,"q"));
+    auto split=coalesced_plan;std::swap(split.stages[1].tasks[0].inputs[0],split.stages[1].tasks[1].inputs[0]);
+    rejects([&]{validate_plan(split);});
+    auto incomplete=coalesced_plan;incomplete.stages[1].tasks[0].inputs.pop_back();
+    rejects([&]{validate_plan(incomplete);});
+    OutputTracker runtime(coalesced_plan, "q", std::string(64, 'a'));
+    std::vector<ResultManifest> selected;
+    for (uint32_t task = 0; task < 2; ++task) {
+        ResultManifest manifest{{"q", 7, task, 0}, {}};
+        for (uint32_t bucket = 0; bucket < 4; ++bucket)
+            manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
+        selected.push_back(manifest);
+    }
+    if (scenario == "inputs") { tracker_input_snapshot(coalesced_plan, selected); return; }
+    if (scenario == "job") { tracker_job_rebinding(coalesced_plan, selected); return; }
+    if (scenario == "locations") { tracker_location_rejections(coalesced_plan, selected); return; }
+    tracker_snapshot_lifetime(coalesced_plan, selected);
+    if (scenario == "snapshot") return;
+    tracker_contract(coalesced_plan,selected);
+    check(!runtime.ready(7));
+    for (const auto &manifest : selected) runtime.register_selected(tracked(manifest));
+    const auto &materialized = *runtime.complete(7);
+    check(materialized.generation == 1 && materialized.blocks.size() == 8 &&
+        materialized.statistics.port_partitions.at({0,3}).rows == 6);
+    check(runtime.complete(7)->generation == 1);
+    auto changed = selected; changed[0].outputs[0].bytes++;
+    rejects([&] { runtime.register_selected(tracked(changed.front())); });
+    check(runtime.materialization(7)->generation == 1);
+    check(!runtime.invalidate({"q", 7, 0, 9}));
+    check(runtime.invalidate(selected[0].identity) && !runtime.ready(7));
+    rejects([&] { runtime.register_selected(tracked(selected.front())); });
+    selected[0].identity.attempt_id = 1;
+    runtime.register_selected(tracked(selected.front()));
+    check(runtime.complete(7)->generation == 2);
+    check(!runtime.invalidate({"q", 7, 0, 0}));
+}
+
+TEST(Dataset, SelectedOutputGenerationAndInvalidation) { selected_output_contract("all"); }
+TEST(Dataset, SnapshotLifetime) { selected_output_contract("snapshot"); }
+
+TEST(Dataset, InputSnapshot) { selected_output_contract("inputs"); }
+TEST(Dataset, JobRebinding) { selected_output_contract("job"); }
+TEST(Dataset, LocationRejections) { selected_output_contract("locations"); }
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

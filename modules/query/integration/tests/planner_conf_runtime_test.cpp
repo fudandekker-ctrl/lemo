@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -67,8 +68,12 @@ void runtime_contracts() {
     check(SQLConf::testing_mode()==false && SQLConf::get()==fallback,"failed runtime replacement preserves the installed actual source");
 }
 }
-int main() {
-    try { runtime_contracts(); }
-    catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
-    return 0;
+
+TEST(NativePlannerConfRuntime, RuntimeContracts) {
+    runtime_contracts();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

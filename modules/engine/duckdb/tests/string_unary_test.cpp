@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include "lemo/catalyst/optimizer/constant_folding.hpp"
@@ -257,4 +258,53 @@ void restoration(){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;matrix(f);source_examples(f);contracts(f);custom_cast();restoration();});host.close();std::cout<<"Native unary string expressions passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystStringUnary, Matrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringUnary, SourceExamples) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        source_examples(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringUnary, Contracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystStringUnary, CustomCast) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        custom_cast();
+    });
+    host.close();
+}
+
+TEST(CatalystStringUnary, Restoration) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        restoration();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

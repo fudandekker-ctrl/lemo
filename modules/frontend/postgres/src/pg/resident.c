@@ -1,6 +1,7 @@
 /* PG 17.4 backend integration. PG memory/errors stay in the PG C layer;
  * C++ descriptors, transports and threads are behind the exception-safe ABI. */
 #include "internal.h"
+#include "field_contract.h"
 #include "lemo/common/query_trace.h"
 #include <time.h>
 #include <parser/parse_expr.h>
@@ -46,7 +47,7 @@ void lemo_pg_wait_fd(int fd) {
 static bool check_write_operation(char **value, void **extra, GucSource source) {
     (void)extra;
     (void)source;
-    if (!*value || (strlen(*value) == 32 && strspn(*value, "0123456789abcdef") == 32))
+    if (lemo_pg_valid_write_operation(*value))
         return true;
     GUC_check_errdetail("Write operation must be 32 lowercase hexadecimal characters.");
     return false;

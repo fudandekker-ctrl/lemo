@@ -1,6 +1,7 @@
 /* PostgreSQL owns catalog transactions, relation locks and invalidation. The
  * independent metadata service owns the irreversible business Schema commit. */
 #include "internal.h"
+#include "field_contract.h"
 #include <access/xact.h>
 #include <access/htup_details.h>
 #include <catalog/pg_namespace.h>
@@ -176,9 +177,9 @@ static void ddl_event_guard(void) {
 
 static void check_ddl_reply(void *reply,const char *operation,const char *mapping,
                              const char *source,const char *table) {
-    if(lemo_pg_ddl_count(reply)!=1 || strcmp(lemo_pg_ddl_text(reply,0,0),operation) ||
-       strcmp(lemo_pg_ddl_text(reply,0,1),mapping) || strcmp(lemo_pg_ddl_text(reply,0,2),source) ||
-       strcmp(lemo_pg_ddl_text(reply,0,4),table))
+    if(lemo_pg_ddl_count(reply)!=1 || !lemo_pg_ddl_identity_matches(
+       lemo_pg_ddl_text(reply,0,0),lemo_pg_ddl_text(reply,0,1),lemo_pg_ddl_text(reply,0,2),
+       lemo_pg_ddl_text(reply,0,4),operation,mapping,source,table))
         lemo_pg_unsupported("SQL DDL reply identity mismatch");
 }
 

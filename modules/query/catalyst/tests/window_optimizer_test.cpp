@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/collapse_window.hpp"
 #include "lemo/catalyst/optimizer/transpose_window.hpp"
 #include "lemo/catalyst/optimizer/eliminate_window_partitions.hpp"
@@ -227,7 +228,23 @@ void eliminate_contracts() {
     check(combined->execute(combined_result)->fast_equals(*combined_result), "combined structural rules remain stable on repeated execution");
 }
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ collapse_contracts(); transpose_contracts(); eliminate_contracts(); }); std::cout << "Window optimizer structural contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystWindowOptimizer, CollapseContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { collapse_contracts(); });
+}
+
+TEST(CatalystWindowOptimizer, TransposeContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { transpose_contracts(); });
+}
+
+TEST(CatalystWindowOptimizer, EliminateContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { eliminate_contracts(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

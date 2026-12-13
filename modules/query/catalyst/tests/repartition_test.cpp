@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/optimizer/collapse_repartition.hpp"
@@ -206,5 +207,23 @@ auto optimize_rule() {
 }
 
 }
-int main() { lemo::test::initialize_planner_conf();try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){descriptors();collapse_rule();return optimize_rule();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto advisory=access.borrow(root);check(advisory->num_partitions()==31 && advisory->opt_advisory_partition_size()==4096 && advisory->child()->stats({}).row_count==c::BigInt(17),"Root retains repartition keys, advisory and actual source statistics across frames");rejects([&]{make<c::OptimizeRepartition>()->apply(advisory);},"mutually exclusive");});std::cout<<"Repartition family, property visitors and CollapseRepartition/OptimizeRepartition passed\n";return 0;}
-catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(Repartition, Descriptors) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { descriptors(); });
+}
+
+TEST(Repartition, CollapseRule) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { collapse_rule(); });
+}
+
+TEST(Repartition, OptimizeRuleAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return optimize_rule();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto advisory=access.borrow(root);check(advisory->num_partitions()==31 && advisory->opt_advisory_partition_size()==4096 && advisory->child()->stats({}).row_count==c::BigInt(17),"Root retains repartition keys, advisory and actual source statistics across frames");rejects([&]{make<c::OptimizeRepartition>()->apply(advisory);},"mutually exclusive");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

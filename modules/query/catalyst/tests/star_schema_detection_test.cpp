@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/star_schema_detection.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -280,10 +281,32 @@ void metadata_boundaries(Fixture &f) {
         "source Inf/Inf uniqueness is NaN rather than exact-decimal proof");
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+
+TEST(CatalystStarSchemaDetection, SourceTopologies) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
         Fixture f;
-        source_topologies(f); access_and_selectivity(f); metadata_boundaries(f);
-        });std::cout << "StarSchemaDetection source topology, base access, selectivity, CBO and failure boundaries passed\n";
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+        source_topologies(f);
+    });
+}
+
+TEST(CatalystStarSchemaDetection, AccessAndSelectivity) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture f;
+        access_and_selectivity(f);
+    });
+}
+
+TEST(CatalystStarSchemaDetection, MetadataBoundaries) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture f;
+        metadata_boundaries(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

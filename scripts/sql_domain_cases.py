@@ -3,7 +3,7 @@ import json
 from collections import Counter
 
 
-def run(client, oracle, root, native_baseline):
+def run(client, oracle, root, native_baseline, *, subcase=None):
     prefix = """WITH o(id,k) AS (VALUES (1,1),(2,1),(3,2),(4,NULL::integer),(5,9)),
         r(k,g,v) AS (VALUES (1,10,7),(1,10,7),(1,20,NULL::integer),
                            (2,10,8),(NULL::integer,30,9)) """
@@ -86,16 +86,22 @@ def run(client, oracle, root, native_baseline):
             'unsupported correlated plan in DecorrelateInnerQuery: WithCTE' in issues[0]['M']), (statement,rows,issues)
     evidence.append({'name': 'shared_inner_cte', 'sql': inner_cte, 'sqlstate': '0A000', 'reason': 'correlated WithCTE'})
     for name, body in cases:
+        if subcase not in (None, name):
+            continue
         sql=prefix+body
         reference=sql.replace("'\\x0080ff'::bytea","from_hex('0080ff')")
         record=native_baseline(sql,reference=reference,ordered=False);record['name']=name;evidence.append(record)
     for name, body in errors:
+        if subcase not in (None, name):
+            continue
         sql=prefix+body
         reference=sql.replace('ORDER BY g,v NULLS LAST FETCH FIRST 1 ROW WITH TIES','QUALIFY rank() OVER(ORDER BY g,v NULLS LAST)=1')
         record=native_baseline(sql,reference=reference,ordered=False)
         assert record.get('sqlstate')=='XX000' and record.get('message')=='more than one row',(name,record)
         record['name']=name;evidence.append(record)
     for name, body in runtime_errors:
+        if subcase not in (None, name):
+            continue
         sql=prefix+('SELECT * FROM ('+body+') checked' if body.startswith('WITH') else body)
         record=native_baseline(sql,ordered=False);record['name']=name;evidence.append(record)
     for mode in ('force_custom_plan', 'force_generic_plan'):
@@ -103,6 +109,8 @@ def run(client, oracle, root, native_baseline):
         oracle('SET plan_cache_mode=' + mode)
         for kind, expression in [('scalar', '(SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST LIMIT $1 OFFSET $2)'),
                                  ('aggregate', '(SELECT count(*) FROM r WHERE r.k<o.k LIMIT $1 OFFSET $2)')]:
+            if subcase not in (None, mode + '_' + kind):
+                continue
             prepared = 'PREPARE domain_slice(bigint,bigint) AS ' + prefix + 'SELECT id,' + expression + ' FROM o ORDER BY id'
             oracle(prepared)
             _, issues, _, _ = client.query(prepared)
@@ -124,6 +132,8 @@ def run(client, oracle, root, native_baseline):
                         failures.append(name)
             client.query('DEALLOCATE domain_slice')
             oracle('DEALLOCATE domain_slice')
+    if subcase is not None and not evidence:
+        raise ValueError(f'unknown domain-adoption subcase: {subcase}')
     client.query('RESET plan_cache_mode')
     (root / 'domain-adoption.json').write_text(json.dumps({'cases': evidence, 'failures': failures}, indent=2) + '\n')
     assert not failures, ('parameter-domain acceptance failures', failures, str(root))

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/task_metrics.hpp"
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/rdd/shuffle_services.hpp"
@@ -151,7 +152,28 @@ void external_locking() {
     check(blocked && tm.accumulators().size()==41,"simultaneous read callbacks exclude writer, then writer resumes");
 }
 }
-int main() {
-    try { structure_registration();values_and_collection();temporary_metrics();rebuild_and_task_delegation();external_locking();std::cout<<"TaskMetrics source contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(TaskMetrics, StructureRegistration) {
+    structure_registration();
+}
+
+TEST(TaskMetrics, ValuesAndCollection) {
+    values_and_collection();
+}
+
+TEST(TaskMetrics, TemporaryMetrics) {
+    temporary_metrics();
+}
+
+TEST(TaskMetrics, RebuildAndTaskDelegation) {
+    rebuild_and_task_delegation();
+}
+
+TEST(TaskMetrics, ExternalLocking) {
+    external_locking();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

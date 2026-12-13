@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
@@ -279,7 +280,20 @@ void native_nodes() {
 }
 
 }
-int main() {
-    try { nodes_and_jobs();attempts();native_nodes();std::cout << "Stage nodes, factory and attempt contracts passed\n";return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n';return 1; }
+
+TEST(StageCore, NodesAndJobs) {
+    nodes_and_jobs();
+}
+
+TEST(StageCore, Attempts) {
+    attempts();
+}
+
+TEST(StageCore, NativeNodes) {
+    native_nodes();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

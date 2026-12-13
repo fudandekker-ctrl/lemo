@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -243,12 +244,53 @@ void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &
     rejects<std::invalid_argument>([]{create<RewriteAsOfJoin>(PlanningBorrow<const AsOfJoinBackend>{});},"native MinBy construction service is required");
 }
 }
-int main() {
-    try {const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+
+TEST(AsOfJoin, Descriptor) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
         d::DuckDB database(nullptr);
-        auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-        auto connection=lease.get();auto backend=create<lemo::NativeAsOfJoinBackend>(lease);
-        descriptor_contracts();factory_contracts(connection,backend);analysis_contracts(lease,backend);rewrite_contracts(backend);
-    });}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
-    return 0;
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto connection = lease.get();
+        auto backend = create<lemo::NativeAsOfJoinBackend>(lease);
+        descriptor_contracts();
+    });
+}
+
+TEST(AsOfJoin, Factory) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto connection = lease.get();
+        auto backend = create<lemo::NativeAsOfJoinBackend>(lease);
+        factory_contracts(connection, backend);
+    });
+}
+
+TEST(AsOfJoin, Analysis) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto connection = lease.get();
+        auto backend = create<lemo::NativeAsOfJoinBackend>(lease);
+        analysis_contracts(lease, backend);
+    });
+}
+
+TEST(AsOfJoin, Rewrite) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto connection = lease.get();
+        auto backend = create<lemo::NativeAsOfJoinBackend>(lease);
+        rewrite_contracts(backend);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

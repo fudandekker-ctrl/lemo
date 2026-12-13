@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -236,4 +237,24 @@ void nested_and_sort(){
     }
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){node_and_retry();having_and_outputs();nested_and_sort();});std::cout<<"Aggregate candidate resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystResolveAggregateFunctions, NodeAndRetry) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { node_and_retry(); });
+}
+
+TEST(CatalystResolveAggregateFunctions, HavingAndOutputs) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { having_and_outputs(); });
+}
+
+TEST(CatalystResolveAggregateFunctions, NestedAndSort) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { nested_and_sort(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

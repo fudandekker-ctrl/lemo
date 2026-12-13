@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "native_rdd_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
@@ -458,9 +459,23 @@ void exercise(const fs::path &root){
     heap.close();
 }
 }
-int main(){
+
+static int run_contract() {
     std::string pattern=(fs::temp_directory_path()/"lemo-native-local-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
     try{lemo::test::initialize_planner_conf();exercise(pattern);fs::remove_all(pattern);std::cout<<"Native Spark-partitioned LocalTableScan contracts passed\n";return 0;}
-    catch(const std::exception &error){std::cerr<<error.what()<<"\nfixture retained: "<<pattern<<'\n';return 1;}
+    catch(const std::exception &error){ADD_FAILURE() <<error.what()<<"\nfixture retained: "<<pattern<<'\n';return 1;}
+    return 0;
+}
+
+TEST(NativeLocalTableRdd, PartitionedLocalTableScan) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/analysis/resolve_aliases.hpp"
 #include "lemo/catalyst/analysis/alias_resolution.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
@@ -154,7 +155,21 @@ void run() {
     rejects([&] { make<CollationRulesRunner>(defaults,null_rule)->apply(project); });
 }
 }
-int main() {
+
+static int run_contract() {
     try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){run();}); std::cout << "ResolveAliases and Pivot contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystResolveAliases, AliasAndPivotBinding) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

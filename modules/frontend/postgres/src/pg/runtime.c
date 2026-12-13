@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "field_contract.h"
 #include <executor/tuptable.h>
 #include <commands/explain.h>
 #include <tcop/dest.h>
@@ -94,7 +95,7 @@ static bool next(ResidentState *state) {
     for(i=0;i<slot->tts_tupleDescriptor->natts;++i){const char *value;uint32_t bytes;int present=lemo_pg_session_cell(state->session,state->row,i,&value,&bytes);
         slot->tts_isnull[i]=(present==0);if(present<0)lemo_pg_unsupported("result row width mismatch");
         if(present){MemoryContext previous;char *input;
-            if(memchr(value,'\0',bytes))ereport(ERROR,(errcode(ERRCODE_CHARACTER_NOT_IN_REPERTOIRE),errmsg("lemo result contains NUL not representable in a PG scalar")));
+            if(lemo_pg_scalar_has_nul(value,bytes))ereport(ERROR,(errcode(ERRCODE_CHARACTER_NOT_IN_REPERTOIRE),errmsg("lemo result contains NUL not representable in a PG scalar")));
             previous=MemoryContextSwitchTo(state->row_context);input=pnstrdup(value,bytes);
             slot->tts_values[i]=OidInputFunctionCall(state->input[i],input,state->parameter[i],TupleDescAttr(slot->tts_tupleDescriptor,i)->atttypmod);MemoryContextSwitchTo(previous);
         }
@@ -108,7 +109,7 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
     ++runs;
     if(state->writing){
         if(!state->done && count>0){
-            if(XactIsoLevel!=XACT_READ_COMMITTED || IsTransactionBlock() || XactReadOnly ||
+            if(!lemo_pg_write_execution_allowed(XactIsoLevel==XACT_READ_COMMITTED,IsTransactionBlock(),XactReadOnly) ||
                (state->overwrite && IsInTransactionBlock(true)))
                 ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("lemo INSERT requires writable autocommit at READ COMMITTED")));
             ExecCheckPermissions(plan->rtable,plan->permInfos,true);
@@ -147,8 +148,9 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
     }
     dest->rStartup(dest,CMD_SELECT,portal->tupDesc);
     if(count>0 && !state->done){
-        if(XactIsoLevel!=XACT_READ_COMMITTED)lemo_pg_unsupported("business execution requires READ COMMITTED");
-        if(IsTransactionBlock() && !XactReadOnly)
+        const int admission=lemo_pg_read_execution_policy(XactIsoLevel==XACT_READ_COMMITTED,IsTransactionBlock(),XactReadOnly);
+        if(admission==1)lemo_pg_unsupported("business execution requires READ COMMITTED");
+        if(admission==2)
             ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("lemo business queries require autocommit or BEGIN READ ONLY")));
         ExecCheckPermissions(plan->rtable,plan->permInfos,true);
         if(!state->session){state->session=lemo_pg_session_start(lemo_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),lemo_partition_count,lemo_batch_rows,lemo_batch_bytes,&error);if(!state->session)lemo_pg_abi_error(&error);}

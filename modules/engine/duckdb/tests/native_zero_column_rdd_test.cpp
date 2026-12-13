@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -288,7 +289,8 @@ void native_rows(size_t n) {
         "actual native COUNTSTAR did not consume exact zero-column source row domain");
 }
 }
-int main(){
+
+static int run_contract() {
     try{
         lemo::test::initialize_planner_conf();
         e::PlanningHeapHost heap;
@@ -303,5 +305,18 @@ int main(){
         heap.invoke([&](e::PlanningOwnerAccess &) {auto root=util::ThreadContext::bind_root();rdd_layout(fixed);});
         heap.collect();heap.close();std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native zero-column output layout/typed projection/COUNTSTAR contracts passed\n";
-    }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+    }catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(NativeZeroColumnRdd, ZeroColumnLayoutAndRowCount) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

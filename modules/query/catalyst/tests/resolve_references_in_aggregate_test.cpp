@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -72,7 +73,8 @@ private:
 };
 auto attr(const std::string &name) { return make_node<UnresolvedAttribute>(std::vector<std::string>{name}); }
 }
-int main() {
+
+static int run_contract() {
     try {
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
         using namespace lemo::catalyst;
@@ -142,5 +144,18 @@ int main() {
         });
         std::cout << "ResolveReferencesInAggregate contracts passed\n";
         return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystResolveReferencesInAggregate, AggregateScopeAndDeferredBinding) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

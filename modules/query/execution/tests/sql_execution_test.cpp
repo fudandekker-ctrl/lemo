@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -569,13 +570,45 @@ void captured_thread_scope() {
     host.collect(); host.close();
 }
 }
-int main() {
-    try {
-        e::PlanningHeapHost host;
-        host.invoke([](e::PlanningOwnerAccess &) {
-            auto root = lemo::util::ThreadContext::bind_root(); lemo::test::initialize_planner_conf(); scopes_and_events(); finally_failure_precedence(); eager_command_integration();
-        });
-        host.collect(); host.close();
-        captured_thread_scope();
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkSqlExecution, ScopesAndEvents) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        scopes_and_events();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkSqlExecution, FinallyFailurePrecedence) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        finally_failure_precedence();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkSqlExecution, EagerCommandIntegration) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        eager_command_integration();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkSqlExecution, CapturedThreadScope) {
+    captured_thread_scope();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

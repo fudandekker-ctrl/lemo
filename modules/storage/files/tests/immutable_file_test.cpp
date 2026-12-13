@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <atomic>
 #include <filesystem>
@@ -24,7 +25,8 @@ void collision(const fs::path &source, const fs::path &target) {
     require(rejected, "existing destination was not rejected");
 }
 }
-int main() {
+
+static int run_contract() {
     const auto root = fs::temp_directory_path() / ("lemo-immutable-" + std::to_string(getpid()));
     try {
         require(fs::create_directory(root), "test directory already exists");
@@ -164,6 +166,19 @@ int main() {
         fs::remove_all(root);
         std::cout << "PASS exclusive durable local publication, collisions, concurrency, binary and empty files\n";
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n'; fs::remove_all(root); return 1;
+        ADD_FAILURE() << error.what() << '\n'; fs::remove_all(root); return 1;
     }
+    return 0;
+}
+
+TEST(ImmutableFile, CreateOncePublicationAndConcurrentWriters) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

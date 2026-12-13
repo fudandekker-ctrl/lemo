@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/common/native_engine_identity.hpp"
 #include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/execution/planning_heap.hpp"
@@ -296,4 +297,44 @@ void rint_specials(Fixture &f){
     auto expected=f.connection.Query("SELECT round_even(2.5::DOUBLE,0),round(2.5::DOUBLE)");check(expected->Collection().GetValue(0,0)!=expected->Collection().GetValue(1,0),"Rint mapping is not ordinary round");
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){Fixture f;matrix(f);contracts(f);precise_math(f);rint_specials(f);});host.close();std::cout<<"Native unary math family passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystUnaryMath, Matrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystUnaryMath, Contracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystUnaryMath, PreciseMath) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        precise_math(f);
+    });
+    host.close();
+}
+
+TEST(CatalystUnaryMath, RintSpecials) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        rint_specials(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

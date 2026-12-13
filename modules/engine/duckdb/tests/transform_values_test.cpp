@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include "lemo/catalyst/analysis/resolve_lambda_variables.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
@@ -338,4 +339,71 @@ void once_and_errors(Fixture &f){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;node_contracts(f);source_examples(f);resolution_and_rejections(f);nested_scopes(f);selected_batches(f);restore_lifetime(f);once_and_errors(f);});host.close();std::cout<<"TransformValues node/resolver/native map-list/Task/serde contracts passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystTransformValues, NodeContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        node_contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystTransformValues, SourceExamples) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        source_examples(f);
+    });
+    host.close();
+}
+
+TEST(CatalystTransformValues, ResolutionAndRejections) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        resolution_and_rejections(f);
+    });
+    host.close();
+}
+
+TEST(CatalystTransformValues, NestedScopes) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        nested_scopes(f);
+    });
+    host.close();
+}
+
+TEST(CatalystTransformValues, SelectedBatches) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        selected_batches(f);
+    });
+    host.close();
+}
+
+TEST(CatalystTransformValues, RestoreLifetime) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        restore_lifetime(f);
+    });
+    host.close();
+}
+
+TEST(CatalystTransformValues, OnceAndErrors) {
+    e::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        Fixture f;
+        once_and_errors(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

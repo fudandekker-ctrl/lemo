@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "completed_native_fixture.hpp"
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command_result_exec.hpp"
@@ -241,11 +242,25 @@ void lifetime() {
     batch.reset(); check(native.expired(), "last external native result batch releases the original Connection");
 }
 } // namespace command_result_fixture
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::test::physical::owner_run([] { command_result_fixture::logical_description_contracts(); command_result_fixture::contracts(); });
-        command_result_fixture::lifetime();
-        std::cout << "command_result_test passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CommandResult, LogicalDescriptionContracts) {
+    lemo::test::physical::owner_run([] {
+        command_result_fixture::logical_description_contracts();
+    });
+}
+
+TEST(CommandResult, Contracts) {
+    lemo::test::physical::owner_run([] {
+        command_result_fixture::contracts();
+    });
+}
+
+TEST(CommandResult, Lifetime) {
+    command_result_fixture::lifetime();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

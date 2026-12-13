@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Fixed Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // constraintExpressions.scala:24-30,66-69. These tests cover the permanent
 // transparent marker, not NormalizeNaNAndZero or NormalizeFloatingNumbers.
@@ -166,16 +167,23 @@ void native_transparency() {
 }
 } // namespace
 
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;host.invoke([](Access &) {
-            permanent_contract();
-            native_transparency();
-        });host.close();
-        std::cout << "TaggingExpression/KnownFloatingPointNormalized structure and native transparency passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+TEST(CatalystConstraintExpressions, PermanentContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        permanent_contract();
+    });
+    host.close();
+}
+
+TEST(CatalystConstraintExpressions, NativeTransparency) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        native_transparency();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

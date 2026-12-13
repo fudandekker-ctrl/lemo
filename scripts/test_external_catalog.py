@@ -11,13 +11,32 @@ import tempfile
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+EXTERNAL_CATALOG_CASES = (
+    'iceberg_discovery_read_only',
+    'hudi_discovery_read_only',
+    'management_identity_conflict',
+    'management_receipt_atomicity',
+    'legacy_receipt_name_reuse',
+    'iceberg_schema_spec_evolution',
+    'iceberg_missing_version_hint',
+    'iceberg_compressed_metadata',
+    'iceberg_source_offline',
+    'hudi_commit_refresh',
+    'hudi_empty_read_records',
+    'hudi_committed_read_records',
+    'committed_sources_after_service_restart',
+    'detach_receipt_after_reattach',
+)
+
 parser = argparse.ArgumentParser()
 parser.add_argument('binary', type=Path)
 parser.add_argument('service', type=Path)
 parser.add_argument('hudi', type=Path)
 parser.add_argument('iceberg_oracle', type=Path)
 parser.add_argument('hudi_oracle', type=Path)
+parser.add_argument('--case', choices=EXTERNAL_CATALOG_CASES)
 args = parser.parse_args()
+case = args.case
 ROOT = Path(__file__).resolve().parents[1]
 root = Path(tempfile.mkdtemp(prefix='external-catalog-', dir=ROOT / 'runs')).resolve()
 print('artifacts=' + str(root), flush=True)
@@ -98,18 +117,30 @@ def decode(text):
 
 ice = root / 'ice warehouse'
 hudi = root / 'hudi warehouse'
-(ice / 'analytics').mkdir(parents=True)
-(hudi / 'analytics').mkdir(parents=True)
 ice_table = ice / 'analytics/orders'
 hudi_table = hudi / 'analytics/orders'
-run([args.iceberg_oracle, 'create', ice_table])
-schema_file = root / 'schema.avsc'
-schema_file.write_text(json.dumps({'type': 'record', 'name': 'Row', 'fields': [{'name': 'x', 'type': 'long'}]}))
-run([args.hudi, 'create', hudi_table, schema_file, 'x'])
-# Isolate read-record contracts from the existing unescaped file-URI/space limitation.
 read_table = root / 'hudi-read-table'
-run([args.hudi, 'create', read_table, schema_file, 'x'])
-hudi_read_records(read_table, 'empty', False)
+schema_file = root / 'schema.avsc'
+needs_ice = case is None or case not in (
+    'hudi_discovery_read_only', 'hudi_commit_refresh', 'hudi_empty_read_records', 'hudi_committed_read_records',
+)
+needs_hudi = case in (None, 'hudi_discovery_read_only', 'hudi_commit_refresh', 'committed_sources_after_service_restart')
+if needs_ice:
+    (ice / 'analytics').mkdir(parents=True)
+    run([args.iceberg_oracle, 'create', ice_table])
+if needs_hudi or case in ('hudi_empty_read_records', 'hudi_committed_read_records'):
+    schema_file.write_text(json.dumps({
+        'type': 'record', 'name': 'Row', 'fields': [{'name': 'x', 'type': 'long'}],
+    }))
+if needs_hudi:
+    (hudi / 'analytics').mkdir(parents=True)
+    run([args.hudi, 'create', hudi_table, schema_file, 'x'])
+# Keep the Hudi read-record contract on a path without spaces.
+if case in (None, 'hudi_empty_read_records', 'hudi_committed_read_records'):
+    run([args.hudi, 'create', read_table, schema_file, 'x'])
+    if case in (None, 'hudi_empty_read_records'):
+        hudi_read_records(read_table, 'empty', False)
+
 service = None
 endpoint = None
 
@@ -139,8 +170,17 @@ def describe(name):
 
 try:
     start()
-    for alias, connector, warehouse in [('ice', 'iceberg-hadoop-local', ice), ('hudi', 'hudi-cow-local', hudi)]:
-        catalog('attach', alias, connector, warehouse, 'attach-' + alias)
+    if needs_ice:
+        catalog('attach', 'ice', 'iceberg-hadoop-local', ice, 'attach-ice')
+    if needs_hudi:
+        catalog('attach', 'hudi', 'hudi-cow-local', hudi, 'attach-hudi')
+    for alias, connector, warehouse, selected in (
+        ('ice', 'iceberg-hadoop-local', ice, 'iceberg_discovery_read_only'),
+        ('hudi', 'hudi-cow-local', hudi, 'hudi_discovery_read_only'),
+    ):
+        if case not in (None, selected):
+            continue
+
         catalog('attach', alias, connector, warehouse, 'attach-' + alias)
         catalog('attach', alias, connector, warehouse, 'other-' + alias, ok=False, contains='exists')
         info = shlex.split(catalog('describe-v2', alias))
@@ -154,112 +194,143 @@ try:
         cli('metadata-namespace', 'create', alias, 'new', 'bad-' + alias, ok=False, contains='read-only')
         cli('metadata-rpc', 'begin-read "' + alias + '" "analytics" "orders" "transaction" 0', ok=False, contains='metadata-only')
         cli('metadata-rpc', 'create "' + alias + '" "analytics" "bad" "op" 1 1 "x" 0 0 0 0', ok=False, contains='metadata-only')
-    catalog('attach', 'bad', 'unknown', ice, 'attach-bad', ok=False, contains='unsupported')
-    catalog('attach', 'local', 'iceberg-hadoop-local', ice, 'collision', ok=False, contains='internal')
-    catalog('attach', 'different', 'iceberg-hadoop-local', ice, 'attach-ice', ok=False, contains='changed')
-    catalog('create', 'ice', 'internal-collision', ok=False, contains='read-only')
-    # Internal and external management operation identities share one conflict domain.
-    catalog('create', 'legacy', 'global-op')
-    catalog('attach', 'collision2', 'iceberg-hadoop-local', ice, 'global-op', ok=False, contains='changed')
-    # Directory mutations and success receipts must roll back together.
-    with sqlite3.connect(root / 'service/catalog.db') as db:
-        db.execute("CREATE TRIGGER fail_attach BEFORE INSERT ON ice_management WHEN NEW.operation='attach-fault' BEGIN SELECT RAISE(ABORT,'injected attach receipt failure'); END")
-    catalog('attach', 'rollback', 'iceberg-hadoop-local', ice, 'attach-fault', ok=False, contains='receipt failure')
-    with sqlite3.connect(root / 'service/catalog.db') as db:
-        assert db.execute("SELECT COUNT(*) FROM external_catalogs WHERE name='rollback'").fetchone()[0] == 0
-        db.execute('DROP TRIGGER fail_attach')
-    catalog('attach', 'rollback', 'iceberg-hadoop-local', ice, 'attach-fault')
-    with sqlite3.connect(root / 'service/catalog.db') as db:
-        db.execute("CREATE TRIGGER fail_detach BEFORE INSERT ON ice_management WHEN NEW.operation='detach-rollback' BEGIN SELECT RAISE(ABORT,'injected detach receipt failure'); END")
-    catalog('detach', 'rollback', 'detach-rollback', ok=False, contains='receipt failure')
-    assert 'external' in shlex.split(catalog('describe-v2', 'rollback'))
-    with sqlite3.connect(root / 'service/catalog.db') as db:
-        db.execute('DROP TRIGGER fail_detach')
-    catalog('detach', 'rollback', 'detach-rollback')
-    # Old internal receipts must survive reuse of an internal name as external.
-    catalog('create', 'reused', 'old-create')
-    catalog('drop', 'reused', 'old-drop')
-    catalog('attach', 'reused', 'iceberg-hadoop-local', ice, 'new-external')
-    catalog('create', 'reused', 'old-create')
-    catalog('drop', 'reused', 'old-drop')
-    assert 'external' in shlex.split(catalog('describe-v2', 'reused'))
-    catalog('detach', 'reused', 'detach-reused')
-    before_ice, before_hudi = digest(ice), digest(hudi)
-    initial = describe('ice.analytics.orders')
-    initial_hudi = describe('hudi.analytics.orders')
-    assert initial['format'] == 'iceberg' and initial['source'] and initial['revision'] == 1
-    assert initial['columns'][0][1] == 'x' and initial['ownership'] == 'external'
-    assert initial_hudi['format'] == 'hudi' and initial_hudi['snapshot'] == 0
-    assert initial_hudi['columns'][0][1] == 'x' and '#instant=empty' in initial_hudi['version']
-    for alias in ['ice', 'hudi']:
+
+        before = digest(warehouse)
+        if alias == 'ice':
+            initial = describe('ice.analytics.orders')
+            assert initial['format'] == 'iceberg' and initial['source'] and initial['revision'] == 1
+            assert initial['columns'][0][1] == 'x' and initial['ownership'] == 'external'
+        else:
+            initial_hudi = describe('hudi.analytics.orders')
+            assert initial_hudi['format'] == 'hudi' and initial_hudi['snapshot'] == 0
+            assert initial_hudi['columns'][0][1] == 'x' and '#instant=empty' in initial_hudi['version']
         catalog('refresh', alias)
-    assert digest(ice) == before_ice and digest(hudi) == before_hudi, 'metadata description modified source files'
-    # Native publication, not a hand-written manifest fixture.
-    run([args.iceberg_oracle, 'evolve', ice_table])
-    expected = run([args.iceberg_oracle, 'verify', ice_table])
-    assert 'schema=2 specs=2' in expected
-    (ice_table / 'metadata/version-hint.text').write_text('1')  # Hadoop hints may lag publication.
-    (ice_table / 'metadata/999999-staged.metadata.json').write_text('not committed')
-    refreshed = describe('ice.analytics.orders')
-    assert len(refreshed['columns']) == 2 and len(refreshed['specs']) == 2
-    assert refreshed['source'] == initial['source'] and refreshed['revision'] == 3
-    assert refreshed['specs'][-1]['fields'][0][3] == 'bucket[32]'
-    assert refreshed['version'] != initial['version']
-    # A compressed next version must not silently return stale uncompressed metadata.
-    compressed = ice_table / 'metadata/v4.gz.metadata.json'
-    compressed.write_bytes(b'unsupported')
-    cli('metadata-describe-v2', 'ice.analytics.orders', ok=False, contains='compressed')
-    compressed.unlink()
-    hint = ice_table / 'metadata/version-hint.text'
-    hint.unlink()
-    cli('metadata-describe-v2', 'ice.analytics.orders', ok=False, contains='version-hint')
-    hint.write_text('1')
-    # Produce real Hudi commit metadata through independent Spark/Hudi.
-    data = root / 'input.parquet'
-    pq.write_table(pa.table({'x': pa.array([1, 2], pa.int64())}), data)
-    run([args.hudi_oracle, 'write', hudi_table, data, 'x'])
-    run([args.hudi_oracle, 'write', read_table, data, 'x'])
-    hudi_read_records(read_table, 'committed', True)
-    committed_hudi = describe('hudi.analytics.orders')
-    assert committed_hudi['version'] != initial_hudi['version'] and '#instant=empty' not in committed_hudi['version']
-    assert committed_hudi['snapshot'] == 0 and committed_hudi['schema_id'] == 0
-    before_ice, before_hudi = digest(ice), digest(hudi)
-    catalog('refresh', 'ice')
-    assert describe('ice.analytics.orders')['version'] == refreshed['version']
-    assert describe('hudi.analytics.orders')['version'] == committed_hudi['version']
-    assert digest(ice) == before_ice and digest(hudi) == before_hudi
-    # Unavailability is an IO error, not an empty catalog or a missing table.
-    offline = root / 'offline'
-    ice.rename(offline)
-    catalog('attach', 'ice', 'iceberg-hadoop-local', ice, 'attach-ice')  # Receipt replay does not recontact source.
-    cli('metadata-exists', 'ice.analytics.orders', ok=False, contains='unavailable')
-    cli('metadata-namespace', 'list', 'ice', ok=False, contains='unavailable')
-    catalog('refresh', 'ice', ok=False, contains='unavailable')
-    offline.rename(ice)
-    # Restart preserves attachment IDs and native identities, never materializing table rows.
-    old_id = shlex.split(catalog('describe-v2', 'ice'))[0]
-    stop()
-    start()
-    assert shlex.split(catalog('describe-v2', 'ice'))[0] == old_id
-    assert describe('ice.analytics.orders')['source'] == initial['source']
-    assert describe('hudi.analytics.orders')['version'] == committed_hudi['version']
-    with sqlite3.connect(root / 'service/catalog.db') as db:
-        assert db.execute('SELECT COUNT(*) FROM ice_tables').fetchone()[0] == 0
-        assert db.execute('SELECT COUNT(*) FROM ice_reads').fetchone()[0] == 0
-        assert db.execute('SELECT COUNT(*) FROM ice_operations').fetchone()[0] == 0
-        assert [r[1] for r in db.execute('PRAGMA table_info(external_catalogs)')] == ['id', 'name', 'connector', 'warehouse']
-    catalog('detach', 'ice', 'detach-ice')
-    catalog('detach', 'ice', 'detach-ice')
-    catalog('attach', 'ice', 'iceberg-hadoop-local', ice, 'attach-ice')
-    catalog('describe', 'ice', ok=False, contains='not registered')
-    catalog('attach', 'ice', 'iceberg-hadoop-local', ice, 'reattach-ice')
-    new_id = shlex.split(catalog('describe-v2', 'ice'))[0]
-    assert old_id != new_id
-    catalog('detach', 'ice', 'detach-ice')  # Old receipt must not detach new registration.
-    assert shlex.split(catalog('describe-v2', 'ice'))[0] == new_id
-    catalog('detach', 'ice', 'final-ice')
-    catalog('detach', 'hudi', 'final-hudi')
-    assert digest(ice) == before_ice and digest(hudi) == before_hudi, 'detach touched source data'
-    print('PASS native Iceberg/Hudi discovery, identity, evolution, restart, read-only fencing, source preservation and management replay')
+        assert digest(warehouse) == before, 'metadata description modified source files'
+
+    if case in (None, 'management_identity_conflict'):
+        catalog('attach', 'bad', 'unknown', ice, 'attach-bad', ok=False, contains='unsupported')
+        catalog('attach', 'local', 'iceberg-hadoop-local', ice, 'collision', ok=False, contains='internal')
+        catalog('attach', 'different', 'iceberg-hadoop-local', ice, 'attach-ice', ok=False, contains='changed')
+        catalog('create', 'ice', 'internal-collision', ok=False, contains='read-only')
+        # Internal and external management operation identities share one conflict domain.
+        catalog('create', 'legacy', 'global-op')
+        catalog('attach', 'collision2', 'iceberg-hadoop-local', ice, 'global-op', ok=False, contains='changed')
+
+    if case in (None, 'management_receipt_atomicity'):
+        with sqlite3.connect(root / 'service/catalog.db') as db:
+            db.execute("CREATE TRIGGER fail_attach BEFORE INSERT ON ice_management WHEN NEW.operation='attach-fault' BEGIN SELECT RAISE(ABORT,'injected attach receipt failure'); END")
+        catalog('attach', 'rollback', 'iceberg-hadoop-local', ice, 'attach-fault', ok=False, contains='receipt failure')
+        with sqlite3.connect(root / 'service/catalog.db') as db:
+            assert db.execute("SELECT COUNT(*) FROM external_catalogs WHERE name='rollback'").fetchone()[0] == 0
+            db.execute('DROP TRIGGER fail_attach')
+        catalog('attach', 'rollback', 'iceberg-hadoop-local', ice, 'attach-fault')
+        with sqlite3.connect(root / 'service/catalog.db') as db:
+            db.execute("CREATE TRIGGER fail_detach BEFORE INSERT ON ice_management WHEN NEW.operation='detach-rollback' BEGIN SELECT RAISE(ABORT,'injected detach receipt failure'); END")
+        catalog('detach', 'rollback', 'detach-rollback', ok=False, contains='receipt failure')
+        assert 'external' in shlex.split(catalog('describe-v2', 'rollback'))
+        with sqlite3.connect(root / 'service/catalog.db') as db:
+            db.execute('DROP TRIGGER fail_detach')
+        catalog('detach', 'rollback', 'detach-rollback')
+
+    if case in (None, 'legacy_receipt_name_reuse'):
+        catalog('create', 'reused', 'old-create')
+        catalog('drop', 'reused', 'old-drop')
+        catalog('attach', 'reused', 'iceberg-hadoop-local', ice, 'new-external')
+        catalog('create', 'reused', 'old-create')
+        catalog('drop', 'reused', 'old-drop')
+        assert 'external' in shlex.split(catalog('describe-v2', 'reused'))
+        catalog('detach', 'reused', 'detach-reused')
+
+    if case in (None, 'iceberg_schema_spec_evolution', 'iceberg_missing_version_hint', 'iceberg_compressed_metadata', 'committed_sources_after_service_restart'):
+        initial = describe('ice.analytics.orders')
+        run([args.iceberg_oracle, 'evolve', ice_table])
+        expected = run([args.iceberg_oracle, 'verify', ice_table])
+        assert 'schema=2 specs=2' in expected
+        (ice_table / 'metadata/version-hint.text').write_text('1')  # Hadoop hints may lag publication.
+        (ice_table / 'metadata/999999-staged.metadata.json').write_text('not committed')
+
+    if case in (None, 'iceberg_schema_spec_evolution', 'committed_sources_after_service_restart'):
+        refreshed = describe('ice.analytics.orders')
+        assert len(refreshed['columns']) == 2 and len(refreshed['specs']) == 2
+        assert refreshed['source'] == initial['source'] and refreshed['revision'] == 3
+        assert refreshed['specs'][-1]['fields'][0][3] == 'bucket[32]'
+        assert refreshed['version'] != initial['version']
+
+    if case in (None, 'iceberg_compressed_metadata'):
+        compressed = ice_table / 'metadata/v4.gz.metadata.json'
+        compressed.write_bytes(b'unsupported')
+        cli('metadata-describe-v2', 'ice.analytics.orders', ok=False, contains='compressed')
+        compressed.unlink()
+
+    if case in (None, 'iceberg_missing_version_hint'):
+        hint = ice_table / 'metadata/version-hint.text'
+        hint.unlink()
+        cli('metadata-describe-v2', 'ice.analytics.orders', ok=False, contains='version-hint')
+        hint.write_text('1')
+
+    if case in (None, 'hudi_commit_refresh', 'hudi_committed_read_records', 'committed_sources_after_service_restart'):
+        data = root / 'input.parquet'
+        pq.write_table(pa.table({'x': pa.array([1, 2], pa.int64())}), data)
+
+    if case in (None, 'hudi_commit_refresh', 'committed_sources_after_service_restart'):
+        initial_hudi = describe('hudi.analytics.orders')
+        run([args.hudi_oracle, 'write', hudi_table, data, 'x'])
+        committed_hudi = describe('hudi.analytics.orders')
+        assert committed_hudi['version'] != initial_hudi['version'] and '#instant=empty' not in committed_hudi['version']
+        assert committed_hudi['snapshot'] == 0 and committed_hudi['schema_id'] == 0
+
+    if case in (None, 'hudi_committed_read_records'):
+        run([args.hudi_oracle, 'write', read_table, data, 'x'])
+        hudi_read_records(read_table, 'committed', True)
+
+    if case in (None, 'committed_sources_after_service_restart'):
+        before_ice, before_hudi = digest(ice), digest(hudi)
+        catalog('refresh', 'ice')
+        assert describe('ice.analytics.orders')['version'] == refreshed['version']
+        assert describe('hudi.analytics.orders')['version'] == committed_hudi['version']
+        assert digest(ice) == before_ice and digest(hudi) == before_hudi
+
+    if case in (None, 'iceberg_source_offline'):
+        offline = root / 'offline'
+        ice.rename(offline)
+        catalog('attach', 'ice', 'iceberg-hadoop-local', ice, 'attach-ice')  # Receipt replay does not recontact source.
+        cli('metadata-exists', 'ice.analytics.orders', ok=False, contains='unavailable')
+        cli('metadata-namespace', 'list', 'ice', ok=False, contains='unavailable')
+        catalog('refresh', 'ice', ok=False, contains='unavailable')
+        offline.rename(ice)
+
+    if case in (None, 'committed_sources_after_service_restart'):
+        old_id = shlex.split(catalog('describe-v2', 'ice'))[0]
+        stop()
+        start()
+        assert shlex.split(catalog('describe-v2', 'ice'))[0] == old_id
+        assert describe('ice.analytics.orders')['source'] == initial['source']
+        assert describe('hudi.analytics.orders')['version'] == committed_hudi['version']
+        with sqlite3.connect(root / 'service/catalog.db') as db:
+            assert db.execute('SELECT COUNT(*) FROM ice_tables').fetchone()[0] == 0
+            assert db.execute('SELECT COUNT(*) FROM ice_reads').fetchone()[0] == 0
+            assert db.execute('SELECT COUNT(*) FROM ice_operations').fetchone()[0] == 0
+            assert [r[1] for r in db.execute('PRAGMA table_info(external_catalogs)')] == ['id', 'name', 'connector', 'warehouse']
+
+    if case in (None, 'detach_receipt_after_reattach'):
+        old_id = shlex.split(catalog('describe-v2', 'ice'))[0]
+        before_ice = digest(ice)
+        catalog('detach', 'ice', 'detach-ice')
+        catalog('detach', 'ice', 'detach-ice')
+        catalog('attach', 'ice', 'iceberg-hadoop-local', ice, 'attach-ice')
+        catalog('describe', 'ice', ok=False, contains='not registered')
+        catalog('attach', 'ice', 'iceberg-hadoop-local', ice, 'reattach-ice')
+        new_id = shlex.split(catalog('describe-v2', 'ice'))[0]
+        assert old_id != new_id
+        catalog('detach', 'ice', 'detach-ice')  # Old receipt must not detach new registration.
+        assert shlex.split(catalog('describe-v2', 'ice'))[0] == new_id
+        catalog('detach', 'ice', 'final-ice')
+        assert digest(ice) == before_ice, 'detach touched source data'
+
+    if case in (None,):
+        catalog('detach', 'hudi', 'final-hudi')
+        assert digest(ice) == before_ice and digest(hudi) == before_hudi, 'detach touched source data'
+
+    print('PASS external Catalog', case or 'complete workflow', root)
 finally:
     stop()
