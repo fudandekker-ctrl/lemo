@@ -116,6 +116,9 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 - [旧 Catalog 来源导出](guides/tables/catalog-query.md)：检查 Iceberg 来源的 Schema 和固定快照。
 - 验证环境：[Linux](testing/environments/linux.md)、[真实 HDFS](testing/environments/hdfs.md)、[真实 S3](testing/environments/s3.md)。
 
+
+模块直接 UT 完善任务从[统一标准与模块待办入口](testing/README.md#module-ut-tasks)开始；各模块当前基线和状态沿用统一事项总览的 `EPIC-MODULE-UT`，不在本页维护副本。
+
 ## 内容维护规则
 
 维护文档跟随功能和合同变化，不跟随每次开发活动。默认修改已有责任文档；新增文件前先确认它回答什么长期问题、由谁维护，以及现有文件为什么不能承载。一次任务、测试或合并本身不是新建文档的理由。

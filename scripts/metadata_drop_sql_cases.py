@@ -121,7 +121,11 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
             query('ROLLBACK')
 
     if case in (None, 'drop_reject_cascade', 'drop_reject_if_exists', 'drop_reject_managed_then_local', 'drop_reject_local_then_managed'):
-        query('CREATE TABLE public.drop_local_control (id integer)')
+        # An independent FDW provides a real unmanaged relation without executing
+        # local user data or requiring a second storage implementation.
+        query('CREATE FOREIGN DATA WRAPPER drop_control_fdw NO HANDLER')
+        query('CREATE SERVER drop_control_server FOREIGN DATA WRAPPER drop_control_fdw')
+        query('CREATE FOREIGN TABLE public.drop_local_control (id integer) SERVER drop_control_server')
         try:
             for case_id, sql in (
                 ('drop_reject_cascade', 'DROP TABLE ' + relation + ' CASCADE'),
@@ -137,12 +141,20 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
                     sql, rows, description, client.tags,
                 )
                 assert query('EXECUTE drop_plan') == [['3']], sql
-                assert query('SELECT COUNT(*) FROM public.drop_local_control') == [['0']], sql
+                assert query("SELECT c.relkind,pg_catalog.format_type(a.atttypid,NULL),w.fdwname "
+                             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid "
+                             "JOIN pg_catalog.pg_foreign_table f ON f.ftrelid=c.oid "
+                             "JOIN pg_catalog.pg_foreign_server s ON s.oid=f.ftserver "
+                             "JOIN pg_catalog.pg_foreign_data_wrapper w ON w.oid=s.srvfdw "
+                             "WHERE c.oid='public.drop_local_control'::pg_catalog.regclass "
+                             "AND a.attname='id' AND NOT a.attisdropped") == [['f','integer','drop_control_fdw']], sql
                 assert catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'") == [
                     (first_id, first_head)
                 ], sql
         finally:
-            query('DROP TABLE IF EXISTS public.drop_local_control')
+            query('DROP FOREIGN TABLE IF EXISTS public.drop_local_control')
+            query('DROP SERVER drop_control_server')
+            query('DROP FOREIGN DATA WRAPPER drop_control_fdw')
 
     if case in (None, 'drop_suspended_portal_lock'):
         client.socket.sendall(packet(b'P', ('drop_stmt\0SELECT user_id FROM ' + relation + '\0').encode() + struct.pack('!H', 0)) +

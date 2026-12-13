@@ -33,6 +33,49 @@
 
 UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、进程数或耗时。测试框架、部署脚本、文档检查归工程保障，按其自身边界验证，不计作 SQL 产品行为覆盖。层次之外分别描述所属行为、故障/容量等专项、依赖环境及资源成本；现有标签不能表达的属性先在场景说明中明确，不假称已有自动选择能力。
 
+<a id="module-ut-standard"></a>
+### 模块 UT 完善标准
+
+本标准用于按模块补强直接 UT；模块归属以[模块参考](../reference/modules.md)为准，任务当前事实和状态在[统一事项总览](../development/spark-tracker/index.html)的 `EPIC-MODULE-UT` 维护。测试入口数、场景数、覆盖率用于定位线索，不作为完成指标；不以“全部现有测试通过”代替职责盘点。
+
+| 阶段 | 必须交付的内容 |
+|---|---|
+| 固定范围和基线 | 模块、子职责、相关消费者、源码提交与未提交差异、既有注册和报告；区分已验证、确认缺口、尚未核查，不把未核查写成缺陷 |
+| 盘点职责与断言 | 为每项生产职责记录合同/源码依据、已有直接断言、新补断言或不适用理由、必要验证和剩余问题；以行为分组，不要求每个函数机械新增测试 |
+| 补充行为 | 按实际合同选择正常、空/NULL/重复、精确边界、非法输入/身份、合法与非法状态转换；适用时检查错误无副作用、幂等/重试预算、取消、未知结果、清理和失败后的复用；不适用项说明理由 |
+| 独立判错 | expected 来自有效合同、独立固定样例或固定版本参考，不用 actual 生成 expected。失败用例保留成功对照，并核对受保护状态；不只判断未崩溃或异常类型 |
+| 代码与隔离 | 直接调用生产逻辑，外部协作者使用窄替身。只做必要的私有可测试性提取，保持 Native 路径和语义；不另写一套只供测试使用的业务逻辑，不将真实跨模块交接改标签为 UT |
+| 审查与验证 | 代码集中完成、自检和独立静态审查后，通过正式入口统一编译并运行所选 UT；失败后按变化聚焦复验，最后补齐最终制品的证据。保留原资源、超时、数据及故障强度 |
+| 收尾 | 职责清单逐项有结论，附最终制品、实际报告、审查结论、未解决项、未验证范围及提交/发布状态；工程检查与产品 UT 分开计数 |
+
+模块 UT 任务默认只负责指定模块，不查看、运行或修复 IT/E2E。单模块自有 SQLite、DuckDB、本地文件或子进程按实际边界判断；不能仅因使用它们判为 IT，也不能仅因进程内运行判为 UT。发现真实交接所需证据时登记后续项，不自动扩大任务。
+
+发现生产缺陷、机制问题或需要修改公共协议、核心职责/恢复语义时，按 [AGENTS.md](../../AGENTS.md) 的范围规则先报告证据、影响和最小范围，再取得扩展授权；继续不依赖该决定的 UT 工作。不得削弱断言、换替身或修改 expected 后宣称原生缺陷已修复。范围外未闭合项可以独立转交，但必须保留原始失败及其对本次验收的限制。
+
+完成标准是：约定职责都有可判错的直接 UT 或明确适用边界，所需运行和独立审查证据已齐；阻塞范围内职责的缺口不得随总任务关闭。限定范围完成不代表整个产品、全部分支或真实交接已经验证。生产代码变化可能影响其他验证层时记录证据缺口并讨论下一步，不能把本轮只做 UT 解读为其他层自动通过。
+
+<a id="module-ut-tasks"></a>
+### 模块 UT 待办与新窗口入口
+
+新窗口先读本页的[统一标准](#module-ut-standard)，再到[统一事项总览](../development/spark-tracker/index.html)选择 `EPIC-MODULE-UT`，搜索下列任务编号；机器可读正文是[配套 JSON](../development/spark-tracker/spark-work-tracker.json)的 `issue_model.issues`。每项卡片维护当前基线、已完成范围、待核实项、下一步和验收证据；本表只作导航，不复制活动状态。
+
+| 任务编号 | 模块 | 责任范围 |
+|---|---|---|
+| UT-FOUNDATION | `modules/foundation` | common、configuration、planning_memory、transport |
+| UT-STORAGE | `modules/storage` | files、formats |
+| UT-CATALOG | `modules/catalog` | model、metastore、transaction、service、adapters；复用已完成的限定证据 |
+| UT-FRONTEND | `modules/frontend` | postgres、spark_sql；保留 PG 已完成范围，盘点其余职责 |
+| UT-ENGINE | `modules/engine` | duckdb、executor |
+| UT-QUERY | `modules/query` | 分析/规划、RDD/Task、调度、Shuffle、AQE、结果和集成适配；按实际职责分批 |
+| UT-CLUSTER | `modules/cluster` | 成员/容量、协议/客户端、Worker 承载 |
+| UT-APPLICATION | `modules/application` | 命令、Console、部署及角色组装/生命周期 |
+
+派单时可直接使用：
+
+> 请接手 `UT-<模块>`，先阅读 `docs/testing/README.md#module-ut-standard` 和统一事项总览中同编号任务的当前基线。按标准完善该模块直接 UT，并持续更新原任务卡的职责盘点、证据和剩余问题；只负责该模块，不查看、运行或修复 IT/E2E。允许必要的最小可测试性提取，生产缺陷扩展修复先讨论。先集中写代码和独立静态审查，最后通过正式入口统一编译测试。请完成到可验收交付或给出有证据的具体阻塞。提交/推送授权由派单者另行填写。
+
+登记任务不等于已经派单。不同窗口使用独立 worktree；接手前核对是否已有执行者，协调共享注册、文档及构建资源；公共文件冲突按最终行为合并，不覆盖别人的改动。只提交/推送实际获授权的范围，局部通过不拼成全仓通过。
+
 ### IT 框架与报告
 
 GoogleTest 是新增和迁移 IT 的标准框架。按可独立判定的交接行为注册具名 case，并由 runner 汇总每个 case 的结果。CTest 继续管理测试入口、资源及进程隔离，IT 外层超时统一为 300 秒。依赖既有脚本或独立进程的 IT 可由 GoogleTest 启动整个具名场景，保留原参数、故障注入、网络及外部服务夹具。此类报告按场景计数，场景内的多条断言共用一个结果。经正式 Spark SQL CLI 执行并校验公开行为的场景归 E2E。
@@ -240,6 +283,118 @@ ParameterSpellings 私有头文件提取已获用户确认。类定义原样移�
 覆盖率通过正式 runner 的可选插桩采集，仅针对上述四个控制面实现文件与本次选择的测试，不是全仓覆盖率，也不证明完整事件矩阵。首轮主 UT 全通过并成功导出 LLVM profile，但 runner 合同检查失败：覆盖率清单被静态检查当作重复源码归属；两个旧夹具未同步当前报告 layers 与可选测试选择行为。清单改为独立元数据，夹具同步当前合同，复验的 93 个 runner 合同 case、三个规划语义入口和模块边界检查均通过，证据目录为 runs/test-runner/20261212T171519Z-b9d47606。初始证据目录为 runs/test-runner/20261212T170047Z-dc386bcf。最终统一选择 20 个主测试入口加文档检查，报告位于 runs/test-runner/20261212T171728Z-a8181dec，最终状态及逐文件行/分支覆盖率以该报告为准。
 
 有界变异在独立完整源码副本中，分别关闭 TaskRuntime 的 cancel-first fence 与 Registry 的 registration 拒绝条件，正式 runner 的两个目标 case 均在预期断言失败；证据保存在上述目录的 mutation-evidence，原始报告同时保留。它只证明这两个断言能捕获对应突变，不是总体 mutation score。变异副本及构建已清理，回收 1,205,305,245 字节；主工作区源码未参与变异。独立 agent 静态审查已核对新增断言、注册、标签与覆盖率入口，未发现可操作问题；LLVM 运行结果、全部现有 UT 与完整 Worker/RPC 生命周期不在该静态审查结论内。
+
+<a id="pg-frontend-ut-completion"></a>
+#### PostgreSQL 前端 UT 完善
+
+目标状态：已完成（本轮直接 UT 范围）。用户最新明确本轮只完善直接 UT、必要的最小可测试性提取及目标 UT/覆盖率采集，E2E 放在后续修复；已有 E2E 失败保留记录，本轮不再追查、补测或修复，不将其作为继续扩展范围的理由。目标是完善 `modules/frontend/postgres` 的 UT，以行为契约与断言充分性判断完成；前一批 ABI/Python 补测仅是已有基础，不构成模块完成。覆盖率只用于定位待核查路径，不设覆盖率百分比完成门槛。范围包括两个 C++ ABI 实现、四个 PG backend C 实现，以及 `runtime/pg_frontend.py`、`runtime/catalog_binding.py` 的本地策略。固定 PG 内核与补丁不纳入 Lemo 自有代码插桩分母。采集方式见 [PG 覆盖率入口](runner.md#postgresql-前端覆盖率)。
+
+完成标准：
+
+- 每项生产职责明确输入、输出、不变量和调用方依赖的行为，具名用例直接调用生产实现，预期有独立依据。
+- 正常路径、边界与拒绝后无副作用有断言；Session/RPC 的查询和游标身份、状态通知、取消、重试、错误传播、流控及资源退出按实际行为补齐，不以空句柄和构造准入替代生命周期验证。
+- PG backend 的类型/参数、权限、Portal、目录事务及错误出口逐项核对可单测部分；确需真实 PG/RPC 的路径说明源码原因、具体测试及已有证据，不因依赖重就整体划出目标。
+- 审查断言能否发现对应行为被破坏；反例只违反目标条件，检查合法对照、失败后恢复以及必要的事件顺序。
+- 未覆盖、证据不足和机制未明确分别记录。本轮直接 UT 的必要行为或验证未完成时目标保持进行中；部分通过、静态审查和覆盖率提升均不构成模块完成。依赖真实 PG 的 E2E 缺口按用户最新范围明确留待后续，不声称直接 UT 已证明它们。
+- 集中完成代码、注册和文档及静态审查后，最后通过正式入口统一构建/测试，实际结果与模块完成判断分别报告。本目标不授权改变 PG Portal、RPC 或提交机制，普通兼容的私有可测试性整理不改变现有行为和状态所有者。
+
+| 生产职责 | 直接 UT（已通过的选定用例） | 真实交接与验收证据 |
+|---|---|---|
+| owned 查询、字段/作用域、类型和签名 | `pg_adapter` 保留既有语义组合；`pg_adapter_contract` 验来源/表/字段身份、analysis 计数与公开类型、wire 边界及失败恢复、DELETE/UPDATE/INSERT 模式和签名隔离；原三个 ABI 准入入口保留 | `pg_native_analyzer`、`pg_native_set_scope` 经 PG Query/ParamListInfo 进入 adapter，保护 DTO UT 无法证明的绑定交接 |
+| ABI 输入、读取上下文及 DDL 本地投影 | `pg_gateway_contract` 验非法准入、错误后恢复、来源 binding、DDL base/result 身份；两个 Session 构造准入保留 | `pg_gateway_transport` 新接入真实 gRPC 夹具；本地投影不证明远端提交 |
+| future/pipe、信号及异常 ABI | `pg_gateway_runtime` 验通知先于等待、重复通知与排空、非阻塞/CLOEXEC、销毁释放、helper 屏蔽信号与调用线程恢复、pending→success/failure、重复 poll、metadata 检查、销毁先等 helper、SQLSTATE/异常及错误缓冲区边界 | 生产 `RpcHandle` 已有请求回调为窄输入，不另造异步算法；真实 transport 完成和取消由 `pg_gateway_transport` 验证 |
+| Session 固定读取、身份、需求和退出 | `pg_session` 使用生产 `BasicSession<Client>` 和窄传输替身，验固定版本/表/Schema、读取重试、未知提交不重放、不伪造清理身份、状态错误、取批重试序号/游标、退避取消、错误 descriptor/batch、需求流控、空/NULL/NUL cell、排空/释放重试/独立 Session 取消、写确认矩阵与未知结果 operation | 别名仍固定 `ClusterClient`；`pg_gateway_transport` 验状态重试及长 fetch 续租；`pg_native_lifecycle` 验 PG 客户端取消和 Portal 生命周期 |
+| backend 类型与 GUC 准入 | `pg_backend_contract` 直接用 `field_contract.h`：全部 owned carrier、DECIMAL/UBigInt typmod 区别、unset/合法/非法 operation | `plan_adapter.c`、`resident.c` 保留 PG ERROR；真实类型定型/Describe 与 PG 缓存由 analyzer/Portal 场景验证 |
+| Portal 事务准入与标量可表示性 | 同一 backend UT 验只读事务/自动提交/隔离级别的拒绝顺序，写入必须可写自动提交，以及按字节范围检测 NUL | `runtime.c` 仍拥有 Portal/Slot、MemoryContext、DestReceiver、权限检查和 PG_TRY 清理；`pg_native_lifecycle` 的事务拒绝、部分 FETCH、取消后再用及客户端退出不可由纯策略 UT 替代 |
+| DDL 回包与目录恢复 | backend UT 分别破坏 operation/mapping/source/table 坐标，验证同名而不同身份不能匹配 | `ddl.c` 的目录锁/SPI、映射事务、持久 receipt 和确认需真实 PG/TM；`pg_iceberg_sql_ddl` 覆盖失败/回复丢失与映射恢复；helper 不代表已验证提交协议 |
+| PG Python 本地策略 | `pg_frontend_contracts` 验 quoting、CIDR、密码/环境、部署 ABI、init 无创建副作用；binding 字段域/唯一性、配置/名称拒绝先于 resolver、internal/external 组合保留身份 | 仅替换外部 resolver；真实启动、目录解析和存储读取分别归正式入口及其责任模块 |
+
+backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/ParseState、缓存计划与参数缺失/错误类型须由真实 backend 消费；`pg_portal_probe.c` 在正式 PG 夹具中检查 copyObject/nodeToString 的身份保持、Executor 围栏及参数错误。`runtime.c` 的 PG_TRY/MemoryContext/Slot、DestReceiver 和 ACL 依赖 PG 的所有权与 longjmp，不通过仿造 PG runtime 测试。`pg_resident_lifecycle.py` 已有 Bind/Describe 不提交、关闭未执行 Portal 清理和类型描述一致的具体断言；`test_pg_internal.py` 已有拒绝显式写事务、PREPARE 后撤权、列级 ACL 与目标版本无变化断言。`test_pg_iceberg.py --sql-ddl-only` 的 SchemaControl 代理在真实 TM/PG 交接处注入回复丢失与确认围栏。上述边界区分源码断言与实际运行结果，运行状态见下文；依赖真实 PG 的后续修复按用户最新范围留待 E2E 专项，不纳入本轮直接 UT 验收。
+
+`status_retry_contracts.hpp`、`result_event_contracts.hpp` 原先只有定义而无调用入口，不能作为已有 IT 证据；现已接入 `pg_gateway_transport`，两个真实 RPC case 已通过。其 HTTP/gRPC、信号和真实 backend 边界不与 UT 重复统计。
+
+私有提取保留同一生产实现：`pg_gateway_runtime.hpp` 保存原异步帮助和异常边界；`pg_session.hpp` 只将现有具体客户端参数化，生产仍使用 ClusterClient，poll/next/cell 由 C ABI 委派同一方法；`field_contract.h` 只承载原有纯准入与描述规则，PG 错误出口、目录提交及状态权威不变。固定 PostgreSQL 17.4 的 [xact.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/access/transam/xact.c) 已核对 IsTransactionBlock/IsInTransactionBlock 的只读状态观察；[numeric.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/adt/numeric.c) 已核对 make_numeric_typmod 的 precision/scale 与 VARHDRSZ 编码。Lemo 仍只传既有非负且不超过 38 的 scale，不宣称迁移 PG 全部 NUMERIC 域或事务机制。
+
+验证状态：生产 C++/PG 构建、11 个 C++ UT 入口（58 个具名 GoogleTest case 与五个原边界入口）、真实 RPC IT 的两个 case、9 个 Python UT、模块/文档与 runner 合同已通过。真实 PG 的 analyzer/lifecycle/network/internal 四项通过；SQL DDL 与 set-scope 两项在候选和 HEAD 控制制品上均失败，分别归 [Task83 空写入交接](../reference/protocols/task.md#task83-empty-table-output-handoff)及 [generic producer occurrence](../reference/rdd-core.md#generic-set-scope-producer-occurrence)，不在本目标自动实施机制修复。
+
+为取得被首个失败阻断的独立证据，新增 `pg_iceberg_schema_recovery --schema-recovery-only`，沿同一正式 fixture 验证 Schema 变更/映射/drop/create 恢复；原 `pg_iceberg_sql_ddl` 保留原全部分区类型场景和断言。`pg_native_set_scope` 改为记录所有 generic/custom、query/value 的独立结果后统一断言失败，原成功条件未放宽。组织补强已运行：set-scope 记录了完整 32 个组合（20 通过、12 失败），所有失败仍使入口非零退出。Schema 恢复组推进到列状态检查时，被 information_schema.columns 的辅助函数触发现有 local guard；夹具改用 pg_catalog 查询同一普通 BIGINT 列的名称/可空性/类型/默认值，期望保持不变。依据固定 PG 17.4 的 [columns view 定义](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/catalog/information_schema.sql)，该窄检查使用同一 pg_attribute/pg_attrdef 字段与 format_type/pg_get_expr，不声明支持任意 information_schema 查询。修订后恢复组已越过 Schema 变更阶段，随后 DROP 组的普通本地 CREATE 被当前受管 CREATE 门禁拒绝。控制对象改为另一 FDW 的非受管 foreign table，以目录查询验证列类型、关系种类和 FDW 归属不变，保留混合 DROP 的两种顺序及受管表身份/版本不变断言；修复同一循环的结果变量覆盖 rows() helper。产品门禁未变。DROP 夹具修订通过独立审查，运行已越过 DROP 组。CREATE 夹具另有同名结果变量覆盖目录 helper 的问题，已将 helper 一致改为 catalog_rows 并通过独立审查。随后真实 INSERT 断言失败，归 [新建类型表的 target projection](../reference/frontend.md#insert-target-projection-followup)。该错误及完整 set-scope 的 12 个失败均在 HEAD 五文件控制制品复现，后者失败坐标/SQLSTATE/消息一致，不推断为同一根因。候选已逐文件恢复，正式 prepare_dev.py 构建通过。恢复组失败之后的 CREATE 故障场景尚未执行。新增独立 `pg_iceberg_create_recovery --create-recovery-only` 沿同一正式环境执行 CREATE 准入拒绝、竞争提交、提交前/后退出、namespace/name 冲突、PG/metadata 重启和同名重建围栏，保留原完整入口及所有类型/写入断言。该入口明确不执行前置类型写入和动态数据生命周期，在结果中将相应能力标记为 false，不将其统计为通过；新入口已通过独立审查，正式运行也通过（报告 runs/test-runner/20261213T044705Z-34ca8b4d），但不代表前置类型/写入路径通过。用户随后收回到 UT 范围：尚未验证的 INSERT 产品修复已撤回，E2E 后续工作不再纳入本轮。直接 UT 新补读取上下文重试耗尽、同表来源/目标单次刷新并固定相同版本、取消消息传播、release 三次失败上限、写入 Submit 响应丢失保留原 operation/08007/不重放且不伪造 Query 清理身份，以及提交 principal/partitions 透传，已通过独立静态审查与首次统一 UT/覆盖率验证（runs/test-runner/20261213T050848Z-f98601d7）。九个生产路径中，三个私有策略/模板头已实际采集；四个 PG runtime C 文件明确未链接。依据遗漏线索再补 PendingFetch/等待消费背压期间同 Query 续租且无需求不取新批次，以及状态观测持续失败后 10 秒预算退出、不重放及诊断截断的直接 UT，保留生产等待预算。最终独立复审未发现可操作问题，正式统一直接 UT/覆盖率通过：11 个 C++ 入口包含 65 个具名 GoogleTest case 及五个原 ABI 边界入口，另有 9 个 Python case 全通过、无跳过；报告为 runs/test-runner/20261213T051311Z-22267278，Session 运行约 13 秒。覆盖率不作百分比验收：剩余非命中包括 OS 信号/pipe/fcntl 故障出口及依赖真实服务的 ABI 消费者，四个 PG C 文件仍明确未链接；不把这些写成直接 UT 已验证，也不因其存在继续本轮 E2E 修复。最终 runner 合同（95 case）、文档（12 case）和模块边界检查通过，报告为 runs/test-runner/20261213T051514Z-4e2cc4d7；文档零错误，既有过程措辞提示不作为产品验证。该完成结论严格按用户最新的直接 UT 范围，E2E 缺陷仍在各自 owner 保留，不宣称整个 PG runtime 或所有分支已经验证。
+
+#### Catalog 模块 UT 完善目标
+
+状态：本轮直接 UT 完善范围已完成。独立静态复审候选 `e56c18113a5192113e9afb58853c7b83dff78d9bf7e9ea6177ef985186c4a3d0` 未发现新增可操作问题；正式入口统一编译测试报告 `runs/test-runner/20261213T080820Z-411ccf38` 的 33 个入口全部通过（27 个 UT、6 个工程检查）：276 个产品 C++ GoogleTest、6 个既有 standalone UT、9 个 Java 场景，共 291 个直接测试场景；文档检查另有 12 个场景。日常 native/PG 构建报告 `runs/dev-prepare/b685b111233e-build-only/report.json` 通过。范围按 `modules/catalog` 的生产归属，覆盖下表可隔离的值、适配、持久状态和策略边界；只盘点和完善直接 UT，不查看、运行或修复 IT/E2E，不以覆盖率百分比验收。此前四部分的直接断言保留，本轮新增的 186 个具名 C++ UT 和 9 个 Java 适配场景均在上述报告通过。
+
+| 责任 | 直接 UT 入口与本轮断言 |
+|---|---|
+| metadata/catalog 值模型 | `metadata_model_contract` 及模型隔离夹具，见下节 |
+| InternalMetadata、CatalogStore、catalog wire | `internal_metadata_unit`、`catalog`、`catalog_gc`、`catalog_store_contract`、三个 write intent UT、`catalog_wire_unit`，见各节 |
+| CatalogClient | `catalog_client_unit`：21 个方法的请求/响应、endpoint/timeout、必填或可选 presence、不同冲突与不重放；共用私有 Operations 模板，传输用替身 |
+| metadata wire / MetadataClient | `metadata_wire_unit` / `metadata_client_unit`：完整字段、可选零值、NULL/空/binary 分区键、旧服务围栏、54 个客户端方法家族、错误/取消/读取/写入/维护/视图、分页和计数批次；传输用替身 |
+| Catalog RPC 适配 | `catalog_rpc_unit`：具名处理器路由、8 MiB 精确请求边界、错误映射及注册/停止/等待顺序；共用私有 Service 模板，Store/Server 均为替身，不启动服务 |
+| CatalogManager | 独立 C++23 `catalog_management_unit`：身份/名称/配置版本、管理回执幂等、namespace 属性、保留证据围栏，以及后项语句失败的完整回滚/重试 |
+| 原生 SQLite store | 独立 C++23 `iceberg_store_unit`：初始化与只读连接、事务返回失败/异常回滚、写入状态与 head CAS、历史 receipt/读 pin、对象及 Attempt 所有权、上传清单/绑定、DROP/GC 代次和 Schema client 记录；只调用 Store，SQLite 夹具无服务/metadata 文件 |
+| provider / 外部目录 | `catalog_provider_unit`：已捕获描述的纯读取/Schema 转换使用内存 FileIO；router 使用 fakeInternal，检查挂载回执、目录/符号链接、独立 v2 JSON、Hadoop hint/后继版本、版本身份/取消和缺失 Hudi bridge。真实 provider↔Store/manager 交接不作为 UT |
+| 引用解析 | `iceberg_references_unit`：受控 DuckDB FileIO、独立 Avro OCF 样例，保守保留已删除项、递归 metadata/statistics、去重与限制；使用该模块既有 native Avro 依赖，不打开数据文件 |
+| 文件发布 | `file_publication_unit`：fake Catalog/S3 验先决条件、PUT 前/后取消、未知确认、durable receipt/intent、恢复与精确回收；无 S3 网络 |
+| 旧内部事务 | `internal_transaction_unit` 及三个 transaction_admission UT：共用 Core，Catalog 与文件验证使用替身；真实私有日志检查幂等、状态恢复、追加重试、确认丢失不重放、abandon/reclaim 围栏和清理策略，不启动 RPC 或实际 Parquet 验证 |
+| 原生事务可隔离算法 | `metadata_algorithms_unit`：类型/错误转换、取消与参数边界、seal 摘要/行数溢出、分区与覆盖范围、独立 Parquet 字段/统计/NULL 校验；不构造 Service，不贯通创建/提交/读取交接 |
+| warehouse / validation cache | `warehouse_validation_unit`：本地 Warehouse 的范围、不可变发布和 reader 行为；ValidatedFiles 使用 fakeWarehouse/fakeManifestCodec 验缺失/禁用回退、操作/选择/对象身份、私有 artifact 损坏、清理命名及符号链接保护。原生 Avro 编解码、HDFS 协议及 lease 进程交接不纳入 |
+| 视图元信息与发布 | `view_metadata_unit` / `view_publication_unit`：独立 v1 JSON、Schema/版本/属性/历史预算、流失败关闭与错误优先级；发布使用 fakeStore/fakeWarehouse 验前置条件、顺序及未知 CAS 核对 |
+| Hudi 生产适配 | `hudi_adapter_unit`：隔离 Java UT 复用 runner 验证的 native adapter 类，检查标量/nullable union、Schema 文本、SHA、durable properties 和历史写入 fence；不创建 HudiTable 或执行 Spark/oracle |
+
+两个独立未闭合项见[元信息服务记录](../reference/metadata-service.md#catalog-ut-发现的未闭合项)：Store 默认空参数漏查未修，显式空字符串测试不覆盖该默认调用；原生 Avro writer 超时未修，缓存替身测试不覆盖原生 codec。原始失败报告 `runs/test-runner/20261213T080012Z-a7a51e81` 与超时报告 `runs/test-runner/20261213T080554Z-908943c0` 保留，不以最终绿测替代。
+
+验收按本表的直接责任、独立断言及实际报告，不等于所有实现分支或组件交接均已验证。原生 Service 完整创建/追加/提交/读取、provider/Store 交接、真实 HDFS/S3/Hudi、事务中途崩溃/断电、后台完整维护与多组件恢复属于未执行的交接/环境证据，不为补 UT 改标签或缩小原有 IT/E2E。
+
+本轮生产改动仅为私有可测试性提取：客户端/旧 RPC、内部事务/清理扫描、S3 发布、固定 provider 描述、ValidatedFiles、view publication 与原生纯算法共用原逻辑，Native 调用沿原路径；公开接口、协议、重试预算及状态权威不变。生产声明的完整语义仍归[模块职责](../reference/modules.md)、[元信息服务](../reference/metadata-service.md)及[旧 Catalog 合同](../reference/compatibility/catalog.md)。Avro 夹具按[1.12 OCF 规范](https://avro.apache.org/docs/1.12.0/specification/#object-container-files)独立构造，仅用于验证原解析入口，不向生产引入 codec。
+
+#### Catalog model 直接 UT
+
+状态：本轮直接 UT 补强已完成。新增 30 个具名 UT、两个原有模型隔离夹具，以及文档/模块边界检查均通过，报告为 runs/test-runner/20261213T055800Z-3e91e5d3；独立静态复审未发现可操作问题。既有模型夹具的写入输入补齐非空合法 Schema，保留原标记/字段断言，生产实现未改。范围仅 `modules/catalog/model` 的值模型、现有文本编解码与本地规范化，不扩展 Catalog 服务、metastore、事务或 IT/E2E。保留 `metadata_model` 和 `catalog_contracts` 的依赖隔离夹具；新增 `metadata_model_contract`，直接链接生产 `lemo_metadata_model`，禁止 RPC、存储执行器、CatalogStore 和 SQLite 依赖。
+
+| 生产职责 | 直接断言与独立依据 |
+|---|---|
+| 名称、属性、公开 Schema | 默认命名空间、大小写与非法标识；引号/反斜线保真、重复/保留属性拒绝；固定 v1 字符串、稳定字段 ID/类型/可空性及宽度边界 |
+| 写入描述 | append/PG receipt/COW/rewrite/row_delta 的独立 marker 与固定基准；命令专属属性及错误分类；typed/legacy partition 互斥与规范化，不推断服务端已接通这些写能力 |
+| 分区与选中文件 | NULL、空 bytes、含 NUL/高位 bytes 分开；整数/二进制排序、重复及累计字节限制；生产者输入不被编码器规范化修改；matched_rows 与 position delete 角色隔离、独立 v1 文件编码及 Seal 整体预算 |
+| 固定读取与 rewrite preview | table ID、metadata、snapshot 与 catalog revision 各自保留；preview v1/v2、无 pin 基准、候选个数/路径/字节/行数限制 |
+| 来源描述 | 历史 spec、default spec、源字段/分区字段坐标及名称唯一性；能力数量/唯一性；未知 transform 作为元信息保真，不等于具备执行资格 |
+
+断言依据为[元信息模型职责](../reference/modules.md#跨模块接口与实现隔离)、[元信息服务合同](../reference/metadata-service.md)、生产公开类型与版本化文本格式；固定编码样例独立于编码器输出，避免仅用对称 round-trip 证明兼容。编码器、解码器和规范化函数按各自已有合同断言，不将模型 codec 当作服务端完整校验。边界负例分别破坏目标条件，成功对照及后续新输入恢复共同检查。没有修改生产实现，不宣称远端提交、存储验证或恢复能力通过。
+
+#### Internal metadata 直接 UT
+
+状态：本轮直接 UT 补强已完成。27 个具名 UT、原有隔离夹具、文档及模块边界检查全部通过，报告为 runs/test-runner/20261213T062454Z-7cb9a1e4；独立静态复审未发现可操作问题。范围仅 `lemo_internal_metadata` 的自有快照/manifest 编解码、引用描述和校验读取，不扩展同目录的 CatalogStore、RPC、事务或 Iceberg provider，不查看或运行 IT/E2E。保留 `internal_metadata_contracts` 隔离夹具；新增 `internal_metadata_unit`，直接链接生产库并禁止 Store/RPC/完整存储/引擎/SQLite 依赖。
+
+| 生产职责 | 具名直接 UT 的主要依据与断言 |
+|---|---|
+| 版本与格式 | 独立 `LEMO_INTERNAL_TABLE 2` / `LEMO_INTERNAL_MANIFEST 1` 完整固定字节；空快照、parent/revision、字段 ID/类型/可空性、格式/尾随数据及严格无符号数字拒绝 |
+| 输入与累计限制 | 8 MiB 文档、16 KiB 字段、Schema/manifest 个数 10000 的合法上限与越界；摘要声明的百万文件上限及有符号行数/字节总量溢出；不把计数边界当成百万对象容量测试 |
+| 引用描述 | 固定 manifest 字节的 137 长度及独立 Python hashlib SHA-256 样例；文件/行数/字节汇总；引用路径、摘要大小/散列和三项统计各自参与相等判断 |
+| 固定读取 | 内存 FileIO 记录确切 URI 与顺序；元信息字节摘要、manifest 表身份和摘要统计必须匹配，跨 manifest 数据路径不能重复；首个失败即停止后续读取 |
+| Catalog 固定描述 | table ID、名称、revision、完整 Schema 分别校验；只返回 manifest 引用，不打开数据文件或隐式重写 URI；读取异常类型/消息传播及后续新读取恢复 |
+
+断言依据为[模块与自有格式职责](../reference/modules.md#内部表自有-transaction)、生产公开值合同及原固定版本编码。UT 通过只返回字符串的 FileIO 替身控制输入，不执行数据库、网络、真实文件或 Parquet 扫描；校验的是 manifest 元信息摘要及携带的数据文件描述，不宣称验证了数据文件实际内容、文件发布或提交恢复。生产实现未修改。
+
+#### CatalogStore 直接 UT
+
+状态：本轮直接 UT 补强已完成。新增 15 个具名 UT、原有 6 个 UT 场景，以及文档/模块边界检查全部通过，报告为 runs/test-runner/20261213T064120Z-0e4cbb36；独立静态复审未发现剩余可操作问题。范围限 `lemo_catalog` 的 SQLite 持久化后端；不扩展 RPC、client、事务或 Iceberg provider，不查看或运行 IT/E2E。保留既有 `catalog`、`catalog_gc` 和写入意图直接 UT；新增 `catalog_store_contract`，仅链接生产 Store、SQLite 及测试框架，禁止服务、传输与引擎依赖。每个 case 使用独立临时数据库，成功清理，失败保留路径。
+
+| 职责与缺口 | 本轮直接断言 |
+|---|---|
+| 请求恢复读取 | 未知与历史无 intent 的回执分别处理；引号/反斜线身份、Schema 顺序和完整类型保真；Prepared/Committed/Aborted 与重建后的请求；损坏及非规范载荷拒绝且状态不变 |
+| rebase 状态转换 | 身份/Schema/修订号/metadata 变更约束、未来版本和历史 Schema 不匹配；失败保留旧载荷与 seal；成功仅清 seal、保留所有权/发布证据；缺失 intent 的恢复、终态精确重放及 aborted 围栏 |
+| 持久事务原子性 | 仅在测试数据库注入 SQLite trigger：提交回执失败回滚新快照、列、head、receipt 和 intent 状态；引用组成员后项失败回滚描述和前项，移除故障后允许新输入恢复 |
+| 预留、历史与引用组 | 输入拒绝不留意图/所有权；累计 URI 字节上限回滚整批；backfill 后项冲突不留部分索引；组发布摘要/表身份、禁止嵌套、seal 描述不匹配、重复组与层次重放规则 |
+
+依据为[Catalog 持久化合同](../reference/compatibility/catalog.md)、生产公开接口及现有 durable write/rebase/reference 约束；断言直接读取持久公开状态，不以覆盖率百分比验收。SQLite trigger 故障只证明相应语句失败时的事务回滚，不证明断电、进程中途崩溃或磁盘故障恢复。未修改生产实现。
+
+#### Catalog wire 直接 UT
+
+状态：本轮直接 UT 补强已完成。新增 15 个具名 UT、文档及模块边界检查全部通过，报告为 runs/test-runner/20261213T064942Z-0f876c63；独立静态复审未发现可操作问题。范围为独立构建目标 `lemo_catalog_wire`，只调用生产转换函数，不启动服务、不打开数据库、不涉及 IT/E2E。`catalog_wire_unit` 链接模型、生产 wire 转换与既有 transport 值转换依赖，禁止 Store、client、RPC 宿主、执行器、完整存储和 SQLite 依赖。
+
+独立构造原生输入与 protobuf 输入，分别断言 Commit/Snapshot 完整身份、64 位修订号、19 种公开标量类型的具名枚举对应、Schema 顺序/字段 ID/类型/precision/scale/nullable，以及 PublishedFile 的完整或历史空摘要、ReferenceIndex 的顺序与重复项。显式 Prepared 与缺失状态分开，三个合法状态按具名 protobuf 枚举断言；未知传入状态和非法嵌套字段类型拒绝后仍能处理后续合法输入。此处“嵌套字段类型”指 Commit/Snapshot 内携带的 Schema 字段，不声明测试内部 Struct 树。
+
+依据为[模块转换职责](../reference/modules.md#跨模块接口与实现隔离)、Catalog protobuf 字段定义及公开值模型。空值、负修订号、重复项等按转换层保真处理，不将其视为通过 Store 业务准入，也不在此新增校验策略；默认消息、含 NUL 字符串和有符号边界用于检查转换损失。生产实现与协议未改；不以对称往返或覆盖率百分比代替独立字段断言。
 
 #### Dataset 输出选择
 

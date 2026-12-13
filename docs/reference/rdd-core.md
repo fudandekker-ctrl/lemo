@@ -1457,3 +1457,12 @@ prepare_native_grouped_final_inputs仍在更早阶段为SMJ形状插入Exchange�
 **断言与完成边界。** 原 --merge-join/native_sort_merge_join_rdd_execution 夹具新增SMJ→grouped COUNT五场景，同键默认/可选清理关闭、运行时空、改变分组键、LeftOuter（清理关闭）及各自制品重放。默认允许原Hash→Sort优化合法生成Complete；可选关闭必须走实际Partial/local Final；不兼容键和LeftOuter保实际Final Shuffle。检查actual producer/phase/group Hash、公开输出身份/类型、EP validation、两输入Hash Exchange与必要第三Exchange、声明Task选中域、owner释放，以及独立DuckDB SQL的NULL/重复/空行袋。保原资源/180秒入口，不宣称运行开销或性能收益。
 
 范围为普通Inner SMJ、既有scalar键/COUNT/真实native来源与phase资格；额外Join类型、复合/复杂分组及新函数族没有据本夹具获执行认证。源码完成，未编译、未运行任何测试/runner，parent集成验收保留。独立静态审阅采用完整tracked源码加完整diff的单独快照，同机器；覆盖local Final/Complete绑定、递归血缘、聚合编码及Join/聚合计算边界，未发现范围内可操作问题。未独立复核上游源码、未编译或运行，不替代端到端恢复/结果验证。
+
+<a id="generic-set-scope-producer-occurrence"></a>
+## generic set-scope 的 producer occurrence 待核查
+
+状态：L2 专项分析，待分配。`pg_native_set_scope` 的 `force_generic_plan`、query index 1、参数 4，在包含 MATERIALIZED CTE、相关 EXISTS 和 INTERSECT 的执行中返回 0A000：`native pass-through field has no actual producer occurrence`。拒绝位置是 `modules/query/integration/src/rdd_graph/column_binding.cpp` 的输入 occurrence 校验。准备/Describe 已返回 COUNT 的公开类型，实际执行尚未形成合法 producer 证明；不能以相同名称或载体类型替代 occurrence。PG UT 补强候选与恢复 HEAD `fe2a0a148` 的五个前端生产文件的控制制品均复现同一错误。
+
+下一步沿 captured LP、set-operation/相关子查询的 ExprId、RDD parent 和 column binding 追踪字段身份；区分前端 owned 描述、优化改写与实际 producer 映射，再核对固定 Spark 来源机制与反例。根因和最小修复范围尚未确认，不在 UT 目标中删除此校验或改写失败预期。完成条件为 generic/custom 与不同参数值的公开描述和实际结果保持一致，并具有完整生产者身份依据。测试入口记录完整独立矩阵后仍按原合同返回失败，不能把后续成功案例合成整项通过。
+
+完整矩阵对照补充：当前夹具执行 generic/custom × 4 query × 4 value，共 32 个独立组合，候选与 HEAD 五文件控制制品均为 20 通过、12 失败，失败坐标、SQLSTATE 与消息一致。query 1 的参数 4/0/2（两种模式共 6 项）为上述 occurrence 错误；query 1 的 NULL（2 项）为 `native Join requires the same qualified native Hash family on both inputs`；query 2 的 0/NULL（4 项）为 `native broadcast input requires a positive uncached actual native producer domain`。报告为 `runs/pg-ut-baseline-matrix/report/report.html`，两份原始矩阵分别为 `runs/pg-resident-yl2vo97h/native-set-scope.json` 与 `runs/pg-resident-dbx2h8mh/native-set-scope.json`。三类拒绝尚未证明有同一根因；后两类需分别核查 NULL/空输入下的 Hash qualification 和实际 producer domain，保留各自校验。

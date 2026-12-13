@@ -73,6 +73,35 @@ class Contracts(unittest.TestCase):
             self.assertEqual(runtime.report['core_coverage']['files']['task_runtime.cpp']['lines']['covered'], 1)
             self.assertTrue(Path(runtime.report['core_coverage']['export']).is_file())
 
+    def test_pg_coverage_exports_pg_manifest_and_unlinked_sources(self):
+        args = runner.parser().parse_args(['--pg-coverage', '--build-dir', 'build/pg-coverage'])
+        runtime = runner.Runner(runner.ROOT, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime.output = Path(temporary)
+            profiles = runtime.output / 'coverage' / 'profiles'
+            profiles.mkdir(parents=True)
+            (profiles / 'test.profraw').write_bytes(b'profile')
+            binary = runtime.output / 'native-test'
+            binary.write_bytes(b'binary')
+            runtime.report['main_registration'] = [{'command': [str(binary)]}]
+            commands = []
+            def command(argv, **kwargs):
+                commands.append(list(map(str, argv)))
+                return SimpleNamespace(stdout=json.dumps({'data': [{'files': [
+                    {'filename': str(runner.ROOT / 'modules/frontend/postgres/src/pg_gateway.cpp'), 'summary': {'lines': {'count': 2, 'covered': 1}}},
+                    {'filename': str(runner.ROOT / 'modules/frontend/postgres/src/pg_session.hpp'), 'summary': {'lines': {'count': 4, 'covered': 3}}}]}]}))
+            with patch.object(runtime, 'command', side_effect=command), patch.object(runner.shutil, 'which', side_effect=lambda name: '/llvm/' + name):
+                runtime.collect_core_coverage()
+            self.assertEqual(commands[0][1:3], ['merge', '-sparse'])
+            self.assertEqual(commands[1][1:3], ['export', str(binary)])
+            self.assertEqual(len(runtime.report['pg_coverage']['sources_sha256']), 9)
+            self.assertEqual(runtime.report['pg_coverage']['files'][str(runner.ROOT / 'modules/frontend/postgres/src/pg_gateway.cpp')]['lines']['covered'], 1)
+            self.assertEqual(runtime.report['pg_coverage']['files'][str(runner.ROOT / 'modules/frontend/postgres/src/pg_session.hpp')]['lines']['covered'], 3)
+            self.assertEqual(len(runtime.report['pg_coverage']['unlinked_sources']), 7)
+            self.assertTrue(all('/frontend/postgres/' in source for source in runtime.report['pg_coverage']['sources_sha256']))
+            self.assertIn(str(runner.ROOT / 'modules/frontend/postgres/src/pg_session.hpp'), runtime.report['pg_coverage']['sources_sha256'])
+            self.assertTrue(Path(runtime.report['pg_coverage']['export']).is_file())
+
     def setUp(self):
         from unittest.mock import patch
         isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': ''})

@@ -10,6 +10,9 @@
 | 如何扩展算子 | [扩展指南](extending-operators.md) |
 | 如何验证当前制品 | [测试规则](../testing/README.md)与[Runner](../testing/runner.md) |
 
+
+模块直接 UT 完善任务从[统一标准与模块待办入口](../testing/README.md#module-ut-tasks)开始；各模块当前基线和状态沿用统一事项总览的 `EPIC-MODULE-UT`，不在本页维护副本。
+
 ## 已知问题入口
 
 类型支持矩阵、公共列扩展与跨模式Shuffle一致性的待核实项见[类型交接待办](../design/types.md#type-boundary-followups)，分类和状态只在该owner维护。
@@ -20,6 +23,9 @@
 
 | 问题 | 唯一正文 |
 |---|---|
+| 新建类型表的 INSERT target projection | [前端待核查](../reference/frontend.md#insert-target-projection-followup) |
+| Task83 空写入交接 | [Task 协议待核查](../reference/protocols/task.md#task83-empty-table-output-handoff) |
+| generic set-scope 的 producer occurrence | [RDD 字段身份待核查](../reference/rdd-core.md#generic-set-scope-producer-occurrence) |
 | 子查询约束的日期广播裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-subquery-partition-pruning) |
 | 共享周聚合的日期分区裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-shared-aggregate-partition-pruning) |
 | 受管分区裁剪的性能与恢复验证 | [Runtime Filter 验证待办](../reference/optimizer-framework.md#runtime-filter-partition-pruning-validation) |

@@ -35,6 +35,10 @@ macro(lemo_register_storage_tests_part_087)
     set_tests_properties(pg_iceberg_tpcds_nightly_partition PROPERTIES TIMEOUT 7200 RUN_SERIAL TRUE)
     add_test(NAME pg_iceberg_tpcds_partition COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_tpcds_partition --scenario partitioned_tpcds_compaction -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --tpcds-partition)
     set_tests_properties(pg_iceberg_tpcds_partition PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+    add_test(NAME pg_iceberg_schema_recovery COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_schema_recovery --scenario schema_recovery -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --schema-recovery-only)
+    add_test(NAME pg_iceberg_create_recovery COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_create_recovery --scenario create_recovery -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --create-recovery-only)
+    set_tests_properties(pg_iceberg_create_recovery PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    set_tests_properties(pg_iceberg_schema_recovery PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_iceberg_sql_ddl --cases
       optional_column_schema_change
       add_column_reject_duplicate_lowercase add_column_reject_duplicate_uppercase add_column_reject_duplicate_quoted

@@ -108,5 +108,49 @@ else()
   add_test(NAME metadata_runtime COMMAND metadata_runtime_test $<TARGET_FILE:lemo-metadata>)
 endif()
 
+# Direct UTs stay in the owning C++23 build, without the service runtime.
+include(../../../cmake/GoogleTest.cmake)
+add_executable(catalog_management_test ../metastore/tests/catalog_management_test.cpp)
+target_link_libraries(catalog_management_test PRIVATE lemo_catalog_management)
+add_test(NAME catalog_management_unit COMMAND catalog_management_test)
+lemo_use_googletest(catalog_management_test catalog_management_unit)
+set_tests_properties(catalog_management_unit PROPERTIES TIMEOUT 30)
+
+add_executable(iceberg_store_unit_test ../metastore/tests/iceberg_store_unit_test.cpp)
+target_link_libraries(iceberg_store_unit_test PRIVATE lemo_iceberg_store)
+add_test(NAME iceberg_store_unit COMMAND iceberg_store_unit_test)
+lemo_use_googletest(iceberg_store_unit_test iceberg_store_unit)
+set_tests_properties(iceberg_store_unit PROPERTIES TIMEOUT 30)
+
+add_executable(view_metadata_unit_test ../metastore/tests/view_metadata_unit_test.cpp)
+target_link_libraries(view_metadata_unit_test PRIVATE lemo_iceberg_store)
+add_test(NAME view_metadata_unit COMMAND view_metadata_unit_test)
+lemo_use_googletest(view_metadata_unit_test view_metadata_unit)
+set_tests_properties(view_metadata_unit PROPERTIES TIMEOUT 30)
+
+add_executable(catalog_provider_unit_test ../metastore/tests/catalog_provider_unit_test.cpp)
+target_link_libraries(catalog_provider_unit_test PRIVATE lemo_internal_catalog)
+add_test(NAME catalog_provider_unit COMMAND catalog_provider_unit_test)
+lemo_use_googletest(catalog_provider_unit_test catalog_provider_unit)
+set_tests_properties(catalog_provider_unit PROPERTIES TIMEOUT 30)
+
+add_executable(warehouse_validation_unit_test ../metastore/tests/warehouse_validation_unit_test.cpp)
+target_link_libraries(warehouse_validation_unit_test PRIVATE lemo_iceberg_service)
+add_test(NAME warehouse_validation_unit COMMAND warehouse_validation_unit_test)
+lemo_use_googletest(warehouse_validation_unit_test warehouse_validation_unit)
+set_tests_properties(warehouse_validation_unit PROPERTIES TIMEOUT 30)
+
+add_executable(view_publication_unit_test ../metastore/tests/view_publication_unit_test.cpp)
+target_link_libraries(view_publication_unit_test PRIVATE lemo_iceberg_store)
+add_test(NAME view_publication_unit COMMAND view_publication_unit_test)
+lemo_use_googletest(view_publication_unit_test view_publication_unit)
+set_tests_properties(view_publication_unit PROPERTIES TIMEOUT 30)
+
+add_executable(metadata_algorithms_unit_test ../metastore/tests/metadata_algorithms_unit_test.cpp)
+target_link_libraries(metadata_algorithms_unit_test PRIVATE lemo_iceberg_service)
+add_test(NAME metadata_algorithms_unit COMMAND metadata_algorithms_unit_test)
+lemo_use_googletest(metadata_algorithms_unit_test metadata_algorithms_unit)
+set_tests_properties(metadata_algorithms_unit PROPERTIES TIMEOUT 30)
+
 # Share layer, ownership and resource metadata with the main test entry point.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/TestLabels.cmake")

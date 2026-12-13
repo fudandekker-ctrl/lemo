@@ -1,6 +1,31 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  metadata_algorithms_unit
+  internal_transaction_unit
+  view_publication_unit
+  warehouse_validation_unit
+  iceberg_references_unit
+  hudi_adapter_unit
+  catalog_provider_unit
+  file_publication_unit
+  view_metadata_unit
+  iceberg_store_unit
+  catalog_management_unit
+  catalog_rpc_unit
+  metadata_client_unit
+  metadata_wire_unit
+  catalog_client_unit
+  catalog_wire_unit
+  catalog_store_contract
+  internal_metadata_unit
+  metadata_model_contract
+  pg_gateway_transport
+  pg_backend_contract
+  pg_session
+  pg_gateway_runtime
+  pg_adapter_contract
+  pg_gateway_contract
   dataset_input_snapshot dataset_job_rebinding dataset_location_rejections dataset_snapshot_lifetime
   task_transition_execution task_transition_fetch task_transition_infrastructure
   parameter_spellings_alias_conflict parameter_spellings_repeatable parameter_spellings_role_isolation parameter_spellings_unknown
@@ -474,6 +499,8 @@ lemo_label_tests(resource_1
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution
 )
 lemo_label_tests(resource_2
+  pg_iceberg_schema_recovery
+  pg_iceberg_create_recovery
   native_read_planning
   spark_native_rdd
   pg_iceberg_master_scan pg_iceberg_master_scan_typed_partitions pg_iceberg_master_scan_join_pruning

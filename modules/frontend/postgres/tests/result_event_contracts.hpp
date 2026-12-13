@@ -52,8 +52,13 @@ private:
 };
 void verify_result_events(const NativeQuery &plan,const fs::path &file) {
     using namespace std::chrono_literals;
+    const auto previous=getenv("LEMO_FRONTEND_PG_RPC_TIMEOUT_MS");
+    const std::optional<std::string> saved=previous?std::optional<std::string>(previous):std::nullopt;
     setenv("LEMO_FRONTEND_PG_RPC_TIMEOUT_MS","10000",1);
-    struct Reset {~Reset(){unsetenv("LEMO_FRONTEND_PG_RPC_TIMEOUT_MS");}} reset;
+    struct Reset {
+        std::optional<std::string> saved;
+        ~Reset(){if(saved)setenv("LEMO_FRONTEND_PG_RPC_TIMEOUT_MS",saved->c_str(),1);else unsetenv("LEMO_FRONTEND_PG_RPC_TIMEOUT_MS");}
+    } reset{saved};
     const auto await=[](const auto &predicate) {
         const auto until=std::chrono::steady_clock::now()+5s;
         while(!predicate()){check(std::chrono::steady_clock::now()<until,"result event fixture gate expired");std::this_thread::sleep_for(1ms);}

@@ -27,6 +27,7 @@ int main() {
     lemo::MetadataWrite write;
     write.table.name = "orders";
     write.base_metadata = "metadata/00001.metadata.json";
+    write.schema = {{42, "id", {lemo::TypeKind::BigInt}, false}};
     write.pg_receipt = true;
     write.row_delta = lemo::MetadataRowDelta{Command::Merge, 123};
     std::stringstream request;
