@@ -22,8 +22,7 @@ def command(case, *, hdfs=False):
 class SharedSelection(unittest.TestCase):
     def test_only_reviewed_non_mutating_cases_share(self):
         self.assertIsNotNone(shared.shared_command(command('create_reject_default')))
-        for case in ('create_reject_inherits',
-                     'create_without_schema_privilege', 'create_crash_before_publication'):
+        for case in ('create_managed_table_lifecycle', 'create_crash_before_publication'):
             with self.subTest(case=case):
                 self.assertIsNone(shared.shared_command(command(case)))
         real = command('create_reject_default')
@@ -33,6 +32,75 @@ class SharedSelection(unittest.TestCase):
         self.assertIsNotNone(shared.shared_command(command('add_column_reject_default')))
         with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
             self.assertIsNone(shared.shared_command(command('create_reject_default')))
+
+    def test_basic_iceberg_groups_preserve_seed_and_topology_boundaries(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo',
+                '/deps', '/module', '/metadata']
+        identities = []
+        for flags in ([], ['--hdfs'], ['--real-hdfs', '--webhdfs-read']):
+            seeded = []
+            for case in ('out_of_range_pruning', 'matching_key_read', 'read_write_transaction_rejection',
+                         'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
+                identity, selected = shared.shared_command([*base, *flags, '--case', case])
+                self.assertEqual(selected, case)
+                self.assertEqual(identity, tuple([*base, *flags, '--shared-family', 'basic:seeded']))
+                seeded.append(identity)
+            self.assertEqual(len(set(seeded)), 1)
+            empty, _ = shared.shared_command([*base, *flags, '--case', 'insert_explain_admission'])
+            self.assertNotEqual(empty, seeded[0])
+            identities.append(seeded[0])
+        self.assertEqual(len(set(identities)), 3)
+        for case in ('initial_append_and_snapshot', 'prepared_empty_append',
+                     'read_restart_gc', 'read_close_journal_restart'):
+            self.assertIsNone(shared.shared_command([*base, '--case', case]))
+        for flags in (['--sql-ddl-only'], ['--master-scan', '/extension'], ['--hdfs', '--hdfs'],
+                      ['--webhdfs-read'], ['--rewrite-files']):
+            self.assertIsNone(shared.shared_command([*base, *flags, '--case', 'matching_key_read']))
+        with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
+            self.assertIsNone(shared.shared_command([*base, '--case', 'matching_key_read']))
+
+    def test_legacy_iceberg_read_keeps_its_own_seed_and_extension_identity(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo',
+                '/deps', '/module', '/metadata']
+        local = [*base, '--master-scan', '/extension']
+        real = [*base, '--real-hdfs', '--master-scan', '/extension']
+        identities = []
+        for command in (local, real):
+            identity, case = shared.shared_command([*command, '--case', 'legacy_master_read_fallback'])
+            self.assertEqual(identity, tuple([*command, '--shared-family', 'legacy-read']))
+            self.assertEqual(case, 'legacy_master_read_fallback')
+            identities.append(identity)
+            self.assertIsNone(shared.shared_command([*command, '--case', 'pinned_snapshot_and_expiration']))
+        self.assertNotEqual(*identities)
+        other, _ = shared.shared_command([*base, '--master-scan', '/other-extension',
+                                          '--case', 'legacy_master_read_fallback'])
+        self.assertNotEqual(other, identities[0])
+        self.assertIsNone(shared.shared_command([*base, '--case', 'legacy_master_read_fallback']))
+        self.assertIsNone(shared.shared_command([*local, '--sql-ddl-only', '--case', 'legacy_master_read_fallback']))
+
+    def test_local_ddl_admission_has_exact_seed_and_topology_boundaries(self):
+        from iceberg_shared_cases import SHARED_LOCAL_DDL_GROUPS
+        self.assertEqual(len(SHARED_LOCAL_DDL_GROUPS), 16)
+        for case, group in SHARED_LOCAL_DDL_GROUPS.items():
+            for flags in ([], ['--hdfs'], ['--real-hdfs', '--webhdfs-read']):
+                cmd=command(case)
+                cmd[-2:-2]=flags
+                identity, selected=shared.shared_command(cmd)
+                self.assertEqual(identity, tuple([*cmd[:-2], '--shared-family', group]))
+                self.assertEqual(selected, case)
+            missing=command(case);missing.remove('--sql-ddl-only')
+            self.assertIsNone(shared.shared_command(missing))
+        for case in ('drop_abort_before_publication','add_column_owner_search_path','create_published_restart_recovery'):
+            self.assertIsNone(shared.shared_command(command(case)))
+
+    def test_pg_snapshot_observes_owned_ddl_residue(self):
+        from resident_fixture_state import snapshot
+        for table in ('pg_event_trigger','pg_foreign_data_wrapper','pg_foreign_server','pg_constraint','pg_trigger'):
+            def state(value):
+                peer=Mock()
+                peer.query.side_effect=lambda sql: ([[value]] if 'FROM '+table+' ' in sql else [], [], None, None)
+                return snapshot(peer)
+            self.assertNotEqual(state('clean'),state('residue'),table)
 
     def test_native_selection_keeps_mutating_and_fault_families_independent(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module']
@@ -161,14 +229,21 @@ class SharedSelection(unittest.TestCase):
         self.assertIsNotNone(shared.shared_command([*resident,'--case','integer-types','--subcase','tinyint_sort_ascending_nulls_first']))
         self.assertIsNone(shared.shared_command([*resident,'--case','integer-types','--subcase','tinyint_foreign_mapping_rejection_and_restore']))
 
-    def test_catalog_selection_shares_only_four_reads_and_keeps_full_configuration(self):
+    def test_catalog_selection_preserves_seed_and_full_configuration(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_resident_catalog.py'),
                 '/bin/lemo', '/deps', '/module', '/extensions']
         for case in ('row_description', 'projection_aliases', 'bound_column_reads', 'compiled_source_identity'):
-            self.assertEqual(shared.shared_command([*base, '--case', case]), (tuple(base), case))
-        for case in ('prepared_snapshot_advance', 'rename_and_move_mapping', 'lost_submit_reply'):
+            self.assertEqual(shared.shared_command([*base, '--case', case]), (tuple([*base, '--shared-seed', 'original']), case))
+        for case in ('prepared_snapshot_advance', 'prepared_schema_change_fence', 'drop_and_rebind_mapping'):
             self.assertIsNone(shared.shared_command([*base, '--case', case]))
         self.assertIsNone(shared.shared_command([*base, '--case', 'row_description', '--extra']))
+        from resident_shared_cases import SHARED_CATALOG_SEEDS
+        for case, seed in SHARED_CATALOG_SEEDS.items():
+            identity, selected = shared.shared_command([*base, '--case', case])
+            self.assertEqual(selected, case)
+            self.assertEqual(identity, tuple([*base, '--shared-seed', seed]))
+        self.assertNotEqual(shared.shared_command([*base, '--case', 'lost_submit_reply'])[0],
+                            shared.shared_command([*base, '--case', 'invalid_text_datum'])[0])
         different = [*base]; different[-1] = '/other-extensions'
         self.assertNotEqual(shared.shared_command([*base, '--case', 'row_description'])[0],
                             shared.shared_command([*different, '--case', 'row_description'])[0])
@@ -582,7 +657,7 @@ class ResidentSpecializedSelection(unittest.TestCase):
         def peer_with(acl):
             peer = Mock()
             def query(sql):
-                rows = [['stable']] if 'FROM pg_roles' in sql or 'FROM pg_rewrite' in sql else [['object', json.dumps(acl)]]
+                rows = [['object', json.dumps(acl)]] if 'array_to_json' in sql else [['stable']]
                 return rows, [], None, None
             peer.query.side_effect = query
             return peer

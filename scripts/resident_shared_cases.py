@@ -78,9 +78,14 @@ def can_share_native_case(family, case):
             and case not in INDEPENDENT_NATIVE_CASES.get(family, ()))
 
 
-SHARED_CATALOG_CASES = frozenset({
-    'row_description', 'projection_aliases', 'bound_column_reads', 'compiled_source_identity',
-})
+SHARED_CATALOG_SEEDS = {
+    **{case: 'original' for case in ('row_description', 'projection_aliases', 'bound_column_reads', 'compiled_source_identity')},
+    **{case: 'advanced' for case in ('lost_submit_reply', 'lost_wait_reply', 'lost_fetch_reply', 'cancel_during_submit', 'cancel_during_fetch')},
+    'rename_and_move_mapping': 'renamed', 'invalid_source_options': 'renamed',
+    'invalid_text_datum': 'nul', 'row_exceeds_batch_bytes': 'wide',
+}
+SHARED_CATALOG_CASES = frozenset(SHARED_CATALOG_SEEDS)
+
 
 
 SHARED_SESSION_CASES = frozenset(('invalid_client_encoding', 'session_client_encoding', 'transaction_client_encoding_commit', 'transaction_client_encoding_rollback', 'session_partition_setting', 'local_partition_outside_transaction', 'transaction_partition_reset_reset_commit', 'transaction_partition_reset_reset_rollback', 'transaction_partition_reset_set_default_commit', 'transaction_partition_reset_set_default_rollback', 'prepared_session_isolation', 'discard_sequences', 'discard_temporary_objects', 'current_setting_known_default', 'current_setting_unknown_missing_ok', 'current_setting_unknown_default', 'current_setting_unknown_missing_disallowed', 'current_setting_known_missing_ok_true', 'current_setting_known_missing_ok_false', 'current_setting_known_null_missing_ok', 'current_setting_unknown_null_missing_ok', 'current_setting_null_name_default', 'current_setting_null_name_missing_disallowed', 'current_setting_null_name_missing_ok', 'current_setting_unknown_show', 'current_setting_unknown_set', 'current_setting_unknown_reset', 'set_config_assign_session', 'set_config_null_name_true', 'set_config_null_name_false', 'set_config_null_name_null', 'set_config_unknown_name_true', 'set_config_unknown_name_false', 'set_config_out_of_range_true', 'set_config_out_of_range_false', 'set_config_transaction_true_rollback', 'set_config_transaction_true_commit', 'set_config_transaction_false_rollback', 'set_config_transaction_false_commit', 'set_config_transaction_null_rollback', 'set_config_transaction_null_commit', 'set_config_null_local_commit', 'set_config_null_local_rollback', 'set_config_null_session', 'bounded_settings_query_partitions_minimum', 'bounded_settings_query_partitions_maximum', 'bounded_settings_query_partitions_below_minimum', 'bounded_settings_query_partitions_above_maximum', 'bounded_settings_query_partitions_non_integer_text', 'bounded_settings_query_partitions_fractional_text', 'bounded_settings_query_result_batch_rows_minimum', 'bounded_settings_query_result_batch_rows_maximum', 'bounded_settings_query_result_batch_rows_below_minimum', 'bounded_settings_query_result_batch_rows_above_maximum', 'bounded_settings_query_result_batch_rows_non_integer_text', 'bounded_settings_query_result_batch_rows_fractional_text', 'bounded_settings_query_result_batch_bytes_minimum', 'bounded_settings_query_result_batch_bytes_maximum', 'bounded_settings_query_result_batch_bytes_below_minimum', 'bounded_settings_query_result_batch_bytes_above_maximum', 'bounded_settings_query_result_batch_bytes_non_integer_text', 'bounded_settings_query_result_batch_bytes_fractional_text', 'read_only_settings_session_last_query_id_set', 'read_only_settings_session_last_query_id_set_default', 'read_only_settings_session_last_query_id_reset', 'read_only_settings_session_last_write_operation_set', 'read_only_settings_session_last_write_operation_set_default', 'read_only_settings_session_last_write_operation_reset', 'read_only_settings_session_last_ddl_operation_set', 'read_only_settings_session_last_ddl_operation_set_default', 'read_only_settings_session_last_ddl_operation_reset', 'write_operation_id_valid', 'write_operation_id_empty', 'write_operation_id_too_short', 'write_operation_id_too_long', 'write_operation_id_uppercase', 'write_operation_id_non_hex'))
@@ -89,11 +94,13 @@ SHARED_SESSION_CASES = frozenset(('invalid_client_encoding', 'session_client_enc
 SHARED_INTERNAL_CASES = frozenset({
     'grouped_source_reads', 'explain_is_read_only', 'unsupported_write_syntax',
     'explicit_transaction_rejection', 'native_read_result_types',
+    'write_probe_and_describe', 'constraint_and_trigger_rejection',
 })
 SHARED_CONSOLE_CASES = frozenset({
     'observe_compaction_state', 'observe_cluster_configuration', 'observe_external_services',
     'catalog_without_manifests', 'preview_without_manifests', 'compile_only_preview',
     'failed_binding_has_no_read_transaction', 'reject_multiple_statements',
+    'observe_external_pg_execution',
 })
 
 SHARED_SPARK_REJECTIONS = frozenset({

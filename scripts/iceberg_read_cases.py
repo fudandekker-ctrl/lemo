@@ -1,4 +1,4 @@
-"""Original Iceberg seed selection and COW assertions for both fixture paths."""
+"""Original Iceberg seed selection and read/COW assertions for both fixture paths."""
 from collections import Counter
 from decimal import Decimal
 
@@ -278,3 +278,50 @@ def check_cow_case(*, client, failed, json, location, oracle, query, read_write_
         query('DROP OWNED BY basic_cow_writer; DROP ROLE basic_cow_writer')
     if read_write_case is not None:
         return
+
+
+def check_basic_read_case(case, *, query, failed, location, first, faults):
+    """Original normal-workflow assertions, with a fresh session per shared case."""
+    insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+    if case == 'insert_explain_admission':
+        query('EXPLAIN ' + insert)
+        assert location() == first
+        failed('EXPLAIN ANALYZE ' + insert, '0A000')
+    elif case == 'out_of_range_pruning':
+        faults['scan_counts'] = []
+        assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 999::bigint') == [['0']]
+        scan_counts = faults.pop('scan_counts')
+        assert scan_counts == [(True, 0)], ('Iceberg planned a file outside its BIGINT bounds', scan_counts)
+    elif case == 'matching_key_read':
+        assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 1::bigint') == [['1']]
+    elif case == 'read_write_transaction_rejection':
+        failed('BEGIN; ' + insert, '25006')
+        query('ROLLBACK')
+    else:
+        raise ValueError(f'Unknown basic Iceberg read case: {case}')
+
+
+def check_read_fault_case(case, *, client, query, reads_drained, store, faults, expected):
+    """Original terminal read failure assertions; unknown cleanup retires the host."""
+    import sqlite3
+    if case == 'read_execution_abort':
+        reads_drained()
+        with sqlite3.connect(store / 'catalog.db') as db:
+            aborted_before = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0]
+        _, errors, _, _ = client.query("SELECT user_id + 9223372036854775807 FROM business.orders")
+        assert errors, 'source-dependent integer overflow unexpectedly succeeded'
+        reads_drained()
+        with sqlite3.connect(store / 'catalog.db') as db:
+            assert db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0] > aborted_before, 'failed source execution did not abort its acquired read'
+    elif case == 'read_begin_response_loss':
+        faults['drop_read_begin'] = True
+        rows, errors, _, _ = client.query('SELECT COUNT(*) FROM business.orders')
+        assert errors and not rows and not faults['drop_read_begin'], 'lost acquisition did not fail planning'
+        reads_drained()
+    elif case == 'read_end_response_loss':
+        faults['drop_read_end'] = True
+        assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+        reads_drained()
+        assert not faults['drop_read_end'], 'read end response loss not injected'
+    else:
+        raise ValueError(f'Unknown Iceberg read fault case: {case}')

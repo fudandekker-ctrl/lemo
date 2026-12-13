@@ -14,7 +14,7 @@ from test_pg_custom_scan import packet
 
 
 def exercise(binary, endpoint, store, root, schema, run, object_path, query, client,
-             frontend, reads_drained, new_client, faults, restart_frontend, fixture, *, case=None):
+             frontend, reads_drained, new_client, faults, restart_frontend, fixture, *, case=None, prepared=False, prepare_only=False):
     table = 'local.default.gc_orders'
     relation = 'business.gc_orders'
     drop = 'DROP TABLE ' + relation + ' RESTRICT'
@@ -89,9 +89,14 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
         return latest()[0]
 
     if case != 'drop_held_read_and_recreate':
-        first_id, first_head = create('sql-drop-first', write=True)
+        if prepared:
+            first_id, first_head = catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'")[0]
+        else:
+            first_id, first_head = create('sql-drop-first', write=True)
         query('PREPARE drop_plan AS SELECT COUNT(*) FROM ' + relation)
         assert query('EXECUTE drop_plan') == [['3']]
+    if prepare_only:
+        return
     if case in (None, 'drop_reject_view_dependency'):
         query('CREATE VIEW business.drop_dependency AS SELECT user_id FROM ' + relation)
         failed(drop, '2BP01')

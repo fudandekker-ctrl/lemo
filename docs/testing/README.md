@@ -116,9 +116,15 @@ pytest 随本次报告保存 JUnit XML。执行期间保留选集与结果检查
 
 #### 共享环境与 case 隔离
 
-Iceberg 普通 SQL DDL 中已逐项核查的 CREATE 与 ADD COLUMN 准入拒绝场景使用本轮 pytest session 拥有的共享环境，准入清单见 [iceberg_shared_cases.py](../../scripts/iceberg_shared_cases.py)，本地、模拟 HDFS 与真实 HDFS 按不同环境配置隔离。事务拒绝场景显式回滚；继承、权限、并发发布、崩溃与恢复场景保持独立。共享组沿原 PostgreSQL、Master、Worker 和 Metadata 入口启动，调用原拒绝断言；每个 case 使用新 PG 连接，前后核对 PG 对象、Catalog 表及 operation 基线，并确认读取作用域排空、服务存活和故障开关复位。单独选择一个 case 也会自行准备环境，不依赖其他 case 的执行顺序。
+Iceberg 普通 SQL DDL 中已逐项核查的 CREATE 与 ADD COLUMN 准入拒绝场景使用本轮 pytest session 拥有的共享环境，准入清单见 [iceberg_shared_cases.py](../../scripts/iceberg_shared_cases.py)，本地、模拟 HDFS 与真实 HDFS 按不同环境配置隔离。事务拒绝场景显式回滚；并发发布、崩溃与恢复场景保持独立，继承和权限只接纳下述明确复位的白名单。共享组沿原 PostgreSQL、Master、Worker 和 Metadata 入口启动，调用原拒绝断言；每个 case 使用新 PG 连接，前后核对 PG 对象、Catalog 表及 operation 基线，并确认读取作用域排空、服务存活和故障开关复位。单独选择一个 case 也会自行准备环境，不依赖其他 case 的执行顺序。
 
 Iceberg 分区静态/类型裁剪、多字段分区布局/拒绝/裁剪、分区键操作，以及 COW 准入、绑定、显式事务拒绝和零行写入的受审 case 也使用同一共享宿主。逐项清单与准备分组见 `SHARED_ICEBERG_READ_GROUPS`；本地/模拟 HDFS/真实 HDFS、扩展路径与完整启动参数仍分别隔离。只有准备过程完全相同的类型组合并组，带额外数据准备的 BIGINT、day instants 等保留各自基线。建表、种子写入和原准备断言只执行一次，执行路径调用原 case 断言；每项新 PG 连接，分别检查 Master 查询、Worker 容量/身份及活动读取租约排空。日志断言仍从真实服务日志的本次偏移读取，逐 case 证据另存独立目录。
+
+普通 Iceberg 读取中的 EXPLAIN 准入、越界裁剪、命中读取与事务内写入拒绝也通过上述宿主执行，独立路径与共享路径调用相同断言。EXPLAIN 保留空表种子，另外三项共用一次真实追加后的固定种子；三种存储拓扑各自隔离。空表组当前每种拓扑只有一项，不据接入共享宿主宣称减少启动次数；已追加种子组可在同一入口内复用；按既有执行顺序遇到独立场景仍关闭宿主，之后需要重新准备，不为复用重排测试。每项使用新连接，事务拒绝显式回滚，越界裁剪仍检查实际扫描文件数；普通真实 HDFS 保留 Metadata 的合法 IO，Master 原生读取组的禁止 Metadata WebHDFS 断言仍只适用于对应配置。真实追加及重启恢复场景保持独立，运行安全性与耗时收益尚待实际验证。
+
+读取执行失败、Begin 回复丢失、End 回复丢失三类场景也复用已追加种子组；沿用原错误／aborted 事务增长／故障消费断言，随后执行相同的完整状态及租约排空检查。故障未消费、历史未终结或清理未知时退出宿主，不接续下一项。旧版 Master 文件列表读取兼容检查使用独立三次追加种子，并保留实际三文件及兼容分支触发断言；本地与真实 HDFS 分开，其组内目前每种拓扑只有一项，不宣称减少启动次数。重启、GC、持有读取并推进快照的场景不准入。新增路径仅完成静态核对，未运行验证。
+
+Iceberg 另有 16 个局部 DDL case（含三种拓扑共 48 执行项）复用固定种子：DROP 拒绝/锁、ADD COLUMN 读者/Portal、CREATE 权限及继承拒绝分别分组。原断言不变，只有种子准备执行一次；继承拒绝保留真实父表。每项关闭连接并排空后检查完整 PG 目录，角色授权按本夹具精确名称 DROP OWNED/DROP ROLE；事件触发器、FDW/server、约束/触发器、角色成员关系也纳入已有 PG 快照，不通过清空 Catalog 记录复位。准备、断言、清理或基线失败均退出宿主；组内单项不宣称减少启动次数。
 
 [Iceberg 读取夹具](../../scripts/iceberg_read_environment.py)核对 PG 对象/映射、Catalog 全表逻辑记录和已登记对象内容摘要。已释放 pin 可以被正常回收；已有终态读取事务及固定表身份对应的读取历史必须保持原记录，新增读取也须终结并指向固定元信息；零行写入仅允许新增相互匹配、已 committed、保持原表头的 unchanged-write/result 回执，DELETE 行数必须为零，已有回执不能被改写。零行执行若登记了空 Attempt，只允许与本次 unchanged-write 对应、文件数为零且未确认物理文件的 namespace/Attempt/inventory 记录；上传记录等其他表不豁免。对象摘要只读取已确认内容的文件及表头，不把负 bytes 的预留 namespace 当成文件。其余持久状态变化、未释放读取、服务异常和故障开关未复位均停止共享；不通过删除 Catalog 历史来伪造复位。零行回执依据现有 `record_unchanged_write` / `finish_write` 合同，未改变产品提交机制。文件摘要检查属于 fixture 成本，不能当作查询纯执行耗时或直接宣称整体提速。
 
@@ -134,11 +140,11 @@ Resident 专项读取也沿同一宿主接入：分布式生成/Limit/Order/TopN
 
 GUC 五项复用原单 Worker 的早期会话夹具，不为了接入宿主继续执行后面的来源绑定。事务链的两个 oracle case 使用独立配置身份，只给这两个 case 准备同一 PG oracle 服务，逐项新参考连接并重做原参考断言；其他生命周期场景不附带该服务。普通局部 view/schema/procedure、扩展 handler 与来源 DDL 复位场景使用原清理断言，前后核对 [PG 目录基线](../../scripts/resident_fixture_state.py)；ACL 通过 PostgreSQL 默认权限及 JSON 元素排序比较语义，角色、对象身份、定义及映射不能跨 case 改变。SQL UDF 每项仍准备并检验原定义，关闭 case 连接后仅删除明确列出的夹具函数/sequence，再核对基线；不重写公共对象、绕过依赖或用 CASCADE 隐藏污染。失败或清理/基线未知时停止共享，未准入的 ACL、取消、进程故障、冷启动及动态 probe 编译场景继续独立。
 
-Resident Catalog 的 `row_description`、`projection_aliases`、`bound_column_reads`、`compiled_source_identity` 四个只读 case 也按同一所有权模型共享准备，调用与独立路径相同的 [Catalog 只读断言](../../scripts/pg_catalog_read_cases.py)。每项新建 PG 连接，保留原结果批次配置，前后核对固定 Iceberg 快照、代理故障状态、服务存活与查询/Worker 排空；推进快照、改变映射和响应丢失场景继续独立。
+Resident Catalog 的 13 项具名准入按初始、推进快照、改名、非法文本、超宽行五种种子隔离，新增 9 项调用与独立路径相同的 [RPC/映射/结果断言](../../scripts/pg_catalog_extra_cases.py)。每项新 PG 连接，保留原批次配置和错误、重放、取消断言；关闭后核对 PG 目录、代理故障消费、双 Catalog 逻辑记录、源文件摘要、服务及查询/Worker 排空。映射改名和 source 选项由原 finally 恢复；快照/schema 推进及删除重绑本身继续独立。
 
 基础整数、时间、时间戳、BLOB 与 UUID 的普通类型 case 使用相同只读 helper；来源映射修改和单独注册的协议专项继续独立。Resident 会话组准入原 77 项 `check_session_behavior` 检查，以及逐项列出的 270 项协议、事务、参数、Explain 和 cursor 检查；每项新连接，DuckDB 固定视图只准备一次，逐项新建 cursor。生命周期 helper 区分服务真实目录与 case 证据目录，Explain 无派发检查仍读取真实 Master 日志；对象/授权修改、动态 probe 编译、取消和进程故障继续独立。
 
-Internal 的四项只读/拒绝检查在原生与兼容模式分别共享，另加原生结果类型检查；保留原模式、两 Worker 和断言，新连接前后排空并核对完整 Catalog 逻辑记录及 warehouse 文件摘要。Console 的八项观察/编译/拒绝检查调用原断言，共享服务时核对种子 read transaction、manifest 基线和查询/Worker 排空；Web 历史、保留策略及其余专项继续独立。
+Internal 在原生与兼容模式分别共享 6 项只读/拒绝检查，另加原生结果类型检查；新增 probe/Describe 与约束/trigger 拒绝沿用原断言，前后检查完整 PG、Catalog 逻辑记录和 warehouse 文件摘要。probe 的原准备命令及编译行为保留在实际 case 执行内，使用独立 case 目录；本次修改和静态核对未执行该命令。Console 9 项观察/编译/拒绝检查复用服务，外部 PG 执行关闭连接后沿用 Iceberg 终态读取历史校验，固定对象和非读取 Catalog 状态不变；每项开始记录当前已确认读取历史，原八项仍要求自身不新增读取事务。等待读取事务终结、pin 释放及 Master/Worker 排空后检查 manifest 与对象摘要。Web 查询历史、结果保留/下载租约等其余专项继续独立。
 
 Spark INSERT 的 23 项准入拒绝 case 通过 [共享 writer 适配器](../../scripts/spark_sql_shared_writer.py) 使用原 pytest 资源生成器，原成功写入场景继续独立，切换前先关闭共享 writer。前后核对 Catalog 逻辑记录、warehouse 摘要、Master 查询及 Worker membership 资源记录。call 失败后关闭当前环境；清理未知阻止替代启动。此路径不另建进程控制宿主，原错误断言不变。
 
@@ -148,10 +154,10 @@ Spark INSERT 的 23 项准入拒绝 case 通过 [共享 writer 适配器](../../
 |---|---|
 | Resident 权限变更、取消、未准入生命周期、故障恢复及冷启动检查 | 会改变角色/ACL、服务或查询生命周期，不能只用新连接恢复基线 |
 | 其他尚无受审逐 case 复位入口的 Resident 专项 | 维护跨语句状态；目前不进入共享准入，不把尚未适配等同于永久不能共享 |
-| Iceberg 正向 DDL/DML、继承、锁/并发、快照与故障恢复 | 会改变 PG 对象、Catalog/operation、文件或服务状态；当前共享基线要求这些状态不变 |
+| Iceberg 正向 DDL/DML、未准入继承/权限/锁、并发、快照与故障恢复 | 会改变 PG 对象、Catalog/operation、文件或服务状态；当前共享基线要求这些状态不变 |
 | Internal 写入、resident catalog 的其余场景、external catalog 与未准入 console 专项 | 含提交/快照推进、目录或持久回执、响应丢失、Web 会话/保留策略等状态；没有覆盖这些状态的共享复位合同，继续原独立入口 |
 
-这些是当前准入边界，不是“三层之外”的新测试类别，也不改变 UT/IT/E2E 分类。未准入路径保留原准备和断言；后续扩大须核对实际 case，而非仅按入口名称归类。
+上述新增路径仅完成静态核查，未编译、运行或证明性能收益。这些是当前准入边界，不是“三层之外”的新测试类别，也不改变 UT/IT/E2E 分类。未准入路径保留原准备和断言；后续扩大须核对实际 case，而非仅按入口名称归类。
 
 环境按完整启动命令区分，只在本轮夹具中复用，不接管其他任务或历史运行的服务。根据实际收集的下一项判断最后一次使用，在该 case 的预算内关闭环境；进入独立场景或不同配置前也确认旧环境已关闭，避免额外占用未计账的服务资源。case 失败后退出该环境；只有原夹具确认清理完成才能重新创建，清理未知时阻止后续复用或替代启动，并保留现场。pytest session 结束负责兜底关闭；关闭失败仍作为失败报告。每项保留原 case ID、断言及单一超时预算，启动和执行不能各获得一份完整超时。
 

@@ -83,9 +83,12 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('binary',type=Path);p.add_argument('deps',type=Path);p.add_argument('module',type=Path);p.add_argument('extensions',type=Path)
     p.add_argument('--case', choices=CATALOG_CASES)
     p.add_argument('--shared-read-cases', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--shared-seed', choices=('original','advanced','renamed','nul','wide'), default='original', help=argparse.SUPPRESS)
     args=p.parse_args();case=args.case;assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.binary.resolve();install=args.deps.resolve()/'install'
     if args.shared_read_cases and case is not None:
         p.error('Shared Catalog fixture requires per-case requests')
+    if not args.shared_read_cases and args.shared_seed != 'original':
+        p.error('Seed selection is private to the shared host')
     root=Path(tempfile.mkdtemp(prefix='pg-resident-catalog-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='lemo-pg-catalog-'))
     processes=[];logs=[];clients=[];proxy=None;started=False;shared_workers=[]
     from e2e_shared_environment import FixtureTimings
@@ -149,6 +152,32 @@ def main():
         if args.shared_read_cases:
             from e2e_shared_environment import serve_shared_cases
             from pg_catalog_read_cases import run_catalog_read_case
+            from e2e_shared_environment import catalog_fixture_snapshot
+            from resident_fixture_state import snapshot as pg_snapshot
+            from resident_shared_cases import SHARED_CATALOG_SEEDS
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            if args.shared_seed != 'original':
+                table.overwrite(pa.Table.from_pylist([{'amount':99,'key':9,'label':'new'}],schema=arrow))
+                commit('advance',1,table.metadata_location)
+            if args.shared_seed in ('renamed','nul','wide'):
+                with table.update_schema() as update:update.rename_column('label','title')
+                renamed=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('title',pa.string(),nullable=False)])
+                table.overwrite(pa.Table.from_pylist([{'amount':7,'key':7,'title':'renamed'}],schema=renamed))
+                commit('rename',2,table.metadata_location)
+                query('ALTER FOREIGN TABLE business.lake RENAME COLUMN label TO title')
+            if args.shared_seed in ('nul','wide'):
+                table.overwrite(pa.Table.from_pylist([{'amount':8,'key':8,'title':'bad\0value'}],schema=renamed))
+                commit('nul-value',3,table.metadata_location)
+            if args.shared_seed == 'wide':
+                table.overwrite(pa.Table.from_pylist([{'amount':9,'key':9,'title':'x'*600}],schema=renamed))
+                commit('wide-value',4,table.metadata_location)
+            shared_uri=table.metadata_location
+            pg_baseline=pg_snapshot(client)
+            def durable_state():
+                return (catalog_fixture_snapshot(root/'catalog.sqlite',root/'catalog'),
+                        catalog_fixture_snapshot(root/'iceberg.sqlite',root/'warehouse'))
+            durable_baseline=durable_state()
+            allowed=frozenset(c for c,g in SHARED_CATALOG_SEEDS.items() if g==args.shared_seed)
             client.close()
             def drain_shared():
                 deadline=time.monotonic()+10
@@ -174,16 +203,23 @@ def main():
                 try:
                     drain_shared()
                     table.refresh()
-                    assert table.metadata_location==first_uri, 'Shared Catalog snapshot changed'
+                    assert table.metadata_location==shared_uri, 'Shared Catalog snapshot changed'
                     peer=Client(sockets/'.s.PGSQL.55439');client=peer
                     query('SET lemo.query_result_batch_rows=1; SET lemo.query_result_batch_bytes=512')
+                    assert pg_snapshot(peer)==pg_baseline and durable_state()==durable_baseline, 'Catalog baseline changed'
                     mark('case_execution')
-                    run_catalog_read_case(selected,peer,query,first_uri,case_root)
+                    if args.shared_seed=='original':
+                        run_catalog_read_case(selected,peer,query,first_uri,case_root)
+                    else:
+                        run_catalog_extra_case(selected,client=peer,query=query,proxy=proxy,empty_registry=empty_registry)
                     mark('case_cleanup')
+                    assert pg_snapshot(peer)==pg_baseline, 'Case changed PG mapping'
                     peer.close();peer=None
                     drain_shared()
                     table.refresh()
-                    assert table.metadata_location==first_uri, 'Read case changed Catalog snapshot'
+                    assert table.metadata_location==shared_uri, 'Read case changed Catalog snapshot'
+                    assert durable_state()==durable_baseline, 'Case changed durable Catalog/source state'
+                    with proxy.lock:proxy.callback_kind='read_context'
                     passed=True
                     return phases
                 finally:
@@ -194,7 +230,7 @@ def main():
                     },indent=2)+'\n')
             drain_shared()
             timing_phase('shared_environment')
-            serve_shared_cases(root,execute_read_case,SHARED_CATALOG_CASES)
+            serve_shared_cases(root,execute_read_case,allowed)
             return
         timing_phase('scenario_execution')
         query('SET lemo.query_result_batch_rows=1; SET lemo.query_result_batch_bytes=512')
@@ -216,42 +252,24 @@ def main():
             commit('advance', 1, second_uri)
 
         if case in (None, 'lost_submit_reply'):
-            mark=proxy.arm('submit_cursor_plan');_,errors,_,_=client.query('SELECT SUM(amount) AS total FROM business.lake')
-            assert errors and errors[0]['C']=='08006',errors
-            submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==1,submits
-            assert not proxy.matching(mark,'wait_query') and not proxy.matching(mark,'query_status') and not proxy.matching(mark,'cancel') and not proxy.matching(mark,'release')
-            empty_registry()
-            # An explicit retry is a new query and can complete normally.
-            assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('lost_submit_reply', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case in (None, 'lost_wait_reply'):
-            mark=proxy.arm('wait_query');assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
-            observations=proxy.matching(mark,'wait_query')
-            assert len(observations)>=2 and observations[0][1]==observations[1][1],observations
-            assert len(proxy.matching(mark,'submit_cursor_plan'))==1
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('lost_wait_reply', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case in (None, 'lost_fetch_reply'):
-            mark=proxy.arm('fetch_batch');assert query('SELECT amount,key,label FROM business.lake')==[['99','9','new']]
-            batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'fixture-pending')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('lost_fetch_reply', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case in (None, 'cancel_during_submit'):
-            accepted=threading.Event();release=threading.Event()
-            def hold_response():accepted.set();assert release.wait(3)
-            with proxy.lock:proxy.callback_kind='submit_cursor_plan';proxy.callback=hold_response
-            mark=proxy.arm('submit_cursor_plan')
-            client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n FROM business.lake\0'))
-            assert accepted.wait(3);client.cancel();time.sleep(.05);release.set()
-            _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors;empty_registry()
-            assert len(proxy.matching(mark,'submit_cursor_plan'))==1
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('cancel_during_submit', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case in (None, 'cancel_during_fetch'):
-            completed=threading.Event();release=threading.Event()
-            def hold_batch():completed.set();assert release.wait(3)
-            with proxy.lock:proxy.callback_kind='fetch_batch';proxy.callback=hold_batch
-            client.socket.sendall(packet(b'Q',b'SELECT amount FROM business.lake\0'))
-            assert completed.wait(3);client.cancel();time.sleep(.05);release.set()
-            _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors;empty_registry()
-            with proxy.lock:proxy.callback_kind='read_context'
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('cancel_during_fetch', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case == 'prepared_schema_change_fence':
             query('PREPARE fixed AS SELECT SUM(amount) AS total FROM business.lake')
@@ -273,63 +291,26 @@ def main():
             query('ALTER FOREIGN TABLE business.lake RENAME COLUMN label TO title')
 
         if case in (None, 'rename_and_move_mapping'):
-            relation_id = query("SELECT 'business.lake'::regclass::oid")
-            query('CREATE SCHEMA catalog_move')
-            query('ALTER FOREIGN TABLE business.lake RENAME TO lake_renamed')
-            try:
-                rows, errors, _, _ = client.query('SELECT title FROM business.lake')
-                assert not rows and [error['C'] for error in errors] == ['42P01'], (rows, errors)
-                assert query("SELECT 'business.lake_renamed'::regclass::oid") == relation_id
-                assert query('SELECT key,title FROM business.lake_renamed') == [['7', 'renamed']]
-                query('ALTER FOREIGN TABLE business.lake_renamed SET SCHEMA catalog_move')
-                try:
-                    assert query("SELECT to_regclass('business.lake_renamed') IS NULL") == [['t']]
-                    assert query("SELECT 'catalog_move.lake_renamed'::regclass::oid") == relation_id
-                    assert query('SELECT key,title FROM catalog_move.lake_renamed') == [['7', 'renamed']]
-                finally:
-                    query('ALTER FOREIGN TABLE catalog_move.lake_renamed SET SCHEMA business')
-            finally:
-                query('ALTER FOREIGN TABLE business.lake_renamed RENAME TO lake')
-                query('DROP SCHEMA catalog_move')
-            assert query('SELECT key,title FROM business.lake') == [['7', 'renamed']]
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('rename_and_move_mapping', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case in (None, 'invalid_source_options'):
-            oversized_source = 'x' * 257
-            for options in ("source ''", f"source '{oversized_source}'",
-                            "source 'lake', unknown_option 'x'",
-                            "source 'lake', mapping_id '" + 'x' * 96 + "'"):
-                sql = f'CREATE FOREIGN TABLE business.invalid_mapping (key integer) SERVER lemo OPTIONS ({options})'
-                rows, errors, _, _ = client.query(sql)
-                assert not rows and [error['C'] for error in errors] == ['0A000'], (sql, rows, errors)
-                assert query("SELECT to_regclass('business.invalid_mapping') IS NULL") == [['t']], sql
-            for source in ('', oversized_source):
-                sql = f"ALTER FOREIGN TABLE business.lake OPTIONS (SET source '{source}')"
-                rows, errors, _, _ = client.query(sql)
-                assert not rows and [error['C'] for error in errors] == ['0A000'], (sql, rows, errors)
-                assert query('SELECT key,title FROM business.lake') == [['7', 'renamed']]
-            query('ALTER FOREIGN TABLE business.lake OPTIONS (DROP source)')
-            try:
-                rows, errors, _, _ = client.query('SELECT key,title FROM business.lake')
-                assert not rows and [error['C'] for error in errors] == ['0A000'], (rows, errors)
-                assert 'requires source option' in errors[0]['M'], errors
-            finally:
-                query("ALTER FOREIGN TABLE business.lake OPTIONS (ADD source 'lake')")
-            assert query('SELECT key,title FROM business.lake') == [['7', 'renamed']]
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('invalid_source_options', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case in (None, 'invalid_text_datum', 'row_exceeds_batch_bytes', 'drop_and_rebind_mapping'):
             table.overwrite(pa.Table.from_pylist([{'amount':8,'key':8,'title':'bad\0value'}],schema=renamed));commit('nul-value',3,table.metadata_location)
 
         if case in (None, 'invalid_text_datum'):
-            _,errors,_,_=client.query('SELECT title FROM business.lake');assert errors and errors[0]['C']=='22021',errors;empty_registry()
-            assert query('SELECT SUM(amount) AS total FROM business.lake')==[['8']]
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('invalid_text_datum', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case in (None, 'row_exceeds_batch_bytes', 'drop_and_rebind_mapping'):
             table.overwrite(pa.Table.from_pylist([{'amount':9,'key':9,'title':'x'*600}],schema=renamed));commit('wide-value',4,table.metadata_location)
 
         if case in (None, 'row_exceeds_batch_bytes'):
-            query('SET lemo.query_result_batch_bytes=256');_,errors,_,_=client.query('SELECT title FROM business.lake')
-            assert errors and errors[0]['C']=='XX000',errors;empty_registry()
-            query('SET lemo.query_result_batch_bytes=2048');assert query('SELECT title FROM business.lake')==[['x'*600]]
+            from pg_catalog_extra_cases import run_catalog_extra_case
+            run_catalog_extra_case('row_exceeds_batch_bytes', client=client, query=query, proxy=proxy, empty_registry=empty_registry)
 
         if case == 'drop_and_rebind_mapping':
             query('SET lemo.query_result_batch_bytes=2048')

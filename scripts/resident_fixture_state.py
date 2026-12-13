@@ -12,6 +12,12 @@ def snapshot(peer):
     # PostgreSQL supplies version-correct default ACLs. Compare JSON elements as
     # a set order, so restoring PUBLIC grants does not confuse explicit/default ACLs.
     queries = {
+        'memberships': "SELECT roleid,member,grantor,admin_option FROM pg_auth_members ORDER BY roleid,member,grantor",
+        'event_triggers': "SELECT oid,evtname,evtevent,evtowner,evtfoid,evtenabled,evttags::text FROM pg_event_trigger ORDER BY oid",
+        'wrappers': "SELECT oid,fdwname,fdwowner,fdwhandler,fdwvalidator,fdwacl::text,fdwoptions::text FROM pg_foreign_data_wrapper ORDER BY oid",
+        'servers': "SELECT oid,srvname,srvowner,srvfdw,srvtype,srvversion,srvacl::text,srvoptions::text FROM pg_foreign_server ORDER BY oid",
+        'constraints': "SELECT c.oid,c.conrelid,c.conname,c.contype,c.convalidated,pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' ORDER BY c.oid",
+        'triggers': "SELECT t.oid,t.tgrelid,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal AND n.nspname !~ '^pg_' AND n.nspname<>'information_schema' ORDER BY t.oid",
         'roles': "SELECT oid,rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolconnlimit,rolvaliduntil,rolconfig FROM pg_roles ORDER BY oid",
         'schemas': "SELECT oid,nspname,nspowner,array_to_json(COALESCE(nspacl,acldefault('n',nspowner)))::text FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname<>'information_schema' ORDER BY oid",
         'relations': "SELECT c.oid,n.nspname,c.relname,c.relkind,c.relowner,c.reloptions::text,f.ftoptions::text,array_to_json(COALESCE(c.relacl,acldefault((CASE WHEN c.relkind='S' THEN 'S' ELSE 'r' END)::\"char\",c.relowner)))::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_foreign_table f ON f.ftrelid=c.oid WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' ORDER BY c.oid",
@@ -22,7 +28,7 @@ def snapshot(peer):
     result = {}
     for name, sql in queries.items():
         rows = checked_query(peer, sql)
-        if name != 'roles' and name != 'views':
+        if name in ('schemas', 'relations', 'columns', 'functions'):
             rows = [row[:-1] + [sorted(json.loads(row[-1]))] for row in rows]
         result[name] = rows
     return result

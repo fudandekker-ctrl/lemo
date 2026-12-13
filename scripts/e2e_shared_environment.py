@@ -88,10 +88,10 @@ def shared_command(command):
             return None
         return tuple(args[:-2]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident_catalog.py').resolve():
-        from resident_shared_cases import SHARED_CATALOG_CASES
+        from resident_shared_cases import SHARED_CATALOG_CASES, SHARED_CATALOG_SEEDS
         if len(args) != 8 or args[6] != '--case' or args[7] not in SHARED_CATALOG_CASES:
             return None
-        return tuple(args[:-2]), args[-1]
+        return tuple([*args[:-2], '--shared-seed', SHARED_CATALOG_SEEDS[args[-1]]]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident.py').resolve():
         from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES
         if len(args) == 7 and args[5] == '--subcase' and args[6] in SHARED_SESSION_GUCS:
@@ -111,6 +111,16 @@ def shared_command(command):
         flags = base[6:]
         if group == 'cow':
             if flags:
+                return None
+        elif group.startswith('ddl:'):
+            if (flags.count('--sql-ddl-only') != 1
+                    or any(flag not in ('--sql-ddl-only', '--hdfs', '--real-hdfs', '--webhdfs-read') for flag in flags)
+                    or len(set(flags)) != len(flags)):
+                return None
+        elif group.startswith('basic:'):
+            if (any(flag not in ('--hdfs', '--real-hdfs', '--webhdfs-read') for flag in flags)
+                    or len(set(flags)) != len(flags)
+                    or '--webhdfs-read' in flags and not any(flag in flags for flag in ('--hdfs', '--real-hdfs'))):
                 return None
         else:
             # Consume the extension path as a value; all other tokens are fixed flags.
