@@ -1329,6 +1329,9 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
     }
 }
 enum class OrdinarySortCases { Regular, Focused, MiddleLimit };
+util::CallSite sort_fixture_call_site() {
+    return {"native_range sort exchanges fixture", __FILE__};
+}
 void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers,
         OrdinarySortCases cases = OrdinarySortCases::Regular) {
     size_t serial=0;
@@ -1345,7 +1348,8 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
             (middle_limit ? "middle-global-limit" : "ordinary-sort-" + std::to_string(serial++));
         fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe((cases == OrdinarySortCases::Regular ? &sort_fixture_call_site
+            : native_read_stack_call_site_capture()),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
         std::string oracle_sql;
@@ -1467,7 +1471,7 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers, bool replay_only = false) {
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context = NativeSparkContext::create_native_safe((replay_only ? native_read_stack_call_site_capture() : &sort_fixture_call_site),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication app(runtime, context);
     d::DuckDB oracle_database(nullptr);

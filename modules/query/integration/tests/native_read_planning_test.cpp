@@ -106,6 +106,11 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
 }
 p::PlanIdentity identity() { return {p::PlanId(native_physical::compilation_identity()), 0}; }
 p::SessionId session_identity() { return p::SessionId(native_physical::compilation_identity()); }
+// Ordinary planning cases use named diagnostic origins; contracts() retains
+// the explicit real-stack capture check and concurrent request overrides.
+util::CallSite fixture_call_site() {
+    return {"native_read_planning fixture", __FILE__};
+}
 util::CallSite native_provenance_call_site() { return {"native provenance", "native provenance"}; }
 void actual_native_owner_provenance() {
     auto runtime = NativePlanningRuntime::create_native_safe();
@@ -308,7 +313,7 @@ void application_release_keeps_actual_observer_owner() {
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "true");
         conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "true");
         auto runtime = NativePlanningRuntime::create_native_safe();
-        auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context = NativeSparkContext::create_native_safe(&fixture_call_site,
             NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
         expired_runtime = runtime;
         auto application = std::make_unique<NativeReadPlanningApplication>(runtime, context);
@@ -428,7 +433,7 @@ void initial_broadcast_configuration() {
         defaults.conf->adaptive_auto_broadcast_join_threshold() == std::optional<int64_t>(10 * 1024 * 1024),
         "production broadcast defaults differ from the documented initial/runtime policy");
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto context = NativeSparkContext::create_native_safe(&fixture_call_site);
     auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
     e::PlanningHeapHost host;
     check(defaults.conf->dynamic_partition_pruning_reuse_broadcast_only(),
@@ -475,7 +480,7 @@ void initial_broadcast_configuration() {
 }
 void default_batch_assembly() {
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto context=NativeSparkContext::create_native_safe(&fixture_call_site);
     auto services=NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto conf=sql::internal::SQLConf::create_native_safe();
     e::PlanningHeapHost host;
@@ -614,7 +619,7 @@ private:
 };
 void default_pipeline_composition() {
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(&fixture_call_site,
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication application(runtime,context);
     const Schema schema{{1,"key",{TypeKind::BigInt},true}};
@@ -1793,7 +1798,7 @@ void mapped_required_read_contract() {
 void contracts() {
     auto conf = sql::internal::SQLConf::create_native_safe();
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context = NativeSparkContext::create_native_safe(&fixture_call_site,
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     auto host = std::make_shared<e::PlanningHeapHost>();
     NativeReadPlanningRoots roots;

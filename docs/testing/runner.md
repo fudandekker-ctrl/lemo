@@ -96,6 +96,12 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="aqe-it-shared-fixture"></a>
 ### IT 共享夹具
 
+普通规划组合夹具可通过既有 `set_call_site` 或 native-safe 函数指针回调提供具名测试来源，避免每个派生 RDD 重复解析本机调用栈；当前覆盖 AQE 链式结果、Expand、Sample Base/CountOther、Read Planning 的普通 context、Nested Full Outer Join 及普通 Sort Exchanges。生产调用栈采集、专门的真实栈断言和并发请求调用位置隔离检查保留。诊断这些链路时可在 runner 前设置 `LEMO_AQE_CHAIN_TIMING=1`，逐轮记录准备、初始规划、边界合同、结果工厂与拒绝检查、协调器创建、执行、oracle/断言及清理的互斥区间。该开关默认关闭，计时输出不是无观测性能成绩；恢复失败分支未单独拆出 oracle 和清理阶段。
+
+`native_rdd_sample_aggregate` 和 `native_rdd_sample_count_other` 显式使用 4 个聚合 Shuffle 分区，并检查降低后的每个 Stage 不超过 4 个 Task；它们验证小数据的跨分区语义，不承担默认 200 分区的规模验收。其他 Sample 分组及生产默认配置不因此改变。
+
+Sample 组合夹具可设置 `LEMO_SAMPLE_TIMING=1`，记录输入准备、并行规划墙钟、Worker 准备、协调器准备、实际执行、结果读取及显式清理；分别列出两个规划 profile 的累计耗时、oracle 耗时和 SQL 数量。profile 相互重叠，oracle 也嵌套在其中，不与总墙钟相加。`measured_wall` 截止汇总打印前，不包含随后局部对象的自动析构；失败路径不输出完整统计。该开关默认关闭，诊断轮次不作为无观测性能成绩。
+
 同一准入组至少选择两项，且每项原 `PROCESSORS` 已占满本次 `--jobs` 预算时，runner 才启用 run-local 共享夹具。资源有剩余时保留原并行路径，避免共享批次串行化或阻塞其他测试。准入表统一维护在 `tests/support/it_shared_cases.def`，C++ 夹具和 Python 适配共同消费；当前包括 AQE Source Driver/Extended Source Chains、Gather Join、Gather Sort、Aggregate、Aggregate Window、Sample/Generate、普通 Range、RDD Source、AQE 私有执行及 Range Preparation 共十个资源组。完整核查状态归[IT 台账](it-fixture-reuse.json)。
 
 共享组在独立 CTest 批次执行，原入口名称、GoogleTest 场景结果、`PROCESSORS`、`RUN_SERIAL` 和每入口 300 秒超时保留。单项选择、不同数据组以及 `LEMO_IT_SHARED_ENVIRONMENTS=0` 使用原独立进程路径；直接调用 CTest 不启用复用。多个共享组依次交给同一宿主实现，各组分别创建环境，不跨组保留服务。
