@@ -1,11 +1,18 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "execution_fixture.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "../src/shuffle_inputs.hpp"
 #include "../src/shuffle_input_filesystem.hpp"
 #include "../src/scan_preparation.hpp"
 
 namespace lemo::test::worker_contracts {
 namespace {
+// Declare after every future, before launching work: release the resource that
+// the loader needs before future destructors wait during exception unwinding.
+struct ReleaseReadPermit {
+    std::shared_ptr<void> &permit;
+    ~ReleaseReadPermit() { permit.reset(); }
+};
 bool has_download_staging(const std::filesystem::path &directory) {
     for(const auto &entry:std::filesystem::directory_iterator(directory))
         if(entry.path().filename().string().rfind(".lemo-download-",0)==0)return true;
@@ -54,8 +61,14 @@ void asynchronous_query_close_contract(DuckDBExecutor &executor,const std::files
     auto one=std::async(std::launch::async,close_many),two=std::async(std::launch::async,close_many);
     one.get();two.get();
     require(!fs::is_empty(saved),"close lost files before cleanup confirmed deletion");
-    bool fenced=false;try {client.submit(worker.incarnation(),task);}catch(const std::exception &){fenced=true;}
-    require(fenced,"draining query admitted new or replayed work");
+    bool fenced=false;
+    try {client.submit(worker.incarnation(),task);}
+    catch(const RpcStatusError &error) {
+        fenced=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT &&
+            error.status.error_message()=="network protocol: query is closed";
+    }
+    require(fenced,"draining query did not reject submission through its query fence");
+    require(client.health()==worker.incarnation(),"draining query made the Worker unavailable");
     fs::remove(tasks);fs::rename(saved,tasks);
     wait_closed("delete-failure");
     require(!fs::exists(tasks/remote_task_key(task.spec.identity)),"closed query still owns Task files");
@@ -146,8 +159,15 @@ void normal_shuffle_digest_contract(lemo::DuckDBExecutor &executor,const std::fi
         require(std::chrono::steady_clock::now()<deadline,"Shuffle digest failure did not finish");std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     auto missing=task;missing.spec.identity.attempt_id=1;missing.input_sha256.clear();bool rejected=false;
-    try {client.submit(worker.incarnation(),missing);}catch(const std::exception &){rejected=true;}
-    require(rejected,"typed Exchange submission accepted a missing digest");
+    try {client.submit(worker.incarnation(),missing);}
+    catch(const RpcStatusError &error) {
+        rejected=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT &&
+            error.status.error_message()=="network protocol: selected Exchange input lacks digest";
+    }
+    require(rejected,"missing Exchange digest did not reach the selected-proof rejection");
+    const auto unchanged=client.status(worker.incarnation(),task.spec.identity);
+    require(unchanged.state=="fetch_failed" && unchanged.executions==1 && !unchanged.result &&
+        client.health()==worker.incarnation(),"rejected digest changed the prior receipt or Worker health");
     while(!client.close_query(worker.incarnation(),task.spec.identity.query_id)) {
         require(std::chrono::steady_clock::now()<deadline,"failed Shuffle input cleanup did not drain");std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -187,13 +207,21 @@ void normal_shuffle_digest_contract(lemo::DuckDBExecutor &executor,const std::fi
     drain(true);run(4,"failed");
     auto legacy=task;legacy.spec.identity.attempt_id=5;legacy.broadcasts.clear();
     bool legacy_rejected=false;
-    try {client.submit(worker.incarnation(),legacy);}catch(const std::exception &){legacy_rejected=true;}
-    require(legacy_rejected,"legacy block request bypassed object retirement");
+    try {client.submit(worker.incarnation(),legacy);}
+    catch(const RpcStatusError &error) {
+        legacy_rejected=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT &&
+            error.status.error_message()=="network protocol: current Worker requires complete Broadcast object descriptors";
+    }
+    require(legacy_rejected,"legacy block request did not reject incomplete Broadcast descriptors");
+    const auto retired_status=client.status(worker.incarnation(),task.spec.identity);
+    require(retired_status.state=="failed" && retired_status.executions==1 && !retired_status.result,
+        "rejected legacy request changed the retired object's prior Attempt");
 
     bool stale=false;
     try {client.broadcast_lifecycle("stale-incarnation","broadcast-worker",object.id,object.version,false);}
-    catch(const std::exception &){stale=true;}
-    require(stale,"broadcast lifecycle ignored incarnation fence");
+    catch(const NetworkError &error) {stale=std::string(error.what())=="worker incarnation changed";}
+    require(stale && client.health()==worker.incarnation(),
+        "broadcast lifecycle did not reject the old incarnation while preserving Worker health");
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(!client.close_query(worker.incarnation(),"broadcast-worker")) {
         require(std::chrono::steady_clock::now()<until,"broadcast query did not close");
@@ -601,17 +629,20 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
         CancellationSource first_cancel;
         std::atomic<bool> cancel{false};std::promise<void> first_waiting,second_waiting;
         auto first_ready=first_waiting.get_future(),second_ready=second_waiting.get_future();
-        auto first=std::async(std::launch::async,[&] {
+        auto alias=task;alias.files.resize(8);alias.files[7]=task.files[0];alias.input_sha256={{7,proof.sha256}};
+        auto aliased=object;aliased.blocks[0].input=7;
+        require(broadcast_version(alias,aliased)==object.version,"routing index entered broadcast version");
+        std::future<bool> first;
+        std::future<std::optional<BroadcastObjectLease>> second;
+        ReleaseReadPermit release_permit{permit};
+        first=std::async(std::launch::async,[&] {
             unsigned checks=0;
             try {loading.acquire(task,object,budget,memory,CancellationContext([&] {
                 if(++checks==2)first_waiting.set_value();if(cancel)throw Cancelled();
             }).with(first_cancel.token()));return false;}catch(const Cancelled &){return true;}
         });
         require(first_ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"first demand did not wait");
-        auto alias=task;alias.files.resize(8);alias.files[7]=task.files[0];alias.input_sha256={{7,proof.sha256}};
-        auto aliased=object;aliased.blocks[0].input=7;
-        require(broadcast_version(alias,aliased)==object.version,"routing index entered broadcast version");
-        auto second=std::async(std::launch::async,[&] {
+        second=std::async(std::launch::async,[&] {
             unsigned checks=0;return loading.acquire(alias,aliased,budget,memory,[&] {if(++checks==2)second_waiting.set_value();});
         });
         require(second_ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"second demand did not wait");
@@ -624,7 +655,9 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
         auto permit=budget.reserve_read(producer.endpoint(),[]{});
         CancellationSource demand_cancel;
         std::atomic<bool> cancelled{false};std::promise<void> waiting;auto ready=waiting.get_future();
-        auto demand=std::async(std::launch::async,[&] {
+        std::future<bool> demand;
+        ReleaseReadPermit release_permit{permit};
+        demand=std::async(std::launch::async,[&] {
             unsigned checks=0;
             try {loading.acquire(task,object,budget,memory,CancellationContext([&] {
                 if(++checks==2)waiting.set_value();if(cancelled)throw Cancelled();
@@ -658,15 +691,17 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
         auto bad=task;bad.files[0].key="missing";
         auto permit=budget.reserve_read(producer.endpoint(),[]{});
         std::promise<void> waiting;auto ready=waiting.get_future();
-        auto first=std::async(std::launch::async,[&] {
+        auto alias=bad;alias.files.resize(8);alias.files[7]=bad.files[0];alias.input_sha256={{7,proof.sha256}};
+        auto aliased=object;aliased.blocks[0].input=7;
+        std::promise<void> joined;auto joined_ready=joined.get_future();
+        std::future<uint32_t> first,second;
+        ReleaseReadPermit release_permit{permit};
+        first=std::async(std::launch::async,[&] {
             unsigned checks=0;try {loading.acquire(bad,object,budget,{},[&]{if(++checks==2)waiting.set_value();});}
             catch(const ShuffleFetchFailure &e){return e.input;}return UINT32_MAX;
         });
         require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"failure demand did not wait");
-        auto alias=bad;alias.files.resize(8);alias.files[7]=bad.files[0];alias.input_sha256={{7,proof.sha256}};
-        auto aliased=object;aliased.blocks[0].input=7;
-        std::promise<void> joined;auto joined_ready=joined.get_future();
-        auto second=std::async(std::launch::async,[&] {
+        second=std::async(std::launch::async,[&] {
             unsigned checks=0;try {loading.acquire(alias,aliased,budget,{},[&]{if(++checks==2)joined.set_value();});}
             catch(const ShuffleFetchFailure &e){return e.input;}return UINT32_MAX;
         });
