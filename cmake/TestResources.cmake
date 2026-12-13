@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  internal_metadata_unit
   metadata_model_contract
   pg_gateway_transport
   pg_backend_contract

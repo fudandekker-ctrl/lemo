@@ -87,6 +87,13 @@ macro(lemo_register_legacy_catalog_contract_tests)
   lemo_forbid_dependencies(catalog_contract_fixture lemo_catalog lemo_catalog_client lemo_catalog_rpc
     lemo_catalog_wire lemo_transport lemo_grpc_wire lemo_executor lemo_storage)
   add_test(NAME catalog_contracts COMMAND catalog_contract_fixture)
+  add_executable(internal_metadata_test modules/catalog/metastore/tests/internal_metadata_test.cpp)
+  target_link_libraries(internal_metadata_test PRIVATE lemo_internal_metadata)
+  lemo_forbid_dependencies(internal_metadata_test lemo_catalog lemo_catalog_client lemo_catalog_rpc
+    lemo_catalog_wire lemo_transport lemo_grpc_wire lemo_executor lemo_storage lemo_iceberg_references SQLite::SQLite3)
+  add_test(NAME internal_metadata_unit COMMAND internal_metadata_test)
+  lemo_use_googletest(internal_metadata_test internal_metadata_unit)
+  set_tests_properties(internal_metadata_unit PROPERTIES TIMEOUT 30)
   add_executable(internal_metadata_contract_fixture modules/catalog/metastore/tests/internal_metadata_contract_fixture.cpp)
   target_link_libraries(internal_metadata_contract_fixture PRIVATE lemo_internal_metadata)
   lemo_forbid_dependencies(internal_metadata_contract_fixture lemo_catalog lemo_catalog_client lemo_catalog_rpc

@@ -284,6 +284,20 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 断言依据为[元信息模型职责](../reference/modules.md#跨模块接口与实现隔离)、[元信息服务合同](../reference/metadata-service.md)、生产公开类型与版本化文本格式；固定编码样例独立于编码器输出，避免仅用对称 round-trip 证明兼容。编码器、解码器和规范化函数按各自已有合同断言，不将模型 codec 当作服务端完整校验。边界负例分别破坏目标条件，成功对照及后续新输入恢复共同检查。没有修改生产实现，不宣称远端提交、存储验证或恢复能力通过。
 
+#### Internal metadata 直接 UT
+
+状态：本轮直接 UT 补强已完成。27 个具名 UT、原有隔离夹具、文档及模块边界检查全部通过，报告为 runs/test-runner/20261213T062454Z-7cb9a1e4；独立静态复审未发现可操作问题。范围仅 `lemo_internal_metadata` 的自有快照/manifest 编解码、引用描述和校验读取，不扩展同目录的 CatalogStore、RPC、事务或 Iceberg provider，不查看或运行 IT/E2E。保留 `internal_metadata_contracts` 隔离夹具；新增 `internal_metadata_unit`，直接链接生产库并禁止 Store/RPC/完整存储/引擎/SQLite 依赖。
+
+| 生产职责 | 具名直接 UT 的主要依据与断言 |
+|---|---|
+| 版本与格式 | 独立 `LEMO_INTERNAL_TABLE 2` / `LEMO_INTERNAL_MANIFEST 1` 完整固定字节；空快照、parent/revision、字段 ID/类型/可空性、格式/尾随数据及严格无符号数字拒绝 |
+| 输入与累计限制 | 8 MiB 文档、16 KiB 字段、Schema/manifest 个数 10000 的合法上限与越界；摘要声明的百万文件上限及有符号行数/字节总量溢出；不把计数边界当成百万对象容量测试 |
+| 引用描述 | 固定 manifest 字节的 137 长度及独立 Python hashlib SHA-256 样例；文件/行数/字节汇总；引用路径、摘要大小/散列和三项统计各自参与相等判断 |
+| 固定读取 | 内存 FileIO 记录确切 URI 与顺序；元信息字节摘要、manifest 表身份和摘要统计必须匹配，跨 manifest 数据路径不能重复；首个失败即停止后续读取 |
+| Catalog 固定描述 | table ID、名称、revision、完整 Schema 分别校验；只返回 manifest 引用，不打开数据文件或隐式重写 URI；读取异常类型/消息传播及后续新读取恢复 |
+
+断言依据为[模块与自有格式职责](../reference/modules.md#内部表自有-transaction)、生产公开值合同及原固定版本编码。UT 通过只返回字符串的 FileIO 替身控制输入，不执行数据库、网络、真实文件或 Parquet 扫描；校验的是 manifest 元信息摘要及携带的数据文件描述，不宣称验证了数据文件实际内容、文件发布或提交恢复。生产实现未修改。
+
 #### Dataset 输出选择
 
 状态：已补用例。原盘点基线为 `51205fde1`，范围限于 `dataset` 入口中的登记、完成、失效和替换。盘点覆盖状态根据源码断言判定。行为定义见 [Master 输出管理合同](../design/master.md)和 [OutputTracker 登记与失效实现](../../modules/query/runtime/master/src/query/output_tracker.cpp)。
