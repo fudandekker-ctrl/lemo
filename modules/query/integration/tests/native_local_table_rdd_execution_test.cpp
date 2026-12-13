@@ -214,6 +214,11 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    // Slice/ownership contracts need a diagnostic origin, not repeated symbolization.
+    const auto origin = "LocalTable kind=" + std::to_string(static_cast<int>(negative))
+        + " parallelism=" + (parallelism ? std::to_string(*parallelism) : "unset")
+        + " upper=" + std::to_string(upper) + " descending=" + std::to_string(descending);
+    context->set_call_site(util::CallSite{origin, std::string(__FILE__) + ": " + origin});
     auto services=Services::create(runtime,context);
     auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_lease.get();
