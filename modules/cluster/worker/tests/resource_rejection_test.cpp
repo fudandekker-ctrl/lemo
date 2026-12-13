@@ -1,0 +1,72 @@
+#include "../src/resource_configuration.hpp"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <unistd.h>
+
+namespace {
+void require(bool value, const char *message) {
+    if (!value) throw std::runtime_error(message);
+}
+std::string contents(const std::filesystem::path &file) {
+    std::ifstream in(file);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+}
+int main(int argc, char **argv) {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("lemo-resource-rejection-" + std::to_string(getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } cleanup{root};
+    try {
+        require(argc == 2, "expected a resource rejection case");
+        std::filesystem::create_directories(root);
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::atomic<bool> stopping{false};
+        unsigned applied = 0;
+        lemo::worker_detail::ResourceConfiguration controller(root, mutex, changed, stopping,
+            {[] { return false; }, [] { return true; },
+             [&](const auto &) { ++applied; }, [](uint32_t) {}},
+            [] { return lemo::WorkerResourceConfig{}; });
+        controller.initialize();
+        const auto before = controller.snapshot();
+        const auto persisted = contents(root / "resources.state");
+        auto target = before.effective;
+        ++target.slots;
+        std::string id = "valid";
+        uint64_t revision = before.revision;
+        const std::string name = argv[1];
+        if (name == "invalid-id") id = "../escape";
+        else if (name == "oversized-id") id.assign(81, 'a');
+        else if (name == "stale-revision") ++revision;
+        else if (name == "invalid-budget") target.slots = 0;
+        else throw std::runtime_error("unknown resource rejection case");
+        bool rejected = false;
+        try { (void)controller.update(revision, id, target); }
+        catch (const std::invalid_argument &error) {
+            rejected = name == "invalid-budget" && std::string(error.what()) == "invalid Worker resource budget";
+        } catch (const std::runtime_error &error) {
+            const auto expected = name == "stale-revision" ? "network protocol: stale resource revision" :
+                "network protocol: invalid resource request id";
+            rejected = name != "invalid-budget" && std::string(error.what()) == expected;
+        }
+        require(rejected, "invalid resource update was accepted");
+        const auto after = controller.snapshot();
+        require(after.revision == before.revision && after.effective == before.effective &&
+            after.target == before.target && after.request_id == before.request_id &&
+            after.state == before.state && applied == 0 &&
+            contents(root / "resources.state") == persisted,
+            "rejected resource update changed effective or durable state");
+        require(std::distance(std::filesystem::directory_iterator(root),
+            std::filesystem::directory_iterator{}) == 1,
+            "rejected resource update created a request receipt");
+        controller.join();
+        std::cout << "PASS " << name << '\n';
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

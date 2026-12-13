@@ -1700,7 +1700,16 @@ print(json.dumps(result))
                 'OVER (ORDER BY branch,user_id NULLS LAST,amount NULLS LAST) AS n FROM '
                 '(SELECT user_id,amount,0 AS branch FROM business.native_values UNION ALL '
                 'SELECT user_id,amount,1 AS branch FROM business.native_values) s',False))
-            records=[];executions=set();executed_workers=set()
+            # Exercise global ordering through PG, including its preparation jobs.
+            wide_ordered = (
+                'SELECT DISTINCT active,SUM(CASE WHEN active THEN '
+                '9223372036854775807::bigint END) OVER (PARTITION BY active) AS n '
+                'FROM business.items ORDER BY n NULLS FIRST,active NULLS FIRST'
+            )
+            ordered_record = native_oracle(wide_ordered, ordered=True)
+            ordered_record.update(name='wide_window_distinct_ordered')
+            records=[ordered_record];executions=set();executed_workers=set()
+            print('PASS distributed-set-ops wide_window_distinct_ordered', flush=True)
             for name,sql,distributed in input_scenarios+scenarios:
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')').replace(
                     'business.native_values','read_parquet('+literal(native_files['native_values'])+')')

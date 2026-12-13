@@ -26,6 +26,18 @@ void cancellation_event_contracts() {
     CancellationEvent event;std::mutex mutex;
     const auto before=event.version();event.notify_all();
     {std::unique_lock<std::mutex> lock(mutex);event.wait(lock,before);require(lock.owns_lock(),"event wait lost its owner lock");}
+    for (const bool cancel_first : {true, false}) {
+        CancellationSource first, second;
+        const auto combined = CancellationContext{}.with(first.token()).with(second.token());
+        unsigned wakes = 0;
+        auto subscription = combined.subscribe([&] { ++wakes; });
+        combined();
+        (cancel_first ? first : second).cancel();
+        require(wakes == 1, "one of the combined cancellation sources did not wake the subscriber");
+        bool cancelled = false;
+        try { combined(); } catch (const Cancelled &) { cancelled = true; }
+        require(cancelled, "one of the combined cancellation sources did not cancel the context");
+    }
     CancellationSource early;early.cancel();unsigned notified=0;
     auto early_subscription=early.token().subscribe([&]{++notified;});
     early.cancel();require(notified==1,"early cancellation was lost or delivered twice");
@@ -62,7 +74,11 @@ void cancellation_event_contracts() {
 }
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 void shuffle_busy_contracts(const std::filesystem::path &,bool);
-namespace lemo::test {void artifact_lifecycle_contracts(const std::filesystem::path &);}
+namespace lemo::test {
+void artifact_lifecycle_contracts(const std::filesystem::path &);
+void resource_configuration_contracts(const std::filesystem::path &);
+void task_runtime_contracts();
+}
 void staging_wait_diagnostics() {
     using namespace lemo;
     using namespace std::chrono_literals;
@@ -661,6 +677,11 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
         using Clock=worker_detail::CancellationMarks::Clock;
         const auto start=Clock::time_point{};
         const auto lifetime=worker_detail::CancellationMarks::retention;
+        marks.remember("expiry-boundary",start);
+        require(marks.contains("expiry-boundary",start+lifetime-Clock::duration{1}),
+            "cancellation mark expired before its deadline");
+        require(!marks.contains("expiry-boundary",start+lifetime),
+            "contains retained a cancellation mark at its deadline");
         marks.remember("cancel-before-launch",start);
         require(marks.contains("cancel-before-launch",start+lifetime/2),"early cancellation mark disappeared");
         require(!marks.contains("another-attempt",start),"cancellation crossed Attempt identity");
@@ -797,6 +818,14 @@ TEST_F(WorkerInputBudget, ShuffleIoRetry) {
     shuffle_busy_contracts(directory / "busy-contract", true);
 }
 
+TEST_F(WorkerInputBudget, TaskRuntime) {
+    lemo::test::task_runtime_contracts();
+}
+
+TEST_F(WorkerInputBudget, ResourceConfiguration) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration");
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     if (argc == 2) {
@@ -807,6 +836,10 @@ int main(int argc, char **argv) {
             testing::GTEST_FLAG(filter) = "WorkerInputBudget.ShuffleBusy";
         } else if (mode == "--io-retry-contract-only") {
             testing::GTEST_FLAG(filter) = "WorkerInputBudget.ShuffleIoRetry";
+        } else if (mode == "--task-runtime-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.TaskRuntime";
+        } else if (mode == "--resource-configuration-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ResourceConfiguration";
         } else {
             return 1;
         }
@@ -814,7 +847,8 @@ int main(int argc, char **argv) {
         return 1;
     } else if (testing::GTEST_FLAG(filter) == "*") {
         testing::GTEST_FLAG(filter) =
-            "*-WorkerInputBudget.MultiFetchCost:WorkerInputBudget.ShuffleBusy:WorkerInputBudget.ShuffleIoRetry";
+            "*-WorkerInputBudget.MultiFetchCost:WorkerInputBudget.ShuffleBusy:WorkerInputBudget.ShuffleIoRetry:"
+            "WorkerInputBudget.TaskRuntime:WorkerInputBudget.ResourceConfiguration";
     }
     return RUN_ALL_TESTS();
 }

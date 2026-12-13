@@ -523,6 +523,26 @@ void validation_contracts() {
     check(!QueryPlanningTracker::get() && tracker->rules().empty() && Executor::get_current_metrics().num_runs == 0,
         "rule exception must propagate/restore tracker without counting success");
 }
+void failed_executor_can_retry() {
+    TestExecutor executor;
+    const auto failure = std::make_exception_ptr(std::logic_error("original rule failure"));
+    bool fail = true;
+    auto rule = make_change("RetryAfterFailure", [&](const Ptr &node) -> Ptr {
+        if (fail) std::rethrow_exception(failure);
+        return number(value(node) - 1);
+    });
+    executor.sequence = {{"retry", Executor::fixed_point(1), {rule}}};
+    auto tracker = make_node<QueryPlanningTracker>();
+    std::exception_ptr received;
+    try { executor.execute_and_track(number(4), *tracker); }
+    catch (...) { received = std::current_exception(); }
+    check(received == failure && tracker->rules().empty() && !QueryPlanningTracker::get(),
+        "failed execution changed exception identity or leaked tracker state");
+    fail = false;
+    check(value(executor.execute_and_track(number(4), *tracker)) == 3 &&
+        tracker->rules().at("RetryAfterFailure").num_invocations == 1 &&
+        !QueryPlanningTracker::get(), "same executor could not retry after rule failure");
+}
 void ordered_failure_and_success_contracts() {
     auto &meter = QueryExecutionMetering::global();
     TestExecutor executor;
@@ -775,7 +795,22 @@ TEST(Rules, TrackingAndLoggingContracts) {
     host.close();
 }
 
+TEST(Rules, FailedExecutorCanRetry) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        failed_executor_can_retry();
+    });
+    host.collect();
+    host.close();
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2 && std::string(argv[1]) == "failure-retry") {
+        testing::GTEST_FLAG(filter) = "Rules.FailedExecutorCanRetry";
+    } else if (argc != 1) {
+        return 1;
+    }
     return RUN_ALL_TESTS();
 }
