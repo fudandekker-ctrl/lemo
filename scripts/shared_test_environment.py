@@ -1,8 +1,8 @@
 """Run-local shared fixture process lifecycle.
 
-Extracted from the E2E SharedEnvironment implementation; adapters own admission,
-scenario isolation and framework reporting. The inherited FD and JSON messages
-retain that implementation's protocol for a common IT/E2E host at integration.
+Shared by IT and E2E adapters; each instance owns its own child process group,
+control channel, directory and report. Adapters retain admission, scenario
+isolation and framework reporting. The inherited FD/JSON protocol is unchanged.
 """
 import json
 import os
@@ -15,7 +15,8 @@ import time
 
 
 class SharedEnvironment:
-    def __init__(self, command, *, mode, directory, case_seconds, env=None):
+    def __init__(self, command, *, mode, directory, case_seconds, env=None,
+                 directory_prefix='test-shared-'):
         self.command = list(command)
         self.process = None
         self.peer = self.stream = self.log = None
@@ -25,7 +26,7 @@ class SharedEnvironment:
         self.wait_seconds = self.case_seconds or None
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        self.directory = Path(tempfile.mkdtemp(prefix='test-shared-', dir=directory))
+        self.directory = Path(tempfile.mkdtemp(prefix=directory_prefix, dir=directory))
         self.history = []
         self.started = time.monotonic()
         self.shutdown_seconds = None
