@@ -51,7 +51,7 @@ class RetentionContracts(unittest.TestCase):
 
     def stop(self,console):
         console.close()
-        if hasattr(console,'cleaner'):
+        if hasattr(console,'cleaner') and console.cleaner.ident is not None:
             console.cleaner.join(5);self.assertFalse(console.cleaner.is_alive())
         else:console.workspace.remove()
 
@@ -110,7 +110,8 @@ class RetentionContracts(unittest.TestCase):
                 self.assertTrue(active_joined.wait(2),'close skipped the active suffix after list pruning')
                 self.assertFalse(done.is_set())
             finally:
-                advance.set();release.set();closer.join(5)
+                advance.set();release.set()
+                if closer.ident is not None:closer.join(5)
                 self.assertFalse(closer.is_alive());console.workspace.remove()
 
     def test_download_keeps_expired_payload_until_reader_exit(self):
@@ -166,7 +167,10 @@ class RetentionContracts(unittest.TestCase):
                     release.set();reader.join(2)
                 self.assertFalse(errors);self.assertEqual(len(received[0][0]),received[0][1])
                 console._retire_completed(time.monotonic());self.assertFalse(job['folder'].exists())
-            finally:release.set();reader.join(5);self.stop(console)
+            finally:
+                release.set()
+                if reader.ident is not None:reader.join(5)
+                self.stop(console)
 
     def test_deletion_failure_is_retried_without_restoring_visibility(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -295,8 +299,13 @@ class RetentionContracts(unittest.TestCase):
                     if not release.wait(5):raise RuntimeError('stale deletion gate deadline')
                 return original(path,*args,**kwargs)
             def publish():
-                created.append(SessionWorkspace(directory));published.set()
-            collector=threading.Thread(target=lambda:errors.extend(workspace.collect_stale()))
+                try:created.append(SessionWorkspace(directory))
+                except BaseException as error:errors.append(error)
+                finally:published.set()
+            def collect():
+                try:errors.extend(workspace.collect_stale())
+                except BaseException as error:errors.append(error)
+            collector=threading.Thread(target=collect)
             publisher=threading.Thread(target=publish)
             try:
                 with patch.object(retention.shutil,'rmtree',side_effect=remove):
@@ -305,7 +314,8 @@ class RetentionContracts(unittest.TestCase):
                     release.set();collector.join(3);publisher.join(3)
                 self.assertFalse(errors);self.assertFalse(old.root.exists());self.assertTrue(created[0].root.exists())
             finally:
-                release.set();collector.join(5)
+                release.set()
+                if collector.ident is not None:collector.join(5)
                 if publisher.ident is not None:publisher.join(5)
                 for current in created:current.remove()
                 workspace.remove()
@@ -315,14 +325,20 @@ class RetentionContracts(unittest.TestCase):
             code="from retention import SessionWorkspace;import sys;w=SessionWorkspace(sys.argv[1]);print(w.root,flush=True);sys.stdin.readline()"
             child=subprocess.Popen([sys.executable,'-c',code,directory],cwd=ROOT/'modules/application/console',
                                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            workspace=SessionWorkspace(directory)
+            workspace=None
             try:
+                workspace=SessionWorkspace(directory)
                 self.assertTrue(select.select([child.stdout],[],[],5)[0])
                 old=Path(child.stdout.readline().strip());self.assertTrue(old.is_dir())
                 self.assertEqual(workspace.collect_stale(),[]);self.assertTrue(old.is_dir())
                 child.terminate();child.wait(5)
                 self.assertEqual(workspace.collect_stale(),[]);self.assertFalse(old.exists())
             finally:
-                if child.poll() is None:child.terminate();child.wait(5)
-                for stream in (child.stdin,child.stdout,child.stderr):stream.close()
-                workspace.remove()
+                try:
+                    if child.poll() is None:
+                        child.terminate()
+                        try:child.wait(5)
+                        except subprocess.TimeoutExpired:child.kill();child.wait(5)
+                finally:
+                    for stream in (child.stdin,child.stdout,child.stderr):stream.close()
+                    if workspace is not None:workspace.remove()

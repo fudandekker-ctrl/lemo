@@ -413,7 +413,10 @@ TEST_F(MetadataClientUnit, ViewLookupKeepsOptionalCurrentDefinitionAndOrderedRep
     auto *field = current->add_schema(); field->set_id(9); field->set_name("id"); field->mutable_type()->set_kind(wire::TYPEKIND_BIGINT);
     auto *representation = current->add_representations(); representation->set_dialect("spark"); representation->set_sql("select 1"); representation = current->add_representations(); representation->set_dialect("postgresql"); representation->set_sql("select 2");
     rpc.expected_method = "LoadCurrentView"; result = client.load_current_view(table); ASSERT_TRUE(result.current); EXPECT_EQ(result.current->version_id, 7); EXPECT_EQ(result.current->timestamp_ms, 4294967301LL); EXPECT_EQ(result.current->default_catalog, ""); EXPECT_EQ(result.current->default_namespace, (std::vector<std::string>{"analytics", "nested"})); EXPECT_EQ(result.current->properties.at("key"), "value"); EXPECT_EQ(result.current->schema, write.schema); ASSERT_EQ(result.current->representations.size(), 2u); EXPECT_EQ(result.current->representations[0].dialect, "spark"); EXPECT_EQ(result.current->representations[0].sql, "select 1"); EXPECT_EQ(result.current->representations[1].dialect, "postgresql"); EXPECT_EQ(result.current->representations[1].sql, "select 2");
-    current->clear_default_catalog(); EXPECT_FALSE(client.load_current_view(table).current->default_catalog);
+    current->clear_default_catalog();
+    const auto without_catalog = client.load_current_view(table);
+    ASSERT_TRUE(without_catalog.current);
+    EXPECT_FALSE(without_catalog.current->default_catalog);
 }
 TEST_F(MetadataClientUnit, ViewCommitKeepsPropertyModeExpectedHeadAndDefaultCatalogPresence) {
     rpc.expected_method = "CommitViewDefinition";

@@ -17,11 +17,31 @@
 #include <iostream>
 #include <thread>
 #include <unistd.h>
+#include <cstdlib>
+#include <exception>
+#include <vector>
 
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }
+struct ExecutorDirectory {
+    std::filesystem::path path;
+    ExecutorDirectory() {
+        auto pattern=(std::filesystem::temp_directory_path()/"lemo-executor-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("cannot create executor fixture");
+        path=created;
+    }
+    ~ExecutorDirectory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"retained executor fixture: "<<path<<'\n';return;
+        }
+        std::error_code error;std::filesystem::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove executor fixture "<<path<<": "<<error.message();
+    }
+};
 void http_cancellation_contracts() {
     duckdb::DuckDB database(nullptr);
     duckdb::Connection cancelled(database), survivor(database), auxiliary(database);
@@ -64,7 +84,8 @@ void http_cancellation_contracts() {
         } catch (const duckdb::InterruptException &) { return true; }
         return false;
     });
-    ready.wait();
+    struct InterruptOnExit {duckdb::Connection &connection;~InterruptOnExit(){connection.Interrupt();}} interrupt{cancelled};
+    require(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready,"HTTP retry did not enter its backoff");
     cancelled.Interrupt();
     const bool prompt = retry.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
     const bool interrupted = retry.get();
@@ -118,17 +139,20 @@ void permanent_stop_during_binding(const std::filesystem::path &root) {
         try { executor.query(plan); } catch (const lemo::Cancelled &) { return true; }
         return false;
     });
+    struct ResumeOnExit {
+        std::promise<void> &resume;lemo::DuckDBExecutor &executor;bool released=false;
+        void open(){if(!released){resume.set_value();released=true;}}
+        ~ResumeOnExit(){executor.request_stop();open();}
+    } resume_guard{resume,executor};
     require(ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "native binding did not enter cancellation fixture");
-    executor.request_stop(); resume.set_value();
+    executor.request_stop(); resume_guard.open();
     require(pending.get() && observed, "native binding lost stop across suppressed/reset engine interrupt");
 }
 }
 
 static int run_contract() {
-    const auto temp = std::filesystem::temp_directory_path() / ("lemo-executor-" + std::to_string(getpid()));
     try {
-        http_cancellation_contracts();
-        permanent_stop_during_binding(temp / "permanent-bind");
+        ExecutorDirectory directory;const auto &temp=directory.path;
         lemo::DuckDBExecutor executor(temp.string());
         lemo::configure_httpfs(executor);
         require(executor.query("SELECT extension_name FROM duckdb_extensions() WHERE extension_name='httpfs' "
@@ -271,9 +295,16 @@ static int run_contract() {
         ADD_FAILURE() << error.what() << '\n';
         return 1;
     }
-    std::filesystem::remove_all(temp);
     return 0;
-    return 0;
+}
+
+TEST(Executor, HttpCancellationOwnershipAndBackoff) {
+    EXPECT_NO_THROW(http_cancellation_contracts());
+}
+
+TEST(Executor, PermanentStopDuringBinding) {
+    ExecutorDirectory directory;
+    EXPECT_NO_THROW(permanent_stop_during_binding(directory.path/"permanent-bind"));
 }
 
 TEST(Executor, ComputeCancellationAndBackgroundResourceDrain) {
@@ -296,7 +327,10 @@ protected:
     void TearDown() override {
         executor_.reset();
         std::error_code error;
+        if(directory_.empty())return;
+        if(HasFailure()){std::cerr<<"retained executor lifecycle fixture: "<<directory_<<'\n';return;}
         std::filesystem::remove_all(directory_, error);
+        EXPECT_FALSE(error)<<"cannot remove executor lifecycle fixture "<<directory_<<": "<<error.message();
     }
     static lemo::DuckDBPlan plan(const std::string &sql = "SELECT i::BIGINT FROM range(9000) t(i) ORDER BY i") {
         // SQL constructs fixture input; the production entry consumes a bound native tree.

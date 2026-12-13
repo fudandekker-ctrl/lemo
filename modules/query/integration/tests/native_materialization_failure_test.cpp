@@ -113,6 +113,7 @@ void typed_failure_replay_stays_outside_owner_future() {
     });
     host.collect();
     const auto caller = std::this_thread::get_id();
+    replay_thread = {};
     try { retained.rethrow(); } catch (const ReplayThreadError &error) {
         check(replay_thread == caller && replay_thread != owner_thread, "external typed failure was thrown into the owner's packaged future");
         host.invoke([&](e::PlanningOwnerAccess &access) {

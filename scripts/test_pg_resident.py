@@ -11409,47 +11409,69 @@ print(json.dumps(result))
     finally:
         body_ok=sys.exc_info()[0] is None
         timing_phase('cleanup')
-        cleanup_ok=False
-        try:
-            for client in clients:
-                try:client.close()
-                except Exception:pass
-            if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
-            for p in reversed(children):
-                if p.poll() is None:p.terminate()
-                try:p.wait(timeout=5)
-                except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
-            for log in logs:log.close()
-            if body_ok and args.case=='trace-contract':
-                records=[]
-                for path in root.rglob('*.log'):
-                    for line in path.read_text(errors='replace').splitlines():
-                        try:record=json.loads(line)
-                        except ValueError:continue
-                        if isinstance(record,dict) and 'event' in record:records.append(record)
-                spans=[r for r in records if r['event']=='rpc_span']
-                clients={r['span_id']:r for r in spans if r['side']=='CLIENT'}
-                paired=[r for r in spans if r['side']=='SERVER' and r['parent_span_id'] in clients]
-                assert paired and all(r['trace_id']==clients[r['parent_span_id']]['trace_id'] for r in paired),'RPC client/server trace mismatch'
-                links=[r for r in records if r['event']=='rpc_task_link' and r['state']=='succeeded']
-                assert links,'completed Worker notifications have no submission links'
-                linked={r['query_id'] for r in links}
-                # Public QueryService request IDs and Coordinator computation IDs
-                # are distinct contracts; use the owner's authoritative mapping.
-                wanted=set(trace_session_queries['on']+trace_session_queries['off'])
-                computations={r['request_id']:r['query_id'] for r in records
-                    if r.get('event')=='query_state' and r.get('request_id') in wanted and r.get('query_id')}
-                assert wanted<=computations.keys(),('missing request/computation identity mapping',wanted,computations)
-                assert {computations[q] for q in trace_session_queries['on']}<=linked,('session trace did not reach Worker',trace_session_queries,computations,linked)
-                assert not {computations[q] for q in trace_session_queries['off']}&linked,('untraced session emitted task trace',trace_session_queries,computations,linked)
-                print('PASS session trace on/off, RESET/SET LOCAL, concurrent sessions and post-cancel isolation',flush=True)
-                assert any(r['method'].endswith('/TaskStatusUpdates') for r in spans),'status notification RPC missing'
-                assert not any(root.rglob('*.intervals')) and not any(root.rglob('gateway-timings.json')),'retired trace files generated'
-                print('PASS RPC trace boundaries paired=%s task_links=%s' % (len(paired),len(links)),flush=True)
-            cleanup_frontend(root, frontend, succeeded=body_ok)
-            cleanup_ok=True
-        finally:
-            if completion_gate is not None:
-                completion_gate.proxy.close()
-            timing_finish(body_ok,cleanup_ok)
+        cleanup_errors=[]
+        def cleanup_action(label, action):
+            try:
+                action()
+            except Exception as error:
+                cleanup_errors.append(f'{label}: {type(error).__name__}: {error}')
+
+        def stop_child(process):
+            if process.poll() is None:
+                cleanup_action(f'terminate child {process.pid}', process.terminate)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+        def check_trace():
+            records=[]
+            for path in root.rglob('*.log'):
+                for line in path.read_text(errors='replace').splitlines():
+                    try:record=json.loads(line)
+                    except ValueError:continue
+                    if isinstance(record,dict) and 'event' in record:records.append(record)
+            spans=[r for r in records if r['event']=='rpc_span']
+            clients={r['span_id']:r for r in spans if r['side']=='CLIENT'}
+            paired=[r for r in spans if r['side']=='SERVER' and r['parent_span_id'] in clients]
+            assert paired and all(r['trace_id']==clients[r['parent_span_id']]['trace_id'] for r in paired),'RPC client/server trace mismatch'
+            links=[r for r in records if r['event']=='rpc_task_link' and r['state']=='succeeded']
+            assert links,'completed Worker notifications have no submission links'
+            linked={r['query_id'] for r in links}
+            # Public QueryService request IDs and Coordinator computation IDs
+            # are distinct contracts; use the owner's authoritative mapping.
+            wanted=set(trace_session_queries['on']+trace_session_queries['off'])
+            computations={r['request_id']:r['query_id'] for r in records
+                if r.get('event')=='query_state' and r.get('request_id') in wanted and r.get('query_id')}
+            assert wanted<=computations.keys(),('missing request/computation identity mapping',wanted,computations)
+            assert {computations[q] for q in trace_session_queries['on']}<=linked,('session trace did not reach Worker',trace_session_queries,computations,linked)
+            assert not {computations[q] for q in trace_session_queries['off']}&linked,('untraced session emitted task trace',trace_session_queries,computations,linked)
+            print('PASS session trace on/off, RESET/SET LOCAL, concurrent sessions and post-cancel isolation',flush=True)
+            assert any(r['method'].endswith('/TaskStatusUpdates') for r in spans),'status notification RPC missing'
+            assert not any(root.rglob('*.intervals')) and not any(root.rglob('gateway-timings.json')),'retired trace files generated'
+            print('PASS RPC trace boundaries paired=%s task_links=%s' % (len(paired),len(links)),flush=True)
+        for index, client in enumerate(clients):
+            cleanup_action(f'close client {index}', client.close)
+        if started:
+            cleanup_action('stop PG', lambda: run([
+                install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']))
+        for process in reversed(children):
+            cleanup_action(f'stop child {process.pid}', lambda process=process: stop_child(process))
+        for index, log in enumerate(logs):
+            cleanup_action(f'close log {index}', log.close)
+        if body_ok and args.case=='trace-contract':
+            cleanup_action('trace assertions', check_trace)
+        # Failed teardown retains the frontend for diagnosis, as does a failed body.
+        cleanup_action('cleanup frontend', lambda: cleanup_frontend(
+            root, frontend, succeeded=body_ok and not cleanup_errors))
+        if completion_gate is not None:
+            cleanup_action('close completion proxy', completion_gate.proxy.close)
+        cleanup_action('write timing', lambda: timing_finish(body_ok, not cleanup_errors))
+        if cleanup_errors:
+            detail='Resident cleanup failed:\n'+'\n'.join(cleanup_errors)
+            print(detail, file=sys.stderr, flush=True)
+            # Let an existing body exception propagate with its original traceback.
+            if body_ok:
+                raise RuntimeError(detail)
 if __name__=='__main__':main()

@@ -19,6 +19,7 @@
 #include "lemo/catalyst/util/lazy_try.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <atomic>
+#include <chrono>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -81,14 +82,17 @@ void concurrent_access(bool should_fail) {
     std::vector<std::future<std::exception_ptr>> readers;
     for (int i = 0; i < 8; ++i) {
         readers.push_back(std::async(std::launch::async, [&] {
-            ready.wait();
             try {
+                check(ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                      "concurrent reader start gate was not released within 5 seconds");
                 check(value.get() == marker, "published initialized payload");
                 return std::exception_ptr{};
             } catch (...) { return std::current_exception(); }
         }));
     }
     start.set_value();
+    // LazyTry::get() cannot be cancelled safely. The registered 30-second
+    // process deadline also bounds a regression that deadlocks inside get().
     std::exception_ptr original;
     for (auto &reader : readers) {
         auto error = reader.get();
@@ -114,7 +118,9 @@ void independent_locks() {
         }};
     } container;
     // Source LazyTrySuite: b may wait for another thread initializing a.
-    // Neither wrapper may acquire the containing object's monitor.
+    // Neither wrapper may acquire the containing object's monitor. A deadlock
+    // in get() is bounded by the registered 30-second process deadline; joining
+    // a std::async future after wait_for() would still block in that regression.
     std::lock_guard<std::mutex> lock(container.mutex);
     check(container.initialized == 0 && container.b.get() == 1 && container.initialized == 1,
           "different lazy fields must use independent locks");
@@ -137,7 +143,7 @@ void allocation_failure_and_handles() {
     check(failure([&] { failed.get(); }) == failure([&] { failed.get(); }) && effects == 2,
           "void failure cached");
     LazyTry<std::unique_ptr<int>> handle([] { return std::make_unique<int>(89); });
-    check(*handle.get() == 89 && handle.get().get() == handle.get().get(),
+    check(handle.get() && *handle.get() == 89 && handle.get().get() == handle.get().get(),
           "move-only execution handle must retain identity");
     std::weak_ptr<int> lifetime;
     {

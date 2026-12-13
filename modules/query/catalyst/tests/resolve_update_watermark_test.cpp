@@ -48,9 +48,9 @@ private:
 void first_delay_and_boundaries() {
     Fixture f;auto rule=make_node<c::ResolveUpdateEventTimeWatermarkColumn>();auto leaf=f.leaf();auto watermark=f.watermark(leaf);auto input=f.update(watermark);
     auto result=lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(rule->apply(input));
-    check(result&&result->delay()&&result->delay()->micros==10000000&&result->event_time()==f.b&&result->child()==watermark,"copies source delay, preserving target event-time and child identity");
+    check(result&&result->delay()&&result->delay().value().micros==10000000&&result->event_time()==f.b&&result->child()==watermark,"copies source delay, preserving target event-time and child identity");
     const auto output=result->output();
-    check(output[1]->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==10000&&!output[0]->metadata().contains(c::EventTimeWatermark::delay_key),"real node consumer moves watermark metadata to requested column");
+    check(output.at(1)->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==10000&&!output.at(0)->metadata().contains(c::EventTimeWatermark::delay_key),"real node consumer moves watermark metadata to requested column");
     check(rule->apply(result)==result,"existing delay is not overwritten and reaches fixed point");
     auto already=f.update(watermark,interval(0));check(rule->apply(already)==already,"Some zero delay is not empty");
     auto unresolved=make_node<c::UnresolvedRelation>(std::vector<std::string>{"unresolved"});
@@ -62,15 +62,15 @@ void first_delay_and_boundaries() {
     // The traversal collects every ordinary child before selecting the first,
     // without matching the watermark attribute to the newly requested column.
     auto outer=f.watermark(watermark,20000000);auto nested=lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(rule->apply(f.update(outer)));
-    check(nested->delay()->micros==20000000,"source preorder chooses outer watermark before inner");
+    check(nested->delay().value().micros==20000000,"source preorder chooses outer watermark before inner");
     Fixture other;auto right=other.watermark(other.leaf(),30000000);
     auto join=make_node<c::Join>(watermark,right,make_node<c::Inner>());
     auto joined=lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(rule->apply(f.update(join)));
-    check(joined->delay()->micros==10000000,"source left-to-right ordinary child order defines head delay");
+    check(joined->delay().value().micros==10000000,"source left-to-right ordinary child order defines head delay");
     auto reversed=make_node<c::Join>(right,watermark,make_node<c::Inner>());
-    check(lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(rule->apply(f.update(reversed)))->delay()->micros==30000000,"head choice follows changed plan order");
+    check(lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(rule->apply(f.update(reversed)))->delay().value().micros==30000000,"head choice follows changed plan order");
     auto negative=f.watermark(leaf,-2000);
-    check(lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(rule->apply(f.update(negative)))->delay()->micros==-2000,"rule copies raw native interval without adding delay qualification");
+    check(lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(rule->apply(f.update(negative)))->delay().value().micros==-2000,"rule copies raw native interval without adding delay qualification");
 }
 void missing_watermark_error_and_composition() {
     Fixture f;auto rule=make_node<c::ResolveUpdateEventTimeWatermarkColumn>();auto leaf=f.leaf();
@@ -87,7 +87,7 @@ void missing_watermark_error_and_composition() {
     catch(const c::AnalysisException &e) { check(e.condition=="CANNOT_ASSIGN_EVENT_TIME_COLUMN_WITHOUT_WATERMARK","collect does not borrow watermarks from expression subquery plans"); }
     auto with_delay=f.update(leaf,interval(5));check(rule->apply(with_delay)==with_delay,"already populated delay needs no new upstream watermark");
     auto stream=f.update(f.watermark(leaf));auto result=lemo::execution::CurrentAccess::get().cast<const c::UpdateEventTimeWatermarkColumn>(make_node<Host>()->execute(stream));
-    check(result&&result->delay()&&result->delay()->micros==10000000&&result->is_streaming(),"real Analyzer fixed-point rule and final Once retain streaming metadata");
+    check(result&&result->delay()&&result->delay().value().micros==10000000&&result->is_streaming(),"real Analyzer fixed-point rule and final Once retain streaming metadata");
     auto batch=f.watermark(f.leaf(false));check(make_node<Host>()->execute(batch)==batch->child(),"same original final batch still eliminates resolved batch watermark");
 }
 }

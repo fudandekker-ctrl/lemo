@@ -30,6 +30,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/main/client_context.hpp>
 #include "lemo/execution/planning_heap.hpp"
+#include <duckdb/common/exception.hpp>
 #include <iostream>
 namespace {
 using namespace lemo::catalyst;
@@ -39,8 +40,8 @@ namespace d = duckdb;
 using Expr = Expression::Ptr;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F action, const char *message) {
-    bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
+template<class Error=std::invalid_argument, class F> void rejects(F action, const char *message) {
+    bool rejected = false; try { action(); } catch (const Error &) { rejected = true; }
     check(rejected, message);
 }
 auto attribute(std::string name, d::LogicalType type = d::LogicalType::INTEGER, bool nullable = true) {
@@ -126,7 +127,7 @@ void conversion(lemo::NativePlanningConnection lease, const PlanningBorrow<const
     auto input = make<LocalRelation>(LogicalPlan::Attributes{a, b}, data);
     auto reordered = make<Project>(Project::ProjectList{alias(b, "b1"), alias(a, "a1"), alias(b, "again")}, input);
     auto converted = cast_node<const LocalRelation>(rule->apply(reordered));
-    check(converted && converted->output()[0]->expr_id() == reordered->output()[0]->expr_id() && converted->output()[2]->name() == "again", "projection output identity and names retained");
+    check(converted && converted->output().at(0)->expr_id() == reordered->output().at(0)->expr_id() && converted->output().at(2)->name() == "again", "projection output identity and names retained");
     equals_sql(lease, converted, "SELECT b,a,b FROM (VALUES (1,2),(NULL::INTEGER,3),(4,NULL::INTEGER),(1,2)) t(a,b)", "native projection preserves order, duplicates and NULL");
     lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({a, b}));
     auto structure = compiler.bind_named_struct(make<CreateNamedStruct>(Expression::Children{make<Literal>(d::Value("a1")), a}));
@@ -176,10 +177,10 @@ void conversion(lemo::NativePlanningConnection lease, const PlanningBorrow<const
     auto invalid = make<LocalRelation>(LogicalPlan::Attributes{text}, sql_data(lease, "SELECT * FROM (VALUES ('1'),('bad')) t(text)"));
     auto cast = lemo::CatalystExpressionCompiler(*connection, AttributeSeq({text})).bind_cast(make<Cast>(text, d::LogicalType::INTEGER));
     auto invalid_project = make<Project>(Project::ProjectList{alias(cast)}, invalid);
-    rejects([&] { rule->apply(invalid_project); }, "native conversion error is not silently hidden as optimization inapplicable");
+    rejects<d::Exception>([&] { rule->apply(invalid_project); }, "native conversion error is not silently hidden as optimization inapplicable");
     rejects([&] { make<ConvertToLocalRelation>(PlanningBorrow<const LocalRelationEvaluator>{}); }, "missing native evaluator rejected");
     rejects([&] { rule->apply({}); }, "null conversion plan rejected");
-    rejects([&] { make<ConvertToLocalRelation>(make<NullEvaluator>())->apply(reordered); }, "missing evaluator data cannot silently become empty relation");
+    rejects<std::logic_error>([&] { make<ConvertToLocalRelation>(make<NullEvaluator>())->apply(reordered); }, "missing evaluator data cannot silently become empty relation");
     auto unknown = make<LocalRelation>(LogicalPlan::Attributes{a}, make<UnknownData>());
     rejects([&] { rule->apply(make<Project>(Project::ProjectList{a}, unknown)); }, "unknown native data provider explicitly rejected");
 }
@@ -190,7 +191,7 @@ void limits(lemo::NativePlanningConnection lease, const PlanningBorrow<const Loc
     for (int count : {0, 1, 2051, 6000}) {
         auto plan = Limit::apply(make<Literal>(d::Value::INTEGER(count)), input);
         auto converted = cast_node<const LocalRelation>(rule->apply(plan));
-        check(converted && converted->is_streaming() && converted->output()[0] == a, "source limit retains streaming flag and output attribute");
+        check(converted && converted->is_streaming() && converted->output().at(0) == a, "source limit retains streaming flag and output attribute");
         equals_sql(lease, converted, "SELECT i::INTEGER a FROM range(5000) t(i) ORDER BY i LIMIT " + std::to_string(count), "native limit keeps exact ordered prefix across chunks");
     }
     auto native = lemo::native_local_relation_data(*data); size_t callbacks = 0;
@@ -207,7 +208,7 @@ void nullability() {
     auto join = make<Join>(left, right, make<LeftOuter>(), Literal::true_literal());
     auto original = make<Project>(Project::ProjectList{a, b}, join);
     auto updated = cast_node<const Project>(rule->apply(original));
-    check(updated && !updated->output()[0]->nullable() && updated->output()[1]->nullable() && updated->output()[1]->expr_id() == b->expr_id(), "outer Join nullable output repairs stale non-null reference");
+    check(updated && !updated->output().at(0)->nullable() && updated->output().at(1)->nullable() && updated->output().at(1)->expr_id() == b->expr_id(), "outer Join nullable output repairs stale non-null reference");
     check(!b->nullable() && original->project_list()[1] == b, "nullable rewrite does not mutate original attributes");
     const auto nested_type = d::LogicalType::LIST(d::LogicalType::INTEGER);
     auto facts = TypeAnnotations::collection(nested_type, false, TypeAnnotations::native_empty(d::LogicalType::INTEGER));
@@ -216,8 +217,8 @@ void nullability() {
     auto nested_input = make<LocalRelation>(LogicalPlan::Attributes{nullable});
     auto nested_project = make<Project>(Project::ProjectList{nested}, nested_input);
     auto nested_result = cast_node<const Project>(rule->apply(nested_project));
-    check(nested_result->output()[0]->nullable() && nested_result->output()[0]->data_type().EqualsIncludingCollation(nested_type) &&
-        same_type_annotations(nested_result->output()[0]->type_annotations(), facts), "NULL fix preserves native nested type and annotations");
+    check(nested_result->output().at(0)->nullable() && nested_result->output().at(0)->data_type().EqualsIncludingCollation(nested_type) &&
+        same_type_annotations(nested_result->output().at(0)->type_annotations(), facts), "NULL fix preserves native nested type and annotations");
     auto shared = a->with_nullability(true);
     auto conflict = make<NullableConflictProbe>(left, make<LocalRelation>(LogicalPlan::Attributes{shared}), a);
     auto conflict_result = cast_node<const NullableConflictProbe>(rule->apply(conflict));
@@ -231,10 +232,10 @@ void nullability() {
     auto unresolved = make<Project>(Project::ProjectList{UnresolvedAttribute::quoted("unknown")}, join);
     check(rule->apply(unresolved) == unresolved, "unresolved plan explicitly skipped");
     auto analyzed = make<Project>(Project::ProjectList{a, b}, join); analyzed->set_analyzed();
-    check(rule->apply(analyzed) == analyzed && !analyzed->output()[1]->nullable(), "source analyzed subtree skip retained");
+    check(rule->apply(analyzed) == analyzed && !analyzed->output().at(1)->nullable(), "source analyzed subtree skip retained");
     auto held_scalar = make<ScalarSubquery>(make<Project>(Project::ProjectList{b}, join));
     auto held = make<Project>(Project::ProjectList{alias(held_scalar)}, make<OneRowRelation>());
-    check(rule->apply(held) == held && !held_scalar->plan()->output()[0]->nullable(), "nullable rule does not cross held subquery boundary");
+    check(rule->apply(held) == held && !held_scalar->plan()->output().at(0)->nullable(), "nullable rule does not cross held subquery boundary");
     rejects([&] { rule->apply({}); }, "null nullable plan rejected");
 }
 }

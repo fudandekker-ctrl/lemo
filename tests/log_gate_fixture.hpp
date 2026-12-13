@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/common/async_log.hpp"
 #include <future>
+#include <chrono>
 #include <stdexcept>
 
 namespace lemo::test {
@@ -13,7 +14,8 @@ public:
         AsyncLogFile sink(path);
         if(!sink.append_deferred([entered,ready]{entered->set_value();ready.wait();return "gate";},128))
             throw std::runtime_error("cannot admit log gate");
-        entered->get_future().wait();
+        if(entered->get_future().wait_for(std::chrono::seconds(5))!=std::future_status::ready)
+            throw std::runtime_error("file log gate did not start");
     }
     ~FileLogGate() {open();}
     void open() {if(!opened_){opened_=true;release_.set_value();}}

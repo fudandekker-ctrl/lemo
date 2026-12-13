@@ -31,13 +31,13 @@ void contracts() {
     auto a = node<AttributeReference>("a", duckdb::LogicalType::INTEGER);
     auto input = node<LocalRelation>(LogicalPlan::Attributes{a});
     auto pipe = node<PipeOperator>(input);
-    check(pipe->resolved() && pipe->output().size() == 1 && pipe->output()[0] == a &&
+    check(pipe->resolved() && pipe->output().size() == 1 && pipe->output().at(0) == a &&
         pipe->tree_pattern_bits().contains_pattern(TreePattern::PIPE_OPERATOR), "source unary output and pattern");
     check(pipe->with_new_children({input}) == pipe, "unchanged child preserves source tree identity");
     auto b = node<AttributeReference>("b", duckdb::LogicalType::INTEGER);
     auto replacement = node<LocalRelation>(LogicalPlan::Attributes{b});
     auto rebuilt = as<PipeOperator>(pipe->with_new_children({replacement}));
-    check(rebuilt && rebuilt->child() == replacement && rebuilt->output()[0] == b && pipe->child() == input, "immutable child rebuild keeps PipeOperator identity");
+    check(rebuilt && rebuilt->child() == replacement && rebuilt->output().at(0) == b && pipe->child() == input, "immutable child rebuild keeps PipeOperator identity");
     auto row = node<OneRowRelation>();
     check(!node<PipeOperator>(row)->max_rows(), "source plain UnaryNode does not add max-row promise");
     auto eliminate=node<EliminatePipeOperators>();

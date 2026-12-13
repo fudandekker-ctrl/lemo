@@ -17,6 +17,7 @@
 #include <set>
 #include <thread>
 #include <unistd.h>
+#include <cstdlib>
 
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -76,7 +77,7 @@ void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 void shuffle_busy_contracts(const std::filesystem::path &,bool);
 namespace lemo::test {
 void artifact_lifecycle_contracts(const std::filesystem::path &);
-void resource_configuration_contracts(const std::filesystem::path &);
+void resource_configuration_contracts(const std::filesystem::path &,const std::string &);
 void task_runtime_contracts();
 }
 void staging_wait_diagnostics() {
@@ -134,14 +135,18 @@ protected:
     std::filesystem::path directory;
 
     void SetUp() override {
-        const auto *test = testing::UnitTest::GetInstance()->current_test_info();
-        directory = std::filesystem::temp_directory_path() /
-            ("lemo-input-budget-" + std::to_string(getpid()) + "-" + test->name());
-        std::filesystem::create_directories(directory);
+        auto pattern = (std::filesystem::temp_directory_path()/"lemo-input-budget-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        ASSERT_NE(created,nullptr) << "cannot create Worker test fixture";
+        directory=created;
     }
 
     void TearDown() override {
-        std::filesystem::remove_all(directory);
+        if(directory.empty())return;
+        if(HasFailure()) {std::cerr<<"retained Worker fixture: "<<directory<<'\n';return;}
+        std::error_code error;std::filesystem::remove_all(directory,error);
+        EXPECT_FALSE(error) << "cannot remove Worker fixture "<<directory<<": "<<error.message();
     }
 };
 } // namespace
@@ -823,7 +828,31 @@ TEST_F(WorkerInputBudget, TaskRuntime) {
 }
 
 TEST_F(WorkerInputBudget, ResourceConfiguration) {
-    lemo::test::resource_configuration_contracts(directory / "resource-configuration");
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","drain");
+}
+
+TEST_F(WorkerInputBudget, ResourceConfigurationStandalone) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","standalone");
+}
+
+TEST_F(WorkerInputBudget, ResourceConfigurationRollback) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","rollback");
+}
+
+TEST_F(WorkerInputBudget, ResourceConfigurationUnavailable) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","unavailable");
+}
+
+TEST_F(WorkerInputBudget, ResourceConfigurationPersistence) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","persistence");
+}
+
+TEST_F(WorkerInputBudget, ResourceConfigurationShutdown) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","shutdown");
+}
+
+TEST_F(WorkerInputBudget, ResourceConfigurationRestart) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","restart");
 }
 
 int main(int argc, char **argv) {
@@ -839,7 +868,7 @@ int main(int argc, char **argv) {
         } else if (mode == "--task-runtime-only") {
             testing::GTEST_FLAG(filter) = "WorkerInputBudget.TaskRuntime";
         } else if (mode == "--resource-configuration-only") {
-            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ResourceConfiguration";
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ResourceConfiguration*";
         } else {
             return 1;
         }
@@ -848,7 +877,7 @@ int main(int argc, char **argv) {
     } else if (testing::GTEST_FLAG(filter) == "*") {
         testing::GTEST_FLAG(filter) =
             "*-WorkerInputBudget.MultiFetchCost:WorkerInputBudget.ShuffleBusy:WorkerInputBudget.ShuffleIoRetry:"
-            "WorkerInputBudget.TaskRuntime:WorkerInputBudget.ResourceConfiguration";
+            "WorkerInputBudget.TaskRuntime:WorkerInputBudget.ResourceConfiguration*";
     }
     return RUN_ALL_TESTS();
 }

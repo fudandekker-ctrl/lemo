@@ -64,8 +64,8 @@ void values(lemo::NativePlanningConnection owner,const PlanningBorrow<const Loca
     auto native=std::make_shared<lemo::NativeLocalRelationData>(owner,d::vector<d::LogicalType>{type},
         std::vector<std::reference_wrapper<d::DataChunk>>{chunk});
     if (!table) throw std::runtime_error("native values missing LocalRelation");
-    if (!table->output()[0]->data_type().EqualsIncludingCollation(type))
-        throw std::runtime_error("native result type: actual="+table->output()[0]->data_type().ToString()+", expected="+type.ToString());
+    if (!table->output().at(0)->data_type().EqualsIncludingCollation(type))
+        throw std::runtime_error("native result type: actual="+table->output().at(0)->data_type().ToString()+", expected="+type.ToString());
     check(table->data()->equals(*lemo::catalyst_local_relation_data(native)), "exact ordered native values");
 }
 void contracts(lemo::NativePlanningConnection owner) {
@@ -78,17 +78,17 @@ void contracts(lemo::NativePlanningConnection owner) {
     check(!table->resolved() && table->expressions_resolved(),"unresolved table identity separate from resolved expressions");
     auto result=CurrentAccess::get().cast<const LocalRelation>(rule->apply(table));
     values(owner,result,d::LogicalType::BIGINT,{d::Value::BIGINT(1),d::Value::BIGINT(2)});
-    check(result->output()[0]->name()=="c" && result->output()[0]->nullable(),"source column naming preserves conservative native Cast nullable");
+    check(result->output().at(0)->name()=="c" && result->output().at(0)->nullable(),"source column naming preserves conservative native Cast nullable");
     check(rule->apply(result)==result,"early native table result stable");
     auto small_constants=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},
         UnresolvedInlineTable::Rows{{integer(1)},{lit(d::Value::BIGINT(2))}});
     auto small=CurrentAccess::get().cast<const LocalRelation>(rule->apply(small_constants));
     values(owner,small,d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value::INTEGER(2)});
-    check(!small->output()[0]->nullable(),"all non-null source literals retain non-nullable output despite width normalization");
+    check(!small->output().at(0)->nullable(),"all non-null source literals retain non-nullable output despite width normalization");
     auto aliases=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{make_node<Alias>(integer(4),"a")},{lit(d::Value(d::LogicalType::SQLNULL))}});
     auto nullable=CurrentAccess::get().cast<const LocalRelation>(rule->apply(aliases));
     values(owner,nullable,d::LogicalType::INTEGER,{d::Value::INTEGER(4),d::Value(d::LogicalType::INTEGER)});
-    check(nullable->output()[0]->nullable(),"source nullability from all original cells; Alias evaluable");
+    check(nullable->output().at(0)->nullable(),"source nullability from all original cells; Alias evaluable");
     auto pending=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{UnresolvedAttribute::quoted("missing")}});
     check(rule->apply(pending)==pending && helper->evaluate(pending)==pending,"unresolved cell leaves node untouched");
     bool dimensions=false;
@@ -104,7 +104,7 @@ void contracts(lemo::NativePlanningConnection owner) {
     auto clock=make_node<CurrentLikeFixture>();
     auto deferred=make_node<UnresolvedInlineTable>(std::vector<std::string>{"time"},UnresolvedInlineTable::Rows{{clock},{clock}});
     auto resolved=CurrentAccess::get().cast<const ResolvedInlineTable>(rule->apply(deferred));
-    check(resolved && resolved->rows()[0][0]==clock,"CURRENT_LIKE source pattern defers evaluation without invoking missing clock backend");
+    check(resolved && resolved->rows().at(0).at(0)==clock,"CURRENT_LIKE source pattern defers evaluation without invoking missing clock backend");
     // Fixture only verifies deferred-stage handoff; this is not ComputeCurrentTime.
     auto fixed=resolved->transform_all_expressions([](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
         if(dynamic_cast<const CurrentLikeFixture *>(&*e)) return integer(10); return {};
@@ -115,6 +115,7 @@ void contracts(lemo::NativePlanningConnection owner) {
     auto native_values=connection->Query("SELECT * FROM (VALUES (1), ('2')) v(c)");
     check(!native_values->HasError(),"native VALUES literal type oracle");
     auto native_chunk=native_values->Fetch();
+    check(native_chunk && native_chunk->size() == 2 && native_chunk->ColumnCount() == 1, "native VALUES oracle has two rows and one column");
     auto normalized=CurrentAccess::get().cast<const LocalRelation>(rule->apply(literal_types));
     values(owner,normalized,native_chunk->data[0].GetType(),{native_chunk->GetValue(0,0),native_chunk->GetValue(0,1)});
     auto incompatible=make_node<UnresolvedInlineTable>(std::vector<std::string>{"bad`name"},

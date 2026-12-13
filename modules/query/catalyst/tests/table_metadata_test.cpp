@@ -53,17 +53,18 @@ private:PlanningFields<cppgc::Member<const Column>> fields_;
 };
 }
 
-static int run_contract() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &access){
+static int run_contract(int scenario) {
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([scenario](PlanningOwnerAccess &access){
         using namespace lemo::catalyst;
-        auto basic = Column::create(access,"MiXeD", AnnotatedType(duckdb::LogicalType::INTEGER));
-        check(basic->name() == "MiXeD" && basic->nullable(), "basic defaults and spelling");
-        check(!basic->comment() && !basic->metadata_in_json() && !basic->default_value() &&
-              !basic->generation_expression() && !basic->identity_column_spec(), "absent fields");
         const auto native_type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
         const auto facts = TypeAnnotations::collection(native_type, false);
         auto ordinary = Column::create(access,"nested", AnnotatedType(native_type, facts), false,
                                        std::string(""), std::string("not parsed JSON"));
+        if (scenario == 0) {
+        auto basic = Column::create(access,"MiXeD", AnnotatedType(duckdb::LogicalType::INTEGER));
+        check(basic->name() == "MiXeD" && basic->nullable(), "basic defaults and spelling");
+        check(!basic->comment() && !basic->metadata_in_json() && !basic->default_value() &&
+              !basic->generation_expression() && !basic->identity_column_spec(), "absent fields");
         check(ordinary->data_type() == AnnotatedType(native_type, facts) && !ordinary->nullable(),
               "native type and nested annotations preserved");
         check(ordinary->comment() == std::optional<std::string>("") &&
@@ -78,6 +79,10 @@ static int run_contract() {
         auto identity = Column::create(access,"i", AnnotatedType(duckdb::LogicalType::BIGINT), false,
             std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::nullopt);
         check(!defaults->generation_expression() && !identity->default_value(), "overload separation");
+        auto snapshot = ordinary->metadata_in_json();
+        snapshot.value() = "changed";
+        check(ordinary->metadata_in_json() == std::optional<std::string>("not parsed JSON"), "owned metadata");
+        } else if (scenario == 1) {
         auto table=make<SchemaTable>();
         check(table->columns().empty() && table->partitioning().empty() && table->properties().empty(),
               "source empty defaults");
@@ -89,17 +94,23 @@ static int run_contract() {
         check(rejected, "unported schema conversion must reject rather than discard metadata");
         auto direct=make<ColumnTable>(ordinary);
         check(direct->columns().at(0) == ordinary, "source columns override is independent of schema conversion");
-        auto snapshot = ordinary->metadata_in_json();
-        *snapshot = "changed";
-        check(ordinary->metadata_in_json() == std::optional<std::string>("not parsed JSON"), "owned metadata");
-        std::cout << "table metadata contracts passed\n";
-        });return 0;
+        } else {
+            throw std::invalid_argument("unknown table metadata scenario");
+        }
+        });heap.close();return 0;
     } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
     return 0;
 }
 
 TEST(CatalystTableMetadata, SchemaAndMetadataRoundTrip) {
-    const int status = run_contract();
+    const int status = run_contract(0);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystTableMetadata, TableDefaultsAndSchemaConversionRefusal) {
+    const int status = run_contract(1);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

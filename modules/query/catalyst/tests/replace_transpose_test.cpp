@@ -53,7 +53,7 @@ void contracts() {
         MetadataBuilder().put("source","native").build(),ExprId::new_expr_id(),std::vector<std::string>{"scope"});
     auto values=native_data(lease,"VALUES (7::INTEGER), (NULL::INTEGER), (7::INTEGER), (1::INTEGER)");
     auto table=make<Transpose>(LogicalPlan::Attributes{a},values);
-    check(table->children().empty() && table->output()[0]==a && table->expressions().size()==1 &&
+    check(table->children().empty() && table->output().at(0)==a && table->expressions().size()==1 &&
         table->data()==values && table->resolved() && !table->max_rows() && !table->is_streaming() &&
         table->tree_pattern_bits().contains_pattern(TreePattern::TRANSPOSE),"complete leaf descriptor, pattern and source cardinality boundary");
     auto twin=make<Transpose>(LogicalPlan::Attributes{a},native_data(lease,"VALUES (7::INTEGER), (NULL::INTEGER), (7::INTEGER), (1::INTEGER)"));
@@ -64,14 +64,14 @@ void contracts() {
     check(rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.ReplaceTranspose","source canonical rule identity");
     table->set_analyzed();
     auto local=cast<const LocalRelation>(rule->apply(table));
-    check(local && local->output()[0]==a && local->data()==values && local->max_rows()==4 && !local->is_streaming(),
+    check(local && local->output().at(0)==a && local->data()==values && local->max_rows()==4 && !local->is_streaming(),
         "lowering shares exact attributes and native collection with no new scan or materialization");
     check(local->data()->equals(*twin->data()) && rule->apply(local)==local && table->data()==values,"data values, NULL, duplicates and idempotence survive lowering");
     auto empty=make<Transpose>(LogicalPlan::Attributes{a});
     auto typed_empty=make<Transpose>(LogicalPlan::Attributes{a},native_data(lease,"SELECT 1::INTEGER WHERE false"));
     check(empty->fast_equals(*typed_empty) && empty->hash_code()==typed_empty->hash_code(),"default and native empty collection source identity");
     auto empty_local=cast<const LocalRelation>(rule->apply(empty));
-    check(empty_local && empty_local->max_rows()==0 && empty_local->output()[0]==a && !empty_local->data(),"default empty lowers without acquiring an engine");
+    check(empty_local && empty_local->max_rows()==0 && empty_local->output().at(0)==a && !empty_local->data(),"default empty lowers without acquiring an engine");
     d::DataChunk no_columns;
     no_columns.Initialize(*connection->context,d::vector<d::LogicalType>{}); no_columns.SetChildCardinality(3);
     auto zero_data=lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(lease,d::vector<d::LogicalType>{},
@@ -83,7 +83,7 @@ void contracts() {
         if(e==a) return fresh;
         return {};
     }));
-    check(mapped && mapped->output()[0]->expr_id()!=a->expr_id() && mapped->data()==values && table->output()[0]==a,"attribute rewrite retains source data and original plan");
+    check(mapped && mapped->output().at(0)->expr_id()!=a->expr_id() && mapped->data()==values && table->output().at(0)==a,"attribute rewrite retains source data and original plan");
     rejects([&]{table->transform_expressions([](const Expression::Ptr &)->std::optional<Expression::Ptr> { return make<Literal>(d::Value::INTEGER(1)); });});
     auto host=make<Project>(Project::ProjectList{a},table);
     auto changed=cast<const Project>(rule->apply(host));

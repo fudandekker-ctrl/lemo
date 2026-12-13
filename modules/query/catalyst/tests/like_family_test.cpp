@@ -168,7 +168,7 @@ void plan_consumers_and_rejection() {
         auto filter = planning_node<Filter>(expression, relation);
         auto alias = planning_node<Alias>(expression, "matched");
         auto project = planning_node<Project>(Project::ProjectList{alias}, relation);
-        check(filter->resolved() && project->resolved() && project->output()[0]->data_type() == d::LogicalType::BOOLEAN,
+        check(filter->resolved() && project->resolved() && project->output().at(0)->data_type() == d::LogicalType::BOOLEAN,
               "real Filter/Project consume planning predicates");
         auto rewrite = [&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
             if (node == input) return replacement;
@@ -181,7 +181,7 @@ void plan_consumers_and_rejection() {
             ? "Like requires a valid native definition provider"
             : "MultiLike requires native binding";
         rejects([&] { compiler.compile(filter->condition()); }, missing_provider);
-        rejects([&] { compiler.compile(project->project_list()[0]); }, missing_provider);
+        rejects([&] { compiler.compile(project->project_list().at(0)); }, missing_provider);
     }
     check(!family[1]->semantic_equals(*family[2]) && !family[3]->semantic_equals(*family[4]) &&
           !family[1]->semantic_equals(*family[3]), "quantifier and per-pattern negation have distinct node identity");

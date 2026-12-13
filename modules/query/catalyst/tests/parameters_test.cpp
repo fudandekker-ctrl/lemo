@@ -55,7 +55,7 @@ void descriptors_and_basic_binding(){
     check(!frame->resolved()&&frame->output().empty()&&frame->has_own_pattern(TreePattern::PARAMETERIZED_QUERY)&&frame->clone()->fast_equals(*frame),"permanent unresolved frame fields and copy");
     check(!frame->fast_equals(*make_node<NameParameterizedQuery>(query,std::vector<std::string>{"p","P"},LogicalPlan::Expressions{b,a})),"argument values participate in frame identity");
     auto changed=frame->transform_expressions_up([&](const E&e)->std::optional<E>{if(e==a)return lit(9);return {};});
-    check(!frame->fast_equals(*changed)&&frame->arg_values()[0]==a,"argument expressions transform without mutating source frame");
+    check(!frame->fast_equals(*changed)&&frame->arg_values().at(0)==a,"argument expressions transform without mutating source frame");
     auto result=bind->apply(frame);check(value(result)==a&&value(result,1)==b,"exact case-sensitive named binding preserves supplied expression identity");
     make_node<Checker>()->check_analysis(result);
     auto parameter=make_node<PosParameter>(50);check(parameter->name()=="_50"&&parameter->clone()->fast_equals(*parameter)&&!parameter->resolved()&&!parameter->foldable(),"raw positional offset is not argument index");
@@ -90,7 +90,7 @@ void scopes_and_supervision(){
     auto inner=make_node<NameParameterizedQuery>(project({named("x")}),std::vector<std::string>{"x"},LogicalPlan::Expressions{named("supplied")});
     auto nested=make_node<NameParameterizedQuery>(inner,std::vector<std::string>{"supplied"},LogicalPlan::Expressions{b});
     auto first=CurrentAccess::get().cast<const NameParameterizedQuery>(bind->apply(nested));
-    check(first&&first->arg_values()[0]==b&&CurrentAccess::get().cast<const NamedParameter>(value(first->child())),"outer frame binds inner argument metadata but does not enter inner query");
+    check(first&&first->arg_values().at(0)==b&&CurrentAccess::get().cast<const NamedParameter>(value(first->child())),"outer frame binds inner argument metadata but does not enter inner query");
     auto second=bind->apply(first);check(value(second)==b,"inner binding occurs at its own subsequent rule application");
     auto independent=make_node<NameParameterizedQuery>(project({named("x")}),std::vector<std::string>{"x"},LogicalPlan::Expressions{a});
     auto siblings=make_node<Union>(LogicalPlan::Children{independent,project({named("y")})});
@@ -102,7 +102,7 @@ void scopes_and_supervision(){
     auto moved=CurrentAccess::get().cast<const Supervisor>(move->apply(wrapped));
     auto next=CurrentAccess::get().cast<const Supervisor>(moved->supervised());
     auto hidden=CurrentAccess::get().cast<const NameParameterizedQuery>(next->supervised());
-    check(hidden&&hidden->arg_values()[0]==a&&bind->apply(moved)==moved,"nested leaf supervisors retain hidden parameter frame until supervised analysis");
+    check(hidden&&hidden->arg_values().at(0)==a&&bind->apply(moved)==moved,"nested leaf supervisors retain hidden parameter frame until supervised analysis");
     check(value(bind->apply(hidden))==a&&move->apply(outer)==outer,"ordinary query stays put; supervised producer later binds its own plan");
 }
 void arguments_and_errors(){
@@ -121,8 +121,9 @@ void arguments_and_errors(){
     d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
     auto array=make_node<CreateArray>(Expression::Children{lit(1),lit(2)});
     auto bound=bind->apply(make_node<NameParameterizedQuery>(q,std::vector<std::string>{"p"},LogicalPlan::Expressions{array}));
-    auto native=compiler.evaluate_constant(value(bound));auto expected=connection.Query("SELECT [1,2]")->Fetch();
-    check(expected&&native==expected->GetValue(0,0),"permitted collection stays a complete expression evaluated by DuckDB");
+    auto native=compiler.evaluate_constant(value(bound));
+    const auto expected=d::Value::LIST(d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value::INTEGER(2)});
+    check(native==expected,"permitted collection stays a complete expression evaluated by DuckDB");
     rejects<std::invalid_argument>([&]{(void)compiler.compile(named("unbound"));},"resolved expression");
 }
 }

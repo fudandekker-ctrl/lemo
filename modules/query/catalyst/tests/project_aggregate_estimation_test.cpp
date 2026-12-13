@@ -136,8 +136,11 @@ void none_and_fallback(){
     auto incomplete=column(2);incomplete.null_count.reset();
     auto source=make_node<Source>(LogicalPlan::Attributes{a},Statistics(60,5,AttributeMap<ColumnStat>({{a,incomplete}})));
     check(!AggregateEstimation::estimate(*make_node<Aggregate>(Expression::Children{a},Aggregate::AggregateList{a},source),cbo()),"NDV without nullCount is not enough");
+    auto complete=make_node<Source>(LogicalPlan::Attributes{a},Statistics(60,5,AttributeMap<ColumnStat>({{a,column(2)}})));
+    auto attribute_groups=AggregateEstimation::estimate(*make_node<Aggregate>(Expression::Children{a},Aggregate::AggregateList{a},complete),cbo());
+    check(attribute_groups && attribute_groups->row_count==2,"complete grouping facts permit Attribute estimation");
     auto group_alias=make_node<Alias>(a,"group_expression");
-    check(!AggregateEstimation::estimate(*make_node<Aggregate>(Expression::Children{group_alias},Aggregate::AggregateList{group_alias},source),cbo()),"source does not infer statistics for nonAttribute grouping expression");
+    check(!AggregateEstimation::estimate(*make_node<Aggregate>(Expression::Children{group_alias},Aggregate::AggregateList{group_alias},complete),cbo()),"source does not infer statistics for nonAttribute grouping expression");
     auto bad=make_node<Source>(LogicalPlan::Attributes{a},Statistics(60,5));bad->fail(true);
     check(EstimationUtils::row_counts_exist({},cbo()),"source forall of empty plans is true");
     check(!EstimationUtils::row_counts_exist({unknown,bad},cbo()) && bad->reads()==0,"rowCountsExist short-circuits missing row count");

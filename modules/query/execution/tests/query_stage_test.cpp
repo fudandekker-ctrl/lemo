@@ -3196,10 +3196,9 @@ void logical_stats() {
 void publication_concurrency() {
     e::PlanningHeapHost host;
     auto retained=host.export_root([&](e::PlanningOwnerAccess &){return make_stage(44,make<Input>(e::SparkPlan::Attributes{attribute()}),c::Statistics(1));});
-    std::exception_ptr worker_error;
-    std::thread publisher([&]{try{for(int i=0;i<1000;++i)host.invoke([&](e::PlanningOwnerAccess &access){access.borrow(retained)->publish(native(TestValue{i}));});}catch(...){worker_error=std::current_exception();}});
+    auto publisher=std::async(std::launch::async,[&]{for(int i=0;i<1000;++i)host.invoke([&](e::PlanningOwnerAccess &access){access.borrow(retained)->publish(native(TestValue{i}));});});
     for(int i=0;i<1000;++i)host.invoke([&](e::PlanningOwnerAccess &access){auto stage=access.borrow(retained);if(stage->is_materialized())check(stage->published_value()>=0,"publication exposes a partial value");});
-    publisher.join();if(worker_error)std::rethrow_exception(worker_error);
+    publisher.get();
     check(host.invoke([&](e::PlanningOwnerAccess &access){return access.borrow(retained)->published_value();})==999,"final publication visible through original owner");
     retained.reset();host.collect();host.close();
 }
@@ -3240,10 +3239,15 @@ void future_lifetime_contract() {
         check(handle.wait_for(std::chrono::seconds(0))==std::future_status::timeout,"owner zero-time poll must remain legal");
     });
     rejects([&]{expired_local.ready();});rejects([&]{host.close();});host.collect();rejects([&]{handle.get_ready();});
-    std::atomic<bool> waiting{false};int observed=0;std::exception_ptr worker_error;
-    std::thread waiter([&]{try{waiting=true;observed=handle.get().get<TestValue>().value;}catch(...){worker_error=std::current_exception();}});
-    while(!waiting.load())std::this_thread::yield();const auto success=native(TestValue{17});producer.success(success);producer.success(success);waiter.join();
-    if(worker_error)std::rethrow_exception(worker_error);check(observed==17 && handle.ready(),"external waiter did not receive same settled outcome");
+    std::promise<void> waiting;auto started=waiting.get_future();
+    auto waiter=std::async(std::launch::async,[&]{
+        waiting.set_value();
+        check(handle.wait_for(std::chrono::seconds(5))==std::future_status::ready,
+            "external waiter did not observe materialization settlement within five seconds");
+        return handle.get().get<TestValue>().value;
+    });
+    started.wait();const auto success=native(TestValue{17});producer.success(success);producer.success(success);
+    check(waiter.get()==17 && handle.ready(),"external waiter did not receive same settled outcome");
     rejects([&]{producer.success(native(TestValue{18}));});producer.close();producer.close();host.collect();
     check(handle.get_ready().get<TestValue>().value==17,"producer release or collect discarded settled result");handle={};host.close();
 
@@ -3259,11 +3263,9 @@ void future_lifetime_contract() {
 
     e::PlanningHeapHost closing_host;aq::MaterializationHandle closing;aq::MaterializationProducerGuard concurrent_close;
     closing_host.invoke([&](e::PlanningOwnerAccess &access){auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));closing=aq::MaterializationHandle::export_handle(access,outcome);concurrent_close=aq::MaterializationProducerGuard::create(access,outcome);});
-    std::exception_ptr close_error1,close_error2;
-    std::thread closer1([&]{try{concurrent_close.close();}catch(...){close_error1=std::current_exception();}});
-    std::thread closer2([&]{try{concurrent_close.close();}catch(...){close_error2=std::current_exception();}});
-    closer1.join();closer2.join();closing_host.collect();
-    if(close_error1)std::rethrow_exception(close_error1);if(close_error2)std::rethrow_exception(close_error2);
+    auto closer1=std::async(std::launch::async,[&]{concurrent_close.close();});
+    auto closer2=std::async(std::launch::async,[&]{concurrent_close.close();});
+    closer1.get();closer2.get();closing_host.collect();
     check(closing.ready(),"concurrent close left source pending");rejects([&]{closing.get();});closing={};closing_host.close();
 
     aq::MaterializationHandle survivor;aq::MaterializationProducerGuard last_producer;
@@ -3290,19 +3292,31 @@ void managed_failure_future() {
 }
 void producer_close_during_collection() {
     e::PlanningHeapHost host;aq::MaterializationHandle handle;aq::MaterializationProducerGuard producer;
+    std::exception_ptr collection_error;
+    std::future<void> closing;
+    std::thread collector;
+    struct ResumeCollection final {
+        std::thread &collector;
+        void finish() {
+            CollectionPause::resume=true;
+            if(collector.joinable())collector.join();
+        }
+        ~ResumeCollection() { finish(); }
+    } resume_collection{collector};
     CollectionPause::entered=false;CollectionPause::resume=false;
     host.invoke([&](e::PlanningOwnerAccess &access){
         auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));
         handle=aq::MaterializationHandle::export_handle(access,outcome);producer=aq::MaterializationProducerGuard::create(access,outcome);
         make<CollectionPause>();
     });
-    std::exception_ptr collection_error;
-    std::thread collector([&]{try{host.collect();}catch(...){collection_error=std::current_exception();CollectionPause::entered=true;}});
-    while(!CollectionPause::entered.load())std::this_thread::yield();
+    collector=std::thread([&]{try{host.collect();}catch(...){collection_error=std::current_exception();CollectionPause::entered=true;}});
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!CollectionPause::entered.load() && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+    check(CollectionPause::entered.load(),"collection finalizer did not enter its test barrier within five seconds");
     std::promise<void> attempted;auto started=attempted.get_future();
-    auto closing=std::async(std::launch::async,[&]{attempted.set_value();producer.close();});started.wait();
+    closing=std::async(std::launch::async,[&]{attempted.set_value();producer.close();});started.wait();
     const auto while_collecting=closing.wait_for(std::chrono::milliseconds(20));
-    CollectionPause::resume=true;collector.join();
+    resume_collection.finish();
     // Always release/join the test finalizer before reporting either failure.
     closing.get();if(collection_error)std::rethrow_exception(collection_error);
     check(while_collecting==std::future_status::timeout && handle.ready(),"external producer close must queue after atomic collection and settle before root release");

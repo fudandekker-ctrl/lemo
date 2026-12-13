@@ -137,26 +137,26 @@ static int run_contract() {
         project->set_tag_value(marker, 33);
         const auto [added_exprs, added_plan] = helper->resolve_exprs_and_add_missing_attrs({attr({"b"})}, project);
         const auto expanded = CurrentAccess::get().cast<const Project>(added_plan);
-        check(added_exprs[0] == b && expanded && expanded->output().size() == 2 && expanded->output()[1]->expr_id() == b->expr_id() &&
+        check(added_exprs.at(0) == b && expanded && expanded->output().size() == 2 && expanded->output().at(1)->expr_id() == b->expr_id() &&
               expanded->get_tag_value(marker) == std::optional<int>(33), "missing field appended with tags, original identity retained");
         auto distinct = make_node<Distinct>(project);
         const auto blocked = helper->resolve_exprs_and_add_missing_attrs({attr({"b"})}, distinct);
-        check(!blocked.first[0]->resolved() && blocked.second == distinct, "Distinct is a missing-attribute recursion barrier");
+        check(!blocked.first.at(0)->resolved() && blocked.second == distinct, "Distinct is a missing-attribute recursion barrier");
         auto qualified = make_node<SubqueryAlias>("q", project);
         const auto alias_blocked = helper->resolve_exprs_and_add_missing_attrs({attr({"b"})}, qualified);
-        check(!alias_blocked.first[0]->resolved() && alias_blocked.second == qualified, "SubqueryAlias recursion barrier");
+        check(!alias_blocked.first.at(0)->resolved() && alias_blocked.second == qualified, "SubqueryAlias recursion barrier");
         auto aggregate = make_node<Aggregate>(LogicalPlan::Expressions{a}, Aggregate::AggregateList{make_node<Alias>(a,"key")}, leaf);
         auto pipe = make_node<PipeOperator>(project);
         const auto pipe_blocked = helper->resolve_exprs_and_add_missing_attrs({attr({"b"})}, pipe);
-        check(pipe_blocked.second == pipe && !pipe_blocked.first[0]->resolved(),
+        check(pipe_blocked.second == pipe && !pipe_blocked.first.at(0)->resolved(),
             "PipeOperator prevents hidden input attributes from crossing analysis boundary");
         const auto pipe_visible = helper->resolve_exprs_and_add_missing_attrs({attr({"a"})}, pipe);
-        check(pipe_visible.second == pipe && pipe_visible.first[0]->semantic_equals(*a),
+        check(pipe_visible.second == pipe && pipe_visible.first.at(0)->semantic_equals(*a),
             "PipeOperator still resolves attributes exposed by its own output");
         const auto grouped = helper->resolve_exprs_and_add_missing_attrs({attr({"a"})}, aggregate);
-        check(grouped.first[0] == a && grouped.second->output().size() == 2, "only grouping missing attrs may be appended to aggregate");
+        check(grouped.first.at(0) == a && grouped.second->output().size() == 2, "only grouping missing attrs may be appended to aggregate");
         const auto nongrouped = helper->resolve_exprs_and_add_missing_attrs({attr({"b"})}, aggregate);
-        check(!nongrouped.first[0]->resolved() && nongrouped.second == aggregate, "non grouping missing attr returns original pair");
+        check(!nongrouped.first.at(0)->resolved() && nongrouped.second == aggregate, "non grouping missing attr returns original pair");
         auto list = make_node<AttributeReference>("xs", duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER));
         auto generator_child = make_node<LocalRelation>(LogicalPlan::Attributes{a,list});
         auto generator = make_node<Generate>(make_node<Explode>(list), std::vector<int32_t>{0}, false,
@@ -196,8 +196,8 @@ static int run_contract() {
             manager->temp_variable_manager()->clear();
         });
         const auto unknown_lca = attr({"unknown"});
-        check(helper->resolve_lateral_column_alias({unknown_lca})[0] == unknown_lca, "unknown name remains unresolved without an earlier alias");
-        check(helper->resolve_lateral_column_alias({a})[0] == a, "resolved LCA list stable");
+        check(helper->resolve_lateral_column_alias({unknown_lca}).at(0) == unknown_lca, "unknown name remains unresolved without an earlier alias");
+        check(helper->resolve_lateral_column_alias({a}).at(0) == a, "resolved LCA list stable");
         });
         std::cout << "ColumnResolutionHelper contracts passed\n";
         return 0;

@@ -202,7 +202,8 @@ TEST(MetadataModel, PartitionSetBoundsAndDuplicatesAreRejectedWithValidationErro
             "partition overwrite values must be distinct":"partition overwrite requires 1 to 10000 values");
     }
     std::vector<int64_t> boundary(10000);for(size_t i=0;i<boundary.size();++i)boundary[i]=10000-i;
-    normalize_overwrite_partitions(boundary);EXPECT_EQ(boundary.front(),1);EXPECT_EQ(boundary.back(),10000);
+    normalize_overwrite_partitions(boundary);ASSERT_EQ(boundary.size(),10000u);
+    EXPECT_EQ(boundary.front(),1);EXPECT_EQ(boundary.back(),10000);
 }
 
 TEST(MetadataModel, TypedPartitionValuesDistinguishNullEmptyAndArbitraryBinaryBytes) {
@@ -332,6 +333,7 @@ TEST(MetadataModel, PlainAndMatchedFileRecordsKeepTheirIndependentWireVersions) 
     auto counted=input;counted.matched_rows=0;
     EXPECT_EQ(encode_metadata_seal_selection({counted}),"matched_rows 1 "+record+"0 ");
     const auto result=read_files("matched_rows 1 "+record+"4 ");
+    ASSERT_EQ(result.size(),1u);
     ASSERT_TRUE(result[0].matched_rows);EXPECT_EQ(*result[0].matched_rows,4u);
     EXPECT_THROW(read_files("matched_rows 1 "+record+"5 "),std::invalid_argument);
     EXPECT_THROW(encode_metadata_seal_selection({input,counted}),std::invalid_argument);
@@ -461,7 +463,10 @@ TEST(MetadataModel, DescriptionsPreserveHistoricalLayoutsAndUnknownTransformsAsM
     EXPECT_EQ(result.layout.specs[1].fields[0].name,"id_part");EXPECT_EQ(result.layout.specs[1].fields[0].transform,"bucket[32]");
     EXPECT_EQ(result.capabilities,std::vector<std::string>({"read","write"}));
     auto unknown=input;unknown.layout.specs[1].fields[0].transform="future-transform[7]";
-    EXPECT_EQ(decode<MetadataTableDescription>(encode(unknown,metadata_table_description),metadata_table_description).layout.specs[1].fields[0].transform,"future-transform[7]");
+    const auto future=decode<MetadataTableDescription>(encode(unknown,metadata_table_description),metadata_table_description);
+    ASSERT_EQ(future.layout.specs.size(),2u);
+    ASSERT_EQ(future.layout.specs[1].fields.size(),1u);
+    EXPECT_EQ(future.layout.specs[1].fields[0].transform,"future-transform[7]");
 }
 
 TEST(MetadataModel, DescriptionDecoderRejectsMissingIdentityAndMalformedLayoutCoordinates) {

@@ -23,15 +23,35 @@
 
 ### 按边界分层
 
+遵循业界通行的单元测试、集成测试和端到端测试定义，结合 Lemo 的模块责任、正式入口和依赖环境明确适用边界；不因既有测试的组织方式改变层级定义。以下是规范要求，不代表现有测试已全部符合；现有测试的符合性核查另行开展。
+
 | 层次 | 要回答的问题 | 夹具边界 | 断言与变体归属 |
 |---|---|---|---|
-| UT：模块契约 | 单个责任模块是否满足其输入、输出、不变量和状态转换？ | 直接调用生产实现，外部依赖用受控输入或窄替身；不隐式启动完整集群。模块自身依赖 DuckDB 时可用固定真实内核 | 合法/非法值、NULL/空输入、身份冲突、状态转换和局部错误的主要变体 |
+| UT：模块契约 | 一个明确责任单元是否满足其输入、输出、不变量和状态转换？ | 直接调用生产实现，外部依赖用受控输入或窄替身；不隐式启动完整集群。模块自身依赖 DuckDB 时可用固定真实内核 | 合法/非法值、NULL/空输入、身份冲突、状态转换和局部错误的主要变体 |
 | IT：真实交接 | 模块通过真实接口组合后是否保持契约？ | 使用生产调用方、被调用方及必要真实 transport/存储；只搭该交接所需组件。进程内组合须说明未覆盖跨进程问题 | 编解码后的语义、端口/布局、真实派发、输出选择、消费、提交及交接失败 |
-| E2E：产品行为 | 用户能否经正式入口完成业务并得到正确反馈？ | 正式 PG/服务入口、生产规划与调度、注册 Worker、实际结果或提交读取；不以手工计划绕过被验收的链路 | 有代表性的查询、写入、权限、取消和结果生命周期；验证公开结果及必要的执行路径证据 |
+| E2E：产品行为 | 用户能否经正式入口完成业务并得到正确反馈？ | 正式 PG、CLI 或公开服务入口、业务所需的生产规划与调度、注册 Worker、实际结果或提交读取；不以手工计划绕过被验收的链路 | 有代表性的查询、写入、权限、取消和结果生命周期；验证公开结果及必要的执行路径证据 |
 
 故障、性能/容量、物理多机和外部系统互操作是专项维度，不是第四层。故障状态转换可在 UT 验证，运行中输出补算在 IT 验证，客户端观察失败与后续可用性在 E2E 验证。规模测试说明真实或模拟成员、实际计算负载和资源约束；本机多 Worker 不证明物理多机，模拟对象存储不证明真实服务互操作。
 
 UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、进程数或耗时。测试框架、部署脚本、文档检查归工程保障，按其自身边界验证，不计作 SQL 产品行为覆盖。层次之外分别描述所属行为、故障/容量等专项、依赖环境及资源成本；现有标签不能表达的属性先在场景说明中明确，不假称已有自动选择能力。
+
+单元可以是函数、类或内聚组件。UT 隔离不属于被测单元的协作者；真实 DuckDB、SQLite 或本地文件作为单元实现依赖时，不单凭其存在判为 IT。IT 被验收交接的双方使用生产实现，交接范围之外的依赖可以受控替代。多个生产组件在同一进程组合可以是 IT；启动多个 Worker 但手工提交内部计划仍属于 IT，不能替代正式入口的 E2E。
+
+<a id="case-design-requirements"></a>
+### 用例设计与隔离要求
+
+以下要求适用于 UT、IT 和 E2E。各层夹具规模可以不同；每个 case 根据所保护的合同选择适用的正常、错误及生命周期边界，不要求每个 case 覆盖全部故障维度。
+
+| 要求 | 规范 |
+|---|---|
+| 明确目标 | 每个 case 有稳定名称、触发条件、执行行为和可判定的预期。可以用多个断言共同证明一个完整行为，例如取消后的任务终止、输出不可见及资源释放 |
+| 独立运行 | 每个 case 能单独选择、准备、执行和收尾，不依赖其他 case 的执行顺序或遗留数据。环境可由框架统一准备；依赖同一会话、事务或故障状态的步骤保留为一个完整 case |
+| 独立判错 | expected 来自明确合同、可核对的固定样例或独立参考，不由被测逻辑生成。成功检查结果及必要状态/副作用；拒绝检查错误性质及受保护状态；重试、取消、恢复和清理检查相关状态转换与最终责任。仅未崩溃、非空或异常类型，只有在其构成完整合同要求时才足够 |
+| 夹具隔离 | 可共享编译产物、固定只读数据和昂贵服务。查询、会话、事务、文件、命名空间及故障开关等可变状态明确创建、恢复和删除责任；结束后恢复到已知可用状态，无法可靠恢复时重建相应夹具。并发使用独立身份或命名空间；需要独占时显式声明资源或串行要求 |
+| 失败收尾 | 断言失败、异常、超时和取消均触发清理，只处理本 case 或夹具拥有的资源。清理失败单独报告且保留原始失败原因；日志、报告及必要现场按[产物保留边界](#测试产物的保留边界)保存，不以保留证据为由无限保留运行资源 |
+| 异步同步 | 用事件、屏障、状态通知或带期限的条件等待推进；固定休眠不能是操作完成的唯一依据。等待有上限，超时输出等待条件和相关状态；真实时间行为使用的时间窗口说明依据 |
+| 真实结果 | 必要断言未完成不得报告通过。缺少已声明的可选环境可跳过并记录原因；产品行为错误报告失败。诊断重跑保留首次失败及重跑结果，不用一次成功覆盖不稳定性；结论限定于实际执行的行为和环境 |
+| 行为粒度 | 可独立判定的输入变体可参数化，保留可识别的 case ID；无关行为分开组织，依赖共同状态的过程保持完整。不按断言数量机械拆分，也不将可独立验收的行为长期隐藏在仅有总退出码的大用例中 |
 
 <a id="module-ut-standard"></a>
 ### 模块 UT 完善标准
@@ -79,7 +99,7 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 <a id="test-contribution"></a>
 ### 测试新增与验收流程
 
-本流程适用于新增测试和框架迁移。提交评审时，按下表提供对应证据。
+本流程适用于新增测试和框架迁移。用例设计遵循[用例设计与隔离要求](#case-design-requirements)；提交评审时，按下表提供对应证据。
 
 | 步骤 | 作者与评审核对项 |
 |---|---|
@@ -111,12 +131,14 @@ pytest 随本次报告保存 JUnit XML。执行期间保留选集与结果检查
 
 C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判定的行为注册具名用例。单项用例用 `TEST` 或 `TEST_F`，参数矩阵用 `TEST_P`，已有具名场景表可用 `RegisterTest`。按现有模块注册 CTest 入口，并用 `lemo_use_googletest` 启用逐用例结果。迁移时保留断言、夹具隔离、进程边界和资源预算。依赖进程初始状态的用例继续使用独立入口。同一可执行文件由多个入口调用时，每个入口单独记录 XML。现有非 C++ 测试沿用其语言框架。报告统计及入口见 [runner 指南](runner.md)。
 
+`sql_conf_scope_unhosted` 独立运行 `SqlConfScope.TaskContracts`，保护进程尚未安装 SQLConf runtime 时的拒绝行为；`sql_conf_scope` 默认运行其余具名 case。可执行夹具在安装任何 runtime 前固定模块的未知测试默认值；需要 runtime 的 case 自行建立前提。两个入口均沿用 30 秒超时和原资源类别，不能将初始无 host 场景与会安装 host 的场景合并到同一次进程执行。
+
 评审新增或修改的 UT 时，先定位生产调用方依赖的模块契约，再检查用例能否发现该契约被破坏。一个注册入口可以包含同一模块的多个具名场景。固定会影响判定的输入、时钟或事件顺序，确保失败信息能定位到场景和违反的预期。预期值由契约、手写结果或独立参考给出，避免用被测实现生成自己的预期。
 
 | 契约 | 评审要点 | 现有示例 |
 |---|---|---|
 | 状态与错误 | 选择能改变状态转换的输入。重复、过期身份或非法转换涉及副作用时，同时检查返回结果和受保护状态。 | `dataset` 核对选中身份，并检查重复注册时 epoch 保持不变。见 [dataset_test.cpp](../../modules/query/runtime/master/tests/dataset_test.cpp)。 |
-| 协议与数据 | 检查生产消费者依赖的字段语义和边界。兼容性属于契约时，按承诺范围检查缺省字段、拒绝行为或稳定表示。 | `task_protocol` 有失败信息、结果端口和稀疏字段的往返场景。见 [task_test.cpp](../../modules/cluster/protocol/tests/task_test.cpp)。 |
+| 协议与数据 | 检查生产消费者依赖的字段语义和边界。兼容性属于契约时，按承诺范围检查缺省字段、拒绝行为或稳定表示。 | `result_batch` 检查 NULL/空值/二进制字节、维度、消息预算及 descriptor 身份。见 [result_batch_test.cpp](../../modules/cluster/protocol/tests/result_batch_test.cpp)。 |
 | 优化器改写 | 同时覆盖合法改写和能区分适用条件的反例。结构断言固定规则承诺的改写及下游依赖的属性。涉及 NULL、短路或求值错误等语义风险时，用小输入验证可观察行为。 | `catalyst_eliminate_limits` 区分全局与分区行数上界；`catalyst_constant_propagation` 用含 NULL 的输入检查过滤语义。见 [eliminate_limits_test.cpp](../../modules/query/catalyst/tests/eliminate_limits_test.cpp) 和 [constant_propagation_test.cpp](../../modules/query/catalyst/tests/constant_propagation_test.cpp)。 |
 
 模块直接依赖 DuckDB 时，可用真实内核检查模块语义。验证优化、Task 编译与执行之间的生产交接时，按 IT 归类。选择断言和反例时以本次变化影响的契约为准，沿用现有测试框架和断言方式。
@@ -133,12 +155,36 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 
 | 目标责任 | 当前入口示例 | 使用与迁移边界 |
 |---|---|---|
-| 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics` / `console_ui`、`worker_input_budget`、`scheduler_offers` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
+| 模块契约 | `native_physical_contract`、`native_query_contract`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics` / `console_ui`、`worker_task_runtime`、`worker_resource_configuration`、`scheduler_offers` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
 | 规划与局部/分布式执行交接 | `native_physical_pipeline`、`native_physical_reuse`、`native_physical_adaptive`、`native_physical_optimizations`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
-| 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
+| 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry`、`task_protocol` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
 | 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
 | 存储/表格式互操作 | `s3_scan`、`s3_write`、`hdfs_scan`、`iceberg_scan`、`external_catalog`、独立 `iceberg_store` / `metadata_runtime` | 标明真实服务、模拟服务或本机 oracle 及使用的生产链路；原生提交确认与普通文件读写分别验收 |
 | 环境专项 | `membership_remote`、`scheduler_remote`、`tpcds_remote`、`s3_cancel_remote`，以及 `pg_resident --case tpcds-local` | 显式选择并报告拓扑、规模、配置和逐项产品结果；观测完成不等于业务全部通过 |
+
+`task_protocol` 是混合 IT 入口：除本地 codec/协议合同外，现有场景会启动真实 gRPC peer，经 `NetworkClient` / `NetworkSchedulerBackend` 提交，并调用 Worker `execute_task` 验证结果。保留原具名场景与资源类别；外层超时按 IT 统一规则设为 300 秒，覆盖原注册中的 30 秒局部声明。该入口内的直接协议 case 尚未单独登记为 UT；本次仅修正分层，不代表已经完成 IT 语义核对。
+
+`catalyst_replace_cte_repartition` 是混合 IT 入口：除直接逻辑重写合同外，还经真实 Optimizer、BasicOperators Planner、native preparation 和 exchange reuse 验证 CTE 定义到物理生产者共享、身份冲突拒绝及后续调用隔离。它覆盖进程内规划交接，不证明 Task 数据执行或跨进程派发。原具名 case 与资源类别保留；外层按 IT 统一规则设为 300 秒，覆盖原注册中的 60 秒声明。直接逻辑合同尚未单独登记为 UT，内部 IT 语义核对留待后续。
+
+`native_limit_rdd`、`native_zero_column_rdd`、`native_sort_rdd`、`native_collect_tail_rdd`、`spark_native_scan`、`native_window_rdd` 和 `spark_native_rdd` 按实际交接归 IT：场景从实际 RDD/Scan 编译并封存 Task，由 `restore_native_task` / `restore_native_task_plan` 恢复，再通过 DuckDB Query、`NativeQueryStream` 或真实 RDD iterator 执行并检查结果。这是进程内编译与执行交接，不证明跨进程派发。原具名用例、数据、故障与资源类别保留；外层超时按 IT 统一规则设为 300 秒，覆盖各入口的局部声明。分层调整不表示已完成其 IT 内部语义核对。
+
+`native_read_session` 和 `spark_query_execution_native` 按真实规划到 Task 执行的交接归 IT：实际 Session / QueryExecution 经过分析、优化、物理准备与 RDD 导出，由 TaskContext 中的 iterator 消费 Parquet 数据并检查完整行袋、NULL 与重复。`spark_data_source_v2_scan` 是混合 IT：包含 V2 scan lowering 到实际 strategy、native preparation 的规划交接，connector 本身使用受控替身；它不证明真实数据读取。三者均不证明跨进程派发。原用例与资源类别保留，外层按 IT 统一规则设为 300 秒；直接组件合同尚未另拆 UT，IT 内部完整语义核对留待后续。
+
+`native_analyzer_read`、`native_analyzer_intersect` 和 `native_analyzer_settings` 是混合 IT 入口：它们将实际 native analyzer settings、类型兼容及读资格回调接入原始 Analyzer 和 CheckAnalysis，核对前后资格检查、分析标记、生成器绑定或集合操作的接收。catalog 与 view lookup 使用窄替身，Task 数据执行和跨进程派发不在这些场景范围内。原具名用例和资源类别保留，外层按 IT 统一规则设为 300 秒；其中直接 validator / factory / 生命周期合同尚未另拆 UT，IT 内部完整语义核对留待后续。
+
+`native_optimizer_read`、`native_cte_read` 和 `native_optimizer_subquery_boundary` 按实际规划交接归混合 IT：默认入口包含真实 SparkOptimizer 到七策略 SparkPlanner 的 ShuffleExchange 规划；CTE 与子查询入口将 native settings 的验证回调和 fixed source 接入实际优化器，检查 CTE lowering、递归优化及临时边界消费。它们不证明 Task 执行或跨进程派发。原具名用例和资源类别保留，外层按 IT 统一规则设为 300 秒；IT 内部完整语义核对留待后续。`native_optimizer_semi_anti_settings`、`native_optimizer_diagnostics` 和 `native_optimizer_scan_description` 仍直接验证配置装配、资格诊断和扫描描述合同，保留 UT 归属。
+
+`native_fixed_scan_contract` 和 `native_fixed_scan_runtime_pruning` 是混合 IT 入口：前者含 `RewriteUpdateTable`、group scan planning、`V2Writes` 到固定源扫描配置的交接，最终 writer 使用窄替身；后者将完成的 IN 键经 `BatchScanExec` 翻译为 connector predicate，调用实际 fixed scan 的复制、过滤及分区重规划，并核对所选文件与 sibling 隔离。它们不证明 Task 数据执行或写入提交。原具名用例和资源类别保留，外层按 IT 统一规则设为 300 秒；直接模块合同尚未另拆 UT，分层调整不表示已完成 IT 内部语义核对。
+
+`command_result`、`spark_command_exec` 和 `spark_sql_execution` 是混合 IT 入口：前两者使用真实 native backend 将完成的命令结果交给 RDD / Task iterator 消费；后者通过实际 QueryExecution、BasicOperators、ExecutedCommandExec 与 CommandResultExec 检查 eager command、缓存及失败后的执行作用域。它们覆盖进程内交接，不证明跨进程派发。原用例与资源类别保留，外层按 IT 统一规则设为 300 秒；混合入口内的直接模块合同尚未拆为独立 UT，分层调整不表示已完成其 IT 内部语义核对。
+
+`native_boundary_input` 是混合 IT 入口：除直接输入映射校验外，还将真实局部聚合状态经 `NativeBoundaryEncoder` / `NativeBoundaryDecoder` 交给新连接中的输入服务，恢复 Task 并执行 combine/finalize，与直接 SQL 结果比较。它覆盖进程内生产与消费交接，不证明跨进程传输；原用例、数据与资源类别保留，外层按 IT 统一规则设为 300 秒。分层调整不表示已完成 IT 内部语义核对。
+
+`native_range_rdd` 按真实 RDD 到 Task 执行交接归 IT：场景在规划 owner 上编译并封存 Range 计算，经导出的 RDD iterator 在 TaskContext 中恢复和执行，检查固定值、顺序及重试结果。输入由原生 Range 生成，不需要外部文件或集群。原具名用例、数据与资源类别保留，外层按 IT 统一规则设为 300 秒；本次仅核实分层边界，内部 IT 场景尚未逐项核对。
+
+`native_local_table_rdd` 同样归 IT：它编译并封存 LocalRelation 数据，经真实 LocalRDD iterator 在 TaskContext 中恢复和执行，消费结果检查 NULL、重复行和分区切片；另有源连接结束后在新 DuckDB 实例恢复并执行的场景。内联数据不需要外部文件服务，但仍覆盖规划到执行交接。原用例、数据与资源类别保留，外层按 IT 统一规则设为 300 秒；内部 IT 语义核对留待后续。
+
+`native_shuffled_rdd` 继续归 UT：它检查 Gather/Hash 的依赖、分区、身份、输出布局及生命周期，且显式断言缺少 Shuffle I/O 时拒绝直接计算；生成元数据夹具的本机文件和真实 DuckDB 不将其变为数据执行交接测试。
 
 ### 运行集合与证据边界
 
@@ -653,9 +699,9 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 
 ```sh
 # 先只读预览，再运行该层的精确场景
-python3 scripts/run_tests.py --suite ut --tests native_physical_contract task_protocol --list
-python3 scripts/run_tests.py --suite ut --tests native_physical_contract task_protocol
-python3 scripts/run_tests.py --suite it --tests master_control cluster_registry --list
+python3 scripts/run_tests.py --suite ut --tests native_physical_contract result_batch --list
+python3 scripts/run_tests.py --suite ut --tests native_physical_contract result_batch
+python3 scripts/run_tests.py --suite it --tests master_control cluster_registry task_protocol --list
 python3 scripts/run_tests.py --suite e2e --tests pg_native_query --list
 # 按当前已注册的运行状态/重试行为选择，不调用已退役的查询重启命令
 python3 scripts/run_tests.py --tests network_cluster scheduler_retry
@@ -1751,7 +1797,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 | 入口 | 层次与唯一责任 | 夹具与原入口关系 |
 |---|---|---|
-| `worker_input_budget` | UT：输入预算、按 owner 接纳、取消等待、清理失败保留配额和重试释放 | 独立本地夹具，不启动网络；从 reader 大包移出 |
+| `worker_input_budget` | IT：输入预算、按 owner 接纳、取消等待、清理失败保留配额及真实 Shuffle 读取交接 | 默认入口包含生产 ShuffleReader、NetworkServer 与文件/内存交接；`worker_multi_fetch_cost`、`worker_shuffle_busy`、`worker_shuffle_io_retry` 同属 IT。直接状态机与资源配置 UT 由 `worker_task_runtime`、`worker_resource_configuration` 单独负责 |
 | `worker_input_binding` | IT：多文件输入、空/重复/NULL 行袋、坏 Schema 与范围输入绑定 | 生产片段绑定和 DuckDB，不启动集群 |
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |

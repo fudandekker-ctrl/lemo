@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -130,12 +131,12 @@ void resource_slots() {
     check(dynamic_profile.get_custom_executor_resources().empty(), "dynamic task-only source branch keeps its own executor resources");
     rejects([&] { dynamic_profile.limiting_resource(environment_conf); }, "following task configs: gpu");
     Profile concurrent({{"gpu", std::make_shared<Executor>("gpu", 2)}}, tasks(0.5));
-    std::vector<std::thread> readers;
-    for (int i = 0; i < 8; ++i) readers.emplace_back([&] {
+    std::vector<std::future<void>> readers;
+    for (int i = 0; i < 8; ++i) readers.push_back(std::async(std::launch::async, [&] {
         check(concurrent.max_tasks_per_executor(no_cores) == 4 && concurrent.get_num_slots_per_address("gpu", no_cores) == 2,
             "concurrent source calculation produces complete cache state");
-    });
-    for (auto &thread : readers) thread.join();
+    }));
+    for (auto &thread : readers) thread.get();
 }
 class ObservingConf : public lemo::SparkConf {
 public:
@@ -263,11 +264,11 @@ void default_profiles() {
     Profile::clear_default_profile();
     lemo::SparkConf concurrent_conf(false);
     std::vector<Profile::Ptr> defaults(16);
-    std::vector<std::thread> threads;
-    for (size_t i = 0; i < defaults.size(); ++i) threads.emplace_back([&defaults, &concurrent_conf, i] {
+    std::vector<std::future<void>> threads;
+    for (size_t i = 0; i < defaults.size(); ++i) threads.push_back(std::async(std::launch::async, [&defaults, &concurrent_conf, i] {
         defaults[i] = Profile::get_or_create_default_profile(concurrent_conf);
-    });
-    for (auto &thread : threads) thread.join();
+    }));
+    for (auto &thread : threads) thread.get();
     for (auto &value : defaults) check(value == defaults.front(), "concurrent create returns one original default");
 }
 void resource_configuration() {
@@ -366,6 +367,10 @@ void resource_configuration() {
     for (const auto &bad : {"nan", "inf", "NaNd", "nan(payload)", "0x1", "1_0", "1junk", "0x1p", "1e", "."})
         rejects([&] { P::double_value(bad); }, "For input string");
     const int previous_round = std::fegetround();
+    struct RestoreRounding {
+        int mode;
+        ~RestoreRounding() { std::fesetround(mode); }
+    } restore_rounding{previous_round};
     check(std::fesetround(FE_DOWNWARD) == 0, "set isolated test rounding mode");
     bool refused = false;
     try { P::double_value("0.5"); } catch (const std::logic_error &) { refused = true; }
@@ -415,16 +420,16 @@ void request_sets() {
     check(task.requests().at("cpus")->amount == -2 && executor.requests().at("cores")->amount == -3 &&
         executor.requests().at("custom")->amount == -4, "containers do not add positivity policy absent in pinned source");
     res::TaskResourceRequests concurrent;
-    std::vector<std::thread> writers;
-    for (int i = 0; i < 4; ++i) writers.emplace_back([&concurrent, i] {
+    std::vector<std::future<void>> writers;
+    for (int i = 0; i < 4; ++i) writers.push_back(std::async(std::launch::async, [&concurrent, i] {
         for (int j = 0; j < 32; ++j) {
             concurrent.resource("resource-" + std::to_string(i * 32 + j), 1);
             auto snapshot = concurrent.requests();
             for (const auto &entry : snapshot) check(entry.second && entry.first == entry.second->resource_name,
                 "concurrent snapshot preserves complete request objects");
         }
-    });
-    for (auto &thread : writers) thread.join();
+    }));
+    for (auto &thread : writers) thread.get();
     check(concurrent.requests().size() == 128, "concurrent updates to distinct source map keys are retained");
 }
 void metadata() {
@@ -447,7 +452,8 @@ void metadata() {
     rejects([] { Task value("gpu", std::numeric_limits<double>::infinity()); }, "<= 1.0");
     rejects([] { Task value("gpu", std::numeric_limits<double>::quiet_NaN()); }, "<= 1.0");
     Profile first({}, tasks(0.5));
-    check(first.id() == 0, "source profile allocator starts at zero; no fabricated default profile");
+    // The allocator is process-wide; other selected cases or repetitions may
+    // already have consumed IDs. Check relative allocation below.
     rejects([] { Profile value({}, tasks(0.7)); }, "<= 0.5");
     Profile next({}, tasks(0.5));
     check(next.id() == first.id() + 1, "failed validation does not consume an id");
@@ -490,11 +496,11 @@ void metadata() {
     check(negative.get_task_cpus() == INT32_MIN && negative.get_scheduler_task_resource_amount("cpus") == 1,
         "negative input preserves source getter versus scheduler distinction");
     std::vector<std::vector<int32_t>> ids(4);
-    std::vector<std::thread> threads;
-    for (size_t thread = 0; thread < ids.size(); ++thread) threads.emplace_back([&, thread] {
+    std::vector<std::future<void>> threads;
+    for (size_t thread = 0; thread < ids.size(); ++thread) threads.push_back(std::async(std::launch::async, [&, thread] {
         for (int i = 0; i < 100; ++i) ids[thread].push_back(Profile({}, {}).id());
-    });
-    for (auto &thread : threads) thread.join();
+    }));
+    for (auto &thread : threads) thread.get();
     std::set<int32_t> unique;
     for (const auto &values : ids) unique.insert(values.begin(), values.end());
     check(unique.size() == 400, "profile id allocation is shared and atomic");

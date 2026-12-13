@@ -84,12 +84,12 @@ void contracts(lemo::NativePlanningConnection owner) {
     check(table->resolved() && table->tree_pattern_bits().contains_pattern(TreePattern::INLINE_TABLE_EVAL), "resolved expression table and source pattern");
     table->set_analyzed();
     auto result = CurrentAccess::get().cast<const LocalRelation>(rule->apply(table));
-    check(result && result->output()[0] == a && result->max_rows() == 4 && !result->is_streaming(),
+    check(result && result->output().at(0) == a && result->max_rows() == 4 && !result->is_streaming(),
         "retain output identity and nullable type in native LocalRelation");
     auto expected = expected_data(owner, {d::LogicalType::BIGINT},
         {{d::Value::BIGINT(1)},{d::Value::BIGINT(2)},{d::Value(d::LogicalType::BIGINT)},{d::Value::BIGINT(1)}});
     check(result->data() && result->data()->equals(*expected), "DuckDB-generated exact ordered values, NULL and duplicates");
-    check(rule->apply(result) == result && table->rows()[0][0] == one, "idempotent result and immutable source table");
+    check(rule->apply(result) == result && table->rows().at(0).at(0) == one, "idempotent result and immutable source table");
     auto prepared = EvalHelper::prepare_for_eval(make_node<Alias>(one, "runtime"));
     check(!prepared->tree_pattern_bits().contains_pattern(TreePattern::RUNTIME_REPLACEABLE), "prepareForEval rewrites nested runtime wrappers");
     auto i = make_node<AttributeReference>("i", d::LogicalType::INTEGER);
@@ -98,8 +98,8 @@ void contracts(lemo::NativePlanningConnection owner) {
         if (const auto literal = CurrentAccess::get().cast<const Literal>(e); literal && literal->value() == d::Value::INTEGER(1)) return integer(3);
         return {};
     }));
-    check(mapped && mapped->rows().size() == 2 && mapped->output()[0] == i && mapped->rows()[0][0]->fast_equals(*integer(3)) &&
-        rewritable->rows()[0][0]->fast_equals(*integer(1)), "row-wise expression reconstruction preserves table shape and attributes");
+    check(mapped && mapped->rows().size() == 2 && mapped->output().at(0) == i && mapped->rows().at(0).at(0)->fast_equals(*integer(3)) &&
+        rewritable->rows().at(0).at(0)->fast_equals(*integer(1)), "row-wise expression reconstruction preserves table shape and attributes");
     auto exists = make_node<Exists>(table);
     auto host = make_node<Project>(Project::ProjectList{make_node<Alias>(exists,"exists")}, make_node<OneRowRelation>());
     auto rewritten_host = CurrentAccess::get().cast<const Project>(rule->apply(host));
@@ -107,7 +107,7 @@ void contracts(lemo::NativePlanningConnection owner) {
     auto nested = CurrentAccess::get().cast<const LocalRelation>(rewritten_exists->plan());
     check(nested && nested->data()->equals(*expected) && rewritten_exists->expr_id() == exists->expr_id(), "source traversal enters held subquery and preserves expression identity");
     auto empty = rule->eval(*make_node<ResolvedInlineTable>(ResolvedInlineTable::Rows{},LogicalPlan::Attributes{a}));
-    check(empty->max_rows() == 0 && empty->output()[0] == a && empty->data(), "empty table retains native typed collection");
+    check(empty->max_rows() == 0 && empty->output().at(0) == a && empty->data(), "empty table retains native typed collection");
     auto no_columns = rule->eval(*make_node<ResolvedInlineTable>(ResolvedInlineTable::Rows{{},{}},LogicalPlan::Attributes{}));
     check(no_columns->max_rows() == 2 && no_columns->output().empty(), "zero-column rows preserve row multiplicity");
     ResolvedInlineTable::Rows many_rows;

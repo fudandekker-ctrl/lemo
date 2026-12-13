@@ -112,7 +112,7 @@ lemo_label_tests(resource_1
   sql_api_conf_module_failure
   sql_api_conf_ansi_false
   sql_api_conf_ansi_uppercase_false
-  sql_conf_scope
+  sql_conf_scope sql_conf_scope_unhosted
   native_planner_conf_runtime
   sql_conf
   config_reader

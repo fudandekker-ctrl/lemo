@@ -27,6 +27,7 @@ TEST(PgSession, RefreshFixesNewVersionAndRetainsTableIdentity) {
     ASSERT_TRUE(scope.state->submitted);
     const auto *relations=bound_relations(scope.state->submitted->query);
     ASSERT_NE(relations,nullptr);
+    ASSERT_FALSE(relations->empty());
     ASSERT_TRUE(relations->front().definition.snapshot);
     EXPECT_EQ(relations->front().definition.snapshot->catalog_revision,7);
     EXPECT_EQ(relations->front().definition.snapshot->table_id,"orders-id");
@@ -205,7 +206,21 @@ TEST(PgSession, CloseCancelsAndDrainsInflightFetchBeforeReleasingResources) {
     auto session=std::make_unique<Session>("127.0.0.1:1",wire,"reader",1,ResultLimits{1,256});
     auto pending=scope.state->fetch();auto cancellation=pending->cancelled.get_future();
     std::promise<void> returned;auto exit=returned.get_future();
-    std::thread closer([owned=std::move(session),&returned]() mutable {owned.reset();returned.set_value();});
+    std::future<void> closer;
+    struct CompleteFetch {
+        std::shared_ptr<PendingFetch> pending;
+        std::future<void> &returned;
+        bool completed=false;
+        void finish() {
+            if(completed)return;
+            // A completed destructor no longer owns a callable completion.
+            if(returned.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
+                pending->fail(std::make_exception_ptr(Cancelled()));
+            completed=true;
+        }
+        ~CompleteFetch(){finish();}
+    } complete_fetch{pending,exit};
+    closer=std::async(std::launch::async,[&] {session.reset();returned.set_value();});
     const auto cancelled=cancellation.wait_for(std::chrono::seconds(5));
     EXPECT_EQ(cancelled,std::future_status::ready);
     const auto finished=exit.wait_for(std::chrono::milliseconds(0));
@@ -213,9 +228,8 @@ TEST(PgSession, CloseCancelsAndDrainsInflightFetchBeforeReleasingResources) {
     EXPECT_FALSE(pending->done.load());
     EXPECT_EQ(scope.state->count("cancel:query-1"),0u);
     EXPECT_EQ(scope.state->count("release:query-1"),0u);
-    // Do not call a stale completion if a broken destructor has already exited.
-    if(finished!=std::future_status::ready)pending->fail(std::make_exception_ptr(Cancelled()));
-    closer.join();
+    complete_fetch.finish();
+    closer.get();
     EXPECT_TRUE(pending->done.load());
     EXPECT_EQ(pg_detail::active_sessions.load(),before);
     EXPECT_EQ(scope.state->count("cancel:query-1"),1u);

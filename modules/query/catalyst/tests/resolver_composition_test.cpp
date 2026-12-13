@@ -56,9 +56,9 @@ void names_and_ids() {
     auto result = CurrentAccess::get().cast<const Project>(resolver->resolve(outer));
     check(result && result->resolved() && result->missing_input().empty(), "actual resolver resolves nested project trees");
     auto resolved_inner = CurrentAccess::get().cast<const Project>(result->child());
-    check(result->output()[0]->expr_id() == attribute->expr_id() &&
-          resolved_inner->output()[0]->name() == "COL", "leftmost input identity and query spelling are retained");
-    check(result->output()[1]->expr_id() != resolved_inner->output()[1]->expr_id(),
+    check(result->output().at(0)->expr_id() == attribute->expr_id() &&
+          resolved_inner->output().at(0)->name() == "COL", "leftmost input identity and query spelling are retained");
+    check(result->output().at(1)->expr_id() != resolved_inner->output().at(1)->expr_id(),
           "shared alias ID is reassigned in the upper project through the unique assigner");
     check(result->get_tag_value(LogicalPlan::plan_id_tag) == 42 &&
           same_attributes(resolver->get_name_scopes()->top()->output(), result->output()),
@@ -81,12 +81,12 @@ void subquery_copy_and_attribute_metadata() {
     auto result = CurrentAccess::get().cast<const SubqueryAlias>(resolver->resolve(source));
     check(result != source && !result->analyzed() && source->analyzed() && result->child() == input,
           "source case-class copy creates a fresh unanalyzed alias even when child is unchanged");
-    check(result->output()[0]->qualifier() == std::vector<std::string>{"table_alias"},
+    check(result->output().at(0)->qualifier() == std::vector<std::string>{"table_alias"},
           "subquery alias exposes qualified output after fresh copy");
     auto reference_resolver=make_resolver();
     auto resolved = CurrentAccess::get().cast<const Project>(reference_resolver->resolve(
         make_node<Project>(Project::ProjectList{attribute}, input)));
-    auto output = resolved->output()[0];
+    auto output = resolved->output().at(0);
     check(output->expr_id() == attribute->expr_id() && output->metadata().contains("user_note") &&
           !output->metadata().contains("__dataset_id") && !output->metadata().contains("__col_position"),
           "resolved attribute strips only source self-join metadata while keeping identity and user annotations");
@@ -105,7 +105,7 @@ void lateral_project_chain() {
           CurrentAccess::get().cast<const AttributeReference>(top->project_list()[1]) &&
           CurrentAccess::get().cast<const Alias>(top->project_list()[2]),
           "referenced aliases are replaced by attributes only in final project");
-    check(top->output()[0]->expr_id() == a->expr_id() && top->output()[1]->expr_id() == b->expr_id() &&
+    check(top->output().at(0)->expr_id() == a->expr_id() && top->output().at(1)->expr_id() == b->expr_id() &&
           top->missing_input().empty() && level_one->missing_input().empty(),
           "LCA layers keep original alias IDs without missing references");
     make_node<ResolutionValidator>()->validate_plan(top);

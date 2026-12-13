@@ -105,10 +105,10 @@ void sort_contract() {
     auto input = make_node<Sort>(SortOrder::Ordering{first, untouched}, true, f.data, hint);
     const TreeNodeTag<int> tag{"ordinal_fixture"}; input->set_tag_value(tag, 8);
     auto result = CurrentAccess::get().cast<const Sort>(f.rule->apply(input));
-    check(result && result->order()[0]->child() == f.b && result->order()[1] == untouched && result->global() &&
+    check(result && result->order().at(0)->child() == f.b && result->order().at(1) == untouched && result->global() &&
         result->hint() == hint && result->child() == f.data && result->get_tag_value(tag) == 8, "sort target and fields");
-    check(result->order()[0]->direction() == first->direction() && result->order()[0]->null_ordering() == first->null_ordering() &&
-        result->order()[0]->same_order_expressions().empty() && !result->order()[0]->native_binding() && !result->order()[0]->resolved(),
+    check(result->order().at(0)->direction() == first->direction() && result->order().at(0)->null_ordering() == first->null_ordering() &&
+        result->order().at(0)->same_order_expressions().empty() && !result->order().at(0)->native_binding() && !result->order().at(0)->resolved(),
         "new sort key needs native ordering proof and clears old same-order expressions");
     check(f.rule->apply(result) == result && !result->analyzed(), "stable rewrite does not mark analyzed");
     for (int32_t index : {0, -1, 3, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()}) {
@@ -125,7 +125,7 @@ void sort_contract() {
     input->set_analyzed(); check(f.rule->apply(input) == input, "analyzed protection");
     auto literals = make_node<Sort>(SortOrder::Ordering{make_node<SortOrder>(integer(1), SortDirection::ascending())}, false, f.data);
     auto bound = CurrentAccess::get().cast<const Sort>(f.rule->apply(make_node<SubstituteUnresolvedOrdinals>()->apply(literals)));
-    check(bound->order()[0]->child() == f.a, "real substitution marker consumed by Resolution rule");
+    check(bound->order().at(0)->child() == f.a, "real substitution marker consumed by Resolution rule");
 }
 void group_contract() {
     Fixture f;
@@ -133,19 +133,19 @@ void group_contract() {
     auto hint = make_node<AHint>();
     auto input = make_node<Aggregate>(LogicalPlan::Expressions{ordinal(1)}, Aggregate::AggregateList{selected}, f.data, hint);
     auto result = CurrentAccess::get().cast<const Aggregate>(f.rule->apply(input));
-    check(result && result->grouping_expressions()[0] == selected && result->aggregate_expressions()[0] == selected &&
+    check(result && result->grouping_expressions().at(0) == selected && result->aggregate_expressions().at(0) == selected &&
         result->child() == f.data && result->hint() == hint, "ordinary group ordinal preserves original Alias and plan fields");
     auto literal_input = make_node<Aggregate>(LogicalPlan::Expressions{integer(1)}, Aggregate::AggregateList{alias(integer(100))}, f.data);
     auto substitute=make_node<SubstituteUnresolvedOrdinals>();
     auto pass = [&](LogicalPlan::Ptr plan) { return CurrentAccess::get().cast<const Aggregate>(f.rule->apply(substitute->apply(plan))); };
     auto once = pass(literal_input); auto twice = pass(once);
-    check(IntegerLiteral::unapply(*once->grouping_expressions()[0]) == 1 && IntegerLiteral::unapply(*twice->grouping_expressions()[0]) == 1,
+    check(IntegerLiteral::unapply(*once->grouping_expressions().at(0)) == 1 && IntegerLiteral::unapply(*twice->grouping_expressions().at(0)) == 1,
         "SPARK-45920 retains grouping position rather than selected integer on repeated analysis");
     for (auto value : {duckdb::Value::BIGINT(100), duckdb::Value(duckdb::LogicalType::INTEGER)}) {
         auto item = alias(make_node<Literal>(value));
         auto plan = make_node<Aggregate>(LogicalPlan::Expressions{ordinal(1)}, Aggregate::AggregateList{item}, f.data);
         auto out = CurrentAccess::get().cast<const Aggregate>(f.rule->apply(plan));
-        check(out->grouping_expressions()[0] == item, "BIGINT and typed NULL do not trigger INTEGER stability substitution");
+        check(out->grouping_expressions().at(0) == item, "BIGINT and typed NULL do not trigger INTEGER stability substitution");
     }
     for (int32_t index : {0, -1, 2}) {
         auto plan = make_node<Aggregate>(LogicalPlan::Expressions{ordinal(index, 15)}, Aggregate::AggregateList{selected}, f.data);
@@ -169,7 +169,7 @@ void pipe_contract() {
     auto selected = make_node<UnresolvedAlias>(marker);
     auto input = make_node<Aggregate>(LogicalPlan::Expressions{ordinal(1)}, Aggregate::AggregateList{selected}, f.data);
     auto result = CurrentAccess::get().cast<const Aggregate>(f.rule->apply(input));
-    check(result->aggregate_expressions()[0] == f.b && result->grouping_expressions()[0] == f.b,
+    check(result->aggregate_expressions().at(0) == f.b && result->grouping_expressions().at(0) == f.b,
         "pipe select marker refers to child output before GROUP BY ordinal refers to select");
     auto alone = make_node<Aggregate>(LogicalPlan::Expressions{}, Aggregate::AggregateList{selected}, f.data);
     check(f.rule->apply(alone) == alone, "pipe marker alone does not trigger source ordinary-ordinal pruning");

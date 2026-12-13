@@ -274,7 +274,7 @@ void rendering_contracts() {
     plain->generate_tree_string(0, list, append, false, "* ", false, -1, false, 1);
     check(joined() == "   * Add\n   :- * Number 1\n   +- * Number 2\n" && list->size() == 0,
         "source indent precedes tree branches and regular children inherit prefix");
-    check(parts[0] == "   " && parts[1] == "* " && parts[2] == "Add" && parts[3] == "\n",
+    check(parts.size()>=4 && parts[0] == "   " && parts[1] == "* " && parts[2] == "Add" && parts[3] == "\n",
         "prefix, text and newline are distinct append calls");
     std::string supplied_prefix = "old ";
     std::string prefix_output;
@@ -436,6 +436,7 @@ void structural_contracts() {
     check(cloned != original && cloned->fast_equals(*original) && cloned->hash_code() == original->hash_code(), "clone equality/hash");
     auto old_nodes = original->map([](const Ptr &node) { return node; });
     auto new_nodes = cloned->map([](const Ptr &node) { return node; });
+    check(old_nodes.size()==5 && new_nodes.size()==old_nodes.size(),"deep clone must preserve the complete five-node traversal");
     for (size_t i = 0; i < old_nodes.size(); ++i) check(old_nodes[i] != new_nodes[i], "deep clone must copy each child occurrence");
     const auto collected = original->collect<int>([](const Ptr &node) -> std::optional<int> {
         if (auto n = as_number(node)) return n->value(); return {};
@@ -703,7 +704,7 @@ void deferred_capture_lifetimes() {
                 return {};
             });
         auto sequence = input->multi_transform_down(rule);
-        check(sequence.take(1).front()->fast_equals(*pair(number(9), number(2))), "first deferred tree result");
+        check(sequence.take(1).at(0)->fast_equals(*pair(number(9), number(2))), "first deferred tree result");
         return sequence.state();
     });
     host.collect();
@@ -813,20 +814,25 @@ void typed_graph_tags_and_atomic_copy() {
     check(Number::destroyed == before, "typed scalar/vector graph tags trace hidden targets across collection");
     host.invoke([&](PlanningOwnerAccess &access) {
         auto from = access.borrow(source), into = access.borrow(target), occupied = access.borrow(nonempty);
-        check(value(*from->get_tag_value(graph_tag)) == 41 && from->get_tag_value(hidden_tag)->size() == 1,
+        check(value(from->get_tag_value(graph_tag).value()) == 41 && from->get_tag_value(hidden_tag).value().size() == 1,
             "typed graph tag reads return frame-local values");
         occupied->set_tag_value(existing_tag, 1);
         occupied->copy_tags_from(*from);
         check(!occupied->get_tag_value(graph_tag) && occupied->get_tag_value(existing_tag) == 1,
             "any existing target tag forbids merging source graph tags");
-        TagCodec<FailingCopyTagValue>::fail_copy = true;
-        rejects([&] { into->copy_tags_from(*from); }, "injected tag clone failure");
-        TagCodec<FailingCopyTagValue>::fail_copy = false;
+        {
+            struct RestoreTagFault {
+                const bool previous=TagCodec<FailingCopyTagValue>::fail_copy;
+                ~RestoreTagFault() { TagCodec<FailingCopyTagValue>::fail_copy=previous; }
+            } fault;
+            TagCodec<FailingCopyTagValue>::fail_copy = true;
+            rejects([&] { into->copy_tags_from(*from); }, "injected tag clone failure");
+        }
         check(into->tags_empty() && !into->get_tag_value(graph_tag), "failed later tag clone must not publish an earlier graph entry");
         into->copy_tags_from(*from);
-        check(*into->get_tag_value(graph_tag) == *from->get_tag_value(graph_tag), "tag copy preserves hidden object identity");
+        check(into->get_tag_value(graph_tag).value() == from->get_tag_value(graph_tag).value(), "tag copy preserves hidden object identity");
         into->set_tag_value(hidden_tag, Children{});
-        check(into->get_tag_value(hidden_tag).has_value() && into->get_tag_value(hidden_tag)->empty(),
+        check(into->get_tag_value(hidden_tag).has_value() && into->get_tag_value(hidden_tag).value().empty(),
             "present empty hidden output differs from absent tag");
     });
     source.reset();
@@ -834,7 +840,7 @@ void typed_graph_tags_and_atomic_copy() {
     check(Number::destroyed == before + 1, "copied graph tag retains hidden target after source root retires");
     host.invoke([&](PlanningOwnerAccess &access) {
         auto into = access.borrow(target);
-        check(value(*into->get_tag_value(graph_tag)) == 41, "copied tag survives collection independently of source");
+        check(value(into->get_tag_value(graph_tag).value()) == 41, "copied tag survives collection independently of source");
         into->unset_tag_value(graph_tag);
     });
     host.collect();
@@ -865,7 +871,7 @@ void origin_owns_native_control_blocks() {
     host.invoke([&](PlanningOwnerAccess &access) {
         const auto origin = access.borrow(result)->origin();
         check(origin.sql_text && *origin.sql_text == u"select 82" && origin.stack_trace &&
-            origin.stack_trace->front().method_name == u"method", "normalization preserves Origin content");
+            origin.stack_trace->at(0).method_name == u"method", "normalization preserves Origin content");
     });
     result.reset(); host.close();
     check(Number::destroyed == before + 2, "Origin test releases all managed nodes");

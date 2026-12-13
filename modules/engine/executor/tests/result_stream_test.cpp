@@ -4,10 +4,18 @@
 #include <functional>
 #include <iostream>
 #include <unistd.h>
+#include <cstdlib>
+#include <vector>
 using namespace lemo;
 namespace fs=std::filesystem;
 void check(bool ok) {if(!ok)throw std::runtime_error("result stream assertion");}
 void rejects(const std::function<void()> &action) {try{action();}catch(const std::exception &){return;}throw std::runtime_error("invalid result stream accepted");}
+
+ResultCell next_cell(ParquetResultStream &reader) {
+    const auto row=reader.next();
+    if(!row || row->size()!=1)throw std::runtime_error("expected one result cell");
+    return row->front();
+}
 
 class ResultStream : public testing::Test {
 protected:
@@ -17,14 +25,15 @@ protected:
     Schema schema;
 
     void SetUp() override {
-        const auto *test = testing::UnitTest::GetInstance()->current_test_info();
-        root = fs::temp_directory_path() /
-            ("lemo-result-stream-" + std::to_string(getpid()) + "-" + test->name());
-        fs::create_directories(root);
+        auto pattern=(fs::temp_directory_path()/"lemo-result-stream-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        ASSERT_NE(created,nullptr) << "cannot create result stream fixture";
+        root=created;
         instance=std::make_shared<DuckDBInstance>((root/"spill").string(),ExecutorResources{});
         DuckDBExecutor db(instance);
         file=root/"rows.parquet";
-        db.query("COPY (SELECT i::BIGINT AS n,CASE WHEN i%7=0 THEN NULL ELSE '你好' END::VARCHAR AS label,DATE '2026-10-23' AS day, true AS flag,CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)) AS amount, i::INTEGER AS small FROM range(5000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+        db.query("COPY (SELECT i::BIGINT AS n,CASE WHEN i%7=0 THEN NULL ELSE '你好' END::VARCHAR AS label,DATE '2026-10-23' AS day, true AS flag,CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)) AS amount, i::INTEGER AS small FROM range(5000) t(i) ORDER BY i) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         schema={{1,"n",{},false},{2,"label",{TypeKind::Varchar},true},{3,"day",{TypeKind::Date},false},
             {4,"flag",{TypeKind::Boolean},false},{5,"amount",{TypeKind::Decimal,38,0},false},{6,"small",{TypeKind::Integer},false}};
     }
@@ -34,7 +43,10 @@ protected:
         if (HasFailure()) {
             std::cerr << "Result stream fixture retained: " << root << '\n';
         } else {
-            fs::remove_all(root);
+            if(!root.empty()) {
+                std::error_code error;fs::remove_all(root,error);
+                EXPECT_FALSE(error) << "cannot remove result stream fixture "<<root<<": "<<error.message();
+            }
         }
     }
 };
@@ -56,17 +68,17 @@ TEST_F(ResultStream, RejectIncompatibleSchema) {
 }
 
 TEST_F(ResultStream, CancellationIsolation) {
-    ParquetResultStream stopped(instance,file.string(),schema);stopped.request_stop();rejects([&]{stopped.next();});
+    ParquetResultStream stopped(instance,file.string(),schema);stopped.request_stop();EXPECT_THROW(stopped.next(),Cancelled);
     ParquetResultStream healthy(instance,file.string(),schema);check(bool(healthy.next()));
     ParquetResultStream parallel_reader(instance, file.string(), schema);
     const auto parallel_first = parallel_reader.next();
-    check(parallel_first && (*parallel_first)[0] == "0");
+    check(parallel_first && parallel_first->size()==6 && (*parallel_first)[0] == "0");
     healthy.request_stop();
     bool cancelled_after_read = false;
     try { healthy.next(); } catch (const Cancelled &) { cancelled_after_read = true; }
     check(cancelled_after_read);
     const auto parallel_second = parallel_reader.next();
-    check(parallel_second && (*parallel_second)[0] == "1");
+    check(parallel_second && parallel_second->size()==6 && (*parallel_second)[0] == "1");
 }
 
 TEST_F(ResultStream, DeferredReadAndCancellation) {
@@ -92,9 +104,9 @@ TEST_F(ResultStream, UuidBoundaries) {
     const auto uuid_file=root/"uuid.parquet";
     db.query("COPY (SELECT v::UUID AS value FROM (VALUES ('00000000-0000-0000-0000-000000000000'),('ffffffff-ffff-ffff-ffff-ffffffffffff'),(NULL)) t(v)) TO "+sql_string(uuid_file.string())+" (FORMAT PARQUET)");
     ParquetResultStream uuid_reader(instance,uuid_file.string(),{{1,"value",{TypeKind::Uuid},true}});
-    check((*uuid_reader.next())[0]=="00000000-0000-0000-0000-000000000000");
-    check((*uuid_reader.next())[0]=="ffffffff-ffff-ffff-ffff-ffffffffffff");
-    check(!(*uuid_reader.next())[0] && !uuid_reader.next());
+    check(next_cell(uuid_reader)=="00000000-0000-0000-0000-000000000000");
+    check(next_cell(uuid_reader)=="ffffffff-ffff-ffff-ffff-ffffffffffff");
+    check(!next_cell(uuid_reader) && !uuid_reader.next());
     rejects([&]{ParquetResultStream wrong_uuid(instance,uuid_file.string(),{{1,"value",{TypeKind::Varchar},true}});});
 }
 
@@ -104,7 +116,7 @@ TEST_F(ResultStream, IntegerBounds) {
         const auto file=root/(type_sql({entry.first})+".parquet");
         db.query("COPY (SELECT v::"+type_sql({entry.first})+" AS value FROM (VALUES ('"+entry.second+"'),(NULL)) t(v)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         ParquetResultStream reader(instance,file.string(),{{1,"value",{entry.first},true}});
-        check((*reader.next())[0]==entry.second);check(!(*reader.next())[0] && !reader.next());
+        check(next_cell(reader)==entry.second);check(!next_cell(reader) && !reader.next());
     }
 }
 
@@ -113,8 +125,8 @@ TEST_F(ResultStream, TimeBoundaries) {
     const auto time_file=root/"time.parquet";
     db.query("COPY (SELECT v::TIME AS value FROM (VALUES ('00:00:00'),('00:00:00.000001'),('24:00:00'),(NULL)) t(v)) TO "+sql_string(time_file.string())+" (FORMAT PARQUET)");
     ParquetResultStream time_reader(instance,time_file.string(),{{1,"value",{TypeKind::Time},true}});
-    check((*time_reader.next())[0]=="00:00:00");check((*time_reader.next())[0]=="00:00:00.000001");
-    check((*time_reader.next())[0]=="24:00:00");check(!(*time_reader.next())[0] && !time_reader.next());
+    check(next_cell(time_reader)=="00:00:00");check(next_cell(time_reader)=="00:00:00.000001");
+    check(next_cell(time_reader)=="24:00:00");check(!next_cell(time_reader) && !time_reader.next());
 }
 
 TEST_F(ResultStream, TimestampWithTimezoneBoundaries) {
@@ -122,10 +134,10 @@ TEST_F(ResultStream, TimestampWithTimezoneBoundaries) {
     const auto timezone_file=root/"timezone.parquet";
     db.query("COPY (SELECT v::TIMESTAMPTZ AS value FROM (VALUES ('2000-01-01 01:00:00.000001+01'),('0001-01-01 (BC) 00:00:00.000001+00'),('infinity'),('-infinity'),(NULL)) t(v)) TO "+sql_string(timezone_file.string())+" (FORMAT PARQUET)");
     ParquetResultStream timezone_reader(instance,timezone_file.string(),{{1,"value",{TypeKind::TimestampTz},true}});
-    check((*timezone_reader.next())[0]=="2000-01-01 00:00:00.000001+00");
-    check((*timezone_reader.next())[0]=="0001-01-01 00:00:00.000001+00 BC");
-    check((*timezone_reader.next())[0]=="infinity");check((*timezone_reader.next())[0]=="-infinity");
-    check(!(*timezone_reader.next())[0] && !timezone_reader.next());
+    check(next_cell(timezone_reader)=="2000-01-01 00:00:00.000001+00");
+    check(next_cell(timezone_reader)=="0001-01-01 00:00:00.000001+00 BC");
+    check(next_cell(timezone_reader)=="infinity");check(next_cell(timezone_reader)=="-infinity");
+    check(!next_cell(timezone_reader) && !timezone_reader.next());
 }
 
 TEST_F(ResultStream, TimestampBoundaries) {
@@ -133,10 +145,10 @@ TEST_F(ResultStream, TimestampBoundaries) {
     const auto timestamp_file=root/"timestamp.parquet";
     db.query("COPY (SELECT v::TIMESTAMP AS value FROM (VALUES ('1969-12-31 23:59:59.999999'),('0001-01-01 (BC) 00:00:00.000001'),('infinity'),('-infinity'),(NULL)) t(v)) TO "+sql_string(timestamp_file.string())+" (FORMAT PARQUET)");
     ParquetResultStream timestamp_reader(instance,timestamp_file.string(),{{1,"value",{TypeKind::Timestamp},true}});
-    check((*timestamp_reader.next())[0]=="1969-12-31 23:59:59.999999");
-    check((*timestamp_reader.next())[0]=="0001-01-01 00:00:00.000001 BC");
-    check((*timestamp_reader.next())[0]=="infinity");check((*timestamp_reader.next())[0]=="-infinity");
-    check(!(*timestamp_reader.next())[0] && !timestamp_reader.next());
+    check(next_cell(timestamp_reader)=="1969-12-31 23:59:59.999999");
+    check(next_cell(timestamp_reader)=="0001-01-01 00:00:00.000001 BC");
+    check(next_cell(timestamp_reader)=="infinity");check(next_cell(timestamp_reader)=="-infinity");
+    check(!next_cell(timestamp_reader) && !timestamp_reader.next());
 }
 
 TEST_F(ResultStream, BlobEncodingAndBounds) {
@@ -144,8 +156,8 @@ TEST_F(ResultStream, BlobEncodingAndBounds) {
     const auto blob_file=root/"blob.parquet";
     db.query("COPY (SELECT from_hex(v) AS value FROM (VALUES (''),('00015c80ff'),(NULL)) t(v)) TO "+sql_string(blob_file.string())+" (FORMAT PARQUET)");
     ParquetResultStream blob_reader(instance,blob_file.string(),{{1,"value",{TypeKind::Blob},true}});
-    check((*blob_reader.next())[0]=="\\x");check((*blob_reader.next())[0]=="\\x00015c80ff");
-    check(!(*blob_reader.next())[0] && !blob_reader.next());
+    check(next_cell(blob_reader)=="\\x");check(next_cell(blob_reader)=="\\x00015c80ff");
+    check(!next_cell(blob_reader) && !blob_reader.next());
     const auto large_blob=root/"large-blob.parquet";
     db.query("COPY (SELECT encode(repeat('x',262144)) AS value) TO "+sql_string(large_blob.string())+" (FORMAT PARQUET)");
     ParquetResultStream blob_bound(instance,large_blob.string(),{{1,"value",{TypeKind::Blob},true}});rejects([&]{blob_bound.next();});

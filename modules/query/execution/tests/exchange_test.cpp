@@ -9,7 +9,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <atomic>
 #include <iostream>
-#include <thread>
+#include <future>
 #include "managed_physical_fixture.hpp"
 
 namespace {
@@ -275,9 +275,9 @@ void execution_delegation() {
 void concurrent_mapping() {
     e::PlanningHeapHost host;
     auto root=host.export_root([](e::PlanningOwnerAccess &){auto a=attr("a"),aa=attr("replacement_a");auto input=make<Input>(Attributes{a});auto exchange=make<ExchangeProbe>(input,make<c::HashPartitioning>(c::Expression::Children{a},7));return make<x::ReusedExchangeExec>(Attributes{aa},exchange);});
-    std::vector<std::thread> threads;
-    for(int i=0;i<8;++i)threads.emplace_back([&]{host.invoke([&](e::PlanningOwnerAccess &access){auto node=access.borrow(root);check(cast<c::HashPartitioning>(node->output_partitioning())->expressions()[0]==node->output()[0],"concurrent mapping stable");});});
-    for(auto &thread:threads)thread.join();root.reset();host.collect();host.close();
+    std::vector<std::future<void>> readers;
+    for(int i=0;i<8;++i)readers.push_back(std::async(std::launch::async,[&]{host.invoke([&](e::PlanningOwnerAccess &access){auto node=access.borrow(root);check(cast<c::HashPartitioning>(node->output_partitioning())->expressions()[0]==node->output()[0],"concurrent mapping stable");});}));
+    for(auto &reader:readers)reader.get();root.reset();host.collect();host.close();
 }
 
 }

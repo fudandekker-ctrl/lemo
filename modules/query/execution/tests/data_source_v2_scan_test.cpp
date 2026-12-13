@@ -30,6 +30,7 @@
 #include "lemo/execution/in_subquery_exec.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include <atomic>
+#include <future>
 #include <iostream>
 #include <thread>
 #include "managed_physical_fixture.hpp"
@@ -335,11 +336,11 @@ void ordinary_lazy_values_and_copy() {
         check(bool(cast<c::UnknownPartitioning>(scan->output_partitioning())) && scan->output_partitioning()->num_partitions() == 0 && state->batches() == 0,
             "ordinary scan output partitioning remains Unknown(0), not invented from split count");
     });
-    std::vector<std::thread> threads;
-    for (size_t i = 0; i < 8; ++i) threads.emplace_back([&] {
+    std::vector<std::future<void>> readers;
+    for (size_t i = 0; i < 8; ++i) readers.push_back(std::async(std::launch::async, [&] {
         host.invoke([&](e::PlanningOwnerAccess &access) { access.borrow(state_root)->observe_snapshot(access.borrow(scan_root)->input_partitions()); });
-    });
-    for (auto &thread : threads) thread.join();
+    }));
+    for (auto &reader : readers) reader.get();
     host.invoke([&](e::PlanningOwnerAccess &access) {
         auto state = access.borrow(state_root); auto scan = access.borrow(scan_root);
     check(state->batches() == 1 && state->partition_calls() == 1 && scan->partitions().size() == 2 &&

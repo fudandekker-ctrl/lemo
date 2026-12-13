@@ -138,9 +138,10 @@ void lifecycle() {
         if (scenario==6) processor.fail=true;
         if (scenario==7) env->fail=true;
         std::exception_ptr caught;
-        try { auto status=processor.write(input,dep,1234567890123LL,7,context);check(scenario==0 && status==writer->status,"success returns original candidate MapStatus"); }
+        std::shared_ptr<lemo::scheduler::MapStatus> status;
+        try { status=processor.write(input,dep,1234567890123LL,7,context); }
         catch (...) { caught=std::current_exception(); }
-        if (scenario==0) check(!caught && input.remaining==0 && events==Events({"env","reporter","get","write","success"}),"normal writer lifecycle");
+        if (scenario==0) check(!caught && status==writer->status && input.remaining==0 && events==Events({"env","reporter","get","write","success"}),"normal writer lifecycle returns original candidate MapStatus");
         if (scenario>=1 && scenario<=3) check(caught==original,"original writer exception identity survives cleanup");
         if (scenario==1 || scenario==3) check(events==Events({"env","reporter","get","write","failure"}),"failed write is stopped without successful output");
         if (scenario==2 || scenario==4) check(caught && events==Events({"env","reporter","get","write","success","failure"}),"stop(true) throw or None also stops false");

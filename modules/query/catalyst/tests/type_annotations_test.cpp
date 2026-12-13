@@ -20,6 +20,10 @@ template<class F> void rejects(F action) {
     try { action(); } catch (const std::logic_error &) { return; }
     throw std::runtime_error("expected annotation contract rejection");
 }
+TypeAnnotationsPtr require_annotations(TypeAnnotationsPtr annotations) {
+    check(static_cast<bool>(annotations), "expected known type annotations");
+    return annotations;
+}
 void contracts() {
     auto access = lemo::execution::CurrentAccess::get();
     const auto integer = d::LogicalType::INTEGER;
@@ -37,7 +41,7 @@ void contracts() {
     auto first = planning_node<Alias>(nested, "nested");
     auto relation = planning_node<LocalRelation>(LogicalPlan::Attributes{attribute});
     auto project = planning_node<Project>(Project::ProjectList{first}, relation);
-    auto projected_field = planning_node<GetStructField>(project->output()[0], 0);
+    auto projected_field = planning_node<GetStructField>(project->output().at(0), 0);
     auto alias = planning_node<Alias>(projected_field, "v", ExprId::new_expr_id(), std::vector<std::string>{}, std::nullopt, std::vector<std::string>{"drop"});
     check(alias->metadata().contains("keep") && !alias->metadata().contains("drop"), "SPARK-34805 field metadata inherits with exclusions across Project");
     check(planning_node<Alias>(field, "v", ExprId::new_expr_id(), std::vector<std::string>{}, Metadata{})->metadata() == Metadata{}, "explicit empty metadata overrides inherited metadata");
@@ -54,7 +58,7 @@ void contracts() {
     rejects([&] { unknown_field->metadata(); });
     check(!planning_node<Alias>(unknown, "u")->to_attribute()->type_annotations(), "Alias does not replace unknown with known-empty");
     auto raw = planning_node<AttributeReference>("raw", type, false);
-    check(raw->type_annotations() && raw->type_annotations()->fields()[0].nullable, "explicit raw native schema has known-empty metadata and conservative NULL");
+    check(raw->type_annotations() && raw->type_annotations()->fields().at(0).nullable, "explicit raw native schema has known-empty metadata and conservative NULL");
     check(!attribute->with_data_type(inner_type)->type_annotations(), "type change invalidates field proof");
     rejects([&] { TypeAnnotations::struct_type(type, {}); });
     rejects([&] { TypeAnnotations::struct_type(type, {{"wrong", inner_type, false, {}, inner}}); });
@@ -62,20 +66,24 @@ void contracts() {
     const auto wrong_case = d::LogicalType::STRUCT({{"NESTED", inner_type}});
     rejects([&] { validate_type_annotations(wrong_case, annotations); });
     for (const auto &collection : {d::LogicalType::LIST(inner_type), d::LogicalType::ARRAY(inner_type, 2)}) {
-        const auto a = TypeAnnotations::collection(collection, false, inner);
-        check(!*a->contains_null() && *a->as_nullable()->contains_null() && a->as_nullable()->children()[0]->fields()[0].nullable, "collection NULL normalization is recursive");
-        check(a->as_nullable()->children()[0]->fields()[0].metadata == metadata, "normalization preserves metadata");
+        const auto a = require_annotations(TypeAnnotations::collection(collection, false, inner));
+        const auto nullable_collection = require_annotations(a->as_nullable());
+        const auto nullable_element = require_annotations(nullable_collection->children().at(0));
+        check(!a->contains_null().value() && nullable_collection->contains_null().value() && nullable_element->fields().at(0).nullable, "collection NULL normalization is recursive");
+        check(nullable_element->fields().at(0).metadata == metadata, "normalization preserves metadata");
         rejects([&] { TypeAnnotations::collection(collection, false, annotations); });
     }
-    auto map = TypeAnnotations::map(d::LogicalType::MAP(integer, inner_type), false, {}, inner);
-    check(map->as_nullable()->children()[1]->fields()[0].nullable, "map NULL normalization");
+    auto map = require_annotations(TypeAnnotations::map(d::LogicalType::MAP(integer, inner_type), false, {}, inner));
+    auto nullable_map = require_annotations(map->as_nullable());
+    auto nullable_map_value = require_annotations(nullable_map->children().at(1));
+    check(nullable_map_value->fields().at(0).nullable, "map NULL normalization");
     rejects([&] { TypeAnnotations::collection(integer, false); });
     rejects([&] { TypeAnnotations::map(integer, false); });
 
     auto scalar = planning_node<ScalarSubquery>(relation);
     check(same_type_annotations(scalar->type_annotations(), annotations), "scalar subquery preserves nested output annotations");
     auto lateral = planning_node<LateralSubquery>(relation);
-    check(same_type_annotations(lateral->type_annotations()->fields()[0].type_annotations, annotations), "lateral schema wraps output annotations");
+    check(same_type_annotations(require_annotations(lateral->type_annotations())->fields().at(0).type_annotations, annotations), "lateral schema wraps output annotations");
     auto bound = BindReferences::bind_reference(attribute, AttributeSeq({attribute->with_nullability(true)}));
     check(bound->nullable() && same_type_annotations(bound->type_annotations(), annotations), "binding retains expression type annotations and takes input slot NULL flag");
     auto array_type = d::LogicalType::LIST(type);
@@ -83,7 +91,7 @@ void contracts() {
     auto name = planning_node<Literal>(d::Value("nested"));
     const ExtractValue::Resolver resolver = [](const std::string &a, const std::string &b) { return a == b; };
     auto array_field = planning_cast<const GetArrayStructFields>(ExtractValue::apply(array_attribute, name, resolver));
-    check(array_field && !array_field->contains_null() && same_type_annotations(array_field->type_annotations()->children()[0], inner), "array field factory carries recursive annotations and derives element NULL flag");
+    check(array_field && !array_field->contains_null() && same_type_annotations(require_annotations(array_field->type_annotations())->children().at(0), inner), "array field factory carries recursive annotations and derives element NULL flag");
     auto array_item = planning_node<GetArrayItem>(array_attribute, planning_node<Literal>(d::Value(0)));
     check(same_type_annotations(array_item->type_annotations(), annotations), "array item preserves element annotations");
     auto unknown_array = planning_node<AttributeReference>("a", array_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotationsPtr{});
@@ -92,7 +100,7 @@ void contracts() {
     auto map_attribute = planning_node<AttributeReference>("m", map_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotations::map(map_type, false, {}, annotations));
     check(same_type_annotations(planning_node<GetMapValue>(map_attribute, planning_node<Literal>(d::Value(1)))->type_annotations(), annotations), "map lookup preserves value annotations");
 
-    auto nullable_annotations = annotations->as_nullable();
+    auto nullable_annotations = require_annotations(annotations)->as_nullable();
     auto normalized = attribute->with_type_annotations(nullable_annotations);
     auto changed_metadata = TypeAnnotations::struct_type(type, {{"nested", inner_type, false, metadata, inner}});
     auto changed_attribute = attribute->with_type_annotations(changed_metadata);

@@ -140,19 +140,19 @@ void project_extraction() {
     const TreeNodeTag<int> tag{"extract_window_fixture"}; input->set_tag_value(tag, 4);
     auto result = cast<const Project>(f.rule->apply(input));
     auto ws = windows(result); check(ws.size() == 1, "window expression extracted to exactly one Window");
-    auto lower = cast<const Project>(ws[0]->child());
+    auto lower = cast<const Project>(ws.at(0)->child());
     check(lower && lower->child() == f.data && lower->project_list().size() == 4, "regular outputs plus canonical input/named argument and partition extraction");
     check(lower->project_list()[1]->name() == "_w0" && lower->project_list()[2]->name() == "_w1" && lower->project_list()[3]->expr_id() == f.b->expr_id(),
         "LinkedHashMap extraction has stable first insertion order");
-    const auto window_alias = cast<const Alias>(ws[0]->window_expressions()[0]);
+    const auto window_alias = cast<const Alias>(ws.at(0)->window_expressions().at(0));
     const auto function = cast<const Function>(cast<const WindowExpression>(window_alias->child())->window_function());
     auto first = cast<const Attribute>(function->children()[0]);
     auto second = cast<const Attribute>(function->children()[1]);
     auto named = cast<const NamedArgumentExpression>(function->children()[2]);
     check(first && second && first->expr_id() == second->expr_id() && named && named->key() == "input" &&
         cast<const Attribute>(named->value())->expr_id() != first->expr_id(), "canonical ordinary input dedup and named argument key retained");
-    check(result->output().size() == 2 && result->output()[0]->expr_id() == f.a->expr_id() &&
-        result->output()[1]->expr_id() == selected->expr_id() && window_alias->expr_id() == selected->expr_id(), "original select output and direct window Alias identity restored");
+    check(result->output().size() == 2 && result->output().at(0)->expr_id() == f.a->expr_id() &&
+        result->output().at(1)->expr_id() == selected->expr_id() && window_alias->expr_id() == selected->expr_id(), "original select output and direct window Alias identity restored");
     check(result->get_tag_value(tag) == 4 && result->origin().line == 9 && !result->analyzed() && f.rule->apply(result) == result, "tree metadata and stable rule without marking analyzed");
     auto marked = make<Project>(Project::ProjectList{selected}, f.data); marked->set_analyzed();
     check(f.rule->apply(marked) == marked, "already analyzed tree skipped");
@@ -168,12 +168,12 @@ void grouping_and_nested_outputs() {
     auto combined = alias(make<Scalar>(Expression::Children{one, other_key}), "combined");
     auto input = make<Project>(Project::ProjectList{combined, alias(same_key_other_frame, "other_frame")}, f.data);
     auto result = f.rule->apply(input); auto ws = windows(result);
-    check(ws.size() == 2 && ws[1]->partition_spec().empty() && ws[0]->partition_spec().size() == 1,
+    check(ws.size() == 2 && ws.at(1)->partition_spec().empty() && ws.at(0)->partition_spec().size() == 1,
         "first encountered window group is deepest and insertion order is deterministic");
-    check(ws[1]->window_expressions().size() == 2 && ws[0]->window_expressions().size() == 1,
+    check(ws.at(1)->window_expressions().size() == 2 && ws.at(0)->window_expressions().size() == 1,
         "group key excludes frame while preserving distinct frame expressions");
-    check(ws[1]->window_expressions()[0]->name() == "_we0" && ws[0]->window_expressions()[0]->name() == "_we1" &&
-        result->output()[0]->expr_id() == combined->expr_id(), "multiple unaliased windows get stable internal names and outer output identity");
+    check(ws.at(1)->window_expressions().at(0)->name() == "_we0" && ws.at(0)->window_expressions().at(0)->name() == "_we1" &&
+        result->output().at(0)->expr_id() == combined->expr_id(), "multiple unaliased windows get stable internal names and outer output identity");
     auto literal = make<Literal>(duckdb::Value::BIGINT(0));
     check(window_function_type(literal) == WindowFunctionType::SQL, "source classifier defaults to SQL when optimization removes function");
 }
@@ -184,16 +184,16 @@ void aggregate_and_having() {
     auto windowed = alias(make<WindowExpression>(aggregate(inner), f.spec()), "windowed");
     auto input = make<Aggregate>(LogicalPlan::Expressions{f.a}, Aggregate::AggregateList{ordinary,windowed}, f.data);
     auto result = f.rule->apply(input); auto ws = windows(result);
-    check(ws.size() == 1 && result->output().size() == 2 && result->output()[0]->expr_id() == ordinary->expr_id() &&
-        result->output()[1]->expr_id() == windowed->expr_id(), "aggregate window extraction restores original output");
-    auto lower = cast<const Aggregate>(ws[0]->child());
-    check(lower && lower->aggregate_expressions().size() == 3 && lower->aggregate_expressions()[0] == ordinary &&
-        cast<const Alias>(lower->aggregate_expressions()[1])->child()->fast_equals(*inner) &&
-        lower->aggregate_expressions()[2]->expr_id() == f.a->expr_id() && lower->grouping_expressions()[0] == f.a,
+    check(ws.size() == 1 && result->output().size() == 2 && result->output().at(0)->expr_id() == ordinary->expr_id() &&
+        result->output().at(1)->expr_id() == windowed->expr_id(), "aggregate window extraction restores original output");
+    auto lower = cast<const Aggregate>(ws.at(0)->child());
+    check(lower && lower->aggregate_expressions().size() == 3 && lower->aggregate_expressions().at(0) == ordinary &&
+        cast<const Alias>(lower->aggregate_expressions().at(1))->child()->fast_equals(*inner) &&
+        lower->aggregate_expressions().at(2)->expr_id() == f.a->expr_id() && lower->grouping_expressions().at(0) == f.a,
         "nested aggregate input and missing window ORDER BY grouping key are projected by lower Aggregate");
     auto having = make<UnresolvedHaving>(yes(), input);
     auto with_having = f.rule->apply(having); auto having_windows = windows(with_having);
-    auto filter = cast<const Filter>(having_windows[0]->child());
+    auto filter = cast<const Filter>(having_windows.at(0)->child());
     check(filter && filter->condition() == having->having_condition() && cast<const Aggregate>(filter->child()), "HAVING handled before child rewrite: Aggregate then Filter then Window");
     auto alias_ref = make<LateralColumnAliasReference>(ordinary->to_attribute(), std::vector<std::string>{"ordinary"}, ordinary->to_attribute());
     auto with_lca = make<Aggregate>(LogicalPlan::Expressions{f.a}, Aggregate::AggregateList{alias(alias_ref,"later"),windowed}, f.data);

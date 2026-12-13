@@ -6,7 +6,7 @@
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
-#include <thread>
+#include <future>
 namespace {
 namespace c=lemo::catalyst;namespace d=duckdb;
 using lemo::test::planning_node;using lemo::test::planning_cast;
@@ -130,9 +130,10 @@ void concurrent_positions(){
     lemo::execution::PlanningHeapHost host;
     lemo::execution::PlanningRoot<const c::HashShuffleSpec> fresh;
     host.invoke([&](c::PlanningOwnerAccess &access){auto a=attr("a"),b=attr("b");fresh=access.export_root(make_spec(make_hash({a,b},10),make_clustered({a,b,b})));});
-    std::vector<std::thread> readers;
-    for(int i=0;i<4;++i)readers.emplace_back([&]{for(int j=0;j<100;++j)check(host.invoke([&](c::PlanningOwnerAccess &access){return access.borrow(fresh)->hash_key_positions()==c::HashShuffleSpec::KeyPositions({{0},{1,2}});}),"lazy key positions concurrent publication");});
-    for(auto &thread:readers)thread.join();
+    std::vector<std::future<void>> readers;
+    readers.reserve(4);
+    for(int i=0;i<4;++i)readers.push_back(std::async(std::launch::async,[&]{for(int j=0;j<100;++j)check(host.invoke([&](c::PlanningOwnerAccess &access){return access.borrow(fresh)->hash_key_positions()==c::HashShuffleSpec::KeyPositions({{0},{1,2}});}),"lazy key positions concurrent publication");}));
+    for(auto &reader:readers)reader.get();
     fresh.reset();host.collect();host.close();
 }
 

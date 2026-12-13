@@ -1,8 +1,11 @@
-#include "gtest_runner.hpp"
+#include "catalog_sqlite_fixture.hpp"
 #include "../../../../tests/schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <future>
 #include <functional>
 #include <iostream>
 #include <thread>
@@ -14,6 +17,15 @@ extern char **environ;
 using namespace lemo;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+static void await_race_peer(std::atomic<int> &ready) {
+    ++ready;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (ready.load() < 2) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            throw std::runtime_error("catalog race peer did not enter before deadline");
+        std::this_thread::yield();
+    }
+}
 void conflict(const std::function<void()> &action) {
     try { action(); } catch (const CatalogConflict &) { return; }
     throw std::runtime_error("expected catalog conflict");
@@ -68,20 +80,15 @@ static CatalogCommit initial_commit() {
 }
 namespace {
 std::string catalog_test_program;
+class Catalog : public lemo::test::CatalogSqliteFixture {};
 }
 
-TEST(Catalog, ReceiptMigration) {
-    const auto root = fs::temp_directory_path() /
-        ("lemo-catalog-receipt-" + std::to_string(getpid()));
-    fs::create_directories(root);
+TEST_F(Catalog, ReceiptMigration) {
     publication_receipt_contract(root / "receipt-migration.sqlite");
-    fs::remove_all(root);
 }
 
-TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
-    const auto root = fs::temp_directory_path() / ("lemo-catalog-" + std::to_string(getpid()));
+TEST_F(Catalog, DurableRevisionHistoryAndFreshProcess) {
     try {
-        fs::create_directories(root);
         const auto path = root / "catalog.sqlite";
         CatalogStore store(path);
         CatalogCommit uuid{"uuid-create", "uuid-table", "uuid_values", 0, "s3://warehouse/uuid/1.json",
@@ -114,9 +121,10 @@ TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
         check(store.commit(hdfs).metadata_uri == hdfs.metadata_uri, "HDFS Catalog identity lost");
         store.backfill_references(hdfs.table_id, 1, hdfs.metadata_uri,
             {hdfs.metadata_uri, "hdfs://warehouse/data/part.parquet"});
-        check(store.snapshot_reference_index(hdfs.table_id, 1)->roots ==
+        const auto hdfs_index = store.snapshot_reference_index(hdfs.table_id, 1);
+        check(hdfs_index && hdfs_index->roots ==
             std::vector<std::string>({"hdfs://warehouse/data/part.parquet", hdfs.metadata_uri}) &&
-            store.snapshot_reference_index(hdfs.table_id, 1)->groups.empty(), "HDFS reference index lost");
+            hdfs_index->groups.empty(), "HDFS reference index lost");
         auto invalid_hdfs = hdfs; invalid_hdfs.request_id = "bad-hdfs";
         invalid_hdfs.expected_revision = 1; invalid_hdfs.metadata_uri = "hdfs://warehouse/a/../b";
         bool rejected_hdfs = false;
@@ -155,15 +163,18 @@ TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
             try {
                 auto request = first; request.request_id = "race-" + std::to_string(n); request.expected_revision = 1;
                 request.metadata_uri = "s3://warehouse/table/metadata/race-" + std::to_string(n) + ".json";
-                ++ready; while (ready.load() < 2) std::this_thread::yield();
+                await_race_peer(ready);
                 try { store.commit(request); ++winners; } catch (const CatalogConflict &) { ++conflicts; }
             } catch (...) { ++errors; }
         };
-        std::thread a(writer, 1), b(writer, 2); a.join(); b.join();
+        auto a = std::async(std::launch::async, writer, 1);
+        auto b = std::async(std::launch::async, writer, 2);
+        a.get(); b.get();
         check(winners == 1 && conflicts == 1 && errors == 0, "concurrent writers did not elect one winner");
         check(store.load(first.name).revision == 2, "current pointer incorrect");
         check(store.load(first.name, pinned.revision).metadata_uri == pinned.metadata_uri, "pinned snapshot changed");
-        check(store.committed(first.request_id)->revision == 1, "old commit status lost");
+        const auto original_receipt = store.committed(first.request_id);
+        check(original_receipt && original_receipt->revision == 1, "old commit status lost");
         check(store.commit(first).revision == 1, "old idempotent retry advanced pointer");
         check(store.load(first.name).revision == 2, "retry rolled back current pointer");
         changed = first; changed.request_id = "stale";
@@ -182,13 +193,16 @@ TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
         if (spawn_error != 0)
             throw std::system_error(spawn_error, std::generic_category(), "starting fresh catalog process");
         int status = 0;
-        check(waitpid(child, &status, 0) == child, "waiting for fresh catalog process failed");
+        pid_t waited;
+        do { waited = waitpid(child, &status, 0); } while (waited == -1 && errno == EINTR);
+        check(waited == child, "waiting for fresh catalog process failed");
         if (WIFSIGNALED(status))
             throw std::runtime_error("fresh catalog process terminated by signal " + std::to_string(WTERMSIG(status)));
         check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "fresh process failed");
         check(store.load(first.name).schema.size() == 3, "new schema not visible");
         check(store.load(first.name, 1).schema == first.schema, "historical schema overwritten");
-        check(store.committed("after-restart")->revision == 3, "commit recovery lookup failed");
+        const auto recovered_receipt = store.committed("after-restart");
+        check(recovered_receipt && recovered_receipt->revision == 3, "commit recovery lookup failed");
         auto intent = first; intent.request_id = "abort-fence"; intent.expected_revision = 3;
         intent.metadata_uri = "s3://warehouse/table/metadata/uncommitted.json";
         check(store.begin_write(intent) == WriteState::Prepared && store.begin_write(intent) == WriteState::Prepared,
@@ -237,16 +251,16 @@ TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
             std::atomic<int> gate{0}, failures{0};
             bool did_commit = false;
             WriteState abort_result = WriteState::Prepared;
-            std::thread commit_thread([&] {
-                ++gate; while (gate < 2) std::this_thread::yield();
+            auto commit_thread = std::async(std::launch::async, [&] {
+                await_race_peer(gate);
                 try { store.commit(race); did_commit = true; }
                 catch (const CatalogConflict &) {} catch (...) { ++failures; }
             });
-            std::thread abort_thread([&] {
-                ++gate; while (gate < 2) std::this_thread::yield();
+            auto abort_thread = std::async(std::launch::async, [&] {
+                await_race_peer(gate);
                 try { abort_result = store.abort_write(race.request_id); } catch (...) { ++failures; }
             });
-            commit_thread.join(); abort_thread.join();
+            commit_thread.get(); abort_thread.get();
             check(failures == 0, "commit/abort race failed unexpectedly");
             const auto state = store.write_state(race.request_id);
             check(state == (did_commit ? WriteState::Committed : WriteState::Aborted) && state == abort_result,
@@ -260,12 +274,13 @@ TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
         store.begin_write(owner_a); store.begin_write(owner_b);
         ready = 0; winners = 0; conflicts = 0; errors = 0;
         auto claim = [&](const std::string &id) {
-            ++ready; while (ready < 2) std::this_thread::yield();
+            await_race_peer(ready);
             try { store.reserve_files(id, {"s3://warehouse/shared-race-object"}); ++winners; }
             catch (const CatalogConflict &) { ++conflicts; } catch (...) { ++errors; }
         };
-        std::thread owner_first(claim, owner_a.request_id), owner_second(claim, owner_b.request_id);
-        owner_first.join(); owner_second.join();
+        auto owner_first = std::async(std::launch::async, claim, owner_a.request_id);
+        auto owner_second = std::async(std::launch::async, claim, owner_b.request_id);
+        owner_first.get(); owner_second.get();
         check(winners == 1 && conflicts == 1 && errors == 0, "ownership race admitted two owners");
         CatalogCommit ref_a{"refs-a", "refs-table-a", "refs-a", 0, "s3://warehouse/refs/a.json", raw_schema()};
         auto ref_b = ref_a; ref_b.request_id = "refs-b"; ref_b.table_id = "refs-table-b";
@@ -306,7 +321,6 @@ TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
         check(reopened.owned_files(intent.request_id).size() == 3, "reopen lost object ownership");
         check(reopened.write_state(intent.request_id) == WriteState::Aborted, "reopen lost abort fence");
         conflict([&] { reopened.commit(intent); });
-        fs::remove_all(root);
     } catch (const std::exception &error) {
         FAIL() << error.what() << " (artifacts: " << root << ")";
     }

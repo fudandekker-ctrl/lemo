@@ -127,6 +127,10 @@ auto make_change(std::string name,std::function<Ptr(const Ptr &)> action) {
     return access.make_local<Change>(std::move(name),std::move(fields));
 }
 using Executor = RuleExecutor<Node>;
+struct ResetMetrics {
+    ResetMetrics() { Executor::reset_metrics(); }
+    ~ResetMetrics() { Executor::reset_metrics(); }
+};
 auto decrement() { return make_change("Decrement", [](const Ptr &node) { return number(std::max(0, value(node) - 1)); }); }
 auto zero() { return make_change("SetToZero", [](const Ptr &) { return number(0); }); }
 struct NativeExecutorInvocation {
@@ -223,7 +227,11 @@ protected:
 void sql_conf_settings_contracts() {
     rejects([] { rule_executor_settings_from_sql_conf(nullptr); }, "actual SQLConf");
     auto runtime = std::make_shared<SettingsRuntime>();
-    sql::SQLConf::set_runtime(runtime); // Must precede the first SQLConf companion load.
+    sql::SQLConf::set_runtime(runtime);
+    struct ResetTesting {
+        SettingsRuntime &runtime;
+        ~ResetTesting() { runtime.testing=false; }
+    } reset_testing{*runtime};
     auto conf = std::make_shared<CountingSQLConf>();
     const auto &fields = sql::SQLConfModule::get();
     check(sql::SQLConf::testing_mode() == false && !conf->get_conf(*fields.plan_change_validation),
@@ -679,7 +687,7 @@ void tracking_and_logging_contracts() {
     auto ranking=make_node<QueryPlanningTracker>();
     ranking->record_rule_invocation("r1", 1, false); ranking->record_rule_invocation("r4", 4, false);
     ranking->record_rule_invocation("r3", 3, false);
-    check(ranking->top_rules_by_time(2)[0].first == "r4" && ranking->top_rules_by_time(2)[1].first == "r3", "top rules ordering");
+    check(ranking->top_rules_by_time(2).at(0).first == "r4" && ranking->top_rules_by_time(2).at(1).first == "r3", "top rules ordering");
     auto result = tracker->measure_phase("phase", [] { return 42; });
     auto first = tracker->phases().at("phase");
     tracker->measure_phase("phase", [] {});
@@ -719,6 +727,7 @@ TEST(Rules, SqlConfSettingsContracts) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         sql_conf_settings_contracts();
     });
     host.collect();
@@ -729,6 +738,7 @@ TEST(Rules, RuleSqlConfInheritanceContracts) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         rule_sql_conf_inheritance_contracts();
     });
     host.collect();
@@ -739,6 +749,7 @@ TEST(Rules, StrategyContracts) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         strategy_contracts();
     });
     host.collect();
@@ -749,6 +760,7 @@ TEST(Rules, ValidationContracts) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         validation_contracts();
     });
     host.collect();
@@ -759,6 +771,7 @@ TEST(Rules, OrderedFailureAndSuccessContracts) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         ordered_failure_and_success_contracts();
     });
     host.collect();
@@ -769,6 +782,7 @@ TEST(Rules, OnceRecheckAccounting) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         once_recheck_accounting();
     });
     host.collect();
@@ -779,6 +793,7 @@ TEST(Rules, RuleIdErrorsAndLaziness) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         rule_id_errors_and_laziness();
     });
     host.collect();
@@ -789,6 +804,7 @@ TEST(Rules, TrackingAndLoggingContracts) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         tracking_and_logging_contracts();
     });
     host.collect();
@@ -799,6 +815,7 @@ TEST(Rules, FailedExecutorCanRetry) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) {
         NativeObservations observations;
+        ResetMetrics metrics;
         failed_executor_can_retry();
     });
     host.collect();
@@ -807,6 +824,10 @@ TEST(Rules, FailedExecutorCanRetry) {
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
+    // Every selected case starts with the same hosted, false-testing module default.
+    // SQLConfModule captures this once; case ordering must not choose that value.
+    sql::SQLConf::set_runtime(std::make_shared<SettingsRuntime>());
+    (void)sql::SQLConfModule::get();
     if (argc == 2 && std::string(argv[1]) == "failure-retry") {
         testing::GTEST_FLAG(filter) = "Rules.FailedExecutorCanRetry";
     } else if (argc != 1) {

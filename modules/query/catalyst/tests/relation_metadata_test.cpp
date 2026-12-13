@@ -181,7 +181,7 @@ void resolver_entry() {
     auto plan = make_node<Project>(Project::ProjectList{name}, input);
     auto resolver=make_node<Resolver>(fixture.catalog);
     auto resolved = resolver->lookup_metadata_and_resolve(plan, bridge);
-    check(resolved->resolved() && resolved->output()[0]->expr_id() == attribute->expr_id(),
+    check(resolved->resolved() && resolved->output().at(0)->expr_id() == attribute->expr_id(),
           "actual metadata entry installs bridge then resolves operator and attribute identities");
     make_node<ResolutionValidator>()->validate_plan(resolved);
     auto local_definition = make_node<SubqueryAlias>("t", make_node<Project>(Project::ProjectList{
@@ -192,8 +192,8 @@ void resolver_entry() {
     auto with_project = CurrentAccess::get().cast<const Project>(with_result->plan());
     auto with_alias = CurrentAccess::get().cast<const SubqueryAlias>(with_project->child());
     auto reference = CurrentAccess::get().cast<const CTERelationRef>(with_alias->child());
-    check(reference && reference->cte_id() == with_result->cte_defs()[0]->id() &&
-          with_result->output()[0]->expr_id() != attribute->expr_id(),
+    check(reference && reference->cte_id() == with_result->cte_defs().at(0)->id() &&
+          with_result->output().at(0)->expr_id() != attribute->expr_id(),
           "visible CTE takes precedence over an available bridge relation with the same name");
     make_node<ResolutionValidator>()->validate_plan(with_result);
     auto empty_bridge=make_node<Resolver>(fixture.catalog);

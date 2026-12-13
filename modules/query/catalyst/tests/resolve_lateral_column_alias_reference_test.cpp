@@ -193,7 +193,7 @@ void aggregate_contracts(){
 
     auto result=executor->execute(input);
     check(CurrentAccess::get().cast<const Project>(result) && result->resolved() && !result->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"eligible Aggregate lifts expression references to Project");
-    check(result->output()[0]->expr_id()==g->expr_id() && result->output()[1]->expr_id()==h->expr_id(),"aggregate output ExprIds retained");
+    check(result->output().at(0)->expr_id()==g->expr_id() && result->output().at(1)->expr_id()==h->expr_id(),"aggregate output ExprIds retained");
     auto aggregate_one=make_node<AggregateExpression>(make_node<Function>(Expression::Children{b}),AggregateMode::Complete,false);
     auto aggregate_two=make_node<AggregateExpression>(make_node<Function>(Expression::Children{b}),AggregateMode::Complete,false);
     auto sum=alias(aggregate_one,"total");
@@ -226,7 +226,7 @@ void aggregate_contracts(){
     auto rewritten=CurrentAccess::get().cast<const UnresolvedHaving>(f.lca->apply(having));
     auto preserved=rewritten?CurrentAccess::get().cast<const Aggregate>(rewritten->child()):nullptr;
     check(preserved && !rewritten->resolved() && rewritten->output().empty(),"Having keeps direct Aggregate and unresolved node shape");
-    check(preserved->aggregate_expressions()[1]->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE) && !preserved->child()->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"Having protects only direct Aggregate, children still resolve");
+    check(preserved->aggregate_expressions().at(1)->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE) && !preserved->child()->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"Having protects only direct Aggregate, children still resolve");
 }
 }
 

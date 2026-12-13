@@ -259,15 +259,16 @@ void inherited_configuration_scope() {
         });
         check(analyzer->conf() == outer && analyzer->conf()->analyzer_max_iterations() == 17,
               "nested SQLConf exit restores outer identity and value");
+        bool propagated = false;
         try {
             sql::SQLConf::with_existing_conf(inner, [&] {
                 check(analyzer->conf()->analyzer_max_iterations() == 31, "nested scope retains its live update");
                 throw std::runtime_error("configuration scope probe");
             });
         } catch (const std::runtime_error &error) {
-            check(std::string(error.what()) == "configuration scope probe", "scope failure retains its identity");
+            propagated = std::string(error.what()) == "configuration scope probe";
         }
-        check(analyzer->conf() == outer, "exceptional nested exit restores outer SQLConf");
+        check(propagated && analyzer->conf() == outer, "exception propagates and nested exit restores outer SQLConf");
     });
     check(analyzer->conf() == fallback, "outer scope exit restores the prior SQLConf");
     // The process host remains installed; SQLConf rejects a null runtime.

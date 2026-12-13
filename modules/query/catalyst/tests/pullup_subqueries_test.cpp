@@ -44,7 +44,7 @@ template<class Callback,class Captures,class Fn>Callback closure(const Captures 
 using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
 void check(bool v,const char*m){if(!v)throw std::runtime_error(m);}
 template<class T,class U>auto as(const PlanningBorrow<const U>&p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected subquery rewrite shape");return r;}
-template<class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const std::exception&){bad=true;}check(bad,m);}
+template<class Error=std::invalid_argument,class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const Error&){bad=true;}check(bad,m);}
 auto attr(const std::string&n){return make<AttributeReference>(n,duckdb::LogicalType::INTEGER,true);}
 auto lit(int n){return make<Literal>(duckdb::Value::INTEGER(n));}
 // Planning facts only: an analyzed relation without a maxRows proof or data.
@@ -122,11 +122,11 @@ void legacy_and_join_options(const DecorrelateInnerQueryServices&s){
  }
  check(limit_error,"legacy correlated Limit retains source analysis identity and plan parameter");
  options.decorrelate_inner_query_enabled=true;options.legacy_exists_in_incorrect_count_handling=true;
- rejects([&]{make<PullupCorrelatedPredicates>(s,options)->apply(eh);},"Exists-specific legacy flag selects legacy path independently");
+ rejects<AnalysisException>([&]{make<PullupCorrelatedPredicates>(s,options)->apply(eh);},"Exists-specific legacy flag selects legacy path independently");
  auto right=relation({attr("r")});auto join=make<Join>(input,right,make<Inner>(),exists);
  options={};options.decorrelate_predicate_subqueries_in_join_condition=false;
  check(make<PullupCorrelatedPredicates>(s,options)->apply(join)==join,"join-host option disables rewrite, no fallthrough via other cases");
- auto rewritten=as<Join>(make<PullupCorrelatedPredicates>(s)->apply(join));check(as<Exists>(*rewritten->condition())->join_cond().size()==1,"enabled Join host rewrites correlated predicate");
+ auto rewritten=as<Join>(make<PullupCorrelatedPredicates>(s)->apply(join));check(as<Exists>(rewritten->condition().value())->join_cond().size()==1,"enabled Join host rewrites correlated predicate");
 }
 void aggregate_flags(duckdb::Connection&connection,const DecorrelateInnerQueryServices&s){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto filtered=make<Filter>(eq(a,outer_ref(x),s),relation({a}));
@@ -161,7 +161,7 @@ void lateral_pipeline(const DecorrelateInnerQueryServices&s){
  for(const auto&type:std::vector<JoinType::Ptr>{make<Inner>(),make<LeftOuter>(),make<Cross>()}){
   auto sub=make<LateralSubquery>(right,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},hint);
   auto source=make<LateralJoin>(input,sub,type,std::optional<Expr>{});auto original=source->output();auto pull=make<PullupCorrelatedPredicates>(s);
-  auto pulled=pull->apply(source);auto trim=as<Project>(pulled);check(trim->output().size()==original.size()&&trim->output()[1]->expr_id()==original[1]->expr_id(),"lateral expanded domain output trimmed to original identity");
+  auto pulled=pull->apply(source);auto trim=as<Project>(pulled);check(trim->output().size()==original.size()&&trim->output().at(1)->expr_id()==original.at(1)->expr_id(),"lateral expanded domain output trimmed to original identity");
   check(pull->apply(pulled)->fast_equals(*pulled),"lateral pull-up idempotency");
   auto lowered=as<Project>(make<RewriteLateralSubquery>(s.domain)->apply(pulled));auto join=as<Join>(lowered->child());
   check(*join->join_type()==*type&&join->hint().right_hint==std::optional<HintInfo>(*hint)&&!join->hint().left_hint,"original join type retained and subquery hint applied to right side");
@@ -171,7 +171,7 @@ void lateral_pipeline(const DecorrelateInnerQueryServices&s){
  }
  auto condition=gt(value->to_attribute(),lit(0),s);auto sub=make<LateralSubquery>(right,Expression::Children{x});
  auto source=make<LateralJoin>(input,sub,make<Inner>(),condition);auto lowered=as<Project>(make<RewriteLateralSubquery>(s.domain)->apply(make<PullupCorrelatedPredicates>(s)->apply(source)));
- auto combined=as<And>(*as<Join>(lowered->child())->condition());check(combined->left()==condition,"original Lateral condition precedes pulled conditions");
+ auto combined=as<And>(as<Join>(lowered->child())->condition().value());check(combined->left()==condition,"original Lateral condition precedes pulled conditions");
  rejects([&]{make<PullupCorrelatedPredicates>(s)->apply(nullptr);},"null pull-up plan rejected");rejects([&]{make<RewriteLateralSubquery>(s.domain)->apply(nullptr);},"null lateral plan rejected");
 }
 }

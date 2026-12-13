@@ -1,5 +1,6 @@
 #include "lemo/catalog/catalog.hpp"
 #include <iostream>
+#include <cstdlib>
 #include <unistd.h>
 
 namespace {
@@ -15,13 +16,7 @@ lemo::CatalogCommit request(const std::string &id) {
         {{1, "id", {}, false}}};
 }
 }
-int main(int argc, char **argv) {
-    const auto root = std::filesystem::temp_directory_path() /
-        ("lemo-write-intent-" + std::to_string(getpid()));
-    struct Cleanup {
-        std::filesystem::path path;
-        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
-    } cleanup{root};
+static int run_case(int argc, char **argv, const std::filesystem::path &root) {
     try {
         require(argc == 2, "expected a write intent case");
         std::filesystem::create_directories(root);
@@ -64,9 +59,31 @@ int main(int argc, char **argv) {
         } else {
             throw std::runtime_error("unknown write intent case");
         }
-        std::cout << "PASS " << name << '\n';
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
+        return 1;
+    }
+    return 0;
+}
+
+
+int main(int argc, char **argv) {
+    std::filesystem::path root;
+    try {
+        auto pattern = (std::filesystem::temp_directory_path() / "lemo-write-intent-XXXXXX").string();
+        const auto created = mkdtemp(pattern.data());
+        if (!created) throw std::runtime_error("test directory creation failed");
+        root = created;
+        if (run_case(argc, argv, root) != 0) {
+            std::cerr << "Catalog fixture retained: " << root << '\n';
+            return 1;
+        }
+        std::filesystem::remove_all(root);
+        std::cout << "PASS " << argv[1] << '\n';
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        if (!root.empty()) std::cerr << "Catalog fixture retained: " << root << '\n';
         return 1;
     }
 }

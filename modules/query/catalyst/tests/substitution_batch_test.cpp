@@ -101,19 +101,19 @@ void ordinals_and_descriptors() {
     auto sort = make_node<Sort>(SortOrder::Ordering{order, make_node<SortOrder>(big, SortDirection::ascending()),
         make_node<SortOrder>(arithmetic, SortDirection::ascending())}, true, leaf());
     auto result = CurrentAccess::get().cast<const Sort>(make_node<SubstituteUnresolvedOrdinals>()->apply(sort));
-    const auto ordinal = CurrentAccess::get().cast<const UnresolvedOrdinal>(result->order()[0]->child());
-    check(ordinal && ordinal->ordinal() == 0 && !ordinal->resolved() && ordinal->origin().line == 7 && result->order()[0]->origin().line == 8,
+    const auto ordinal = CurrentAccess::get().cast<const UnresolvedOrdinal>(result->order().at(0)->child());
+    check(ordinal && ordinal->ordinal() == 0 && !ordinal->resolved() && ordinal->origin().line == 7 && result->order().at(0)->origin().line == 8,
           "only INTEGER position substituted, including zero, with literal/order origins preserved");
-    check(result->global() && result->child() == sort->child() && result->order()[0]->direction() == order->direction() &&
-          result->order()[0]->null_ordering() == order->null_ordering() && result->order()[0]->same_order_expressions() == order->same_order_expressions() &&
-          !result->order()[0]->native_binding(), "sort fields preserved and obsolete native binding proof cleared");
-    check(result->order()[1] == sort->order()[1] && result->order()[2] == sort->order()[2], "BIGINT and nested arithmetic literals not ordinals");
+    check(result->global() && result->child() == sort->child() && result->order().at(0)->direction() == order->direction() &&
+          result->order().at(0)->null_ordering() == order->null_ordering() && result->order().at(0)->same_order_expressions() == order->same_order_expressions() &&
+          !result->order().at(0)->native_binding(), "sort fields preserved and obsolete native binding proof cleared");
+    check(result->order().at(1) == sort->order().at(1) && result->order().at(2) == sort->order().at(2), "BIGINT and nested arithmetic literals not ordinals");
     SubstituteUnresolvedOrdinalsSettings off; off.order_by_ordinal = false; off.group_by_ordinal = false;
     check(make_node<SubstituteUnresolvedOrdinals>(off)->apply(sort) == sort, "order flag disables substitution");
     auto aggregate = make_node<Aggregate>(LogicalPlan::Expressions{integer(-1), big, arithmetic},
         Aggregate::AggregateList{make_node<Alias>(integer(9), "x")}, leaf());
     auto grouped = CurrentAccess::get().cast<const Aggregate>(make_node<SubstituteUnresolvedOrdinals>()->apply(aggregate));
-    check(CurrentAccess::get().cast<const UnresolvedOrdinal>(grouped->grouping_expressions()[0]) && grouped->grouping_expressions()[1] == big &&
+    check(CurrentAccess::get().cast<const UnresolvedOrdinal>(grouped->grouping_expressions().at(0)) && grouped->grouping_expressions().at(1) == big &&
           grouped->aggregate_expressions() == aggregate->aggregate_expressions(), "group positions only; SELECT expressions preserved");
     check(make_node<SubstituteUnresolvedOrdinals>(off)->apply(aggregate) == aggregate, "group flag disables substitution");
     aggregate->set_analyzed(); check(make_node<SubstituteUnresolvedOrdinals>()->apply(aggregate) == aggregate, "already analyzed grouping is not substituted again");
@@ -121,7 +121,7 @@ void ordinals_and_descriptors() {
     auto nullable_int = make_node<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
     auto null_sort = make_node<Sort>(SortOrder::Ordering{make_node<SortOrder>(nullable_int, SortDirection::ascending())}, false, leaf());
     auto null_result = CurrentAccess::get().cast<const Sort>(make_node<SubstituteUnresolvedOrdinals>()->apply(null_sort));
-    check(null_result->order()[0]->child() == nullable_int, "typed NULL integer is not a numeric ordinal");
+    check(null_result->order().at(0)->child() == nullable_int, "typed NULL integer is not a numeric ordinal");
 }
 void lazy_and_union() {
     auto value = integer();
@@ -165,7 +165,7 @@ void complete_batch() {
     auto with = CurrentAccess::get().cast<const WithCTE>(result);
     check(with && !result->analyzed() && !result->tree_pattern_bits().contains_any_pattern({TreePattern::UNRESOLVED_WITH, TreePattern::WITH_WINDOW_DEFINITION,
           TreePattern::UNION, TreePattern::LAZY_EXPRESSION, TreePattern::UNRESOLVED_WINDOW_EXPRESSION}), "real fixed-point batch performs all substitutions without declaring analysis success");
-    auto alias = CurrentAccess::get().cast<const SubqueryAlias>(with->cte_defs()[0]->child());
+    auto alias = CurrentAccess::get().cast<const SubqueryAlias>(with->cte_defs().at(0)->child());
     auto updated = CurrentAccess::get().cast<const UpdateFields>(projected(alias->child()));
     check(updated && updated->struct_expr() == base && updated->field_ops().size() == 2 && !updated->native_binding(),
           "early native-unbound UpdateFields dedup/flatten works after CTE exposes definition children");

@@ -61,10 +61,10 @@ TEST_F(ViewPublicationUnit, ReplaceRequiresSameViewIdentityAndExactMetadataBefor
     store.head = SqliteStore::ViewHead{"view-id", "/old"}; events.clear(); ASSERT_TRUE(commit("/old")); EXPECT_EQ(events, (std::vector<std::string>{"load", "write", "head"}));
 }
 TEST_F(ViewPublicationUnit, UncertainObjectPublicationNeverAttemptsHeadUpdateOrDeletesBytes) {
-    warehouse.fail = true; const auto result = commit(); ASSERT_FALSE(result); EXPECT_EQ(result.error().kind, iceberg::ErrorKind::kIOError); EXPECT_EQ(result.error().message, "publication uncertain"); EXPECT_EQ(events.back(), "write"); EXPECT_FALSE(store.head); EXPECT_FALSE(warehouse.bytes.empty());
+    warehouse.fail = true; const auto result = commit(); ASSERT_FALSE(result); EXPECT_EQ(result.error().kind, iceberg::ErrorKind::kIOError); EXPECT_EQ(result.error().message, "publication uncertain"); ASSERT_FALSE(events.empty()); EXPECT_EQ(events.back(), "write"); EXPECT_FALSE(store.head); EXPECT_FALSE(warehouse.bytes.empty());
 }
 TEST_F(ViewPublicationUnit, UnknownHeadCasResolvesOnlyExactDurablyInstalledIdentityAndLocation) {
-    store.unknown = true; ASSERT_TRUE(commit()); EXPECT_EQ(store.loads, 2); EXPECT_EQ(events.back(), "load"); EXPECT_FALSE(warehouse.bytes.empty());
+    store.unknown = true; ASSERT_TRUE(commit()); EXPECT_EQ(store.loads, 2); ASSERT_FALSE(events.empty()); EXPECT_EQ(events.back(), "load"); EXPECT_FALSE(warehouse.bytes.empty());
 }
 TEST_F(ViewPublicationUnit, UnknownHeadWithoutMatchingInstalledResultStaysUnknownAndKeepsObject) {
     store.unknown = true; store.install = false; const auto result = commit(); ASSERT_FALSE(result); EXPECT_EQ(result.error().kind, iceberg::ErrorKind::kCommitStateUnknown); EXPECT_EQ(store.loads, 2); EXPECT_FALSE(warehouse.bytes.empty()); EXPECT_FALSE(store.head);

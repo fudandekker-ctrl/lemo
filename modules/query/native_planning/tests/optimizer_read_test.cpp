@@ -736,6 +736,15 @@ void union_profile(Fixture &f) {
     const auto result=optimizer->execute(input);
     const auto actual=cast_node<const c::Union>(result);
     check(actual && actual->children().size()==3,"default Union ALL optimization removed a repeated branch occurrence");
+    const std::vector<LP> expected_branches{first,second,first};
+    for(size_t branch=0;branch<expected_branches.size();++branch) {
+        const auto expected=expected_branches[branch]->output();
+        const auto observed=actual->children()[branch]->output();
+        check(observed.size()==expected.size(),"Union optimization changed a branch output width");
+        for(size_t column=0;column<expected.size();++column)
+            check(observed[column]->with_qualifier({})->fast_equals(*expected[column]->with_qualifier({})),
+                "Union optimization must retain each branch occurrence in its original position");
+    }
     validate_native_optimizer_read_plan(*f.connection,result,c::OptimizerReadPhase::After);
     check(actual->output()[0]->expr_id()==input->output()[0]->expr_id() && f.splits->value()==0,
         "Union optimization changed first output identity or discovered partitions");

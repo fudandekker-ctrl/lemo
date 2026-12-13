@@ -117,8 +117,8 @@ void project_contract() {
     auto generate = cast<const Generate>(result->child());
     check(generate && generate->generator() == f.explode && generate->child() == f.data && !generate->outer() &&
         generate->unrequired_child_index().empty() && !generate->qualifier(), "Project inserts original generator and child");
-    check(result->project_list()[0] == f.a && result->output()[1]->name() == "item" && !result->output()[1]->nullable() &&
-        result->output()[1]->expr_id() == generate->generator_output()[0]->expr_id(), "generated projection uses fresh output identities and native nullability");
+    check(result->project_list()[0] == f.a && result->output().at(1)->name() == "item" && !result->output().at(1)->nullable() &&
+        result->output().at(1)->expr_id() == generate->generator_output().at(0)->expr_id(), "generated projection uses fresh output identities and native nullability");
     check(result->origin().line == 22 && result->get_tag_value(tag) == 4 && !result->analyzed(), "Origin/tags retained without marking analyzed");
     check(f.extract->apply(result) == result && f.resolve->apply(result) == result, "already extracted resolved plan stable");
     auto multiple = make<Project>(Project::ProjectList{alias(f.explode, "first"), alias(make<Explode>(f.a), "second")}, f.data);
@@ -127,10 +127,10 @@ void project_contract() {
     auto second = cast<const Project>(f.extract->apply(first));
     auto upper = cast<const Generate>(second->child());
     check(upper && cast<const Generate>(upper->child()) && second->output().size() == 2 &&
-        second->output()[0]->name() == "first" && second->output()[1]->name() == "second", "multiple generators become chained Generate nodes");
+        second->output().at(0)->name() == "first" && second->output().at(1)->name() == "second", "multiple generators become chained Generate nodes");
     auto outer = make<Project>(Project::ProjectList{alias(make<GeneratorOuter>(f.explode), "outer")}, f.data);
     auto outer_result = cast<const Project>(f.extract->apply(outer));
-    check(cast<const Generate>(outer_result->child())->outer() && outer_result->output()[0]->nullable(), "outer generator marks generated output nullable");
+    check(cast<const Generate>(outer_result->child())->outer() && outer_result->output().at(0)->nullable(), "outer generator marks generated output nullable");
     auto star = make<Project>(Project::ProjectList{make<ResolvedStar>(Project::ProjectList{f.a}), selected}, f.data);
     check(f.extract->apply(star) == star, "star expansion precedes insertion of Generate");
     auto unresolved_alias = make<Project>(Project::ProjectList{make<UnresolvedAlias>(f.explode)}, f.data);
@@ -147,30 +147,30 @@ void schema_and_generate() {
         std::vector<StructField>{{"items", field_type, false, metadata, annotations}});
     auto native = make<SchemaGenerator>(Expression::Children{}, schema);
     auto attributes = ResolveGenerate::make_generator_output(native, {"renamed"});
-    check(attributes[0]->metadata() == metadata && !attributes[0]->nullable() &&
-        same_type_annotations(attributes[0]->type_annotations(), annotations), "native output schema metadata and nested annotations retained");
+    check(attributes.at(0)->metadata() == metadata && !attributes.at(0)->nullable() &&
+        same_type_annotations(attributes.at(0)->type_annotations(), annotations), "native output schema metadata and nested annotations retained");
     bool failure = false;
     try { ResolveGenerate::make_generator_output(make<SchemaGenerator>(Expression::Children{}, schema, true), {}); }
     catch (const std::runtime_error &e) { failure = std::string(e.what()) == "native generator schema unavailable"; }
     check(failure, "native schema failure propagates without fallback");
     auto pos = make<PosExplode>(f.a);
     auto output = ResolveGenerate::make_generator_output(pos, {});
-    check(output.size() == 2 && output[0]->name() == "pos" && !output[0]->nullable() && output[1]->name() == "col", "source default schema field names");
+    check(output.size() == 2 && output.at(0)->name() == "pos" && !output.at(0)->nullable() && output.at(1)->name() == "col", "source default schema field names");
     auto renamed = ResolveGenerate::make_generator_output(pos, {"position", "item"});
-    check(renamed[0]->name() == "position" && renamed[1]->name() == "item" && !renamed[1]->nullable(), "schema aliases preserve native facts");
+    check(renamed.at(0)->name() == "position" && renamed.at(1)->name() == "item" && !renamed.at(1)->nullable(), "schema aliases preserve native facts");
     auto mismatch = error([&] { ResolveGenerate::make_generator_output(pos, {"one"}); }, "UDTF_ALIAS_NUMBER_MISMATCH", "42802");
     check(mismatch.parameters.at("aliasesSize") == "2" && mismatch.parameters.at("aliasesNames") == "one", "alias arity source parameters");
     auto empty_alias = error([&] { ResolveGenerate::make_generator_output(f.explode, {"", "two"}); }, "UDTF_ALIAS_NUMBER_MISMATCH", "42802");
     check(empty_alias.parameters.at("aliasesNames") == ",two", "empty alias preserved in comma-joined diagnostic");
     auto empty = make<Generate>(f.explode, std::vector<int32_t>{0}, true, std::string("q"), LogicalPlan::Attributes{}, f.data);
     auto resolved = cast<const Generate>(f.resolve->apply(empty));
-    check(resolved && resolved->resolved() && resolved->generator_output()[0]->name() == "col" && resolved->outer() &&
+    check(resolved && resolved->resolved() && resolved->generator_output().at(0)->name() == "col" && resolved->outer() &&
         resolved->qualifier() == std::optional<std::string>("q") && resolved->unrequired_child_index() == std::vector<int32_t>{0} &&
         resolved->generator() == f.explode && resolved->child() == f.data, "ResolveGenerate fills schema and retains plan fields");
     auto explicit_name = make<UnresolvedAttribute>(std::vector<std::string>{"named"});
     auto pending = make<Generate>(f.explode, std::vector<int32_t>{}, false, std::nullopt, LogicalPlan::Attributes{explicit_name}, f.data);
     auto named = cast<const Generate>(f.resolve->apply(pending));
-    check(named->resolved() && named->generator_output()[0]->name() == "named", "unresolved output names resolved from schema");
+    check(named->resolved() && named->generator_output().at(0)->name() == "named", "unresolved output names resolved from schema");
     auto wrapped = make<Generate>(make<GeneratorOuter>(f.explode), std::vector<int32_t>{0}, false, std::string("q"), output, f.data);
     auto unwrapped = cast<const Generate>(f.extract->apply(wrapped));
     check(unwrapped->outer() && unwrapped->generator() == f.explode && unwrapped->generator_output() == output &&
@@ -201,12 +201,12 @@ void errors_and_aggregate() {
     auto rewritten = cast<const Project>(f.extract->apply(global));
     auto aggregate = cast<const Aggregate>(rewritten->child());
     check(aggregate && aggregate->grouping_expressions().empty() && aggregate->aggregate_expressions().size() == 1 &&
-        aggregate->aggregate_expressions()[0]->name() == "_gen_input_0", "nonfoldable generator argument moves to Aggregate output");
+        aggregate->aggregate_expressions().at(0)->name() == "_gen_input_0", "nonfoldable generator argument moves to Aggregate output");
     auto lifted = cast<const SchemaGenerator>(cast<const Alias>(rewritten->project_list()[0])->child());
-    check(cast<const Attribute>(lifted->children()[0])->expr_id() == aggregate->output()[0]->expr_id() &&
+    check(cast<const Attribute>(lifted->children()[0])->expr_id() == aggregate->output().at(0)->expr_id() &&
         lifted->children()[1] == generator->children()[1], "argument identity restored and foldable argument retained");
     auto extracted = cast<const Project>(f.extract->apply(rewritten));
-    check(cast<const Generate>(extracted->child()) && extracted->output()[0]->name() == "generated", "lifted generator then enters Generate");
+    check(cast<const Generate>(extracted->child()) && extracted->output().at(0)->name() == "generated", "lifted generator then enters Generate");
     auto preexisting = make<Generate>(nested, std::vector<int32_t>{}, false, std::nullopt, LogicalPlan::Attributes{}, f.data);
     error([&] { f.resolve->apply(preexisting); }, "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS", "42K0E");
 }

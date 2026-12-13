@@ -7,7 +7,7 @@
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include <atomic>
 #include <iostream>
-#include <thread>
+#include <future>
 #include "managed_physical_fixture.hpp"
 namespace {
 namespace c = lemo::catalyst;
@@ -177,7 +177,7 @@ void publication() {
     auto rule = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<c::RemoveNoopOperators>::make(access); });
     auto strategy = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<Strategy>::make(access); });
     std::atomic<bool> valid{true};
-    std::thread writer([&] { for (int i = 0; i < 300; ++i) {
+    auto writer = std::async(std::launch::async, [&] { for (int i = 0; i < 300; ++i) {
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto local = access.borrow(methods);
             local->set_extra_optimizations(i % 2 ? s::ExperimentalMethods::Optimizations{access.borrow(rule)} : s::ExperimentalMethods::Optimizations{});
@@ -187,13 +187,13 @@ void publication() {
             local->set_extra_strategies(i % 2 ? s::ExperimentalMethods::Strategies{access.borrow(strategy)} : s::ExperimentalMethods::Strategies{});
         });
     }});
-    std::thread reader([&] { for (int i = 0; i < 300; ++i) {
+    auto reader = std::async(std::launch::async, [&] { for (int i = 0; i < 300; ++i) {
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto snapshot = access.borrow(methods)->clone(); auto rules = snapshot->extra_optimizations(); auto strategies = snapshot->extra_strategies();
             if (rules.size() > 1 || (!rules.empty() && rules.front() != access.borrow(rule)) || strategies.size() > 1 || (!strategies.empty() && strategies.front() != access.borrow(strategy))) valid = false;
         });
     }});
-    writer.join(); reader.join();
+    writer.get(); reader.get();
     check(valid, "per-sequence volatile publication is coherent; no cross-sequence atomicity assumed");
     methods.reset(); rule.reset(); strategy.reset();
     host.collect(); host.close();

@@ -1,8 +1,10 @@
-#include "gtest_runner.hpp"
+#include "catalog_sqlite_fixture.hpp"
 #include "../../../../tests/schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <functional>
 #include <iostream>
 #include <thread>
@@ -10,15 +12,22 @@
 using namespace lemo;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+static void await_race_peer(std::atomic<int> &ready) {
+    ++ready;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (ready.load() < 2) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            throw std::runtime_error("catalog race peer did not enter before deadline");
+        std::this_thread::yield();
+    }
+}
 void conflict(const std::function<void()> &action) {
     try { action(); } catch (const CatalogConflict &) { return; }
     throw std::runtime_error("expected conflict");
 }
 
-static int run_contract() {
-    const auto root = fs::temp_directory_path() / ("lemo-gc-catalog-" + std::to_string(getpid()));
+static int run_contract(const fs::path &root) {
     try {
-        fs::create_directories(root);
         CatalogStore store(root / "catalog.sqlite");
         CatalogCommit legacy{"legacy", "table", "orders", 0, "s3://bucket/legacy.json", raw_schema()};
         store.commit(legacy);
@@ -72,8 +81,9 @@ static int run_contract() {
               "new reference index lost roots or group descriptor");
         reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {manifest});
         conflict([&] { reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {}); });
-        check(reopened.commit(grouped).revision == 3 && reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1,
-              "commit lost hierarchical edges");
+        check(reopened.commit(grouped).revision == 3, "grouped commit revision changed");
+        const auto grouped_index = reopened.snapshot_reference_index(grouped.table_id, 3);
+        check(grouped_index && grouped_index->groups.size() == 1, "commit lost hierarchical edges");
         // Historical backfill still compares the full known closure without
         // exposing a flat query or rewriting the hierarchical representation.
         const std::vector<std::string> expected_closure{external, leaf, grouped.metadata_uri, manifest.uri};
@@ -82,7 +92,8 @@ static int run_contract() {
         try { reopened.backfill_references(grouped.table_id, 3, grouped.metadata_uri, {grouped.metadata_uri}); }
         catch (const CatalogConflict &) { changed_backfill = true; }
         check(changed_backfill, "historical backfill accepted a changed closure");
-        check(reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1, "legacy backfill rewrote hierarchy");
+        const auto backfilled_index = reopened.snapshot_reference_index(grouped.table_id, 3);
+        check(backfilled_index && backfilled_index->groups.size() == 1, "legacy backfill rewrote hierarchy");
         auto reuse = grouped; reuse.request_id = "reuse-group"; reuse.expected_revision = 3; reuse.metadata_uri = "s3://bucket/reuse.json";
         reopened.begin_write(reuse); reopened.reserve_files(reuse.request_id, {reuse.metadata_uri});
         reopened.record_published_file(reuse.request_id, {reuse.metadata_uri, 15, std::string(64, 'b')});
@@ -90,15 +101,18 @@ static int run_contract() {
         reopened.seal_reference_groups(reuse.request_id, {reuse.metadata_uri, grouped.metadata_uri}, {manifest});
         check(reopened.commit(reuse).revision == 4, "shared group commit failed");
         CatalogStore group_restart(root / "catalog.sqlite");
-        check(group_restart.snapshot_reference_index(grouped.table_id, 4)->groups.size() == 1 &&
-              group_restart.snapshot_reference_index(legacy.table_id, 1)->groups.empty(), "restart lost new or legacy index");
+        const auto restarted_group = group_restart.snapshot_reference_index(grouped.table_id, 4);
+        const auto restarted_legacy = group_restart.snapshot_reference_index(legacy.table_id, 1);
+        check(restarted_group && restarted_group->groups.size() == 1 &&
+              restarted_legacy && restarted_legacy->groups.empty(), "restart lost new or legacy index");
         // A v2 operation sealed by the old writer remains flat after exact recovery.
         auto flat = reuse; flat.request_id = "old-flat-seal"; flat.expected_revision = 4; flat.metadata_uri = "s3://bucket/flat.json";
         group_restart.begin_write(flat); group_restart.reserve_files(flat.request_id, {flat.metadata_uri});
         group_restart.record_published_file(flat.request_id, {flat.metadata_uri, 9, std::string(64, 'c')});
         group_restart.seal_references(flat.request_id, {flat.metadata_uri, manifest.uri, leaf, external});
         group_restart.seal_reference_groups(flat.request_id, {flat.metadata_uri}, {manifest});
-        check(group_restart.reference_index(flat.request_id)->groups.empty(), "old flat seal was silently rewritten");
+        const auto flat_index = group_restart.reference_index(flat.request_id);
+        check(flat_index && flat_index->groups.empty(), "old flat seal was silently rewritten");
         group_restart.commit(flat);
         auto pending_group = flat; pending_group.request_id = "pending-group"; pending_group.expected_revision = 5;
         pending_group.metadata_uri = "s3://bucket/pending-group.json";
@@ -151,21 +165,24 @@ static int run_contract() {
             race.record_published_file(orphan.request_id, {orphan.metadata_uri, 10, std::string(64, 'a')}); race.abort_write(orphan.request_id);
             std::atomic<int> ready{0}, won{0}, lost{0}, errors{0};
             auto compete = [&](bool reclaim) {
-                ++ready; while (ready < 2) std::this_thread::yield();
+                await_race_peer(ready);
                 try { if (reclaim) race.fence_orphan_files(orphan.request_id); else race.commit(next); ++won; }
                 catch (const CatalogConflict &) { ++lost; } catch (...) { ++errors; }
             };
-            std::thread a(compete, true), b(compete, false); a.join(); b.join();
+            auto a = std::async(std::launch::async, compete, true);
+            auto b = std::async(std::launch::async, compete, false);
+            a.get(); b.get();
             check(won == 1 && lost == 1 && errors == 0, "unindexed commit crossed GC fence");
         }
-        fs::remove_all(root);
         std::cout << "PASS complete-history gate, abort/checksum constraints, durable fences and commit races\n";
     } catch (const std::exception &e) { ADD_FAILURE() << e.what() << " artifacts=" << root << '\n'; return 1; }
     return 0;
 }
 
-TEST(CatalogGc, RetentionFenceAndHistoricalClosure) {
-    const int status = run_contract();
+class CatalogGc : public lemo::test::CatalogSqliteFixture {};
+
+TEST_F(CatalogGc, RetentionFenceAndHistoricalClosure) {
+    const int status = run_contract(root);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

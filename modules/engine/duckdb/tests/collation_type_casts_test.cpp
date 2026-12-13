@@ -121,7 +121,7 @@ void actual_string_collations(d::DuckDB &database) {
                 auto output=planning_node<c::Alias>(candidate,"matched");
                 auto project=planning_node<c::Project>(c::Project::ProjectList{output},input.relation);
                 auto prepared=planning_cast<const c::Project>(rule->apply(project));
-                auto alias=planning_cast<const c::Alias>(prepared->project_list()[0]);
+                auto alias=planning_cast<const c::Alias>(prepared->project_list().at(0));
                 auto bound=planning_cast<const c::BinaryComparison>(alias->child());
                 check(bound && bound->binding_matches_input() && bound->check_input_data_types().is_success(),"real CollationTypeCasts produces native comparison binding");
                 check(alias->expr_id()==output->expr_id() && bound->left()==input.left && bound->right()==input.right,
@@ -130,6 +130,7 @@ void actual_string_collations(d::DuckDB &database) {
                     sql_values(connection,"SELECT l "+operations[operation]+" r FROM ("+rows(collation)+")v"));
                 if(operation==0) {
                     const auto values=compiled(connection,bound,input.attributes(),rows(collation));
+                    check(values.size()==6,"fixed collation matrix row domain");
                     const bool expected = collation == "nocase" ||
                         (collation.empty() && std::string(default_collation) == "nocase");
                     if (values[0].GetValue<bool>() != expected) {
@@ -230,13 +231,13 @@ void window_syntax_and_native_definition(lemo::NativePlanningConnection lease) {
         auto logical=planning_node<c::Window>(c::Window::WindowExpressions{alias},c::Expression::Children{},
             c::SortOrder::Ordering{order},input);
         auto before=planning_cast<const c::Window>(rule->apply(logical));
-        const auto before_alias=planning_cast<const c::Alias>(before->window_expressions().front());
+        const auto before_alias=planning_cast<const c::Alias>(before->window_expressions().at(0));
         const auto before_expression=planning_cast<const c::WindowExpression>(before_alias->child());
         check(before_expression==expression && before_expression->window_spec()==raw_spec && !raw_spec->resolved() &&
             before_alias->expr_id()==alias->expr_id(),"pre-resolution collation changed the actual Window/frame/alias identity");
         auto analyzed=planning_node<c::ResolveWindowOrder>()->apply(planning_node<c::ResolveWindowFrame>()->apply(before));
         auto after=planning_cast<const c::Window>(rule->apply(analyzed));
-        const auto after_alias=planning_cast<const c::Alias>(after->window_expressions().front());
+        const auto after_alias=planning_cast<const c::Alias>(after->window_expressions().at(0));
         const auto actual=planning_cast<const c::WindowExpression>(after_alias->child());
         const auto actual_function=planning_cast<const c::RankingWindowFunction>(actual->window_function());
         const auto actual_frame=planning_cast<const c::SpecifiedWindowFrame>(actual->window_spec()->frame_specification());
@@ -294,7 +295,7 @@ void native_numeric_casts(lemo::NativePlanningConnection lease) {
         sql_values(connection,"SELECT CAST(v AS DECIMAL(38,0)) FROM ("+rows+")t"));
     check(failure([&] { (void)provider(raw); }).find("bound native Cast")!=std::string::npos,
         "collation coercion must reject an unbound Cast");
-    auto stale=*bound->native_binding();stale.can_throw=!stale.can_throw;
+    auto stale=bound->native_binding().value();stale.can_throw=!stale.can_throw;
     check(failure([&] { (void)provider(bound->with_native_binding(stale)); }).find("current environment")!=std::string::npos,
         "collation coercion must authenticate the original native Cast facts");
 }
@@ -322,23 +323,38 @@ void owned_binding_after_query_connection(lemo::execution::PlanningHeapHost &hos
 }
 }
 
-static int run_contract() {
-    try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost host;
-        host.invoke([&](Access &) {
-            auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-            actual_string_collations(database);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);native_numeric_casts(lease);
-        });
-        owned_binding_after_query_connection(host,database);host.close(); }
-    catch(const std::exception &error) { ADD_FAILURE() <<error.what()<<'\n';return 1; }
-    return 0;
-    return 0;
+static void run_contract(int scenario) {
+    d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost host;
+    if(scenario==4)owned_binding_after_query_connection(host,database);
+    else host.invoke([&](Access &) {
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        if(scenario==0)actual_string_collations(database);
+        else if(scenario==1)syntax_and_rejections(lease);
+        else if(scenario==2)window_syntax_and_native_definition(lease);
+        else if(scenario==3)native_numeric_casts(lease);
+        else throw std::invalid_argument("unknown collation test scenario");
+    });
+    host.close();
 }
 
 TEST(CatalystNativeCollationTypeCasts, NativeCollationTypeSyntaxAndConversion) {
-    const int status = run_contract();
-    if (!HasFailure()) {
-        EXPECT_EQ(status, 0);
-    }
+    EXPECT_NO_THROW(run_contract(0));
+}
+
+TEST(CatalystNativeCollationTypeCasts, SyntaxAndRefusals) {
+    EXPECT_NO_THROW(run_contract(1));
+}
+
+TEST(CatalystNativeCollationTypeCasts, WindowSyntaxAndNativeDefinition) {
+    EXPECT_NO_THROW(run_contract(2));
+}
+
+TEST(CatalystNativeCollationTypeCasts, NativeNumericCasts) {
+    EXPECT_NO_THROW(run_contract(3));
+}
+
+TEST(CatalystNativeCollationTypeCasts, BindingOutlivesQueryConnection) {
+    EXPECT_NO_THROW(run_contract(4));
 }
 
 int main(int argc, char **argv) {

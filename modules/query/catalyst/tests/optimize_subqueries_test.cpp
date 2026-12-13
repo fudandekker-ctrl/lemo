@@ -124,7 +124,7 @@ void protected_aggregate_and_identity() {
     const auto result = scalar_of(simple->execute(project_expr(scalar)));
     const auto preserved = CurrentAccess::get().cast<const Aggregate>(result->plan());
     check(preserved && preserved->child() == input && simple->recursive_inputs().size() == 1 &&
-        CurrentAccess::get().cast<const Project>(simple->recursive_inputs()[0]->child()), "COUNT marker protects aggregate while optimizing only reference projection over child");
+        CurrentAccess::get().cast<const Project>(simple->recursive_inputs().at(0)->child()), "COUNT marker protects aggregate while optimizing only reference projection over child");
     check(result->may_have_count_bug() == true && result->need_single_join() == false && result->expr_id() == scalar->expr_id(), "COUNT branch preserves scalar metadata");
     auto changed=make_node<ProbeOptimizer>();
     auto access=CurrentAccess::get();changed->recursive_action(ProbeOptimizer::RecursiveAction::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const PlanningBorrow<const Subquery> &boundary)->Plan{
@@ -145,9 +145,9 @@ void protected_aggregate_and_identity() {
     auto restoration = CurrentAccess::get().cast<const Project>(changed_aggregate->child());
     check(bool(restoration) && restoration->project_list().size() == 1, "COUNT restore Project has one field");
     auto restored_alias = CurrentAccess::get().cast<const Alias>(restoration->project_list()[0]);
-    check(restored_alias && restored_alias->expr_id() == a->expr_id() && restored_alias->child()->references().iterator()[0]->expr_id() != a->expr_id(),
+    check(restored_alias && restored_alias->expr_id() == a->expr_id() && restored_alias->child()->references().iterator().at(0)->expr_id() != a->expr_id(),
         "aggregate input output IDs restored when recursive optimizer changes them");
-    check(changed_aggregate->grouping_expressions()[0] == a && a->expr_id() != restored_alias->child()->references().iterator()[0]->expr_id(), "aggregate references remain original descriptors");
+    check(changed_aggregate->grouping_expressions().at(0) == a && a->expr_id() != restored_alias->child()->references().iterator().at(0)->expr_id(), "aggregate references remain original descriptors");
     auto selected = make_node<Alias>(a, "selected");
     auto filtered = make_node<Filter>(Literal::true_literal(), aggregate);
     auto aliased = make_node<Project>(Project::ProjectList{selected}, filtered);
@@ -155,16 +155,16 @@ void protected_aggregate_and_identity() {
         Expression::Children{}, std::shared_ptr<const HintInfo>{}, true);
     auto projected_result = scalar_of(simple->execute(project_expr(projected_scalar)));
     const auto kept_project = CurrentAccess::get().cast<const Project>(projected_result->plan());
-    check(kept_project && kept_project->output()[0]->expr_id() == selected->expr_id() &&
+    check(kept_project && kept_project->output().at(0)->expr_id() == selected->expr_id() &&
         CurrentAccess::get().cast<const Filter>(kept_project->child()), "PhysicalOperation projections and filters rebuilt above protected aggregate");
     OptimizerSettings disabled; disabled.prevent_constant_folding_for_count_bug = false;
     auto no_protection=make_node<ProbeOptimizer>(disabled);
     no_protection->execute(project_expr(fresh_marked()));
-    check(no_protection->recursive_inputs()[0]->child() == aggregate, "disabled protection sends whole subquery through owner");
+    check(no_protection->recursive_inputs().at(0)->child() == aggregate, "disabled protection sends whole subquery through owner");
     auto no_marker = make_node<ScalarSubquery>(aggregate);
     auto unmarked=make_node<ProbeOptimizer>();
     unmarked->execute(project_expr(no_marker));
-    check(unmarked->recursive_inputs()[0]->child() == aggregate, "absent COUNT marker uses ordinary branch");
+    check(unmarked->recursive_inputs().at(0)->child() == aggregate, "absent COUNT marker uses ordinary branch");
 }
 void invariants_and_failures() {
     const auto a = attr(); const auto input = source(a);

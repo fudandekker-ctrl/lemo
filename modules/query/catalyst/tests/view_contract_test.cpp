@@ -76,14 +76,14 @@ void metadata_contracts() {
         table.storage.input_format == std::optional<std::string>("input") && table.storage.output_format == std::optional<std::string>("output") &&
         table.storage.serde == std::optional<std::string>("serde") && table.storage.properties.at("storage") == "setting", "storage descriptor retains all fields");
     check(table.schema.fields.size() == 2 && table.provider == std::optional<std::string>("provider") &&
-        table.partition_column_names == std::vector<std::string>{"p"} && table.bucket_spec->num_buckets == 2 &&
-        table.bucket_spec->bucket_column_names == std::vector<std::string>{"x"} && table.bucket_spec->sort_column_names == std::vector<std::string>{"x"} &&
+        table.partition_column_names == std::vector<std::string>{"p"} && table.bucket_spec.value().num_buckets == 2 &&
+        table.bucket_spec.value().bucket_column_names == std::vector<std::string>{"x"} && table.bucket_spec.value().sort_column_names == std::vector<std::string>{"x"} &&
         table.owner == "alice" && table.create_time == 123 && table.last_access_time == 456 && table.create_version == "4.0.1", "schema and creation authority retained");
-    const auto &col = table.stats->col_stats.at("x");
-    check(table.stats->size_in_bytes == 100 && table.stats->row_count == std::optional<BigInt>(2) &&
+    const auto &col = table.stats.value().col_stats.at("x");
+    check(table.stats.value().size_in_bytes == 100 && table.stats.value().row_count == std::optional<BigInt>(2) &&
         col.distinct_count == std::optional<BigInt>(2) && col.min == std::optional<std::string>("-1") && col.max == std::optional<std::string>("10") &&
         col.null_count == std::optional<BigInt>(0) && col.avg_len == std::optional<int64_t>(4) && col.max_len == std::optional<int64_t>(4) &&
-        col.histogram->bins.size() == 1 && col.version == 2, "catalog stats retain external strings and no Attribute identity");
+        col.histogram.value().bins.size() == 1 && col.version == 2, "catalog stats retain external strings and no Attribute identity");
     check(table.view_text == std::optional<std::string>("select x,p from source") && table.comment == std::optional<std::string>("comment") &&
         table.collation == std::optional<std::string>("collation") && table.unsupported_features == std::vector<std::string>{"unsupported"} &&
         table.tracks_partitions_in_catalog && !table.schema_preserves_case && table.ignored_properties.at("ignored") == "property" &&
@@ -94,18 +94,18 @@ void metadata_contracts() {
         [](auto &t) { t.provider = "other"; }, [](auto &t) { t.partition_column_names = {}; }, [](auto &t) { t.bucket_spec.reset(); },
         [](auto &t) { t.owner = "bob"; }, [](auto &t) { ++t.create_time; }, [](auto &t) { ++t.last_access_time; },
         [](auto &t) { t.create_version = "other"; }, [](auto &t) { t.properties["unrelated"] = "other"; },
-        [](auto &t) { t.stats->col_stats.at("x").min = "0"; }, [](auto &t) { t.view_text = "other"; },
+        [](auto &t) { t.stats.value().col_stats.at("x").min = "0"; }, [](auto &t) { t.view_text = "other"; },
         [](auto &t) { t.comment.reset(); }, [](auto &t) { t.collation.reset(); }, [](auto &t) { t.unsupported_features.clear(); },
         [](auto &t) { t.tracks_partitions_in_catalog = false; }, [](auto &t) { t.schema_preserves_case = true; },
         [](auto &t) { t.ignored_properties.clear(); }, [](auto &t) { t.view_original_text.reset(); }
     };
     check(mutations.size() == 21, "all 21 constructor fields covered");
     for (const auto &mutate : mutations) { auto changed = table; mutate(changed); check(!(changed == table), "every catalog field participates in equality"); }
-    check(table.partition_schema().fields == std::vector<StructField>{table.schema.fields[1]} &&
-        table.data_schema().fields == std::vector<StructField>{table.schema.fields[0]}, "partition and data schemas preserve full fields");
+    check(table.partition_schema().fields == std::vector<StructField>{table.schema.fields.at(1)} &&
+        table.data_schema().fields == std::vector<StructField>{table.schema.fields.at(0)}, "partition and data schemas preserve full fields");
     check(table.view_sql_configs() == std::map<std::string,std::string>{{"native.setting","captured"}}, "captured view config prefix extraction");
     auto wrong = table; wrong.partition_column_names = {"x"};
-    rejects<std::exception>([&] { wrong.partition_schema(); }, "partition suffix schema inconsistency rejected");
+    rejects<std::invalid_argument>([&] { wrong.partition_schema(); }, "partition suffix schema inconsistency rejected");
     for (int count : {0,-1,17}) {
         bool rejected = false;
         try { BucketSpec(count,{"x"},{},16); } catch (const AnalysisException &e) {
@@ -130,8 +130,8 @@ void metadata_contracts() {
         "legacy date statistics require a conversion provider");
     rejects<std::logic_error>([&] { col.to_map("x"); }, "catalog column stats encoding explicitly unsupported");
     const auto output = make<AttributeReference>("x", d::LogicalType::INTEGER, false);
-    const auto plan_stats = table.stats->to_plan_stats({output}, true);
-    check(plan_stats.row_count == table.stats->row_count &&
+    const auto plan_stats = table.stats.value().to_plan_stats({output}, true);
+    check(plan_stats.row_count == table.stats.value().row_count &&
         plan_stats.attribute_stats.size() == 1 && plan_stats.attribute_stats.get(*output) == bound,
         "plan statistics attach the bound column statistics to the output identity");
 }
@@ -230,8 +230,8 @@ void view_canonical_type_contracts() {
     lemo::CatalystExpressionCompiler partial_compiler(connection, AttributeSeq({partial_field}));
     const auto complete = TypeAnnotations::native_empty(list_type);
     const auto partial_cast = partial_compiler.bind_cast(make<Cast>(partial_field, list_type, CastMode::Native, std::optional<NativeCastBinding>{}, complete));
-    check(partial_field->type_annotations() && !partial_field->type_annotations()->children()[0] &&
-        partial_cast->type_annotations()->children()[0], "View regression includes missing annotations nested inside present containers");
+    check(partial_field->type_annotations() && !partial_field->type_annotations()->children().at(0) &&
+        partial_cast->type_annotations() && partial_cast->type_annotations()->children().at(0), "View regression includes missing annotations nested inside present containers");
     const auto partial_projection = make<Project>(Project::ProjectList{alias(partial_cast, "x")}, partial_relation);
     check(make<View>(descriptor(), false, partial_projection)->canonicalized()->fast_equals(*partial_relation->canonicalized()),
         "source DataType defaults normalize recursively even when only a nested annotation container is absent");
@@ -257,8 +257,9 @@ void view_canonical_type_contracts() {
         "source DataType equality remains case-sensitive for actual nested field names");
 }
 void effective_view_configuration_contracts() {
-    const auto active = lemo::sql::internal::SQLConf::get();
-    const auto previous = active->get_all_confs();
+    using SQLConf = lemo::sql::internal::SQLConf;
+    const auto active = std::make_shared<SQLConf>();
+    SQLConf::ExistingScope configuration(active);
     active->set_conf_string("spark.sql.legacy.useCurrentConfigsForView", "true");
     active->set_conf_string("spark.sql.assumeAnsiFalseIfNotPersisted.enabled", "true");
     active->set_conf_string("spark.sql.caseSensitive", "true");
@@ -277,10 +278,6 @@ void effective_view_configuration_contracts() {
     auto explicit_ansi = captured; explicit_ansi["spark.sql.ansi.enabled"] = "true";
     check(View::effective_sql_conf(explicit_ansi, false, "3.5.0")->ansi_enabled(), "explicit captured ANSI overrides version inference");
     check(active->case_sensitive_analysis(), "View configuration helper does not mutate active SQLConf");
-    for (const auto *key : {"spark.sql.legacy.useCurrentConfigsForView", "spark.sql.assumeAnsiFalseIfNotPersisted.enabled", "spark.sql.caseSensitive", "spark.sql.catalog.view_test"}) {
-        const auto found = previous.find(key);
-        if (found == previous.end()) active->unset_conf(key); else active->set_conf_string(key, found->second);
-    }
 }
 void legacy_view_projection_contracts() {
     auto metadata = descriptor();

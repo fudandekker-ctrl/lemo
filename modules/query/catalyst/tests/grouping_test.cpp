@@ -102,21 +102,21 @@ void ordinals() {
     auto input=planning_node<Aggregate>(Children{cube}, Aggregate::AggregateList{a,b}, data);
     auto substitute = planning_node<SubstituteUnresolvedOrdinals>(); auto resolve = planning_node<ResolveOrdinalInOrderByAndGroupBy>();
     auto marked=planning_cast<const Aggregate>(substitute->apply(input));
-    auto descriptor=planning_cast<const Cube>(marked->grouping_expressions()[0]);
-    check(planning_cast<const UnresolvedOrdinal>(snapshot(descriptor->children())[0])->origin().line == 19, "ordinal substitution preserves literal origin within grouping descriptor");
+    auto descriptor=planning_cast<const Cube>(marked->grouping_expressions().at(0));
+    check(planning_cast<const UnresolvedOrdinal>(snapshot(descriptor->children()).at(0))->origin().line == 19, "ordinal substitution preserves literal origin within grouping descriptor");
     auto output=planning_cast<const Aggregate>(resolve->apply(marked));
-    auto bound=planning_cast<const Cube>(output->grouping_expressions()[0]);
+    auto bound=planning_cast<const Cube>(output->grouping_expressions().at(0));
     check(bound->grouping_sets() == Groups{{a},{b}} && bound->children_resolved() && !output->resolved(), "real ordinal consumer binds children but never declares grouping analysis complete");
-    check(GroupingAnalytics::unapply(snapshot(output->grouping_expressions()))->selected_group_by_exprs == Groups{{a,b},{a},{b},{}}, "ordinal resolution feeds permanent grouping extractor");
+    check(GroupingAnalytics::unapply(snapshot(output->grouping_expressions())).value().selected_group_by_exprs == Groups{{a,b},{a},{b},{}}, "ordinal resolution feeds permanent grouping extractor");
     auto sum=planning_node<Add>(integer(1),integer(2));
     auto nested=planning_node<Aggregate>(Children{planning_node<Cube>(Groups{{sum},{integer(1)}})}, Aggregate::AggregateList{a,b},data);
     auto nested_result=planning_cast<const Aggregate>(substitute->apply(nested));
-    check(planning_cast<const Cube>(nested_result->grouping_expressions()[0])->children()[0] == sum, "grouping substitution never enters ordinary arithmetic");
+    check(planning_cast<const Cube>(nested_result->grouping_expressions().at(0))->children()[0] == sum, "grouping substitution never enters ordinary arithmetic");
     auto selected=planning_node<Alias>(integer(100),"literal");
     LogicalPlan::Ptr repeat=planning_node<Aggregate>(Children{planning_node<Rollup>(Groups{{integer(1)}})}, Aggregate::AggregateList{selected},data);
     for(int i=0;i<2;++i) repeat=resolve->apply(substitute->apply(repeat));
-    auto repeated=planning_cast<const Rollup>(planning_cast<const Aggregate>(repeat)->grouping_expressions()[0]);
-    check(IntegerLiteral::unapply(*snapshot(repeated->children())[0]) == 1, "INTEGER group ordinal stability preserved inside grouping sets");
+    auto repeated=planning_cast<const Rollup>(planning_cast<const Aggregate>(repeat)->grouping_expressions().at(0));
+    check(IntegerLiteral::unapply(*snapshot(repeated->children()).at(0)) == 1, "INTEGER group ordinal stability preserved inside grouping sets");
     auto invalid=planning_node<Aggregate>(Children{planning_node<Cube>(Groups{{integer(3)}})}, Aggregate::AggregateList{a,b},data);
     try { resolve->apply(substitute->apply(invalid)); } catch(const AnalysisException &e) {
         check(e.condition == "GROUP_BY_POS_OUT_OF_RANGE" && e.parameters.at("size") == "2", "grouping ordinal range error unchanged"); return;

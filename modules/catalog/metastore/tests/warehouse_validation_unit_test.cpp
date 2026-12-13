@@ -10,8 +10,21 @@ namespace fs = std::filesystem;
 class LocalWarehouseUnit : public lemo::test::CatalogSqliteFixture {
 protected:
     std::optional<std::string> previous;
-    void SetUp() override { CatalogSqliteFixture::SetUp(); if (const char *value = std::getenv("LEMO_METADATA_WAREHOUSE_URI")) previous = value; unsetenv("LEMO_METADATA_WAREHOUSE_URI"); }
-    void TearDown() override { if (previous) setenv("LEMO_METADATA_WAREHOUSE_URI", previous->c_str(), 1); else unsetenv("LEMO_METADATA_WAREHOUSE_URI"); CatalogSqliteFixture::TearDown(); }
+    bool environment_changed = false;
+    void SetUp() override {
+        CatalogSqliteFixture::SetUp();
+        if (HasFatalFailure()) return;
+        if (const char *value = std::getenv("LEMO_METADATA_WAREHOUSE_URI")) previous = value;
+        environment_changed = true;
+        unsetenv("LEMO_METADATA_WAREHOUSE_URI");
+    }
+    void TearDown() override {
+        if (environment_changed) {
+            if (previous) setenv("LEMO_METADATA_WAREHOUSE_URI", previous->c_str(), 1);
+            else unsetenv("LEMO_METADATA_WAREHOUSE_URI");
+        }
+        CatalogSqliteFixture::TearDown();
+    }
 };
 TEST_F(LocalWarehouseUnit, LocalConfigurationIsDurableAndCannotSilentlyMoveExistingAuthority) {
     Warehouse warehouse(root, false); EXPECT_EQ(warehouse.location(), root.string()); EXPECT_FALSE(warehouse.remote());
@@ -80,16 +93,28 @@ protected:
     std::vector<MetadataFile> selected;
     ValidatedFileSet material;
     std::optional<std::string> previous;
+    bool environment_changed = false;
     void SetUp() override {
-        CatalogSqliteFixture::SetUp(); FakeManifestCodec::saved.clear();
-        if (const char *value = std::getenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED")) previous = value; unsetenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED");
+        CatalogSqliteFixture::SetUp();
+        if (HasFatalFailure()) return;
+        FakeManifestCodec::saved.clear();
+        if (const char *value = std::getenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED")) previous = value;
+        environment_changed = true;
+        unsetenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED");
         schema = std::make_shared<iceberg::Schema>(std::vector<iceberg::SchemaField>{iceberg::SchemaField::MakeRequired(9, "id", std::make_shared<iceberg::LongType>())});
         write.table = {"local", "analytics", "orders"}; write.operation = "operation"; write.query = "query"; write.table_id = "table-id"; write.base_metadata = "/metadata"; write.schema_id = 0; write.schema = {{9, "id", {TypeKind::BigInt}, false}};
         MetadataFile input; input.query = "query"; input.path = "hdfs://warehouse/data.parquet"; input.rows = 3; input.bytes = 7; input.sha256.assign(64, 'a'); selected = {input};
         auto data = std::make_shared<iceberg::DataFile>(); data->content = iceberg::DataFile::Content::kData; data->file_format = iceberg::FileFormatType::kParquet; data->file_path = input.path; data->record_count = 3; data->file_size_in_bytes = 7; data->partition_spec_id = 0;
         material.files = {data}; material.identities = {"stable-token"};
     }
-    void TearDown() override { if (previous) setenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED", previous->c_str(), 1); else unsetenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED"); CatalogSqliteFixture::TearDown(); }
+    void TearDown() override {
+        FakeManifestCodec::saved.clear();
+        if (environment_changed) {
+            if (previous) setenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED", previous->c_str(), 1);
+            else unsetenv("LEMO_METADATA_VALIDATION_REUSE_ENABLED");
+        }
+        CatalogSqliteFixture::TearDown();
+    }
     validation_files_detail::Operations<FakeValidationWarehouse, FakeManifestCodec> operations() { return {root, warehouse}; }
     void save() { operations().save(write, selected, material, schema, spec); }
     std::optional<ValidatedFileSet> load() { return operations().load(write, selected, schema, spec); }
@@ -105,6 +130,7 @@ TEST_F(ValidatedFilesUnit, MissingOrDisabledReuseRemainsLegalWithoutInspectingOb
 }
 TEST_F(ValidatedFilesUnit, SavedArtifactReturnsDescriptorsOnlyAfterExactIdentityAndFingerprintVerification) {
     save(); const auto loaded = load(); ASSERT_TRUE(loaded); ASSERT_EQ(loaded->files.size(), 1u); EXPECT_EQ(loaded->identities, (std::vector<std::string>{"stable-token"}));
+    ASSERT_TRUE(loaded->files[0]);
     EXPECT_EQ(loaded->files[0]->file_path, selected[0].path); EXPECT_EQ(loaded->files[0]->record_count, 3); EXPECT_EQ(loaded->files[0]->file_size_in_bytes, 7); EXPECT_EQ(loaded->files[0]->partition_spec_id, 0);
     EXPECT_EQ(warehouse->inspected, (std::vector<std::string>{selected[0].path})); EXPECT_NO_THROW(save());
     const auto original = FakeManifestCodec::saved;

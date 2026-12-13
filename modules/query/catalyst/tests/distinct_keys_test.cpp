@@ -19,8 +19,7 @@
 #include "lemo/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
 #include <atomic>
 #include <iostream>
-#include <mutex>
-#include <thread>
+#include <future>
 
 namespace lemo::catalyst {
 class KeyPlan final : public execution::PlanningHeapObject, public LogicalPlanDistinctKeys<KeyPlan> {
@@ -140,16 +139,16 @@ void concurrent_owner_readers(lemo::execution::PlanningHeapHost &host){
         auto a=make<AttributeReference>("concurrent",duckdb::LogicalType::INTEGER);attribute=access.export_root(a);
         return make<KeyPlan>(DistinctKeys{ExpressionSet({a})});
     });
-    std::vector<std::thread>threads;std::atomic<int>correct{0};
-    std::mutex failures_mutex;std::exception_ptr failure;
-    for(int i=0;i<16;++i)threads.emplace_back([&]{try{
+    std::atomic<int>correct{0};std::vector<std::future<void>>readers;
+    readers.reserve(16);
+    for(int i=0;i<16;++i)readers.emplace_back(std::async(std::launch::async,[&]{
         const bool matches=host.invoke([&](PlanningOwnerAccess &access){
             auto plan=access.borrow(root);const DistinctKeys expected{ExpressionSet({access.borrow(attribute)})};
             return plan->distinct_keys({})==expected;
         });
         if(matches)++correct;
-    }catch(...){std::lock_guard<std::mutex>lock(failures_mutex);if(!failure)failure=std::current_exception();}});
-    for(auto &thread:threads)thread.join();if(failure)std::rethrow_exception(failure);
+    }));
+    for(auto &reader:readers)reader.get();
     const auto calls=host.invoke([&](PlanningOwnerAccess &access){return access.borrow(root)->calls();});
     check(correct==16 && calls==1,"Scala lazy val publishes one computation to all readers");
 }

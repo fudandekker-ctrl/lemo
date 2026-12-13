@@ -26,10 +26,29 @@
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
+#include <cstdlib>
+#include <exception>
 namespace {
 using namespace lemo;namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::filesystem;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("missing Limit refusal: "+text);}
+struct Directory {
+    fs::path path;
+    Directory() {
+        auto pattern=(fs::temp_directory_path()/"lemo-take-ordered-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("TakeOrdered fixture directory");
+        path=created;
+    }
+    ~Directory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"TakeOrdered fixture retained: "<<path<<'\n';return;
+        }
+        std::error_code error;fs::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove TakeOrdered fixture "<<path<<": "<<error.message();
+    }
+};
 class Compile final : public NativeRDDCompileSession {
 public:
     explicit Compile(bool nocase=false) : database_(nullptr), connection_(database_) {
@@ -100,11 +119,11 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         auto services=Services::create(host);auto backend=test::native_rdd::backend(services);
         auto splits=Counter::create();auto scan=physical_scan(fixed,splits);scan->bind_rdd_backend(backend);
         const auto columns=scan->output();
-        auto first=test::native_rdd::make<c::SortOrder>(columns[0],c::SortDirection::descending());
-        auto second=test::native_rdd::make<c::SortOrder>(columns[1],c::SortDirection::ascending());
+        auto first=test::native_rdd::make<c::SortOrder>(columns.at(0),c::SortDirection::descending());
+        auto second=test::native_rdd::make<c::SortOrder>(columns.at(1),c::SortDirection::ascending());
         // Drop the primary sort key and alias the other payload. Candidate must keep
         // BOTH original columns: using final PP.output here would lose the key.
-        auto alias=test::native_rdd::make<c::Alias>(columns[1],"chosen");
+        auto alias=test::native_rdd::make<c::Alias>(columns.at(1),"chosen");
         auto node=test::native_rdd::make<e::TakeOrderedAndProjectExec>(5,c::SortOrder::Ordering{first,second},
             e::TakeOrderedAndProjectExec::NamedList{alias},scan,2);node->bind_rdd_backend(backend);
         auto final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(node->execute());
@@ -125,19 +144,21 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         const auto candidate_layout=native_rdd_output_layout(candidate),shuffle_layout=native_rdd_output_layout(shuffle),
             final_layout=native_rdd_output_layout(final);
         check(candidate_layout->business_attributes().size()==2 && shuffle_layout->business_attributes().size()==2 &&
-            candidate_layout->business_attributes()[0]->fast_equals(*columns[0]) &&
-            candidate_layout->business_attributes()[1]->fast_equals(*columns[1]) &&
-            final_layout->business_attributes().size()==1 && final_layout->business_attributes()[0]->fast_equals(*alias->to_attribute()),
+            candidate_layout->business_attributes().at(0)->fast_equals(*columns.at(0)) &&
+            candidate_layout->business_attributes().at(1)->fast_equals(*columns.at(1)) &&
+            final_layout->business_attributes().size()==1 && final_layout->business_attributes().at(0)->fast_equals(*alias->to_attribute()),
             "TakeOrdered actual-phase output layout lost full Candidate payload/final project");
         check(candidate->phase_binding()->input_layout()->owner()==source && final->phase_binding()->input_layout()->owner()==shuffle &&
             final->phase_binding()->input_layout()->business_attributes().size()==2,
             "TakeOrdered input layout lost its actual producer");
-        check(*candidate->partitions()==*source->partitions() && final->get_num_partitions()==1 &&
-            shuffle->take_ordered_origin()->fast_equals(*node) && !shuffle->collect_origin() &&
+        check(candidate->partitions() && source->partitions() && shuffle->dependency() && shuffle->handle() &&
+            *candidate->partitions()==*source->partitions() && final->get_num_partitions()==1 &&
+            shuffle->take_ordered_origin() && shuffle->take_ordered_origin()->fast_equals(*node) && !shuffle->collect_origin() &&
             dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()) &&
             shuffle->dependency()->rdd()==candidate->core(),"TakeOrdered actual dependency/partition domain differs");
         shuffle->handle()->validate(shuffle->dependency());
         auto local=compile_native_rdd_region(*candidate),merged=compile_native_rdd_region(*final),read=compile_native_rdd_region(*shuffle);
+        check(local.computation && merged.computation && read.computation,"TakeOrdered compilation lost a phase computation");
         const auto &local_top=local.computation->fragment().topn;const auto &final_top=merged.computation->fragment().topn;
         check(local_top && local_top->role==NativeTopNRole::Local && local_top->limit==5 && local_top->offset==0 &&
             local.output_layout->business_attributes().size()==2 && local.computation->fragment().partitioning.scope==NativePartitionScope::RowLocal,
@@ -146,11 +167,11 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             merged.output_layout->business_attributes().size()==1 && merged.computation->fragment().partitioning.scope==NativePartitionScope::Single &&
             read.output_layout->business_attributes().size()==2,"TakeOrdered Final/read native scopes differ");
         Compile compile;auto restored_local=restore_native_task_plan(compile.connection(),local.computation->fragment());
-        check(restored_local.root->type==d::LogicalOperatorType::LOGICAL_TOP_N && restored_local.root->types.size()==2,
+        check(restored_local.root && restored_local.root->type==d::LogicalOperatorType::LOGICAL_TOP_N && restored_local.root->types.size()==2,
             "TakeOrdered Candidate evaluated final projection");
         auto restored_final=restore_native_task_plan(compile.connection(),merged.computation->fragment());
-        check(restored_final.root->type==d::LogicalOperatorType::LOGICAL_PROJECTION && restored_final.root->types.size()==1 &&
-            restored_final.root->children[0]->type==d::LogicalOperatorType::LOGICAL_TOP_N,
+        check(restored_final.root && restored_final.root->type==d::LogicalOperatorType::LOGICAL_PROJECTION && restored_final.root->types.size()==1 &&
+            restored_final.root->children.at(0)->type==d::LogicalOperatorType::LOGICAL_TOP_N,
             "TakeOrdered projection must be above final TopN/drop");
         auto foreign=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(scan));
         rejects([&]{candidate_layout->validate(*foreign,candidate_layout->storage_schema());},"actual RDD owner");
@@ -159,18 +180,18 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0],source,{}}}});},"computed output input role");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0]->clone(),source,{},
             NativeRDDRegionInputRole::SourceComputationOutput}}});},"exact actual phase input owner");
-        auto one=discover_parquet_table({fixed.files.front()});auto single_scan=physical_scan(one,splits);
+        auto one=discover_parquet_table({fixed.files.at(0)});auto single_scan=physical_scan(one,splits);
         auto single_source=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(single_scan));
-        auto single_key=test::native_rdd::make<c::SortOrder>(single_scan->output()[0],c::SortDirection::ascending());
+        auto single_key=test::native_rdd::make<c::SortOrder>(single_scan->output().at(0),c::SortDirection::ascending());
         // Reorder without aliases in the single-domain path as a separate shape.
         auto single_node=test::native_rdd::make<e::TakeOrderedAndProjectExec>(6,c::SortOrder::Ordering{single_key},
-            e::TakeOrderedAndProjectExec::NamedList{single_scan->output()[1],single_scan->output()[0]},single_scan,1);
+            e::TakeOrderedAndProjectExec::NamedList{single_scan->output().at(1),single_scan->output().at(0)},single_scan,1);
         auto single=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(single_node,single_source));
         check(single->parent()==single_source && single->phase_binding()->scope()==NativeTakeOrderedScope::Final &&
             compile_native_rdd_region(*single).computation,"single-domain TakeOrdered inserted Candidate/Shuffle");
         // The actual Final has completed selection/projection. A following local
         // computation binds its output, rather than traversing/recomputing TopK.
-        auto upper_alias=test::native_rdd::make<c::Alias>(final->region()->output()[0],"upper");
+        auto upper_alias=test::native_rdd::make<c::Alias>(final->region()->output().at(0),"upper");
         auto upper=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(
             test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{upper_alias},final->region()),final));
         check(upper && upper->parent()==final && upper->region()->output_ordering().empty(),
@@ -178,7 +199,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         const auto boundary=upper->region()->children()[0];
         const auto upper_selection=NativeRDDRegionSelection{upper,{{boundary,final,merged.output_layout->storage_schema()}}};
         const auto upper_compiled=compile_native_rdd_region(upper_selection);
-        check(!upper_compiled.computation->fragment().topn && upper_compiled.output_layout->business_attributes().size()==1,
+        check(upper_compiled.computation && !upper_compiled.computation->fragment().topn && upper_compiled.output_layout->business_attributes().size()==1,
             "ordinary Final consumer retained an upstream TopN computation");
         Compile upper_restore;
         auto restored_upper=restore_native_task_plan(upper_restore.connection(),upper_compiled.computation->fragment());
@@ -187,7 +208,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             for(const auto &child:op.children)if(!self(self,*child))return false;
             return true;
         };
-        check(no_topn(no_topn,*restored_upper.root),"Final cutoff recursively recompiled actual TopK");
+        check(restored_upper.root && no_topn(no_topn,*restored_upper.root),"Final cutoff recursively recompiled actual TopK");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary->clone(),final,{}}}});},
             "actual owner/physical child occurrence");
         auto other_final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(node,source));
@@ -198,49 +219,50 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             final->region()),final);},"same-query parent RDD");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary,final,{},
             NativeRDDRegionInputRole::SourceComputationOutput}}});},"selected immediate Sort/Aggregate/Limit parent");
-        auto wrong_schema=merged.output_layout->storage_schema();wrong_schema[0].type={TypeKind::Boolean};
+        auto wrong_schema=merged.output_layout->storage_schema();wrong_schema.at(0).type={TypeKind::Boolean};
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{upper,{{boundary,final,wrong_schema}}});},
             "storage output type/nullability");
         // Candidate can even have an identity final project: identical PP output
         // attributes still do not authorize its incomplete partition-local rows.
         auto identity_node=test::native_rdd::make<e::TakeOrderedAndProjectExec>(5,c::SortOrder::Ordering{first,second},
-            e::TakeOrderedAndProjectExec::NamedList{columns[0],columns[1]},scan,2);
+            e::TakeOrderedAndProjectExec::NamedList{columns.at(0),columns.at(1)},scan,2);
         auto identity_final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(identity_node,source));
         auto identity_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(identity_final->parent());
         auto identity_candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(identity_shuffle->parent());
         check(native_rdd_output_layout(identity_candidate)->business_attributes().size()==identity_candidate->region()->output().size(),
             "identity Candidate refusal fixture lost matching visible width");
-        rejects([&]{backend->project(test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{columns[0],columns[1]},
+        rejects([&]{backend->project(test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{columns.at(0),columns.at(1)},
             identity_candidate->region()),identity_candidate);},"actual Final phase");
         const auto visible=identity_final->region()->output();
         auto ordered=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(
-            e::ProjectExec::NamedList{test::native_rdd::make<c::Alias>(visible[1],"value"),
-                test::native_rdd::make<c::Alias>(visible[0],"key"),test::native_rdd::make<c::Alias>(visible[0],"key_again")},
+            e::ProjectExec::NamedList{test::native_rdd::make<c::Alias>(visible.at(1),"value"),
+                test::native_rdd::make<c::Alias>(visible.at(0),"key"),test::native_rdd::make<c::Alias>(visible.at(0),"key_again")},
             identity_final->region()),identity_final));
         check(ordered && native_ordered_local_input_mapping(*ordered) && !ordered->region()->output_ordering().empty(),
             "qualified Final aliases lost their actual complete input ordering");
         const auto ordered_boundary=ordered->region()->children()[0];
         const auto ordered_compiled=compile_native_rdd_region(NativeRDDRegionSelection{ordered,{{ordered_boundary,identity_final,{},
             NativeRDDRegionInputRole::OrderedLocalInput}}});
-        check(!ordered_compiled.computation->fragment().topn &&
+        check(ordered_compiled.computation && !ordered_compiled.computation->fragment().topn &&
             ordered_compiled.computation->fragment().partitioning.scope==NativePartitionScope::RowLocal,
             "ordered Final consumer did not use its existing local codec");
         Compile ordered_restore;
         auto restored_ordered=restore_native_task_plan(ordered_restore.connection(),ordered_compiled.computation->fragment());
         // Native output naming/type projections wrap the actual consumer projection.
         // Selection must still be absent, and Order must precede every upper Project.
+        check(bool(restored_ordered.root),"ordered Final consumer lost restored root");
         const auto *ordered_input=restored_ordered.root.get();size_t upper_projects=0;
         while(ordered_input->type==d::LogicalOperatorType::LOGICAL_PROJECTION && ordered_input->children.size()==1) {
-            ++upper_projects;ordered_input=ordered_input->children[0].get();
+            ++upper_projects;ordered_input=ordered_input->children.at(0).get();
         }
         const auto *restored_order=dynamic_cast<const d::LogicalOrder *>(ordered_input);
         check(upper_projects>0 && restored_order && restored_order->children.size()==1 &&
             restored_order->orders.size()==identity_node->sort_order().size() && no_topn(no_topn,*restored_ordered.root),
             ("ordered Final consumer did not restore order at its actual cutoff: "+restored_ordered.root->ToString()).c_str());
-        const auto ordered_bindings=restored_order->children[0]->GetColumnBindings();
+        const auto ordered_bindings=restored_order->children.at(0)->GetColumnBindings();
         const auto expected_orders=identity_node->sort_order();
         for(size_t i=0;i<restored_order->orders.size();++i) {
-            const auto &actual_order=restored_order->orders[i];const auto &expected_order=expected_orders[i];
+            const auto &actual_order=restored_order->orders.at(i);const auto &expected_order=expected_orders.at(i);
             const auto *reference=dynamic_cast<const d::BoundColumnRefExpression *>(actual_order.expression.get());
             check(reference && reference->Depth()==0 && reference->Binding()==ordered_bindings.at(i) &&
                 actual_order.type==(expected_order->direction().is_ascending()?d::OrderType::ASCENDING:d::OrderType::DESCENDING) &&
@@ -250,13 +272,13 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{ordered,{{ordered_boundary,identity_final,{}}}});},
             "consumer ordering requires");
         auto refined=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(test::native_rdd::make<e::FilterExec>(
-            test::native_rdd::make<c::IsNotNull>(visible[1]),identity_final->region()),identity_final));
+            test::native_rdd::make<c::IsNotNull>(visible.at(1)),identity_final->region()),identity_final));
         check(!native_ordered_local_input_mapping(*refined) && !refined->region()->output_ordering().empty(),
             "nullable refinement refusal fixture lost its unqualified declared order");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{refined,{{refined->region()->children()[0],identity_final,{}}}});},
             "consumer ordering requires");
         auto partial_order=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(
-            e::ProjectExec::NamedList{visible[0]},identity_final->region()),identity_final));
+            e::ProjectExec::NamedList{visible.at(0)},identity_final->region()),identity_final));
         check(!native_ordered_local_input_mapping(*partial_order) && !partial_order->region()->output_ordering().empty(),
             "partial-key refusal fixture lost its unqualified declared order");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{partial_order,{{partial_order->region()->children()[0],identity_final,{}}}});},
@@ -277,20 +299,20 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         for(const auto bounds:std::vector<std::pair<int32_t,int32_t>>{{0,0},{2,2},{2,3}}) {
             auto empty=test::native_rdd::cast<NativeEmptyPlanningRDD>(backend->take_ordered(
                 test::native_rdd::make<e::TakeOrderedAndProjectExec>(bounds.first,
-                    c::SortOrder::Ordering{first},e::TakeOrderedAndProjectExec::NamedList{columns[1]},scan,bounds.second),source));
+                    c::SortOrder::Ordering{first},e::TakeOrderedAndProjectExec::NamedList{columns.at(1)},scan,bounds.second),source));
             check(empty && empty->get_num_partitions()==1 && empty->dependencies()->empty() &&
                 compile_native_rdd_region(*empty).computation,"empty TopK bounds did not retain one independent empty partition");
         }
         rejects([&]{test::native_rdd::make<e::TakeOrderedAndProjectExec>(3,c::SortOrder::Ordering{first},
-            e::TakeOrderedAndProjectExec::NamedList{columns[1]},scan,-1);},"bounds");
+            e::TakeOrderedAndProjectExec::NamedList{columns.at(1)},scan,-1);},"bounds");
         auto collect=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(4,scan),source));
         auto after_collect=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
             test::native_rdd::make<e::TakeOrderedAndProjectExec>(3,c::SortOrder::Ordering{first},
-                e::TakeOrderedAndProjectExec::NamedList{columns[1]},collect->region()),collect));
+                e::TakeOrderedAndProjectExec::NamedList{columns.at(1)},collect->region()),collect));
         check(after_collect && after_collect->parent()==collect && compile_native_rdd_region(*after_collect).computation,
             "TopK did not consume the actual Collect computed output");
         auto unordered_node=test::native_rdd::make<e::TakeOrderedAndProjectExec>(5,
-            c::SortOrder::Ordering{},e::TakeOrderedAndProjectExec::NamedList{columns[1]},scan,2);
+            c::SortOrder::Ordering{},e::TakeOrderedAndProjectExec::NamedList{columns.at(1)},scan,2);
         auto unordered_final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(unordered_node,source));
         auto unordered_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(unordered_final->parent());
         auto unordered_candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(unordered_shuffle->parent());
@@ -304,12 +326,12 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             "empty Ordering did not retain Candidate/Final native slice and final projection");
         for (const bool hash : {false, true}) {
             c::PartitioningPtr distribution=c::SinglePartition::instance();
-            if (hash) distribution=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{columns[0]},1);
+            if (hash) distribution=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{columns.at(0)},1);
             auto exchange=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(distribution,scan);
             auto reader=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(exchange,source));
             auto after_exchange=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
                 test::native_rdd::make<e::TakeOrderedAndProjectExec>(4,c::SortOrder::Ordering{first},
-                    e::TakeOrderedAndProjectExec::NamedList{columns[1]},reader->region(),1),reader));
+                    e::TakeOrderedAndProjectExec::NamedList{columns.at(1)},reader->region(),1),reader));
             check(after_exchange && after_exchange->parent()==reader && reader->get_num_partitions()==1 &&
                 !reader->take_ordered_origin() && after_exchange->phase_binding()->count()==std::optional<uint64_t>{3} &&
                 compile_native_rdd_region(*after_exchange).computation,
@@ -329,7 +351,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         // width/identity never turns another phase's Candidate into its Final.
         auto collect_reader=test::native_rdd::cast<NativeShuffledPlanningRDD>(collect->parent());
         rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(1,
-            c::SortOrder::Ordering{first},e::TakeOrderedAndProjectExec::NamedList{columns[1]},collect_reader->region()),
+            c::SortOrder::Ordering{first},e::TakeOrderedAndProjectExec::NamedList{columns.at(1)},collect_reader->region()),
             collect_reader);},"actual internal Single Shuffle");
         rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(1,
             identity_reader->region()),identity_reader);},"actual internal Single Shuffle");
@@ -345,14 +367,12 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
 static int run_contract() {
 try{
     lemo::test::initialize_planner_conf();
-    auto root=util::ThreadContext::bind_root();std::string pattern=(fs::temp_directory_path()/"lemo-take-ordered-XXXXXX").string();
-    if(!mkdtemp(pattern.data()))throw std::runtime_error("TakeOrdered fixture directory");const fs::path directory=pattern;
+    auto root=util::ThreadContext::bind_root();
+    Directory fixture;const auto &directory=fixture.path;
     DuckDBExecutor writer((directory/"writer").string());auto first=directory/"a.parquet",second=directory/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT i::BIGINT k,NULL::BIGINT v FROM range(4)t(i)) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
-    try { exercise(discover_parquet_table({first,second}),directory); }
-    catch(...) { std::cerr<<"TakeOrdered fixture retained: "<<directory<<'\n';throw; }
-    std::error_code error;fs::remove_all(directory,error);
+    exercise(discover_parquet_table({first,second}),directory);
     std::cout<<"Native TakeOrdered internal RDD phase contracts passed\n";
 }catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
     return 0;

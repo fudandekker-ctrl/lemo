@@ -139,6 +139,11 @@ void sql_conf_producer_contracts() {
 static int run_contract() {
     try {
         lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ProducerRuntime>());
+        const auto rules_before=Decrement::destroyed;
+        const auto executors_before=ManagedExecutor::destroyed;
+        const auto observers_before=SettingsObserver::destroyed;
+        Executor::reset_metrics();
+        struct ResetMetrics { ~ResetMetrics() { Executor::reset_metrics(); } } reset_metrics;
         lemo::execution::PlanningHeapHost host;
         auto root=host.export_root([](PlanningOwnerAccess &access) {
             auto rule=access.make_local<Decrement>(std::string("Decrement"));
@@ -185,7 +190,7 @@ static int run_contract() {
             return executor;
         });
         host.collect();
-        check(Decrement::destroyed==0 && ManagedExecutor::destroyed==0 && SettingsObserver::destroyed==0,
+        check(Decrement::destroyed==rules_before && ManagedExecutor::destroyed==executors_before && SettingsObserver::destroyed==observers_before,
             "traced Batch or settings closure lost its real graph edge");
         host.invoke([&](PlanningOwnerAccess &access) {
             auto executor=access.borrow(root);Executor::reset_metrics();
@@ -194,11 +199,11 @@ static int run_contract() {
             check(Executor::get_current_metrics().num_runs==4,"managed fixed point lost converging pass");
         });
         root.reset();host.collect();
-        check(Decrement::destroyed==1 && ManagedExecutor::destroyed==1 && SettingsObserver::destroyed==1,
+        check(Decrement::destroyed==rules_before+1 && ManagedExecutor::destroyed==executors_before+1 && SettingsObserver::destroyed==observers_before+1,
             "unrooted executor-rule/settings closure graph was retained");
         check(SettingsObserver::last_provider_calls==1 && SettingsObserver::last_log_calls==5,
             "closed settings changed lazy provider or rule/batch/metrics logging order");
-        host.close();sql_conf_producer_contracts();std::cout<<"Managed rule batches and real cycles passed\n";return 0;
+        host.close();std::cout<<"Managed rule batches and real cycles passed\n";return 0;
     } catch(const std::exception &error) {ADD_FAILURE() <<error.what()<<'\n';return 1;}
     return 0;
 }
@@ -208,6 +213,11 @@ TEST(CatalystManagedRules, ManagedRuleMetricsAndConfigurationLifetime) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(CatalystManagedRules, SqlConfProducerOwnershipAndLiveSettings) {
+    lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ProducerRuntime>());
+    sql_conf_producer_contracts();
 }
 
 int main(int argc, char **argv) {

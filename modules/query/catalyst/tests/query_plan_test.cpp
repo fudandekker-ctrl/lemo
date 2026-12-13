@@ -321,36 +321,40 @@ void actual_query_plan_cache_contracts() {
     // Every cache retains failure-retry behavior, including producer failure
     // reached indirectly through expressions/output on the original plan.
     for (int cache = 0; cache < 7; ++cache) {
-        auto facts = make<CacheFacts>();
-        auto plan = make<CacheProbe>(field, facts);
-        check(facts->expressions() == 0 && facts->output() == 0 && facts->canonical() == 0,
-            "QueryPlan construction does not compute any cache");
-        if (cache == 0 || cache == 5) facts->fail_output() = true;
-        else if (cache == 6) facts->fail_canonical() = true;
-        else facts->fail_expressions() = true;
-        Ptr read_plan=plan;
-        auto read = [&] {
-            switch (cache) {
-            case 0: check(read_plan->output_set().size() == 1, "cached output set"); break;
-            case 1: check(read_plan->references().size() == 1, "cached references"); break;
-            case 2: check(read_plan->deterministic(), "cached determinism"); break;
-            case 3: check(read_plan->expressions().size() == 1, "cached expressions"); break;
-            case 4: check(read_plan->subqueries().empty(), "cached subquery collection"); break;
-            case 5: check(read_plan->schema().fields.size() == 1, "cached schema"); break;
-            case 6: check(read_plan->canonicalized()->is_canonicalized_plan(), "cached canonical marker"); break;
-            }
-        };
-        rejects(read, cache == 0 || cache == 5 ? "output retry" : cache == 6 ? "canonical retry" : "expressions retry");
-        read();
-        const auto expressions = facts->expressions(), output = facts->output(), canonical = facts->canonical();
-        read();
-        check(facts->expressions() == expressions && facts->output() == output && facts->canonical() == canonical,
-            "successful QueryPlan cache reads do not re-run the producer");
-        read_plan=plan->clone();
-        check(read_plan!=plan && !read_plan->is_canonicalized_plan(),"all seven clone cache slots start on an independent noncanonical node");
-        read();
-        check(cache==0 || cache==5 ? facts->output()>output : cache==6 ? facts->canonical()>canonical : facts->expressions()>expressions,
-            "clone recomputes the selected actual QueryPlan cache instead of copying its successful slot");
+        try {
+            auto facts = make<CacheFacts>();
+            auto plan = make<CacheProbe>(field, facts);
+            check(facts->expressions() == 0 && facts->output() == 0 && facts->canonical() == 0,
+                "QueryPlan construction does not compute any cache");
+            if (cache == 0 || cache == 5) facts->fail_output() = true;
+            else if (cache == 6) facts->fail_canonical() = true;
+            else facts->fail_expressions() = true;
+            Ptr read_plan=plan;
+            auto read = [&] {
+                switch (cache) {
+                case 0: check(read_plan->output_set().size() == 1, "cached output set"); break;
+                case 1: check(read_plan->references().size() == 1, "cached references"); break;
+                case 2: check(read_plan->deterministic(), "cached determinism"); break;
+                case 3: check(read_plan->expressions().size() == 1, "cached expressions"); break;
+                case 4: check(read_plan->subqueries().empty(), "cached subquery collection"); break;
+                case 5: check(read_plan->schema().fields.size() == 1, "cached schema"); break;
+                case 6: check(read_plan->canonicalized()->is_canonicalized_plan(), "cached canonical marker"); break;
+                }
+            };
+            rejects(read, cache == 0 || cache == 5 ? "output retry" : cache == 6 ? "canonical retry" : "expressions retry");
+            read();
+            const auto expressions = facts->expressions(), output = facts->output(), canonical = facts->canonical();
+            read();
+            check(facts->expressions() == expressions && facts->output() == output && facts->canonical() == canonical,
+                "successful QueryPlan cache reads do not re-run the producer");
+            read_plan=plan->clone();
+            check(read_plan!=plan && !read_plan->is_canonicalized_plan(),"all seven clone cache slots start on an independent noncanonical node");
+            read();
+            check(cache==0 || cache==5 ? facts->output()>output : cache==6 ? facts->canonical()>canonical : facts->expressions()>expressions,
+                "clone recomputes the selected actual QueryPlan cache instead of copying its successful slot");
+        } catch(const std::exception &error) {
+            throw std::runtime_error("QueryPlan cache slot "+std::to_string(cache)+": "+error.what());
+        }
     }
     auto facts=make<CacheFacts>();auto plan=make<CacheProbe>(field,facts);
     auto first=plan->expressions(),second=plan->expressions();
@@ -394,11 +398,11 @@ void basic_contracts() {
     auto source = relation("t", a);
     auto p = project(a, source);
     check(source->references().empty() && p->references().contains(*a) && p->missing_input().empty(), "produced/input/references");
-    check(p->output_set().contains(*a) && p->schema().fields[0].data_type == duckdb::LogicalType::INTEGER && p->schema().fields[0].nullable,
+    check(p->output_set().contains(*a) && p->schema().fields.at(0).data_type == duckdb::LogicalType::INTEGER && p->schema().fields.at(0).nullable,
         "output/schema type and annotation");
     check(p->schema().data_type() == duckdb::LogicalType::STRUCT({{"a", duckdb::LogicalType::INTEGER}}), "schema exposes native DuckDB STRUCT");
     auto missing = project(b, source);
-    check(missing->missing_input().contains(*b) && missing->simple_string()[0] == '!' && missing->tree_string().find("!Project") != std::string::npos,
+    check(missing->missing_input().contains(*b) && missing->simple_string().at(0) == '!' && missing->tree_string().find("!Project") != std::string::npos,
         "missing input diagnostic dispatch");
     check(source->map_expressions([](const Expr &e) { return e->clone(); }) == source, "equal expression replacement preserves plan identity");
     Origin origin; origin.line = 3; origin.start_position = 4;
@@ -431,7 +435,7 @@ void subquery_contracts() {
     std::vector<std::string> down, up;
     root->transform_down_with_subqueries([&](const Ptr &p) -> std::optional<Ptr> { down.push_back(p->node_name()); return {}; });
     root->transform_up_with_subqueries([&](const Ptr &p) -> std::optional<Ptr> { up.push_back(p->node_name()); return {}; });
-    check(down.front() == "LeftOuterJoin" && up.back() == "LeftOuterJoin" && down.size() == 9 && up.size() == 9, "subquery pre/postorder");
+    check(down.size() == 9 && up.size() == 9 && down.front() == "LeftOuterJoin" && up.back() == "LeftOuterJoin", "subquery pre/postorder");
     int ordinary = 0, all = 0;
     root->transform_all_expressions([&](const Expr &e) -> std::optional<Expr> { if (dynamic_cast<const AttributeReference *>(&*e)) ++ordinary; return {}; });
     root->transform_all_expressions_with_subqueries([&](const Expr &e) -> std::optional<Expr> { if (dynamic_cast<const AttributeReference *>(&*e)) ++all; return {}; });
@@ -472,7 +476,7 @@ void output_rewrite_contracts() {
     Ptr consecutive = project(a, project(a, project(a, relation("base", a))));
     auto rewritten = consecutive->transform_up_with_new_output([](const Ptr &p) -> std::optional<std::pair<Ptr, Plan::AttrMapping>> {
         if (!dynamic_cast<const Project *>(&*p)) return {};
-        const auto old = p->output()[0];
+        const auto old = p->output().at(0);
         auto next = make<Alias>(p->expressions()[0], old->name());
         return std::make_pair(make<Project>(Exprs{next}, p->children()[0]), Plan::AttrMapping{{old, next->to_attribute()}});
     });
@@ -497,12 +501,12 @@ void output_rewrite_contracts() {
     const auto &pe = dynamic_cast<const EmbeddedQuery &>(*pe_expressions[0]);
     const auto outer_ref_expressions = pe.plan()->expressions();
     const auto &outer_ref = dynamic_cast<const OuterReference &>(*outer_ref_expressions[0]);
-    check(outer_ref.expr_id() == ExprId(80) && pe.plan()->children()[0]->output()[0]->expr_id() == local->expr_id(), "rewrite only subquery outer references");
+    check(outer_ref.expr_id() == ExprId(80) && pe.plan()->children()[0]->output().at(0)->expr_id() == local->expr_id(), "rewrite only subquery outer references");
     auto clash_left = relation("cl", a), clash_right = relation("cr", a);
     Ptr clash = make<Join>(clash_left, clash_right, a);
     rejects([&] { clash->transform_up_with_new_output([](const Ptr &p) -> std::optional<std::pair<Ptr, Plan::AttrMapping>> {
         if (!dynamic_cast<const Relation *>(&*p)) return {};
-        auto previous = p->output()[0];
+        auto previous = p->output().at(0);
         auto next = cast<const Attribute>(previous->new_instance());
         return std::make_pair(relation("changed", next), Plan::AttrMapping{{previous, next}});
     }); }, "duplicate rewrite attributes");
@@ -522,7 +526,7 @@ void output_rewrite_contracts() {
         if (dynamic_cast<const Relation *>(&*p)) return std::make_pair(relation("new_child", b), Plan::AttrMapping{{a, b}});
         return {};
     }, [](const Ptr &) { return false; }, [](const Ptr &p) { return !dynamic_cast<const UnresolvedAllColumns *>(&*p); });
-    check(transformed_unresolved->children()[0]->output()[0]->expr_id() == b->expr_id(), "ReferenceAllColumns and canGetOutput=false");
+    check(transformed_unresolved->children()[0]->output().at(0)->expr_id() == b->expr_id(), "ReferenceAllColumns and canGetOutput=false");
     check(transformed_unresolved->references() == AttributeSet(b), "a rebuilt ReferenceAllColumns node has a fresh lazy reference cache");
 }
 void canonicalization_contracts() {
@@ -554,7 +558,8 @@ void lazy_contracts() {
     int attempts = 0;
     BestEffortLazyVal<int> retry([&]() -> std::shared_ptr<const int> { if (++attempts == 1) throw std::runtime_error("retry"); return std::make_shared<const int>(42); });
     rejects([&] { retry.get(); }, "retry");
-    check(*retry.get() == 42 && attempts == 2 && retry.get() == retry.get(), "lazy exception retry/publication");
+    const auto recovered=retry.get();
+    check(recovered && *recovered == 42 && attempts == 2 && retry.get() == retry.get(), "lazy exception retry/publication");
     BestEffortLazyVal<int> null([] { return std::shared_ptr<const int>{}; });
     rejects([&] { null.get(); }, "cannot return null");
     std::mutex mutex; std::condition_variable ready; int entered = 0;
@@ -572,7 +577,7 @@ void lazy_contracts() {
         one.join(); two.join();
         if (failure1) std::rethrow_exception(failure1);
         if (failure2) std::rethrow_exception(failure2);
-        check(entered == 2 && first == second, "concurrent compute must publish one object");
+        check(entered == 2 && first && second && *first==2 && *second==2 && first == second, "concurrent compute must publish one object");
     };
     BestEffortLazyVal<int> concurrent(producer);
     exercise(concurrent);
