@@ -32099,14 +32099,14 @@
         "title": "engine 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "当前 executor UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "方案成型",
+        "status": "进行中",
         "goal": "完善 modules/engine 中 duckdb、executor 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点类型/语义、批次、局部执行适配和资源生命周期，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "继续盘点 DuckDB 类型/语义、executor 输出写入和资源管理职责；本批仅完成执行/原生结果流生命周期限定直接UT，不关闭整个engine任务。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 26 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点类型/语义、批次、局部执行适配和资源生命周期，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "note": "2026-12-13 executor限定补强；历史26入口基线保留于current_baseline，不作为本次全模块通过声明。基于 a603a5f27 的 executor UT 补强：executor 既有UT入口新增10个 ExecutorLifecycle 具名场景，覆盖无效计划释放、查询互斥、关闭/析构、原生多批次完整值及租约、取消与永久停止隔离、消费者异常身份和失败后复用。未修改生产代码。 继续盘点 DuckDB 类型/语义、executor 输出写入和资源管理职责；本批仅完成执行/原生结果流生命周期限定直接UT，不关闭整个engine任务。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -32114,15 +32114,28 @@
           "ctest_ut_entries": 26,
           "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
         },
-        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "completed_scope": "基于 a603a5f27 的 executor UT 补强：executor 既有UT入口新增10个 ExecutorLifecycle 具名场景，覆盖无效计划释放、查询互斥、关闭/析构、原生多批次完整值及租约、取消与永久停止隔离、消费者异常身份和失败后复用。未修改生产代码。",
         "confirmed_gaps": [],
         "pending_verification": [
-          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+          "DuckDB类型/语义、输出writer及实例资源管理尚未逐职责验收；不代表整个engine完成。",
+          "真实Task/Shuffle交接、IT/E2E、并发fetch及跨实例恢复不在本批范围。",
+          "独立隔离源码静态审查完成，未发现可操作问题；审查SHA256 67a3299e11a6ca83db2319eb4690ac8767ce6aca86bd4f314fde68d29f24a587。"
         ],
-        "existing_validation": [],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T090843Z-d0e352bb/report.html",
+            "result": "passed",
+            "scope": "首轮6个UT入口全部通过；含新增前8场景。native_plan/result_stream及3个lifecycle入口相关源码此后未变，可复用。"
+          },
+          {
+            "report": "runs/test-runner/20261213T090935Z-eb6ff2c9/report.html",
+            "result": "passed",
+            "scope": "最终executor入口11个GTest通过（既有1个+新增10个）；仅复验新增两场景后的变化入口。"
+          }
+        ],
         "published": false,
         "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "delivery": "限定UT已实现并验证，用户已授权发布到main；独立隔离源码静态审查未发现可操作问题；整个engine任务仍待后续补强。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32131,7 +32144,29 @@
           "docs/reference/modules.md#模块构建声明的组织"
         ],
         "target_branch": "main",
-        "source": "modules/engine"
+        "source": "modules/engine",
+        "responsibility_assertions": [
+          {
+            "behavior": "正常/空结果/多批次",
+            "evidence": "既有 executor/native_plan/result_stream；新增 DrainedBatchesRetainNullsDuplicatesAndNativeOwnership、EmptyEofAndUnfetchedDestructionReleaseGuard；独立固定范围序列、NULL每7行、重复键模3和1024字节字符串为expected。"
+          },
+          {
+            "behavior": "活动查询互斥/拒绝无副作用",
+            "evidence": "InvalidPlansReleaseQueryGuard、RejectedSecondCursorLeavesFirstUsable；检查Prepare阶段/消息、第一游标完整9000行以及后续实际值42。"
+          },
+          {
+            "behavior": "提前关闭/析构/所有权",
+            "evidence": "CloseBeforeFetchIsIdempotentAndDoesNotCountRows、EarlyClosePreservesDeliveredStatisticsAndBatch、EmptyEofAndUnfetchedDestructionReleaseGuard；检查统计、关闭后EOF、复用、保留批次和weak_ptr最终释放。"
+          },
+          {
+            "behavior": "取消/停止/失败后复用",
+            "evidence": "CancellationBeforeFirstFetchClosesCursor、IdleCancellationDoesNotPoisonNextQuery、PermanentStopRejectsBindingAndLeavesSharedInstanceHealthy、ConsumerExceptionRetainsIdentityAndReleasesQuery；检查异常身份、无binder副作用、共享实例兄弟连接实际值17。既有executor/native_plan覆盖计算中取消及错误。"
+          },
+          {
+            "behavior": "输出schema/Parquet结果读取",
+            "evidence": "复用现有native_plan和result_stream及3个lifecycle入口的本次运行；不声明输出writer职责已完成盘点。"
+          }
+        ]
       },
       {
         "id": "UT-QUERY",
