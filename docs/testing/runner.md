@@ -91,7 +91,7 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 普通 runner 执行按 UT → IT → E2E → check 顺序推进。每层包含本次选择的 main、metadata 和辅助入口，全部结束后才进入下一层；空层跳过。`--suite all` 不再混合调度不同层级，同层 CTest 仍使用原 `--jobs`、资源槽位、串行声明及超时，准备和构建继续按完整选择统一完成。普通测试失败会记录并继续后续层，取消或执行异常停止推进。报告记录各阶段状态和耗时，各构建目录的 JUnit XML 按层分别保存，避免后续阶段覆盖前面的证据。
 
-Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝/零行写入白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
+Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝/零行写入白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
 <a id="aqe-it-shared-fixture"></a>
 ### IT 共享夹具

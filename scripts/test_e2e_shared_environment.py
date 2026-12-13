@@ -437,6 +437,39 @@ class DurableRejectionBaseline(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'unconfirmed'):owner.close()
             with self.assertRaisesRegex(RuntimeError,'intervention'):owner.acquire()
 
+    def test_successful_spark_write_fence_preserves_other_cases_and_history(self):
+        from spark_sql_write_state import validate_write_transition
+        import copy
+        names=('orders','required_orders','event_times','money')
+        tables=[('t'+str(i),'shared_cte_write__'+name,1) for i,name in enumerate(names)]
+        tables.append(('foreign','shared_other__orders',1))
+        schema=('tables','snapshots','columns','commits','write_intents','write_files',
+                'reference_sets','write_references','snapshot_reference_sets','snapshot_references',
+                'reference_groups','reference_group_members','write_reference_groups',
+                'snapshot_reference_groups','catalog_settings','orphan_fences','published_files')
+        old={name:[] for name in schema};old['tables']=tables
+        before=(list(old.items()), [('operations/seed/metadata','fixed')])
+        new=copy.deepcopy(old);new['tables'][0]=('t0','shared_cte_write__orders',2)
+        new['commits']=[('op','t0',2)];new['write_intents']=[('op','payload','committed')]
+        new['write_files']=[('/warehouse/operations/op/data.parquet','op')]
+        new['published_files']=[('/warehouse/operations/op/data.parquet',5,'digest')]
+        files=[*before[1],('operations/op/data.parquet','new')]
+        validate_write_transition(before,(list(new.items()),files),'cte_write')
+        for table,row in (
+            ('commits',('alien','foreign',2)),
+            ('write_intents',('unknown','payload','prepared')),
+            ('write_references',('op','/foreign/file')),
+            ('reference_group_members',('/foreign/group','/foreign/file')),
+            ('catalog_settings',('unexpected',1)),
+        ):
+            bad=copy.deepcopy(new);bad[table].append(row)
+            with self.subTest(table=table),self.assertRaises(AssertionError):
+                validate_write_transition(before,(list(bad.items()),files),'cte_write')
+        with self.assertRaisesRegex(AssertionError,'warehouse'):
+            validate_write_transition(before,(list(new.items()),[('operations/seed/metadata','corrupt')]),'cte_write')
+        with self.assertRaisesRegex(AssertionError,'escaped'):
+            validate_write_transition(before,(list(new.items()),[*files,('operations/alien/unknown','bad')]),'cte_write')
+
     def test_call_failure_is_recorded_before_yield_fixture_teardown(self):
         from run_e2e_pytest import Results
         item=SimpleNamespace()

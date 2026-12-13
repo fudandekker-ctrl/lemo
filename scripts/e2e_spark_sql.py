@@ -34,10 +34,24 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
                        check=True)
         facts = [root / f'part-{i}.parquet' for i in range(2)]
         if writable:
-            schemas, extra_sources = prepare_insert(binary, root, children)
+            shared_cases=shared_info.get('success_cases', ()) if shared_info is not None else ()
+            schemas, extra_sources = prepare_insert(binary, root, children, shared_cases=shared_cases)
+            extra_sources += tuple(arg for case in shared_cases for fact in facts
+                                   for arg in ('--shared-table',f'shared_{case}.slice_source={fact}'))
             settings = start_cluster(binary, root, children, facts, extra_sources)
             if shared_info is not None:
                 shared_info.update(settings=settings)
+                if shared_cases:
+                    runners={}
+                    for case in shared_cases:
+                        namespace='shared_'+case
+                        names=[namespace+'.'+name for name in ('orders','required_orders','event_times','money')]
+                        scoped=dict(settings, LEMO_SPARK_SQL_READ_SOURCES='\n'.join([namespace+'.slice_source',*names]))
+                        base_runner=insert_cli(binary,scoped,dict.fromkeys(names))
+                        def scoped_runner(sql,overrides=None,runner=base_runner,namespace=namespace):
+                            return runner('USE '+namespace+'; '+sql,overrides)
+                        runners[case]=scoped_runner
+                    shared_info.update(case_runners=runners, facts=facts)
                 timing.switch('shared_environment')
             yield insert_cli(binary, settings, schemas)
         else:
@@ -70,27 +84,31 @@ def spark_session(e2e_command):
 
 
 @pytest.fixture(scope='session')
-def shared_writer_owner(e2e_command):
+def shared_writer_owner(e2e_command, request):
     from spark_sql_shared_writer import SharedSparkWriter
-    owner=SharedSparkWriter(lambda info: spark_cluster_resources(e2e_command,writable=True,shared_info=info))
+    from resident_shared_cases import SHARED_SPARK_SUCCESSES
+    selected=tuple(sorted({item.callspec.params.get('case_id') for item in request.session.items
+                           if hasattr(item,'callspec') and item.callspec.params.get('case_id') in SHARED_SPARK_SUCCESSES}))
+    owner=SharedSparkWriter(lambda info: spark_cluster_resources(e2e_command,writable=True,shared_info=info),
+                            success_cases=selected)
     try:yield owner
     finally:owner.close()
 
 
 @pytest.fixture
 def spark_writer(e2e_command, request, record_property, shared_writer_owner):
-    from resident_shared_cases import SHARED_SPARK_REJECTIONS
+    from resident_shared_cases import SHARED_SPARK_REJECTIONS, SHARED_SPARK_SUCCESSES
     case=request.node.callspec.params['case_id']
     enabled=os.environ.get('LEMO_E2E_SHARED_ENVIRONMENTS','1')
     if enabled not in ('0','1'):raise ValueError('LEMO_E2E_SHARED_ENVIRONMENTS must be 0 or 1')
-    if enabled=='0' or case not in SHARED_SPARK_REJECTIONS:
+    if enabled=='0' or case not in SHARED_SPARK_REJECTIONS | SHARED_SPARK_SUCCESSES:
         shared_writer_owner.close()
         yield from spark_cluster_resources(e2e_command,writable=True)
         return
     owner=shared_writer_owner
     began=time.monotonic();prepared=executed=None;root=None
     try:
-        runner=owner.acquire()
+        runner=owner.acquire(case)
         root=owner.info['root']
         record_property('fixture',str(root))
         prepared=time.monotonic()
@@ -103,7 +121,9 @@ def spark_writer(e2e_command, request, record_property, shared_writer_owner):
         next_case=next_case.params.get('case_id') if next_case else None
         # Pytest resumes yield fixtures normally even when the call failed.
         # The runner records its call report before fixture teardown begins.
-        if getattr(request.node,'_lemo_case_failed',True) or next_case not in SHARED_SPARK_REJECTIONS:
+        if (getattr(request.node,'_lemo_case_failed',True)
+                or next_case not in SHARED_SPARK_REJECTIONS | SHARED_SPARK_SUCCESSES
+                or (case in SHARED_SPARK_SUCCESSES)!=(next_case in SHARED_SPARK_SUCCESSES)):
             owner.close()
     except BaseException:
         owner.discard()

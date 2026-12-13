@@ -2116,3 +2116,10 @@ SHARED_NATIVE_FAMILIES = SHARED_NATIVE_FAMILIES | frozenset(SHARED_RESIDENT_READ
 
 SHARED_SESSION_GUCS = frozenset(('guc_obsolete_names', 'guc_savepoint_release', 'guc_savepoint_rollback', 'guc_session_and_local_commit', 'guc_set_default'))
 SHARED_CHAIN_CASES = frozenset({'aborted_transaction_chain_commit', 'aborted_transaction_chain_end'})
+
+
+SHARED_SPARK_SUCCESSES = frozenset({
+    'column_mapping_and_assignment', 'cte_write', 'from_first_write', 'temporal_assignment',
+    'legacy_string_assignment', 'legacy_float_assignment', 'legacy_decimal_rounding',
+    'legacy_decimal_integer_assignment',
+})

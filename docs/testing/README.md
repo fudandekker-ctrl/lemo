@@ -146,7 +146,9 @@ Resident Catalog 的 13 项具名准入按初始、推进快照、改名、非�
 
 Internal 在原生与兼容模式分别共享 6 项只读/拒绝检查，另加原生结果类型检查；新增 probe/Describe 与约束/trigger 拒绝沿用原断言，前后检查完整 PG、Catalog 逻辑记录和 warehouse 文件摘要。probe 的原准备命令及编译行为保留在实际 case 执行内，使用独立 case 目录；本次修改和静态核对未执行该命令。Console 9 项观察/编译/拒绝检查复用服务，外部 PG 执行关闭连接后沿用 Iceberg 终态读取历史校验，固定对象和非读取 Catalog 状态不变；每项开始记录当前已确认读取历史，原八项仍要求自身不新增读取事务。等待读取事务终结、pin 释放及 Master/Worker 排空后检查 manifest 与对象摘要。Web 查询历史、结果保留/下载租约等其余专项继续独立。
 
-Spark INSERT 的 23 项准入拒绝 case 通过 [共享 writer 适配器](../../scripts/spark_sql_shared_writer.py) 使用原 pytest 资源生成器，原成功写入场景继续独立，切换前先关闭共享 writer。前后核对 Catalog 逻辑记录、warehouse 摘要、Master 查询及 Worker membership 资源记录。call 失败后关闭当前环境；清理未知阻止替代启动。此路径不另建进程控制宿主，原错误断言不变。
+Spark INSERT 的 23 项准入拒绝及 8 项成功写入通过 [共享 writer 适配器](../../scripts/spark_sql_shared_writer.py) 使用原 pytest 资源生成器。拒绝与成功为不同环境配置，切换先关闭；只准备本次选中的成功 case。成功项各有独立命名空间、四张目标表及同输入的来源别名，每次 CLI 用正式 `USE` 切换后执行未改写的原 SQL/断言。该 case 的授权来源/写目标只包含本命名空间；重复选择同一成功 case 时重建环境，不沿用已写数据。
+
+成功写入前后仍排空 Master、双 Worker 并核对成员身份；[持久状态检查](../../scripts/spark_sql_write_state.py)保持既有 Catalog 历史和 warehouse 字节不变，只允许当前四张表推进，以及归属它们且已 committed 的新 operation 增加回执、文件和引用记录。跨 case 表头/引用、未决写入、未知表变动和不属于本次 operation 的新文件均停止共享；固定源文件另外核对摘要。记录不删除，其他成功 case 的状态不能被“清空复位”。schema/所有权依据 `modules/catalog/metastore/src/catalog.cpp`，operation 目录依据 `modules/catalog/transaction/src/internal_operations.hpp`；未改变产品提交或恢复机制。共享过程保留原 timeout、两 Worker、故障强度与单项报告；call 失败后关闭当前环境，清理未知阻止替代启动。新增成功路径只完成静态适配，未编译、运行或证明提速。
 
 当前继续独立的边界包括：
 
