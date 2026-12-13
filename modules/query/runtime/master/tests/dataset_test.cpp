@@ -220,6 +220,30 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     rejects([&] { restored.register_selected(replacement); });
 }
 
+void tracker_snapshot_lifetime(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(plan, "q", std::string(64, 'a'));
+    for (const auto &manifest : manifests) tracker.register_selected(tracked(manifest));
+    const auto stage = manifests.front().identity.stage_id;
+    tracker.complete(stage);
+    auto snapshot = tracker.materialization_snapshot(stage);
+    check(snapshot && snapshot->blocks.size() == 8 && snapshot->generation == 1);
+    const auto epoch = tracker.epoch();
+    std::weak_ptr<const ResultManifest> old = snapshot->blocks.producers.front();
+    check(tracker.invalidate(manifests.front().identity));
+    check(!tracker.ready(stage) && snapshot->blocks.size() == 8 &&
+        snapshot->blocks.producers.front()->identity == manifests.front().identity);
+    auto replacement = manifests.front();
+    ++replacement.identity.attempt_id;
+    check(tracker.register_selected(tracked(replacement)));
+    check(tracker.complete(stage)->generation == 2 && tracker.epoch() == epoch + 2);
+    check(snapshot->generation == 1 && snapshot->blocks.producers.front()->identity == manifests.front().identity);
+    tracker.release();
+    check(!old.expired() && snapshot->blocks.size() == 8);
+    snapshot.reset();
+    check(old.expired());
+    std::cout << "PASS immutable materialization snapshot survives invalidation replacement and owner release\n";
+}
+
 void tracker_table_handoff() {
     auto plan=lemo::test::native_partitioned_scan({"/tmp/source"},1);
     auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
@@ -298,7 +322,7 @@ TEST(Dataset, TrackerTableHandoff) {
     tracker_table_handoff();
 }
 
-TEST(Dataset, SelectedOutputGenerationAndInvalidation) {
+void selected_output_contract(bool snapshot_only) {
     const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
     const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
     ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
@@ -335,6 +359,8 @@ TEST(Dataset, SelectedOutputGenerationAndInvalidation) {
             manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
         selected.push_back(manifest);
     }
+    tracker_snapshot_lifetime(coalesced_plan, selected);
+    if (snapshot_only) return;
     tracker_contract(coalesced_plan,selected);
     check(!runtime.ready(7));
     for (const auto &manifest : selected) runtime.register_selected(tracked(manifest));
@@ -353,6 +379,9 @@ TEST(Dataset, SelectedOutputGenerationAndInvalidation) {
     check(runtime.complete(7)->generation == 2);
     check(!runtime.invalidate({"q", 7, 0, 0}));
 }
+
+TEST(Dataset, SelectedOutputGenerationAndInvalidation) { selected_output_contract(false); }
+TEST(Dataset, SnapshotLifetime) { selected_output_contract(true); }
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);

@@ -215,6 +215,22 @@ ParameterSpellings 私有头文件提取已获用户确认。类定义原样移�
 
 最终证据分别记录：87 个主工程入口全部通过；同一报告顶层因首次文档检查失败保留 test-failure，不能改写为整轮通过。修复文档源码登记及本地生成报告链接后，独立 documentation 入口通过。正式 prepare_dev.py --phase build 已准备 lemo 与 lemo_pg。原始报告目录分别为 runs/test-runner/20261212T163552Z-7ea9f835、runs/test-runner/20261212T163936Z-2c732c80 与 runs/dev-prepare/6fdaf7e3681a-build-only。独立审查为选定源码抽查，没有重跑测试或证明所有主要类的全部方法覆盖；本次列出的契约、直接 UT 与原 IT 证据共同构成限定交付范围。
 
+#### 核心状态矩阵与覆盖率基线
+
+本轮先完成全部测试与 runner 代码，再统一构建、运行和修复。业务实现未修改。新增 1 个 C++ 测试文件，扩展 2 个已有 C++ 测试文件；新增 6 个具名 CTest case，并为可选覆盖率入口增加 2 个 Python 合同 case。项目使用函数式测试入口，本轮新增 C++ 测试 class 为 0，新增生产 class 为 0，不能把文件数写成 class 数。
+
+| 主要类/边界 | 本轮补充或复用的矩阵 | 具名入口 |
+|---|---|---|
+| TaskRuntime | Execution/Fetch/Infrastructure × cancel→failure、failure→cancel；终态不提前释放执行槽，退出后保留清理责任与 receipt，重复提交不再执行 | 新增 task_transition_execution、task_transition_fetch、task_transition_infrastructure |
+| OutputTracker / MaterializationState | snapshot 跨原 Attempt 失效、替换、新 generation、tracker release 保持内容和 identity；最后引用释放后 weak_ptr 失效 | 新增 dataset_snapshot_lifetime，复用 dataset |
+| ClusterRegistry | 过期 incarnation / registration 上报拒绝且不修改 revision、live registration、资源账本，不反向验证；重试与身份冲突复用既有入口 | 新增 registry_identity_stale_incarnation、registry_identity_stale_registration |
+| TaskSetManager / QueryState | 迟到确认、旧 Attempt/round、读取许可持有、失败与取消清理已有实际断言，本轮复验 | master_result_progress、master_scheduler_events |
+| 规划组合 | 原生 NULL 谓词语义与错误保留、空关系、关闭可选规则仍保留合法计划；失败后同一 executor 重试 | catalyst_replace_null_predicate、catalyst_propagate_empty、catalyst_optimizer_framework、catalyst_rules、catalyst_rules_failure_retry |
+
+覆盖率通过正式 runner 的可选插桩采集，仅针对上述四个控制面实现文件与本次选择的测试，不是全仓覆盖率，也不证明完整事件矩阵。首轮主 UT 全通过并成功导出 LLVM profile，但 runner 合同检查失败：覆盖率清单被静态检查当作重复源码归属；两个旧夹具未同步当前报告 layers 与可选测试选择行为。清单改为独立元数据，夹具同步当前合同，复验的 93 个 runner 合同 case、三个规划语义入口和模块边界检查均通过，证据目录为 runs/test-runner/20261212T171519Z-b9d47606。初始证据目录为 runs/test-runner/20261212T170047Z-dc386bcf。最终统一选择 20 个主测试入口加文档检查，报告位于 runs/test-runner/20261212T171728Z-a8181dec，最终状态及逐文件行/分支覆盖率以该报告为准。
+
+有界变异在独立完整源码副本中，分别关闭 TaskRuntime 的 cancel-first fence 与 Registry 的 registration 拒绝条件，正式 runner 的两个目标 case 均在预期断言失败；证据保存在上述目录的 mutation-evidence，原始报告同时保留。它只证明这两个断言能捕获对应突变，不是总体 mutation score。变异副本及构建已清理，回收 1,205,305,245 字节；主工作区源码未参与变异。独立 agent 静态审查已核对新增断言、注册、标签与覆盖率入口，未发现可操作问题；LLVM 运行结果、全部现有 UT 与完整 Worker/RPC 生命周期不在该静态审查结论内。
+
 #### Dataset 输出选择
 
 状态：已补用例。原盘点基线为 `51205fde1`，范围限于 `dataset` 入口中的登记、完成、失效和替换。盘点覆盖状态根据源码断言判定。行为定义见 [Master 输出管理合同](../design/master.md)和 [OutputTracker 登记与失效实现](../../modules/query/runtime/master/src/query/output_tracker.cpp)。
@@ -1624,3 +1640,5 @@ cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 
 ## 固定测试基线
 
 首轮 SF10 单轮 lemo 与历史 Spark 的混合来源基线见[项目 README](../../README.md#第一轮测试基线)。它单独保留，不作为标准 nightly 完整轮次记录；原始被测版本及每个引擎的来源不得随最新 main 更新而改写。
+
+本批与远端 GoogleTest 迁移集成后，TaskTransition、RegistryIdentity 与 Dataset SnapshotLifetime 使用具名 TEST 和 --gtest_filter，沿 lemo_use_googletest 注册标签与 XML 报告。集成前的函数式统计是原受测制品记录；当前不再将新增入口按自定义 main 分支交付。集成验证报告为 runs/test-runner/20261213T021408Z-3fb5c3df，10 个主入口与文档检查通过；runner 兼容验证见 runs/test-runner/20261213T021122Z-f5653425。

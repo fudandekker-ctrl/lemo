@@ -631,3 +631,7 @@ Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通
 入口仅接受当前 checkout 的 package 阶段资源回执和精确构建容器名，确认原资源 owner 已退出，并经原标签检查确认容器已停止或仅运行 idle sleep 后，调用原清理逻辑；活动 owner、编译进程及无法确认的 Docker/SSH 状态均拒绝清理。资源登记仍由原 admission/prune 协调，不手工删除记录；此操作不执行 SQL、不删除构建缓存或基础包。
 
 选定 SQL trace 已有证据可用 `python3 scripts/run_tests.py --render-lemo-once <trace目录>` 重新生成报告，不构建、部署或执行 SQL。归档仅解出常规文件/目录；内部硬链接校验为同归档常规文件后物化为独立副本，拒绝符号链接、越界路径、缺失及循环目标，保留原始归档。
+
+### 核心控制面覆盖率
+
+本地 Clang 测试可加 `--core-coverage --build-dir build/core-coverage`，必须使用独立构建目录。正式 runner 对 TaskRuntime、ClusterRegistry、OutputTracker、TaskSetManager 四个实现文件插桩；只统计本次精确选择的测试实际到达的代码，不代表全仓覆盖率。LLVM 工具从 PATH 或当前 Xcode 的 xcrun 查找。每次运行的 coverage 目录保留 raw profile、合并 profile 和 coverage.json，report.json 的 core_coverage 保存逐文件行/分支摘要、源码哈希及导出路径；未链接的源文件不会出现，不能当作覆盖完成。准备与 execute-only 回执区分是否插桩。
