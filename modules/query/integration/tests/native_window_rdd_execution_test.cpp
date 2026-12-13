@@ -1,3 +1,4 @@
+#include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include <cstdlib>
 #include "lemo/master/task_scheduler.hpp"
@@ -64,12 +65,14 @@ template<class F> void rejects(F action) {
     throw std::runtime_error("expected unsupported/invalid Window boundary to reject");
 }
 struct Directory {
-    fs::path path; bool success=false;
+    fs::path path; bool success=false; bool owned=true;
+    explicit Directory(fs::path borrowed) : path(std::move(borrowed)), owned(false) {}
     Directory() {
         auto text=(fs::temp_directory_path()/"lemo-window-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Window fixture directory");path=text;
     }
     ~Directory() {
+        if(!owned)return;
         if(success){std::error_code error;fs::remove_all(path,error);}
         else std::cerr<<"Window fixture retained: "<<path<<'\n';
     }
@@ -1044,19 +1047,28 @@ std::string local_result_relation(const DeliveredQueryResult &result, const std:
 }
 enum class AggregateWindowCases { Frames, OuterAggregate, Sets, UnionJoin, WindowJoin, Composition };
 
-void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
-    DuckDBExecutor oracle((directory.path/"aggregate-oracle").string());
-    const auto first_file=directory.path/"aggregate-a.parquet",second_file=directory.path/"aggregate-b.parquet";
+void prepare_window_inputs(DuckDBExecutor &oracle,const fs::path &root) {
+    const auto first_file=root/"aggregate-a.parquet",second_file=root/"aggregate-b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,1::BIGINT,10::BIGINT),(1,2,20),(1,2,NULL),(NULL,2,30),(2,NULL,5),(3,1,NULL)) t(grp,key,value)) TO "+sql_string(first_file.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,2::BIGINT,40::BIGINT),(NULL,2,30),(2,NULL,NULL),(3,1,NULL),(1,1,10)) t(grp,key,value)) TO "+sql_string(second_file.string())+" (FORMAT PARQUET)");
+}
+
+void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::SharedWorkerFixture *shared=nullptr) {
+    std::unique_ptr<DuckDBExecutor> owned_oracle;
+    if(!shared)owned_oracle=std::make_unique<DuckDBExecutor>((directory.path/"aggregate-oracle").string());
+    auto &oracle=shared?shared->oracle():*owned_oracle;
+    const auto data=shared?shared->inputs:directory.path;
+    if(!shared)prepare_window_inputs(oracle,data);
+    const auto first_file=data/"aggregate-a.parquet",second_file=data/"aggregate-b.parquet";
     const auto fixed=discover_parquet_table({first_file,second_file,first_file});
     const auto scan="read_parquet(["+sql_string(first_file.string())+","+sql_string(second_file.string())+","+sql_string(first_file.string())+"])";
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     NativeReadPlanningApplication application(runtime,context);
-    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"aggregate-worker-a");first.start();
-    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"aggregate-worker-b");second.start();
+    std::unique_ptr<test::FixtureWorkers> owned_workers;
+    if(!shared)owned_workers=std::make_unique<test::FixtureWorkers>(directory.path);
+    const auto workers=shared?shared->endpoints():owned_workers->endpoints();
     unsigned serial=0;
     if (cases == AggregateWindowCases::Frames) {
         for(bool partitioned:{false,true})for(unsigned profile:{0u,1u,2u})for(bool empty:{false,true}) {
@@ -1084,7 +1096,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
             const auto artifact=encode_plan(compiled.query,"aggregate-window-replay");
             for(unsigned replay=0;replay<(serial==0?2u:1u);++replay) {
                 test::RegisteredCoordinator coordinator(directory.path/("aggregate-run-"+std::to_string(serial)+"-"+std::to_string(replay)),
-                    {first.endpoint(),second.endpoint()});
+                    {workers[0],workers[1]});
                 const auto result=coordinator.execute(compiled.query);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
                 check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1142,7 +1154,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
             expected+=" FROM "+scan;
             const auto artifact=encode_plan(compiled.query,"window-groups-replay");
             test::RegisteredCoordinator coordinator(directory.path/("window-groups-"+std::to_string(scenario)),
-                {first.endpoint(),second.endpoint()});
+                {workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual=local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1174,7 +1186,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
                 (profile==8?" HAVING count(*)=0":std::string(" HAVING max(w)>")+(profile==6?"100000":"1"));
             const auto artifact=encode_plan(compiled.query,"window-aggregate-replay");
             test::RegisteredCoordinator coordinator(directory.path/("window-aggregate-"+std::to_string(profile)+"-"+std::to_string(replace)+"-"+std::to_string(require_all)),
-                {first.endpoint(),second.endpoint()});
+                {workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual = local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1212,7 +1224,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
         };
         const auto check_window_bag=[&](const NativeReadCompilationResult &compiled,const std::string &expected) {
             const auto artifact=encode_plan(compiled.query,"window-set-replay");
-            test::RegisteredCoordinator coordinator(directory.path/("window-set-"+std::to_string(serial++)),{first.endpoint(),second.endpoint()});
+            test::RegisteredCoordinator coordinator(directory.path/("window-set-"+std::to_string(serial++)),{workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual=local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1314,7 +1326,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
                 native+") united"+(global?"":" GROUP BY g")+" HAVING "+having;
             const auto artifact=encode_plan(compiled.query,"union-aggregate-replay");
             test::RegisteredCoordinator coordinator(directory.path/("union-aggregate-"+std::to_string(serial++)),
-                {first.endpoint(),second.endpoint()});
+                {workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual = local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1373,7 +1385,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
                     "count(w) OVER ("+spec+"),count(*) OVER ("+spec+")"))+" FROM ("+native+") united";
             const auto artifact=encode_plan(compiled.query,"union-window-replay");
             test::RegisteredCoordinator coordinator(directory.path/("union-window-"+std::to_string(serial++)),
-                {first.endpoint(),second.endpoint()});
+                {workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual=local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1445,7 +1457,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
             const auto expected="SELECT "+columns+" FROM ("+side(false)+") l"+join+"("+side(true)+") r ON "+condition;
             const auto artifact=encode_plan(compiled.query,"union-join-replay");
             test::RegisteredCoordinator coordinator(directory.path/("union-join-"+std::to_string(serial++)),
-                {first.endpoint(),second.endpoint()});
+                {workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual=local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1496,7 +1508,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
                 kind==NativeJoinKind::Left?" LEFT OUTER JOIN ":" INNER JOIN ";
             const auto expected="SELECT "+columns+" FROM ("+left+") l"+join+"("+right+") r ON "+condition;
             const auto artifact=encode_plan(compiled.query,"window-join-replay");
-            test::RegisteredCoordinator coordinator(directory.path/("window-join-"+std::to_string(serial++)),{first.endpoint(),second.endpoint()});
+            test::RegisteredCoordinator coordinator(directory.path/("window-join-"+std::to_string(serial++)),{workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual=local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1534,7 +1546,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
                         (shape==2?"k":"n")+" NULLS FIRST) rn FROM ("+grouped+") g";
             }
             const auto artifact=encode_plan(compiled.query,"window-child-replay");
-            test::RegisteredCoordinator coordinator(directory.path/("window-child-"+std::to_string(shape)),{first.endpoint(),second.endpoint()});
+            test::RegisteredCoordinator coordinator(directory.path/("window-child-"+std::to_string(shape)),{workers[0],workers[1]});
             const auto result=coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual=local_result_relation(result, expected);
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -1564,7 +1576,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
             if(block.limit)expected+=" LIMIT "+std::to_string(*block.limit);
             if(block.offset)expected+=" OFFSET "+std::to_string(block.offset);
             const auto artifact=encode_plan(compiled.query,"window-terminal-replay");
-            test::RegisteredCoordinator coordinator(directory.path/("window-terminal-"+std::to_string(profile)),{first.endpoint(),second.endpoint()});
+            test::RegisteredCoordinator coordinator(directory.path/("window-terminal-"+std::to_string(profile)),{workers[0],workers[1]});
             const auto result = coordinator.execute_result(compiled.query, QueryResultDelivery::LocalFile);
             const auto actual = local_result_relation(result, expected);
             if(profile==4 || profile==5) {
@@ -1595,7 +1607,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases) {
             return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                 [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
         },{p::PlanId(1200),0},p::SessionId(1201),[]{},bridge.native_blocks[0].output_schema);
-        test::RegisteredCoordinator bridge_run(directory.path/"window-terminal-bridge",{first.endpoint(),second.endpoint()});
+        test::RegisteredCoordinator bridge_run(directory.path/"window-terminal-bridge",{workers[0],workers[1]});
         const auto bridge_result=bridge_run.execute(bridged.query);
         const auto expected="SELECT k,CAST(s AS DECIMAL(38,0)) s FROM (SELECT grp k,sum(key) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) s FROM "+scan+") w ORDER BY k NULLS FIRST LIMIT 3";
         const auto actual="SELECT * FROM read_parquet("+sql_string(bridge_result.string())+")";
@@ -1698,19 +1710,37 @@ void run(const Directory &directory) {
     run_group_limit(directory,oracle,first.endpoint(),second.endpoint());
 }
 }
+namespace {
+void run_selected_window(const std::string &mode,const Directory &directory,test::SharedWorkerFixture *shared=nullptr) {
+    if(mode.empty())run(directory);
+    else if(mode=="--aggregate")run_aggregate(directory,AggregateWindowCases::Frames,shared);
+    else if(mode=="--outer-aggregate")run_aggregate(directory,AggregateWindowCases::OuterAggregate,shared);
+    else if(mode=="--window-sets")run_aggregate(directory,AggregateWindowCases::Sets,shared);
+    else if(mode=="--union-join")run_aggregate(directory,AggregateWindowCases::UnionJoin,shared);
+    else if(mode=="--window-join")run_aggregate(directory,AggregateWindowCases::WindowJoin,shared);
+    else if(mode=="--window-composition")run_aggregate(directory,AggregateWindowCases::Composition,shared);
+    else throw std::invalid_argument("unknown native Window fixture mode");
+}
+void run_shared_window_cases() {
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="window")cases.emplace(#name,[](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        Directory work(root);run_selected_window(selector,work,&fixture); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([](test::SharedWorkerFixture &fixture) {prepare_window_inputs(fixture.oracle(),fixture.inputs);},cases);
+}
+} // namespace
+
 int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {return internal::config::EnvProvider{}.get(key);}), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto root=util::ThreadContext::bind_root();Directory directory;
-        const std::string mode = argc == 2 ? argv[1] : "";
-        if (argc == 1) run(directory);
-        else if (mode == "--aggregate") run_aggregate(directory, AggregateWindowCases::Frames);
-        else if (mode == "--outer-aggregate") run_aggregate(directory, AggregateWindowCases::OuterAggregate);
-        else if (mode == "--window-sets") run_aggregate(directory, AggregateWindowCases::Sets);
-        else if (mode == "--union-join") run_aggregate(directory, AggregateWindowCases::UnionJoin);
-        else if (mode == "--window-join") run_aggregate(directory, AggregateWindowCases::WindowJoin);
-        else if (mode == "--window-composition") run_aggregate(directory, AggregateWindowCases::Composition);
-        else throw std::invalid_argument("unknown native Window fixture mode");
+        auto root=util::ThreadContext::bind_root();
+        if(argc>2)throw std::invalid_argument("unknown native Window fixture mode");
+        const std::string mode=argc==2?argv[1]:"";
+        if(mode=="--shared-window-cases") {run_shared_window_cases();return 0;}
+        Directory directory;run_selected_window(mode,directory);
         directory.success=true;
         std::cout<<"Native global Window original RDD/Gather/Sort/native ranking and replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}

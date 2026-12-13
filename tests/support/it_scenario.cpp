@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include "shared_fixture_channel.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -13,11 +14,12 @@ namespace {
 
 class IntegrationScenario : public testing::Test {
 public:
-    IntegrationScenario(char **command, int skip_code, bool &skipped)
-        : command_(command), skip_code_(skip_code), skipped_(skipped) {}
+    IntegrationScenario(std::string name, char **command, int skip_code, bool &skipped)
+        : name_(std::move(name)), command_(command), skip_code_(skip_code), skipped_(skipped) {}
 
 private:
     void TestBody() override {
+        if (lemo::test::shared_it_case(name_)) return;
         pid_t child = -1;
         const int error = posix_spawn(&child, command_[0], nullptr, nullptr, command_, environ);
         ASSERT_EQ(error, 0) << std::strerror(error);
@@ -38,6 +40,7 @@ private:
         EXPECT_EQ(exit_code, 0) << "See the CTest output for scenario assertions";
     }
 
+    std::string name_;
     char **command_;
     int skip_code_;
     bool &skipped_;
@@ -59,7 +62,7 @@ int main(int argc, char **argv) {
     const int skip_code = std::stoi(argv[2]);
     bool skipped = false;
     testing::RegisterTest("Integration", name.c_str(), nullptr, nullptr, __FILE__, __LINE__,
-        [&]() -> IntegrationScenario * { return new IntegrationScenario(command, skip_code, skipped); });
+        [&]() -> IntegrationScenario * { return new IntegrationScenario(name, command, skip_code, skipped); });
     int framework_argc = separator - 2;
     argv[2] = argv[0];
     lemo::test::initialize_googletest(framework_argc, argv + 2);

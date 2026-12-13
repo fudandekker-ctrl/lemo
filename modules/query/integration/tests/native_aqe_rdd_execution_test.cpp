@@ -1,10 +1,13 @@
 #include "file_backed_aqe_fixture.hpp"
+#include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "aqe_replan_fixture.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/fingerprint.hpp"
+#include "lemo/common/async_log.hpp"
+#include <fcntl.h>
 #include <fstream>
 #include <cstdlib>
 #include <unistd.h>
@@ -116,12 +119,14 @@ template<class F> void rejects(F action) {
     throw std::runtime_error("expected invalid native AQE boundary to reject");
 }
 struct Directory {
-    fs::path path; bool success=false;
+    fs::path path; bool success=false; bool owned=true; bool prepared_sources=false;
+    explicit Directory(fs::path borrowed) : path(std::move(borrowed)), owned(false) {}
     Directory() {
         auto text=(fs::temp_directory_path()/"lemo-native-aqe-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("AQE fixture directory");path=text;
     }
     ~Directory() {
+        if(!owned)return;
         if(success){std::error_code error;fs::remove_all(path,error);}
         else std::cerr<<"AQE fixture retained: "<<path<<'\n';
     }
@@ -4312,17 +4317,43 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
 }
 
 void write_aqe_sources(const Directory &directory, DuckDBExecutor &oracle) {
+    if(directory.prepared_sources)return;
     const auto a = directory.path/"a.parquet", b = directory.path/"b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
 }
 
 void prepare_aqe_sources(const Directory &directory) {
+    if(directory.prepared_sources)return;
     DuckDBExecutor writer((directory.path/"input-writer").string());
     write_aqe_sources(directory, writer);
 }
 
 enum class AqeFixturePart { Replay, SourceDrivers, ExtendedSourceChains, ResultActions };
+
+void run_source_cases(const Directory &directory, const TableDefinition &fixed, const std::string &source,
+        DuckDBExecutor &oracle, const std::vector<Endpoint> &workers, e::PlanningHeapHost &heap,
+        AqeFixturePart part) {
+    if (part == AqeFixturePart::SourceDrivers) {
+        source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,5,false,false,false,false,true);
+        source_chained_application_entry(directory,fixed,source,oracle,workers);
+        source_result_driver(directory,fixed,source,oracle,workers,heap);
+        source_coalesced_driver(directory,fixed,source,oracle,workers,heap);
+        source_chained_result_driver(directory,fixed,source,oracle,workers,heap);
+        source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,true);
+        source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true);
+        return;
+    }
+    if (part == AqeFixturePart::ExtendedSourceChains) {
+        for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,cuts);
+        for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,cuts,true);
+        for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,cuts,true,true);
+        for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,cuts,true,true,false,true);
+        source_application_entry(directory,fixed,source,oracle,workers);
+        return;
+    }
+    throw std::invalid_argument("case is not approved for the shared AQE fixture");
+}
 
 void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false,
         BroadcastReplanSelection broadcast_selection=BroadcastReplanSelection::All,ShuffleReplanSelection shuffle_selection=ShuffleReplanSelection::All,
@@ -4396,22 +4427,8 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-    if (part == AqeFixturePart::SourceDrivers) {
-        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,5,false,false,false,false,true);
-        source_chained_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
-        source_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
-        source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
-        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
-        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,true);
-        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true);
-        return;
-    }
-    if (part == AqeFixturePart::ExtendedSourceChains) {
-        for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts);
-        for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true);
-        for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true);
-        for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true,false,true);
-        source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
+    if (part == AqeFixturePart::SourceDrivers || part == AqeFixturePart::ExtendedSourceChains) {
+        run_source_cases(directory, fixed, source, oracle, {first.endpoint(), second.endpoint()}, *planning_heap, part);
         return;
     }
     if (part == AqeFixturePart::ResultActions) {
@@ -5012,74 +5029,72 @@ void native_task_context_lifecycle(const Directory &directory) {
 }
 
 }
-int main(int argc,char **argv) {
-    try {
-        install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
-            return internal::config::EnvProvider{}.get(key);
-        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto root=util::ThreadContext::bind_root();
-        if (argc == 6) {
-            const std::string mode = argv[1];
-            if (mode == "--pg-shared-graph-recovery" || mode == "--pg-shared-graph-rejection" ||
-                    mode == "--pg-shared-graph-install-abort" || mode == "--pg-shared-graph-install-cancel" ||
-                    mode == "--pg-shared-graph-source-adoption-failure" ||
-                    mode == "--pg-shared-graph-post-install-cancel" || mode == "--pg-shared-graph-result-retention" ||
-                    mode == "--pg-shared-graph-result-read-loss" || mode == "--pg-shared-graph-sibling-order" ||
-                    mode == "--pg-direct-join-aqe") {
-                const auto scenario = mode == "--pg-shared-graph-recovery" ? lemo::test::PgAqeScenario::ShuffleLoss :
-                    mode == "--pg-shared-graph-rejection" ? lemo::test::PgAqeScenario::AdmissionRejection :
-                    mode == "--pg-shared-graph-install-abort" ? lemo::test::PgAqeScenario::InstallAbort :
-                    mode == "--pg-shared-graph-install-cancel" ? lemo::test::PgAqeScenario::InstallCancel :
-                    mode == "--pg-shared-graph-source-adoption-failure" ? lemo::test::PgAqeScenario::SourceAdoptionFailure :
-                    mode == "--pg-shared-graph-post-install-cancel" ? lemo::test::PgAqeScenario::PostInstallCancel :
-                    mode == "--pg-shared-graph-result-retention" ? lemo::test::PgAqeScenario::ResultRetentionLoss :
-                    mode == "--pg-shared-graph-result-read-loss" ? lemo::test::PgAqeScenario::ResultReadLoss :
-                    mode == "--pg-shared-graph-sibling-order" ? lemo::test::PgAqeScenario::SiblingOrder :
-                    lemo::test::PgAqeScenario::DirectJoin;
-                lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]}, scenario);
-                return 0;
-            }
-        }
-        Directory directory;
+namespace {
+void run_shared_source_cases() {
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="aqe_source")cases.emplace(#name,[](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        Directory work(root); \
+        const auto a=fixture.inputs/"a.parquet",b=fixture.inputs/"b.parquet"; \
+        const auto fixed=discover_parquet_table({a,b,a}); \
+        const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"; \
+        e::PlanningHeapHost heap; \
+        rejects([&] { make_native_shuffle_query_stage_observer({},heap.dispatcher()); }); \
+        const std::string mode(selector); \
+        if(mode!="--source-drivers" && mode!="--extended-source-chains")throw std::invalid_argument("unknown shared AQE case"); \
+        run_source_cases(work,fixed,source,fixture.oracle(),fixture.endpoints(),heap, \
+            mode=="--source-drivers"?AqeFixturePart::SourceDrivers:AqeFixturePart::ExtendedSourceChains); \
+        heap.collect();heap.close(); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([](test::SharedWorkerFixture &fixture) {
+        Directory inputs(fixture.inputs); write_aqe_sources(inputs,fixture.oracle());
+    }, cases);
+}
+} // namespace
+
+namespace {
+void run_selected_aqe(Directory &directory,int argc,char **argv) {
         if(argc==2 && std::string(argv[1])=="--rebalance-rectangles") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::All,true);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--skew-merge-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewMerge);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--skew-outer-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewOuter);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--dynamic-right-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicRight);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--dynamic-inner-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicInner);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--projected-skew-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::ProjectedSkew);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--projected-broadcast-probe") {
             run(directory,true,false,false,BroadcastReplanSelection::ProjectedProbe);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--broadcast-demotion") {
             run(directory,true,false,false,BroadcastReplanSelection::Demotion);
-            directory.success=true;return 0;
+            directory.success=true;return;
         }
         if(argc==2 && std::string(argv[1])=="--source-shared-graph-loss") {
-            run(directory,true,true,true);directory.success=true;return 0;
+            run(directory,true,true,true);directory.success=true;return;
         }
         if(argc==2 && (std::string(argv[1])=="--source-graph" || std::string(argv[1])=="--source-graph-loss")) {
             run(directory,true,std::string(argv[1])=="--source-graph-loss");
             if(std::string(argv[1])=="--source-graph")running_exchange_preparation_cancellation(directory);
-            directory.success=true;std::cout<<"Native source graph replan passed\n";return 0;
+            directory.success=true;std::cout<<"Native source graph replan passed\n";return;
         }
         const std::string mode = argc == 2 ? argv[1] : "";
         if (argc == 1) {
@@ -5119,6 +5134,62 @@ int main(int argc,char **argv) {
             throw std::invalid_argument("unknown native AQE fixture mode");
         }
         directory.success=true;
-        std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
+        std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return;
+}
+void run_shared_aqe_private_cases() {
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="aqe_private")cases.emplace(#name,[](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        Directory work(root); \
+        for(const auto *file:{"a.parquet","b.parquet"})fs::copy_file(fixture.inputs/file,root/file); \
+        work.prepared_sources=true; \
+        std::string executable="shared-aqe",mode(selector); \
+        char *arguments[]={executable.data(),mode.data()}; \
+        run_selected_aqe(work,mode.empty()?1:2,arguments); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([](test::SharedWorkerFixture &fixture) {
+        Directory inputs(fixture.inputs);write_aqe_sources(inputs,fixture.oracle());
+        fixture.release_preparation_oracle();
+    },cases,false);
+}
+} // namespace
+
+int main(int argc,char **argv) {
+    try {
+        install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
+            return internal::config::EnvProvider{}.get(key);
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
+        auto root=util::ThreadContext::bind_root();
+        if (argc == 2 && std::string(argv[1]) == "--shared-source-cases") {
+            run_shared_source_cases(); return 0;
+        }
+        if (argc == 6) {
+            const std::string mode = argv[1];
+            if (mode == "--pg-shared-graph-recovery" || mode == "--pg-shared-graph-rejection" ||
+                    mode == "--pg-shared-graph-install-abort" || mode == "--pg-shared-graph-install-cancel" ||
+                    mode == "--pg-shared-graph-source-adoption-failure" ||
+                    mode == "--pg-shared-graph-post-install-cancel" || mode == "--pg-shared-graph-result-retention" ||
+                    mode == "--pg-shared-graph-result-read-loss" || mode == "--pg-shared-graph-sibling-order" ||
+                    mode == "--pg-direct-join-aqe") {
+                const auto scenario = mode == "--pg-shared-graph-recovery" ? lemo::test::PgAqeScenario::ShuffleLoss :
+                    mode == "--pg-shared-graph-rejection" ? lemo::test::PgAqeScenario::AdmissionRejection :
+                    mode == "--pg-shared-graph-install-abort" ? lemo::test::PgAqeScenario::InstallAbort :
+                    mode == "--pg-shared-graph-install-cancel" ? lemo::test::PgAqeScenario::InstallCancel :
+                    mode == "--pg-shared-graph-source-adoption-failure" ? lemo::test::PgAqeScenario::SourceAdoptionFailure :
+                    mode == "--pg-shared-graph-post-install-cancel" ? lemo::test::PgAqeScenario::PostInstallCancel :
+                    mode == "--pg-shared-graph-result-retention" ? lemo::test::PgAqeScenario::ResultRetentionLoss :
+                    mode == "--pg-shared-graph-result-read-loss" ? lemo::test::PgAqeScenario::ResultReadLoss :
+                    mode == "--pg-shared-graph-sibling-order" ? lemo::test::PgAqeScenario::SiblingOrder :
+                    lemo::test::PgAqeScenario::DirectJoin;
+                lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]}, scenario);
+                return 0;
+            }
+        }
+        if(argc==2 && std::string(argv[1])=="--shared-aqe-private-cases") {
+            run_shared_aqe_private_cases();return 0;
+        }
+        Directory directory;run_selected_aqe(directory,argc,argv);return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

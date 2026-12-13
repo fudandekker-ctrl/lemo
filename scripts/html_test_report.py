@@ -51,6 +51,13 @@ def render(report, output):
                 detail = case.get('detail', '')
                 duration = f" · {case['seconds']:.2f} 秒" if 'seconds' in case else ''
                 message = f"<pre>{escape(detail)}</pre>" if detail else ''
+                properties = case.get('properties', {})
+                if properties.get('environment'):
+                    message += ' ' + link(properties['environment'], '共享环境与启动耗时')
+                if properties.get('seconds_by_phase'):
+                    phases = json.loads(properties['seconds_by_phase'])
+                    message += '<pre>' + escape(json.dumps(phases, ensure_ascii=False, indent=2)) + '</pre>'
+
                 rows[bucket].append(f"<li>{escape(case['name'])} · {STATES[case_status]}{duration}{message}</li>")
             details = '<ul>' + ''.join(rows['other']) + '</ul>' if rows['other'] else ''
             if rows['passed']:
