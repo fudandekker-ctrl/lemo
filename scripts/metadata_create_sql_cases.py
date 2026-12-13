@@ -120,6 +120,21 @@ def check_create_rejections(case, query, client, failed, table, catalog_rows):
             query('ROLLBACK')
 
 
+def check_conditional_create_rejection(case, query, client, table):
+    for case_id, identifier, table_name in (
+        ('create_if_not_exists_rejected', 'conditional_create', 'conditional_create'),
+        ('create_quoted_if_not_exists_rejected', '"Conditional_Create"', 'Conditional_Create'),
+    ):
+        if case not in (None, case_id):
+            continue
+        sql = f'CREATE TABLE IF NOT EXISTS created.{identifier} (id bigint)'
+        rows, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+        assert rows == [] and description is None and client.tags == [], (sql, rows, description, client.tags)
+        assert query(f"SELECT to_regclass('created.{identifier}') IS NULL") == [['t']], sql
+        assert not table(table_name), sql
+
+
 def exercise(binary, endpoint, store, root, schema, run, query, client, new_client, faults,
              restart_pg, restart_metadata, restart_master, reads_drained, *, case=None, recovery_only=False):
     def catalog_rows(sql, args=()):
@@ -189,18 +204,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 query('RESET search_path')
             query('DROP TABLE created_peer.same_name')
             query('DROP SCHEMA created_peer')
-        for case_id, identifier, table_name in (
-            ('create_if_not_exists_rejected', 'conditional_create', 'conditional_create'),
-            ('create_quoted_if_not_exists_rejected', '"Conditional_Create"', 'Conditional_Create'),
-        ):
-            if case not in (None, case_id):
-                continue
-            sql = f'CREATE TABLE IF NOT EXISTS created.{identifier} (id bigint)'
-            rows, errors, description, _ = client.query(sql)
-            assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-            assert rows == [] and description is None and client.tags == [], (sql, rows, description, client.tags)
-            assert query(f"SELECT to_regclass('created.{identifier}') IS NULL") == [['t']], sql
-            assert not table(table_name), sql
+        check_conditional_create_rejection(case, query, client, table)
         if case in (None, 'create_basic_column_lifecycle'):
             assert query(
                 'CREATE TABLE created.basic_column_types (ID BIGINT NOT NULL, small INTEGER NULL, flag BOOLEAN, '

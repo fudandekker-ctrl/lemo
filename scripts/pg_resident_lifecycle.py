@@ -532,9 +532,11 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
 def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                   frontend, db, file, typed, client, clients, children,
                   worker_process, master_process, postmaster, query, failed,
-                  literal, replace_client, subcase=None):
+                  literal, replace_client, subcase=None, prepare_oracle=True, fixture_root=None):
     # The SQL operator group formerly prepared this oracle view implicitly.
-    db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+    if prepare_oracle:
+        db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+    fixture_root = root if fixture_root is None else fixture_root
     def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
     def empty_registry(timeout=6):
         deadline=time.monotonic()+timeout
@@ -2963,9 +2965,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     if subcase in (None, 'explain_without_dispatch'):
         if subcase is not None:
             assert query(count_orders) == [['1000']]
-        session_root=next((root/'master').glob('session-*'));before_dispatch=(root/'master'/'logs'/'scheduling.log').read_bytes()
+        session_root=next((fixture_root/'master').glob('session-*'));before_dispatch=(fixture_root/'master'/'logs'/'scheduling.log').read_bytes()
         explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Lemo Portal' in row[0] for row in explain)
-        empty_registry();assert (root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
+        empty_registry();assert (fixture_root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
 
     if subcase is None or subcase.startswith('explain_analyze_cardinality_'):
         for case_id, (select_sql, row_count) in (

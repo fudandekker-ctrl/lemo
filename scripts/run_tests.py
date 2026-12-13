@@ -30,6 +30,7 @@ TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'check': 'check'}
 EXECUTION_LAYERS = ('ut', 'it', 'e2e', 'check')
 # Compatibility scope for --suite tooling; it is an area selection, not a layer.
 TOOLING_AUXILIARY = {
+    'e2e_shared_environment',
     'boost_headers',
     'build_cache',
     'compiler_cache_remote',
@@ -70,6 +71,7 @@ def foundation_only(selection, prepare_targets=()):
 
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
+    'e2e_shared_environment': ('ut', 'test_e2e_shared_environment.py'),
     'pg_frontend_contracts': ('ut', 'test_pg_frontend_contracts.py'),
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
     'hdfs_writer_contract': ('it', 'test_hdfs_writer_contract.py'),
@@ -390,6 +392,9 @@ def attach_pytest_cases(result, output):
                     'seconds': float(item.get('time', '0'))}
             if failure is not None:
                 case['detail'] = failure.text or failure.get('message', '')
+            properties = {node.get('name'): node.get('value', '') for node in item.findall('properties/property')}
+            if properties:
+                case['properties'] = properties
             cases.append(case)
     for case in cases:
         if case['status'] == 'running':

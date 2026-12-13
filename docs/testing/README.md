@@ -109,6 +109,46 @@ E2E 使用 pytest 注册和执行具名用例。可独立执行的输入用稳�
 
 pytest 随本次报告保存 JUnit XML。执行期间保留选集与结果检查点。进程提前结束时，已完成用例保留结果，进行中的用例标记为中断失败，尚未开始的用例计为未执行。准备、断言或清理失败应保留对应阶段和原始日志。
 
+
+#### 共享环境与 case 隔离
+
+Iceberg 普通 SQL DDL 中已逐项核查的 CREATE 与 ADD COLUMN 准入拒绝场景使用本轮 pytest session 拥有的共享环境，准入清单见 [iceberg_shared_cases.py](../../scripts/iceberg_shared_cases.py)，本地、模拟 HDFS 与真实 HDFS 按不同环境配置隔离。事务拒绝场景显式回滚；继承、权限、并发发布、崩溃与恢复场景保持独立。共享组沿原 PostgreSQL、Master、Worker 和 Metadata 入口启动，调用原拒绝断言；每个 case 使用新 PG 连接，前后核对 PG 对象、Catalog 表及 operation 基线，并确认读取作用域排空、服务存活和故障开关复位。单独选择一个 case 也会自行准备环境，不依赖其他 case 的执行顺序。
+
+Iceberg 分区静态/类型裁剪、多字段分区布局/拒绝/裁剪、分区键操作，以及 COW 准入、绑定、显式事务拒绝和零行写入的受审 case 也使用同一共享宿主。逐项清单与准备分组见 `SHARED_ICEBERG_READ_GROUPS`；本地/模拟 HDFS/真实 HDFS、扩展路径与完整启动参数仍分别隔离。只有准备过程完全相同的类型组合并组，带额外数据准备的 BIGINT、day instants 等保留各自基线。建表、种子写入和原准备断言只执行一次，执行路径调用原 case 断言；每项新 PG 连接，分别检查 Master 查询、Worker 容量/身份及活动读取租约排空。日志断言仍从真实服务日志的本次偏移读取，逐 case 证据另存独立目录。
+
+[Iceberg 读取夹具](../../scripts/iceberg_read_environment.py)核对 PG 对象/映射、Catalog 全表逻辑记录和已登记对象内容摘要。已释放 pin 可以被正常回收；已有终态读取事务及固定表身份对应的读取历史必须保持原记录，新增读取也须终结并指向固定元信息；零行写入仅允许新增相互匹配、已 committed、保持原表头的 unchanged-write/result 回执，DELETE 行数必须为零，已有回执不能被改写。零行执行若登记了空 Attempt，只允许与本次 unchanged-write 对应、文件数为零且未确认物理文件的 namespace/Attempt/inventory 记录；上传记录等其他表不豁免。对象摘要只读取已确认内容的文件及表头，不把负 bytes 的预留 namespace 当成文件。其余持久状态变化、未释放读取、服务异常和故障开关未复位均停止共享；不通过删除 Catalog 历史来伪造复位。零行回执依据现有 `record_unchanged_write` / `finish_write` 合同，未改变产品提交机制。文件摘要检查属于 fixture 成本，不能当作查询纯执行耗时或直接宣称整体提速。
+
+Resident 的核心查询、类型、参数、标量、Join、作用域、排序、集合操作、窗口、RANGE、COUNT、聚合、Grouping Sets、窗口值、ordered EXISTS 及只读 Portal helper 场景通过 [resident_shared_cases.py](../../scripts/resident_shared_cases.py) 准入，共享只读数据及服务，每个 case 使用新 PG 会话、新 DuckDB oracle cursor 与独立证据目录；会话参数、PREPARE 和计数断言不跨 case 继承。case 前后等待 Master 活动查询以及所有共享 Worker 的 running/queued 排空，服务异常或排空超时则退出共享组。CLI 策略重放使用 case 独立目录；原断言及运行计划观察完成后显式释放 CLI 查询，等待基础与策略 Master/Worker 排空，再关闭该 case 的额外策略服务，只保留基础环境。上述家族中的权限/取消检查、来源映射改变及其分组别名明确排除；其他 resident 家族继续独立，不能仅凭 SQL 为 SELECT 就推定可复用；权限、来源目录改变、故障注入、取消和冷启动断言均须另查状态边界。Spark CLI 的既有 session 只读夹具保持原样。
+
+Resident 的条件表达式/DECIMAL 聚合、ANY/ALL 量化子查询、GROUPS/EXCLUDE 窗口帧也复用同一共享会话宿主，原断言集中在 [只读场景 helper](../../scripts/pg_resident_read_cases.py)，独立路径调用同一 helper。三个家族保留原两 Worker 准备与注册等待，每项新会话重设 `search_path=business,pg_catalog,public` 和 `lemo.query_partitions=3`；未套用其他 native helper 的五分区配置。数据和 DuckDB 数据库准备一次，逐 case 新建 oracle cursor，前后排空并保留独立证据目录。
+
+原生序列生成器、LAG/LEAD、延迟 offset/default 求值、FIRST/LAST/NTH_VALUE、PERCENT_RANK/CUME_DIST 与表达式关联子查询的普通 case 也调用上述 helper 和共享宿主，权限变更 case 及其分组别名明确排除。生成器保留原单 Worker、五分区设置；其余这些家族保留两 Worker、三分区及原 search_path。表达式关联子查询复用未加载 lemo 扩展的 PostgreSQL oracle 服务，每项新建 oracle 连接并执行同一临时 `items` 表准备，独立保存 evidence；成功或失败都关闭该连接并恢复闭包引用，PREPARE、会话设置与临时对象不跨 case 继承。嵌套 DISTINCT slice、派生表/CTE slice demand、slice 组合审计、常量/参数 slice 和全局聚合 slice 的准入 case 复用同样的新 oracle 会话准备；审计场景保留原记录语义，不改成全部 SQL 必须成功。参数 slice 的 `cached_column_revoke` 创建角色并修改授权，明确保留独立。
+
+额外的 Resident 普通查询、Describe、参数、Join USING、DISTINCT ON、排名、decimal、来源固定的前端边界、扩展描述符与 PG oracle 子查询也按逐 case 准入表共享。新增 ID 集中在 `SHARED_RESIDENT_READ_CASES`，未列出的别名和未来 case 不自动进入；断言集中在 [额外只读 helper](../../scripts/pg_resident_additional_read_cases.py)，独立路径调用同一段原断言。PG oracle 沿用新参考连接及临时表隔离；原三/五分区设置留在原归属位置，不统一覆盖。读取宿主不会复用修改授权、来源映射、公共对象定义或杀进程的场景。普通 window/relation/value 入口保留环境结束时的 peer Worker drain；case 连接关闭负责会话设置复位。独立完整工作流继续保留 Q96 参考结果及 extension/UDF 的闭包交接；backend 重连显式更新调用方连接引用。
+
+Resident Catalog 的 `row_description`、`projection_aliases`、`bound_column_reads`、`compiled_source_identity` 四个只读 case 也按同一所有权模型共享准备，调用与独立路径相同的 [Catalog 只读断言](../../scripts/pg_catalog_read_cases.py)。每项新建 PG 连接，保留原结果批次配置，前后核对固定 Iceberg 快照、代理故障状态、服务存活与查询/Worker 排空；推进快照、改变映射和响应丢失场景继续独立。
+
+基础整数、时间、时间戳、BLOB 与 UUID 的普通类型 case 使用相同只读 helper；来源映射修改和单独注册的协议专项继续独立。Resident 会话组准入原 77 项 `check_session_behavior` 检查，以及逐项列出的 270 项协议、事务、参数、Explain 和 cursor 检查；每项新连接，DuckDB 固定视图只准备一次，逐项新建 cursor。生命周期 helper 区分服务真实目录与 case 证据目录，Explain 无派发检查仍读取真实 Master 日志；对象/授权修改、动态 probe 编译、取消和进程故障继续独立。
+
+Internal 的四项只读/拒绝检查在原生与兼容模式分别共享，另加原生结果类型检查；保留原模式、两 Worker 和断言，新连接前后排空并核对完整 Catalog 逻辑记录及 warehouse 文件摘要。Console 的八项观察/编译/拒绝检查调用原断言，共享服务时核对种子 read transaction、manifest 基线和查询/Worker 排空；Web 历史、保留策略及其余专项继续独立。
+
+Spark INSERT 的 23 项准入拒绝 case 通过 [共享 writer 适配器](../../scripts/spark_sql_shared_writer.py) 使用原 pytest 资源生成器，原成功写入场景继续独立，切换前先关闭共享 writer。前后核对 Catalog 逻辑记录、warehouse 摘要、Master 查询及 Worker membership 资源记录。call 失败后关闭当前环境；清理未知阻止替代启动。此路径不另建进程控制宿主，原错误断言不变。
+
+当前继续独立的边界包括：
+
+| 场景 | 隔离依据 |
+|---|---|
+| Resident 权限变更、取消、未准入生命周期、故障恢复及冷启动检查 | 会改变角色/ACL、服务或查询生命周期，不能只用新连接恢复基线 |
+| 其他尚无受审逐 case 复位入口的 Resident 专项 | 维护跨语句状态；目前不进入共享准入，不把尚未适配等同于永久不能共享 |
+| Iceberg 正向 DDL/DML、继承、锁/并发、快照与故障恢复 | 会改变 PG 对象、Catalog/operation、文件或服务状态；当前共享基线要求这些状态不变 |
+| Internal 写入、resident catalog 的其余场景、external catalog 与未准入 console 专项 | 含提交/快照推进、目录或持久回执、响应丢失、Web 会话/保留策略等状态；没有覆盖这些状态的共享复位合同，继续原独立入口 |
+
+这些是当前准入边界，不是“三层之外”的新测试类别，也不改变 UT/IT/E2E 分类。未准入路径保留原准备和断言；后续扩大须核对实际 case，而非仅按入口名称归类。
+
+环境按完整启动命令区分，只在本轮夹具中复用，不接管其他任务或历史运行的服务。根据实际收集的下一项判断最后一次使用，在该 case 的预算内关闭环境；进入独立场景或不同配置前也确认旧环境已关闭，避免额外占用未计账的服务资源。case 失败后退出该环境；只有原夹具确认清理完成才能重新创建，清理未知时阻止后续复用或替代启动，并保留现场。pytest session 结束负责兜底关闭；关闭失败仍作为失败报告。每项保留原 case ID、断言及单一超时预算，启动和执行不能各获得一份完整超时。
+
+`LEMO_E2E_SHARED_ENVIRONMENTS=0` 可显式选择原独立环境路径，用于同制品、同参数的对照。共享路径的启动和关闭记录于 pytest 证据目录内的 `e2e-shared-*/environment.json`，工作进程输出保存为同目录 `worker.log`。Iceberg、共享 resident 和 Catalog 场景目录的 `timing.json` 记录准备、服务启动、PG 初始化与 bootstrap、来源绑定、执行及清理区间；共享 case 的准备、断言和清理分项另存 Iceberg 的 `shared-cases/<case>.json` 或 resident 的 `shared-cases/<case>/timing.json`。报告通过 case properties 链接这些记录。首次 case 的 pytest 墙钟包含环境获取成本，共享组启动时间和逐 case 时间存在包含关系，不直接相加；子脚本阶段计时不含 Python 启动和模块导入。源码接入不等于实际收益已经验证。
+
 ### 断言所有权与夹具原则
 
 同一契约的主要变体放在能够充分观察它的最低层，跨层测试保留独有的交接证据。UT 不替代真实交接，IT 不替代正式入口，E2E 也不要求重复底层全部组合。例如聚合的分布证明和非法输入归 UT，跨分区状态传递与最终行袋归 IT，PG 类型/参数到分布式结果的代表场景归 E2E。
@@ -131,7 +171,7 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 
 #### 夹具与测试取舍
 
-夹具只准备场景需要的数据和服务，拥有独立目录、端口、进程及清理责任。故障钩子只能控制被验收的故障边界，不另写执行算法或输出选择权威。兼容场景可共享不可变输入或批量摊薄启动，但需保留状态隔离、具名结果、单场景执行及异常清理；权限、连接、快照和恢复场景不因共享夹具失去前提。当前 resident 专项仍独立启动，批量执行是后续实现事项。
+夹具只准备场景需要的数据和服务，拥有独立目录、端口、进程及清理责任。故障钩子只能控制被验收的故障边界，不另写执行算法或输出选择权威。兼容场景可共享不可变输入或批量摊薄启动，但需保留状态隔离、具名结果、单场景执行及异常清理；权限、连接、快照和恢复场景不因共享夹具失去前提。当前准入范围及独立场景边界见[共享环境与 case 隔离](#共享环境与-case-隔离)。
 
 删除测试的依据是产品行为已退役，或有效断言已由相同前提、边界和判错能力的场景承接。相似 SQL、共用 helper、耗时较长或另一层已通过都不是充分依据；不为保留无生产消费者的测试维持第二套实现。性能与资源治理保留真实故障条件和断言，先消除重复准备与计算。
 

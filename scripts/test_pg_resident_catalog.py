@@ -22,6 +22,7 @@ import grpc
 from grpc_transport import ProxyServer, forward
 from test_pg_custom_scan import Client,packet
 from test_worker_resources import rpc,quote
+from resident_shared_cases import SHARED_CATALOG_CASES
 ROOT=Path(__file__).resolve().parents[1]
 
 class Proxy:
@@ -81,10 +82,20 @@ CATALOG_CASES = (
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('binary',type=Path);p.add_argument('deps',type=Path);p.add_argument('module',type=Path);p.add_argument('extensions',type=Path)
     p.add_argument('--case', choices=CATALOG_CASES)
+    p.add_argument('--shared-read-cases', action='store_true', help=argparse.SUPPRESS)
     args=p.parse_args();case=args.case;assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.binary.resolve();install=args.deps.resolve()/'install'
+    if args.shared_read_cases and case is not None:
+        p.error('Shared Catalog fixture requires per-case requests')
     root=Path(tempfile.mkdtemp(prefix='pg-resident-catalog-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='lemo-pg-catalog-'))
-    processes=[];logs=[];clients=[];proxy=None;started=False
+    processes=[];logs=[];clients=[];proxy=None;started=False;shared_workers=[]
+    from e2e_shared_environment import FixtureTimings
+    timings=FixtureTimings(root) if args.shared_read_cases else None
+    def timing_phase(name):
+        if timings:timings.switch(name)
     print('artifacts='+str(root),flush=True)
+    if args.shared_read_cases:
+        from e2e_shared_environment import announce_fixture_root
+        announce_fixture_root(root)
     def run(argv):
         result=subprocess.run(list(map(str,argv)),text=True,capture_output=True,timeout=30)
         assert result.returncode==0,(argv,result.stdout,result.stderr);return result.stdout
@@ -94,7 +105,12 @@ def main():
         while time.monotonic()<deadline:
             assert process.poll() is None,path.read_text()
             for line in path.read_text().splitlines():
-                if line.startswith(label+'='):return line.split()[0].split('=',1)[1]
+                if line.startswith(label+'='):
+                    address=line.split()[0].split('=',1)[1]
+                    if args.shared_read_cases and label=='worker':
+                        incarnation=next(token.split('=',1)[1] for token in line.split() if token.startswith('incarnation='))
+                        shared_workers.append((address,incarnation))
+                    return address
             time.sleep(.02)
         raise RuntimeError('service startup deadline')
     try:
@@ -104,6 +120,7 @@ def main():
         arrow=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('label',pa.string(),nullable=False)])
         table.append(pa.Table.from_pylist([{'amount':10,'key':1,'label':'你好'},{'amount':20,'key':2,'label':'two'},{'amount':None,'key':None,'label':'null'}],schema=arrow))
         first_uri=table.metadata_location
+        timing_phase('catalog_start')
         catalog=start([binary,'catalog-serve','127.0.0.1:0',root/'catalog.sqlite',root/'catalog'],'catalog')
         def commit(request,revision,uri):
             kinds={'long':0,'int':5,'string':3};fields=table.schema().fields
@@ -111,11 +128,16 @@ def main():
             response=rpc(catalog,6,'LEMO_CATALOG 1 commit\n'+quote(request)+' '+quote(str(table.metadata.table_uuid))+' "sales.orders" '+str(revision)+' '+quote(uri)+'\n'+schema)
             assert response.startswith('LEMO_CATALOG 1 ok'),response
         commit('initial',0,first_uri)
+        timing_phase('master_start')
         master=start([binary,'master','127.0.0.1:0',root/'master','--catalog',catalog,'--catalog-table','lake=sales.orders','--extensions',args.extensions.resolve(),'--frontend-role',getpass.getuser(),'--consumer-lease-ms','2500'],'coordinator')
+        timing_phase('worker_start')
         start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker');proxy=Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
+        timing_phase('frontend_init')
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',args.module,'--master',proxy.endpoint,'--socket-dir',sockets,'--port','55439','--listen','','--password-file',password,'--auth-local','trust'])
+        timing_phase('frontend_start_bootstrap')
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',frontend]);started=True
+        timing_phase('source_binding')
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--schema','business','--relation','lake','--source','lake'])
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         def query(sql):
@@ -124,73 +146,61 @@ def main():
             deadline=time.monotonic()+timeout
             while 'LEMO_QUERIES 1 0' not in rpc(master,6,'LEMO_CLUSTER 1 diagnostics'):
                 assert time.monotonic()<deadline;time.sleep(.02)
+        if args.shared_read_cases:
+            from e2e_shared_environment import serve_shared_cases
+            from pg_catalog_read_cases import run_catalog_read_case
+            client.close()
+            def drain_shared():
+                deadline=time.monotonic()+10
+                while True:
+                    assert all(process.poll() is None for process in processes), 'Shared Catalog service exited'
+                    with proxy.lock:
+                        assert not proxy.errors and not any(proxy.drops.values()) and proxy.callback is None, 'Catalog proxy fault state leaked'
+                    status=rpc(master,6,'LEMO_CLUSTER 1 diagnostics')
+                    capacities=[list(map(int,rpc(address,7,json.dumps(incarnation)).split())) for address,incarnation in shared_workers]
+                    if 'LEMO_QUERIES 1 0' in status and all(running==queued==0 for _,running,queued in capacities):return
+                    assert time.monotonic()<deadline,(status,capacities)
+                    time.sleep(.02)
+            def execute_read_case(selected):
+                nonlocal client
+                case_root=root/'shared-cases'/selected
+                case_root.mkdir(parents=True,exist_ok=False)
+                phases={};phase='case_preparation';phase_started=time.monotonic()
+                peer=None;passed=False
+                def mark(next_phase):
+                    nonlocal phase,phase_started
+                    now=time.monotonic();phases[phase]=phases.get(phase,0.0)+now-phase_started
+                    phase,phase_started=next_phase,now
+                try:
+                    drain_shared()
+                    table.refresh()
+                    assert table.metadata_location==first_uri, 'Shared Catalog snapshot changed'
+                    peer=Client(sockets/'.s.PGSQL.55439');client=peer
+                    query('SET lemo.query_result_batch_rows=1; SET lemo.query_result_batch_bytes=512')
+                    mark('case_execution')
+                    run_catalog_read_case(selected,peer,query,first_uri,case_root)
+                    mark('case_cleanup')
+                    peer.close();peer=None
+                    drain_shared()
+                    table.refresh()
+                    assert table.metadata_location==first_uri, 'Read case changed Catalog snapshot'
+                    passed=True
+                    return phases
+                finally:
+                    mark('finished')
+                    if peer is not None:peer.close()
+                    (case_root/'timing.json').write_text(json.dumps({
+                        'case':selected,'status':'passed' if passed else 'failed','seconds_by_phase':phases,
+                    },indent=2)+'\n')
+            drain_shared()
+            timing_phase('shared_environment')
+            serve_shared_cases(root,execute_read_case,SHARED_CATALOG_CASES)
+            return
+        timing_phase('scenario_execution')
         query('SET lemo.query_result_batch_rows=1; SET lemo.query_result_batch_bytes=512')
-        if case in (None, 'row_description'):
-            sql = 'SELECT amount,key,label FROM business.lake'
-            rows, errors, description, _ = client.query(sql)
-            assert not errors and description, (sql, errors)
-            assert Counter(map(tuple, rows)) == Counter([('10', '1', '你好'), ('20', '2', 'two'), (None, None, 'null')]), rows
-            columns = []
-            offset = 2
-            for _ in range(struct.unpack_from('!H', description)[0]):
-                end = description.index(b'\0', offset)
-                columns.append((description[offset:end].decode(), struct.unpack_from('!I', description, end + 7)[0]))
-                offset = end + 19
-            assert columns == [('amount', 20), ('key', 23), ('label', 25)], columns
-
-        if case == 'projection_aliases':
-            rows = query('SELECT amount,key,label FROM business.lake')
-
-        if case in (None, 'projection_aliases'):
-            sql = 'SELECT label AS "显示名", key AS "Key" FROM business.lake ORDER BY key NULLS LAST'
-            aliased_rows, errors, description, _ = client.query(sql)
-            assert not errors and description, (sql, errors)
-            assert aliased_rows == [['你好', '1'], ['two', '2'], ['null', None]], (sql, aliased_rows)
-            assert struct.unpack_from('!H', description)[0] == 2, description
-            offset = 2
-            for name, oid in (('显示名', 25), ('Key', 23)):
-                end = description.index(b'\0', offset)
-                assert description[offset:end].decode() == name, (sql, description)
-                assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
-                offset = end + 19
-            assert Counter(map(tuple, query('SELECT * FROM business.lake'))) == Counter(map(tuple, rows))
-            sql = 'SELECT l.* FROM business.lake AS l(a,k,t) ORDER BY l.k NULLS LAST'
-            expanded, errors, description, _ = client.query(sql)
-            assert not errors and description, (sql, errors)
-            assert expanded == [['10', '1', '你好'], ['20', '2', 'two'], [None, None, 'null']], (sql, expanded)
-            assert struct.unpack_from('!H', description)[0] == 3, description
-            offset = 2
-            for name, oid in ((b'a', 20), (b'k', 23), (b't', 25)):
-                end = description.index(b'\0', offset)
-                assert description[offset:end] == name, (sql, description)
-                assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
-                offset = end + 19
-
-        if case in (None, 'bound_column_reads'):
-            assert Counter(map(tuple, query('SELECT label,amount FROM business.lake'))) == Counter([
-                ('你好', '10'), ('two', '20'), ('null', None),
-            ])
-            _, errors, _, _ = client.query('SELECT discard FROM business.lake')
-            assert errors and errors[0]['C'] == '42703', errors
-            for sql, expected in (
-                ('SELECT COUNT(*) FROM business.lake', [['3']]),
-                ('SELECT COUNT(key) FROM business.lake', [['2']]),
-                ('SELECT label FROM business.lake WHERE key=1', [['你好']]),
-                ('SELECT amount FROM business.lake WHERE key IS NULL', [[None]]),
-                ('SELECT amount FROM business.lake WHERE key=99', []),
-                ('SELECT key FROM business.lake ORDER BY key NULLS LAST', [['1'], ['2'], [None]]),
-            ):
-                actual = query(sql)
-                assert actual == expected, (sql, actual, expected)
-
-        if case in (None, 'compiled_source_identity'):
-            wire=query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.lake')")[0][0]
-            envelope = shlex.split(wire)
-            assert len(envelope) == 2 and envelope[0] == 'LEMO_NATIVE_QUERY', wire
-            composition = envelope[1]
-            assert composition.splitlines()[0] == 'LEMO_NATIVE_COMPOSITION', wire
-            assert 'field 2 "amount"' in composition and 'field 3 "key"' in composition and 'field 4 "label"' in composition and first_uri in composition
-            (root/'compiled-fixed.bound').write_text(wire)
+        from pg_catalog_read_cases import run_catalog_read_case
+        if case is None or case in SHARED_CATALOG_CASES:
+            run_catalog_read_case(case, client, query, first_uri, root)
 
         if case in (None, 'prepared_snapshot_advance'):
             query('PREPARE fixed AS SELECT SUM(amount) AS total FROM business.lake');assert query('EXECUTE fixed')==[['30']]
@@ -379,19 +389,28 @@ def main():
             print('PASS resident PG Catalog', case, root)
     finally:
         body_ok = sys.exc_info()[0] is None
-        for client in clients:
-            try:client.close()
-            except Exception:pass
-        if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
-        if proxy:
-            with proxy.lock:
-                (root/'proxy-requests.json').write_text(json.dumps([{'kind':kind,'request_hex':body.hex(),'response_hex':reply.hex()} for kind,body,reply in proxy.requests],indent=2)+'\n')
-                (root/'proxy-errors.json').write_text(json.dumps(proxy.errors,indent=2)+'\n')
-            proxy.close()
-        for process in reversed(processes):
-            if process.poll() is None:process.terminate()
-            try:process.wait(timeout=5)
-            except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
-        for log in logs:log.close()
-        cleanup_frontend(root, frontend, succeeded=body_ok)
+        timing_phase('environment_cleanup')
+        cleanup_ok=False
+        try:
+            for client in clients:
+                try:client.close()
+                except Exception:pass
+            if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
+            if proxy:
+                with proxy.lock:
+                    (root/'proxy-requests.json').write_text(json.dumps([{'kind':kind,'request_hex':body.hex(),'response_hex':reply.hex()} for kind,body,reply in proxy.requests],indent=2)+'\n')
+                    (root/'proxy-errors.json').write_text(json.dumps(proxy.errors,indent=2)+'\n')
+                proxy.close()
+            for process in reversed(processes):
+                if process.poll() is None:process.terminate()
+                try:process.wait(timeout=5)
+                except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
+            for log in logs:log.close()
+            cleanup_frontend(root, frontend, succeeded=body_ok)
+            cleanup_ok=True
+        finally:
+            if args.shared_read_cases:
+                (root/'environment-cleanup.json').write_text(json.dumps({
+                    'cleanup_confirmed':cleanup_ok,'body_passed':body_ok})+'\n')
+            if timings:timings.finish('passed' if body_ok and cleanup_ok else 'failed')
 if __name__=='__main__':main()

@@ -595,7 +595,7 @@ def exercise(binary, endpoint, store, root, fixture, run, query, client, new_cli
     return evidence
 
 
-def exercise_multi_partition(query, location, log, client, case=None):
+def exercise_multi_partition(query, location, log, client, case=None, *, prepared=False, prepare_only=False):
     from metadata_master_scan_cases import trace_events
 
     if case is not None and case not in (
@@ -676,29 +676,33 @@ def exercise_multi_partition(query, location, log, client, case=None):
         case.startswith('multi_partition_pruning_') and case != 'multi_partition_pruning_suffix'
     )
     seed_three_text = case in (None, 'multi_partition_layout_three_text', 'multi_partition_pruning_suffix')
-    # Deliberately declare the partition fields in the reverse of their schema order.
-    if seed_day_region:
-        query("CREATE TABLE dates.day_region (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
-              "WITH (lemo_partition_spec = 'day(event_ts), identity(region)')")
-    query('SET lemo.query_partitions=1')
-    try:
+    if not prepared:
+        # Deliberately declare the partition fields in the reverse of their schema order.
         if seed_day_region:
-            query("INSERT INTO dates.day_region SELECT "
-                  "CASE WHEN i = 5 THEN NULL WHEN i = 2 THEN 'b' ELSE 'a' END::text, "
-                  "CASE i WHEN 1 THEN TIMESTAMPTZ '1970-01-01 07:59:59.999999+08' "
-                  "WHEN 2 THEN TIMESTAMPTZ '1969-12-31 10:00:00+00' "
-                  "WHEN 3 THEN TIMESTAMPTZ '1969-12-31 00:00:00+00' "
-                  "WHEN 4 THEN TIMESTAMPTZ '1970-01-01 08:00:00+08' END, i "
-                  "FROM generate_series(1::bigint, 5::bigint) AS input(i)")
-        if seed_three_text:
-            query("CREATE TABLE dates.three_text (left_key TEXT, right_key TEXT, suffix TEXT, v BIGINT) "
-                  "WITH (lemo_partition_spec = ' identity( LEFT_KEY ) , identity(\"right_key\") , identity(suffix) ')")
-            query(f"INSERT INTO dates.three_text SELECT '{first}'::text, "
-                  f"CASE WHEN i = 3 THEN '{first}' ELSE '{second}' END::text, "
-                  f"CASE WHEN i = 2 THEN '{second}' ELSE '{first}' END::text, i "
-                  "FROM generate_series(1::bigint, 4::bigint) AS input(i)")
-    finally:
-        query('RESET lemo.query_partitions')
+            query("CREATE TABLE dates.day_region (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
+                  "WITH (lemo_partition_spec = 'day(event_ts), identity(region)')")
+        query('SET lemo.query_partitions=1')
+        try:
+            if seed_day_region:
+                query("INSERT INTO dates.day_region SELECT "
+                      "CASE WHEN i = 5 THEN NULL WHEN i = 2 THEN 'b' ELSE 'a' END::text, "
+                      "CASE i WHEN 1 THEN TIMESTAMPTZ '1970-01-01 07:59:59.999999+08' "
+                      "WHEN 2 THEN TIMESTAMPTZ '1969-12-31 10:00:00+00' "
+                      "WHEN 3 THEN TIMESTAMPTZ '1969-12-31 00:00:00+00' "
+                      "WHEN 4 THEN TIMESTAMPTZ '1970-01-01 08:00:00+08' END, i "
+                      "FROM generate_series(1::bigint, 5::bigint) AS input(i)")
+            if seed_three_text:
+                query("CREATE TABLE dates.three_text (left_key TEXT, right_key TEXT, suffix TEXT, v BIGINT) "
+                      "WITH (lemo_partition_spec = ' identity( LEFT_KEY ) , identity(\"right_key\") , identity(suffix) ')")
+                query(f"INSERT INTO dates.three_text SELECT '{first}'::text, "
+                      f"CASE WHEN i = 3 THEN '{first}' ELSE '{second}' END::text, "
+                      f"CASE WHEN i = 2 THEN '{second}' ELSE '{first}' END::text, i "
+                      "FROM generate_series(1::bigint, 4::bigint) AS input(i)")
+        finally:
+            query('RESET lemo.query_partitions')
+
+    if prepare_only:
+        return
 
     for table, fields, expected in [
         ('day_region', [('event_ts', 'day'), ('region', 'identity')],

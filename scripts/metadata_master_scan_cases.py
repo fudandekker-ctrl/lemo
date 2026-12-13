@@ -151,7 +151,7 @@ def verify_partition_hash_join(root, query, sql, expected):
     return {'rows': rows, 'inputs': inputs, 'blocks': blocks, 'join_stage': completed[-1]}
 
 
-def exercise_partition_key_operations(root, query, location, client, case=None):
+def exercise_partition_key_operations(root, query, location, client, case=None, *, prepared=False, prepare_only=False, fixture_root=None):
     from metadata_partition_sql_cases import (
         BINARY_KEYS, DECIMAL_KEYS, TEXT_KEYS, TIMESTAMP_KEYS, TIMESTAMPTZ_KEYS, UUID_KEYS,
         binary_sql, exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
@@ -198,31 +198,34 @@ def exercise_partition_key_operations(root, query, location, client, case=None):
         raise ValueError(f'Unknown Iceberg partition key operation: {case}')
     table_filter, operation_filter = table_cases.get(case, (None, None))
 
-    if table_filter in (None, 'events'):
-        exercise_date(query, location)
-    else:
-        query('CREATE SCHEMA dates')
-    if table_filter in (None, 'day_timestamps', 'day_instants'):
-        exercise_day(query, location)
-    if table_filter in (None, 'integers', 'bigints'):
-        exercise_integer(query, location)
-    if table_filter in (None, 'strings'):
-        exercise_text(query, location)
-    if table_filter in (None, 'booleans', 'decimals9', 'decimals18', 'decimals38'):
-        exercise_boolean_decimal(query, location)
-    if table_filter in (None, 'timestamps', 'instants', 'blobs', 'reals', 'doubles'):
-        exercise_temporal_binary_float(query, location)
-    if table_filter in (None, 'times', 'uuids', 'shortints'):
-        exercise_time_uuid_smallint(query, location, client)
-    if table_filter in (None, 'bigints'):
-        query("CREATE TABLE dates.bigints (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-        query('INSERT INTO dates.bigints SELECT part_key::bigint, v FROM dates.integers')
-    if table_filter in (None, 'day_instants'):
-        query("INSERT INTO dates.day_instants SELECT TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', "
-              "user_id FROM business.input WHERE user_id = 1")
+    if not prepared:
+        if table_filter in (None, 'events'):
+            exercise_date(query, location)
+        else:
+            query('CREATE SCHEMA dates')
+        if table_filter in (None, 'day_timestamps', 'day_instants'):
+            exercise_day(query, location)
+        if table_filter in (None, 'integers', 'bigints'):
+            exercise_integer(query, location)
+        if table_filter in (None, 'strings'):
+            exercise_text(query, location)
+        if table_filter in (None, 'booleans', 'decimals9', 'decimals18', 'decimals38'):
+            exercise_boolean_decimal(query, location)
+        if table_filter in (None, 'timestamps', 'instants', 'blobs', 'reals', 'doubles'):
+            exercise_temporal_binary_float(query, location)
+        if table_filter in (None, 'times', 'uuids', 'shortints'):
+            exercise_time_uuid_smallint(query, location, client)
+        if table_filter in (None, 'bigints'):
+            query("CREATE TABLE dates.bigints (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+            query('INSERT INTO dates.bigints SELECT part_key::bigint, v FROM dates.integers')
+        if table_filter in (None, 'day_instants'):
+            query("INSERT INTO dates.day_instants SELECT TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', "
+                  "user_id FROM business.input WHERE user_id = 1")
+    if prepare_only:
+        return
     query("SET TimeZone='UTC'")
     query('SET lemo.query_partitions=3')
-    coordinator_log, = root.glob('coordinator-*.log')
+    coordinator_log, = (root if fixture_root is None else fixture_root).glob('coordinator-*.log')
     evidence = {}
     failures = []
     for table, sizes in groups.items():
@@ -436,9 +439,10 @@ def seed_partition_cases(query):
     query('INSERT INTO prune.events SELECT user_id,user_id FROM business.input WHERE user_id = 2 OR user_id IS NULL')
 
 
-def partition_cases(root, query, case=None):
-    seed_partition_cases(query)
-    log, = root.glob('coordinator-*.log')
+def partition_cases(root, query, case=None, *, prepared=False, fixture_root=None):
+    if not prepared:
+        seed_partition_cases(query)
+    log, = (root if fixture_root is None else fixture_root).glob('coordinator-*.log')
     # Counts, selected files, whether a domain was applied, and whether a
     # complete manifest must also be skipped for this fixture.
     cases = [

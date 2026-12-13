@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 import pytest
 
@@ -18,11 +19,16 @@ from spark_sql_range_cases import RANGE_ERRORS, RANGE_RESULTS
 from spark_sql_select_cases import SPARK_SQL_CASES, UNORDERED_SET_CASES, verify_sql
 
 
-def spark_cluster_resources(e2e_command, *, writable=False, session_sources=False):
+def spark_cluster_resources(e2e_command, *, writable=False, session_sources=False, shared_info=None):
     data_python, executable = e2e_command
     binary = Path(executable).resolve()
     root = Path(tempfile.mkdtemp(prefix='spark-sql-slice-', dir=Path(__file__).resolve().parents[1] / 'runs'))
     children = []
+    timing=None
+    if shared_info is not None:
+        from e2e_shared_environment import FixtureTimings
+        timing=FixtureTimings(root)
+        shared_info.update(root=root,binary=binary,children=children,cleanup_confirmed=False,timing=timing)
     try:
         subprocess.run([data_python, str(Path(__file__).with_name('spark_sql_cluster_fixture.py')), str(root)],
                        check=True)
@@ -30,6 +36,9 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
         if writable:
             schemas, extra_sources = prepare_insert(binary, root, children)
             settings = start_cluster(binary, root, children, facts, extra_sources)
+            if shared_info is not None:
+                shared_info.update(settings=settings)
+                timing.switch('shared_environment')
             yield insert_cli(binary, settings, schemas)
         else:
             extra_sources = ('--shared-table', f'showdb.slice_source={facts[0]}') if session_sources else ()
@@ -40,7 +49,14 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
             else:
                 yield binary, settings, data_python, facts
     finally:
-        close_cluster(root, children)
+        try:
+            if timing:timing.switch('environment_cleanup')
+            close_cluster(root, children)
+            if shared_info is not None:
+                assert all(child.poll() is not None for child in children), 'Shared Spark children remain alive'
+                shared_info['cleanup_confirmed']=True
+        finally:
+            if timing:timing.finish('closed' if shared_info.get('cleanup_confirmed') else 'cleanup-unconfirmed')
 
 
 @pytest.fixture(scope='session')
@@ -53,9 +69,54 @@ def spark_session(e2e_command):
     yield from spark_cluster_resources(e2e_command, session_sources=True)
 
 
+@pytest.fixture(scope='session')
+def shared_writer_owner(e2e_command):
+    from spark_sql_shared_writer import SharedSparkWriter
+    owner=SharedSparkWriter(lambda info: spark_cluster_resources(e2e_command,writable=True,shared_info=info))
+    try:yield owner
+    finally:owner.close()
+
+
 @pytest.fixture
-def spark_writer(e2e_command):
-    yield from spark_cluster_resources(e2e_command, writable=True)
+def spark_writer(e2e_command, request, record_property, shared_writer_owner):
+    from resident_shared_cases import SHARED_SPARK_REJECTIONS
+    case=request.node.callspec.params['case_id']
+    enabled=os.environ.get('LEMO_E2E_SHARED_ENVIRONMENTS','1')
+    if enabled not in ('0','1'):raise ValueError('LEMO_E2E_SHARED_ENVIRONMENTS must be 0 or 1')
+    if enabled=='0' or case not in SHARED_SPARK_REJECTIONS:
+        shared_writer_owner.close()
+        yield from spark_cluster_resources(e2e_command,writable=True)
+        return
+    owner=shared_writer_owner
+    began=time.monotonic();prepared=executed=None;root=None
+    try:
+        runner=owner.acquire()
+        root=owner.info['root']
+        record_property('fixture',str(root))
+        prepared=time.monotonic()
+        yield runner
+        executed=time.monotonic()
+        owner.verify()
+        index=request.session.items.index(request.node)
+        following=request.session.items[index+1] if index+1<len(request.session.items) else None
+        next_case=getattr(following,'callspec',None)
+        next_case=next_case.params.get('case_id') if next_case else None
+        # Pytest resumes yield fixtures normally even when the call failed.
+        # The runner records its call report before fixture teardown begins.
+        if getattr(request.node,'_lemo_case_failed',True) or next_case not in SHARED_SPARK_REJECTIONS:
+            owner.close()
+    except BaseException:
+        owner.discard()
+        raise
+    finally:
+        root=root or owner.info.get('root')
+        if root:
+            now=time.monotonic();prepared=prepared or now;executed=executed or now
+            phases={'case_preparation':prepared-began,'case_execution':executed-prepared,'case_cleanup':now-executed}
+            record_property('seconds_by_phase',json.dumps(phases))
+            folder=root/'shared-cases';folder.mkdir(exist_ok=True)
+            (folder/(case+'.json')).write_text(json.dumps({'case':case,
+                'call_failed':getattr(request.node,'_lemo_case_failed',True),'seconds_by_phase':phases},indent=2)+'\n')
 
 
 @pytest.mark.parametrize('case_id', INSERT_ENTRY_CASES['spark_sql_insert'])
