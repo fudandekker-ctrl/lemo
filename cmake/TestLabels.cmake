@@ -8,6 +8,11 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  pg_backend_contract
+  pg_session
+  pg_gateway_runtime
+  pg_adapter_contract
+  pg_gateway_contract
   dataset_input_snapshot dataset_job_rebinding dataset_location_rejections dataset_snapshot_lifetime
   task_transition_execution task_transition_fetch task_transition_infrastructure
   parameter_spellings_alias_conflict parameter_spellings_repeatable parameter_spellings_role_isolation parameter_spellings_unknown
@@ -336,6 +341,7 @@ lemo_label_tests(ut
   task_protocol log_record transport_channel_cache
 )
 lemo_label_tests(it
+  pg_gateway_transport
   native_range_limit_copy
   native_range_region_contract native_range_read_lifecycle
   metadata_planning explicit_release
@@ -497,6 +503,8 @@ lemo_label_tests(it
 
 )
 lemo_label_tests(e2e
+  pg_iceberg_schema_recovery
+  pg_iceberg_create_recovery
   pg_iceberg_tpcds_nightly_partition
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
@@ -599,6 +607,14 @@ lemo_label_tests(worker
   worker_execution  worker_resources worker_memory_budget
 )
 lemo_label_tests(frontend
+  pg_iceberg_schema_recovery
+  pg_iceberg_create_recovery
+  pg_gateway_transport
+  pg_backend_contract
+  pg_session
+  pg_gateway_runtime
+  pg_adapter_contract
+  pg_gateway_contract
   pg_adapter_missing_block pg_adapter_null_query pg_adapter_source_count pg_session_partitions pg_session_principal
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
@@ -641,6 +657,8 @@ lemo_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 lemo_label_tests(table
+  pg_iceberg_schema_recovery
+  pg_iceberg_create_recovery
   catalog_write_abort_restart catalog_write_payload_conflict catalog_write_reservation_rollback transaction_admission_identity transaction_admission_mode transaction_admission_revision
   metadata_read_scope
   catalog_contracts internal_metadata_contracts catalog_client_api

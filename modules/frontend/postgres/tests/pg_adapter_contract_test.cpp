@@ -1,0 +1,232 @@
+#include "gtest_runner.hpp"
+#include "lemo/frontend/pg_bridge.h"
+#include "lemo/plan/statement.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include <memory>
+#include <string>
+
+namespace {
+using Plan = std::unique_ptr<void, decltype(&lemo_pg_plan_free)>;
+using Analysis = std::unique_ptr<void, decltype(&lemo_pg_native_analysis_result_free)>;
+
+struct QueryFixture {
+    LemoPgNativeBlock block{};
+    LemoPgQuery query{};
+    LemoPgError error{};
+    QueryFixture() {
+        query.native_blocks = query.native_root = 1;
+        query.native_block = &block;
+    }
+    Plan adapt() { return Plan(lemo_pg_adapt_native_query(&query, &error), lemo_pg_plan_free); }
+};
+
+TEST(PgAdapterContract, BindingIdentityAndFieldBounds) {
+    lemo::SourceBinding source{"catalog.ns.orders",
+        {{9, "id", {lemo::TypeKind::Integer}, false},
+         {42, "amount", {lemo::TypeKind::Decimal, 12, 3}, true}},
+        lemo::SourceSnapshot{"table-orders", 3, "/tmp/orders-metadata", 7}};
+    const auto wire = lemo::encode_source_binding(source);
+    LemoPgError error{};
+    Plan plan(lemo_pg_binding(wire.c_str(), &error), lemo_pg_plan_free);
+    ASSERT_TRUE(plan) << error.message;
+    EXPECT_STREQ(lemo_pg_source_name(plan.get()), "catalog.ns.orders");
+    EXPECT_STREQ(lemo_pg_source_table_id(plan.get()), "table-orders");
+    EXPECT_EQ(lemo_pg_field_count(plan.get()), 2u);
+    LemoPgField field{};
+    ASSERT_EQ(lemo_pg_field(plan.get(), 1, &field), 1);
+    EXPECT_EQ(field.id, 42u);
+    EXPECT_STREQ(field.name, "amount");
+    EXPECT_EQ(field.type, unsigned(lemo::TypeKind::Decimal));
+    EXPECT_EQ(field.precision, 12u);
+    EXPECT_EQ(field.scale, 3u);
+    EXPECT_TRUE(field.nullable);
+    EXPECT_EQ(lemo_pg_field(plan.get(), 2, &field), 0);
+    EXPECT_EQ(lemo_pg_field(plan.get(), 0, nullptr), 0);
+    EXPECT_EQ(lemo_pg_field(nullptr, 0, &field), 0);
+    EXPECT_EQ(lemo_pg_field_count(nullptr), 0u);
+    EXPECT_EQ(lemo_pg_source_name(nullptr), nullptr);
+    EXPECT_STREQ(lemo_pg_source_table_id(nullptr), "");
+    source.snapshot.reset();
+    const auto unversioned_wire = lemo::encode_source_binding(source);
+    Plan unversioned(lemo_pg_binding(unversioned_wire.c_str(), &error), lemo_pg_plan_free);
+    ASSERT_TRUE(unversioned) << error.message;
+    EXPECT_STREQ(lemo_pg_source_table_id(unversioned.get()), "");
+    QueryFixture query;
+    auto executable = query.adapt();
+    ASSERT_TRUE(executable);
+    EXPECT_EQ(lemo_pg_source_name(executable.get()), nullptr);
+    EXPECT_STREQ(lemo_pg_source_table_id(executable.get()), "");
+}
+
+TEST(PgAdapterContract, AnalysisCountsTypesAndOutputBounds) {
+    lemo::NativeAnalysisResult result{
+        {{"amount", {0, "DECIMAL(12,3)", lemo::DataType{lemo::TypeKind::Decimal, 12, 3}}},
+         {"opaque", {0, "HUGEINT", {}}}},
+        {{7, "HUGEINT", {}}, {11, "BOOLEAN", lemo::DataType{lemo::TypeKind::Boolean}}}};
+    const auto wire = lemo::encode_native_analysis_result(result);
+    LemoPgError error{};
+    Analysis analysis(lemo_pg_native_analysis_result(wire.c_str(), &error), lemo_pg_native_analysis_result_free);
+    ASSERT_TRUE(analysis) << error.message;
+    EXPECT_EQ(lemo_pg_native_analysis_field_count(analysis.get()), 2u);
+    EXPECT_EQ(lemo_pg_native_analysis_expression_count(analysis.get()), 2u);
+    EXPECT_EQ(lemo_pg_native_analysis_field_count(nullptr), 0u);
+    EXPECT_EQ(lemo_pg_native_analysis_expression_count(nullptr), 0u);
+    LemoPgField field{};
+    const char *kernel = nullptr;
+    int public_type = -1;
+    ASSERT_EQ(lemo_pg_native_analysis_field(analysis.get(), 0, &field, &kernel, &public_type), 1);
+    EXPECT_EQ(field.id, 1u);
+    EXPECT_STREQ(field.name, "amount");
+    EXPECT_STREQ(kernel, "DECIMAL(12,3)");
+    EXPECT_EQ(public_type, 1);
+    EXPECT_EQ(field.precision, 12u);
+    EXPECT_EQ(field.scale, 3u);
+    ASSERT_EQ(lemo_pg_native_analysis_field(analysis.get(), 1, &field, &kernel, &public_type), 1);
+    EXPECT_EQ(public_type, 0);
+    EXPECT_STREQ(kernel, "HUGEINT");
+    EXPECT_EQ(field.precision, 0u); // Must not retain the previous public type.
+    EXPECT_EQ(field.scale, 0u);
+    ASSERT_EQ(lemo_pg_native_analysis_expression(analysis.get(), 1, &field, &kernel, &public_type), 1);
+    EXPECT_EQ(field.id, 11u);
+    EXPECT_EQ(field.type, unsigned(lemo::TypeKind::Boolean));
+    EXPECT_STREQ(field.name, "");
+    EXPECT_EQ(public_type, 1);
+    ASSERT_EQ(lemo_pg_native_analysis_expression(analysis.get(), 0, &field, &kernel, &public_type), 1);
+    EXPECT_EQ(field.id, 7u);
+    EXPECT_EQ(public_type, 0);
+    for (bool expression : {false, true}) {
+        const auto read = expression ? lemo_pg_native_analysis_expression : lemo_pg_native_analysis_field;
+        EXPECT_EQ(read(nullptr, 0, &field, &kernel, &public_type), 0);
+        EXPECT_EQ(read(analysis.get(), 2, &field, &kernel, &public_type), 0);
+        EXPECT_EQ(read(analysis.get(), 0, nullptr, &kernel, &public_type), 0);
+        EXPECT_EQ(read(analysis.get(), 0, &field, nullptr, &public_type), 0);
+        EXPECT_EQ(read(analysis.get(), 0, &field, &kernel, nullptr), 0);
+    }
+}
+
+TEST(PgAdapterContract, WireLimitsRejectAndRecover) {
+    LemoPgError error{};
+    const std::string oversized(512 * 1024 + 1, 'x');
+    for (auto decode : {lemo_pg_decode_plan, lemo_pg_binding}) {
+        for (const char *wire : {static_cast<const char *>(nullptr), oversized.c_str()}) {
+            Plan plan(decode(wire, &error), lemo_pg_plan_free);
+            EXPECT_FALSE(plan);
+            EXPECT_STREQ(error.sqlstate, "0A000");
+            EXPECT_STREQ(error.message, "invalid binding wire size");
+        }
+    }
+    for (const char *wire : {static_cast<const char *>(nullptr), oversized.c_str()}) {
+        Analysis value(lemo_pg_native_analysis_result(wire, &error), lemo_pg_native_analysis_result_free);
+        EXPECT_FALSE(value);
+        EXPECT_STREQ(error.sqlstate, "0A000");
+        EXPECT_STREQ(error.message, "native analysis result wire limit");
+    }
+    QueryFixture query;
+    auto plan = query.adapt();
+    ASSERT_TRUE(plan) << query.error.message;
+    Plan recovered(lemo_pg_decode_plan(lemo_pg_plan_wire(plan.get()), &error), lemo_pg_plan_free);
+    ASSERT_TRUE(recovered) << error.message;
+    EXPECT_STREQ(lemo_pg_plan_wire(recovered.get()), lemo_pg_plan_wire(plan.get()));
+    EXPECT_EQ(lemo_pg_plan_wire(nullptr), nullptr);
+    lemo_pg_plan_free(nullptr);
+    lemo_pg_native_analysis_result_free(nullptr);
+}
+
+TEST(PgAdapterContract, DeleteAndUpdatePreserveStableFieldIdentity) {
+    LemoPgError error{};
+    const lemo::SourceBinding target{"orders",
+        {{42, "id", {lemo::TypeKind::BigInt}, false},
+         {99, "value", {lemo::TypeKind::BigInt}, true}},
+        lemo::SourceSnapshot{"table-orders", 3, "/tmp/orders-metadata", 7}};
+    const auto source = lemo::encode_source_binding(target);
+    for (int updating : {0, 1}) {
+        auto query = lemo::rewrite_files_query(target);
+        auto &block = query.native_blocks.front();
+        lemo::BoundExpression predicate{lemo::ExpressionKind::Compare, {lemo::TypeKind::Boolean}, true};
+        predicate.name = "=";
+        predicate.children = {block.projections[0].expression, lemo::integer_expression(-7)};
+        const auto match = std::make_shared<const lemo::BoundExpression>(predicate);
+        if (updating) {
+            lemo::BoundExpression assignment{lemo::ExpressionKind::Case, {lemo::TypeKind::BigInt}, true};
+            assignment.children = {match, lemo::integer_expression(9), block.projections[1].expression};
+            block.projections[1].expression = std::make_shared<const lemo::BoundExpression>(assignment);
+            block.projections.push_back({"match", match});
+            block.output_schema.push_back({100, "match", {lemo::TypeKind::Boolean}, false});
+        } else {
+            lemo::BoundExpression truth{lemo::ExpressionKind::BooleanLiteral, {lemo::TypeKind::Boolean}, false};
+            truth.integer = 1;
+            lemo::BoundExpression keep{lemo::ExpressionKind::Scalar, {lemo::TypeKind::Boolean}, false};
+            keep.name = "distinct_from";
+            keep.children = {match, std::make_shared<const lemo::BoundExpression>(truth)};
+            block.filter = std::make_shared<const lemo::BoundExpression>(keep);
+        }
+        const auto wire = lemo::encode_native_query(query);
+        Plan plan(lemo_pg_delete_plan(wire.c_str(), source.c_str(), "id", -7,
+                                     updating, &error), lemo_pg_plan_free);
+        ASSERT_TRUE(plan) << error.message;
+        const auto statement = lemo::decode_statement(lemo_pg_plan_wire(plan.get()));
+        ASSERT_TRUE(statement.insert_target);
+        ASSERT_TRUE(statement.cow_delete);
+        EXPECT_EQ(statement.cow_delete->field_id, 42u);
+        EXPECT_EQ(statement.cow_delete->value, -7);
+        EXPECT_EQ(statement.cow_update, bool(updating));
+        EXPECT_EQ(lemo_pg_field_count(plan.get()), 0u);
+    }
+    const auto wire = lemo::encode_native_query(lemo::rewrite_files_query(target));
+    Plan rejected(lemo_pg_delete_plan(wire.c_str(), source.c_str(), "missing", 0,
+                                     0, &error), lemo_pg_plan_free);
+    EXPECT_FALSE(rejected);
+    EXPECT_STREQ(error.sqlstate, "0A000");
+    EXPECT_STREQ(error.message, "DELETE field missing");
+}
+TEST(PgAdapterContract, InsertPartitionModesAndDecodedResultSchema) {
+    const lemo::SourceBinding target{"orders",
+        {{42, "id", {lemo::TypeKind::BigInt}, false}},
+        lemo::SourceSnapshot{"table-orders", 3, "/tmp/orders-metadata", 7}};
+    const auto source = lemo::encode_source_binding(target);
+    const auto query = lemo::encode_native_query(lemo::rewrite_files_query(target));
+    LemoPgError error{};
+    for (const char *partitions : {static_cast<const char *>(nullptr), "-7 0 99"}) {
+        Plan plan(lemo_pg_insert_plan(query.c_str(), source.c_str(), partitions, &error), lemo_pg_plan_free);
+        ASSERT_TRUE(plan) << error.message;
+        const auto statement = lemo::decode_statement(lemo_pg_plan_wire(plan.get()));
+        ASSERT_TRUE(statement.insert_target);
+        EXPECT_EQ(statement.insert_target->snapshot->table_id, "table-orders");
+        EXPECT_EQ(statement.overwrite_partitions, partitions ? std::vector<int64_t>({-7, 0, 99}) : std::vector<int64_t>{});
+        EXPECT_EQ(lemo_pg_field_count(plan.get()), 0u);
+        Plan decoded(lemo_pg_decode_plan(lemo_pg_plan_wire(plan.get()), &error), lemo_pg_plan_free);
+        ASSERT_TRUE(decoded) << error.message;
+        EXPECT_EQ(lemo_pg_field_count(decoded.get()), 0u);
+        EXPECT_STREQ(lemo_pg_plan_wire(decoded.get()), lemo_pg_plan_wire(plan.get()));
+    }
+    for (const char *partitions : {"", "1 invalid", "1 1"}) {
+        Plan plan(lemo_pg_insert_plan(query.c_str(), source.c_str(), partitions, &error), lemo_pg_plan_free);
+        EXPECT_FALSE(plan);
+        EXPECT_STREQ(error.sqlstate, "0A000");
+    }
+}
+
+TEST(PgAdapterContract, SignatureRejectsMissingOrAnalysisHandleAndRecovers) {
+    QueryFixture fixture;
+    auto executable = fixture.adapt();
+    ASSERT_TRUE(executable) << fixture.error.message;
+    const std::string wire = lemo_pg_plan_wire(executable.get());
+    EXPECT_EQ(lemo_pg_native_signature(nullptr, executable.get(), &fixture.error), 0);
+    EXPECT_STREQ(fixture.error.sqlstate, "0A000");
+    EXPECT_EQ(lemo_pg_native_signature(wire.c_str(), nullptr, &fixture.error), 0);
+    Plan analysis(lemo_pg_adapt_native_analysis(&fixture.query, &fixture.error), lemo_pg_plan_free);
+    ASSERT_TRUE(analysis) << fixture.error.message;
+    EXPECT_EQ(lemo_pg_field_count(analysis.get()), 0u);
+    LemoPgField field{};
+    EXPECT_EQ(lemo_pg_field(analysis.get(), 0, &field), 0);
+    EXPECT_EQ(lemo_pg_native_signature(wire.c_str(), analysis.get(), &fixture.error), 0);
+    EXPECT_STREQ(fixture.error.message, "missing native signature or analysis template");
+    EXPECT_EQ(lemo_pg_native_signature(wire.c_str(), executable.get(), &fixture.error), 1);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

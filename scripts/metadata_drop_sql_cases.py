@@ -107,24 +107,36 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
     query('BEGIN')
     failed(drop, '25001')
     query('ROLLBACK')
-    query('CREATE TABLE public.drop_local_control (id integer)')
+    # An independent FDW provides a real unmanaged relation without executing
+    # local user data or requiring a second storage implementation.
+    query('CREATE FOREIGN DATA WRAPPER drop_control_fdw NO HANDLER')
+    query('CREATE SERVER drop_control_server FOREIGN DATA WRAPPER drop_control_fdw')
+    query('CREATE FOREIGN TABLE public.drop_local_control (id integer) SERVER drop_control_server')
     try:
         for sql in ('DROP TABLE ' + relation + ' CASCADE',
                     'DROP TABLE IF EXISTS ' + relation,
                     'DROP TABLE ' + relation + ', public.drop_local_control',
                     'DROP TABLE public.drop_local_control, ' + relation):
-            rows, errors, description, _ = client.query(sql)
+            returned_rows, errors, description, _ = client.query(sql)
             assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-            assert rows == [] and description is None and client.tags == [], (
-                sql, rows, description, client.tags,
+            assert returned_rows == [] and description is None and client.tags == [], (
+                sql, returned_rows, description, client.tags,
             )
             assert query('EXECUTE drop_plan') == [['3']], sql
-            assert query('SELECT COUNT(*) FROM public.drop_local_control') == [['0']], sql
+            assert query("SELECT c.relkind,pg_catalog.format_type(a.atttypid,NULL),w.fdwname "
+                         "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid "
+                         "JOIN pg_catalog.pg_foreign_table f ON f.ftrelid=c.oid "
+                         "JOIN pg_catalog.pg_foreign_server s ON s.oid=f.ftserver "
+                         "JOIN pg_catalog.pg_foreign_data_wrapper w ON w.oid=s.srvfdw "
+                         "WHERE c.oid='public.drop_local_control'::pg_catalog.regclass "
+                         "AND a.attname='id' AND NOT a.attisdropped") == [['f','integer','drop_control_fdw']], sql
             assert rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'") == [
                 (first_id, first_head)
             ], sql
     finally:
-        query('DROP TABLE IF EXISTS public.drop_local_control')
+        query('DROP FOREIGN TABLE IF EXISTS public.drop_local_control')
+        query('DROP SERVER drop_control_server')
+        query('DROP FOREIGN DATA WRAPPER drop_control_fdw')
 
     client.socket.sendall(packet(b'P', ('drop_stmt\0SELECT user_id FROM ' + relation + '\0').encode() + struct.pack('!H', 0)) +
                           packet(b'B', b'drop_portal\0drop_stmt\0' + struct.pack('!HHH', 0, 0, 0)) +

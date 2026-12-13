@@ -50,7 +50,13 @@ def main():
     partition_key_operations = '--partition-key-operations' in sys.argv
     if partition_key_operations:
         sys.argv.remove('--partition-key-operations')
-    sql_only = '--sql-ddl-only' in sys.argv
+    create_recovery_only = '--create-recovery-only' in sys.argv
+    if create_recovery_only:
+        sys.argv.remove('--create-recovery-only')
+    schema_recovery_only = '--schema-recovery-only' in sys.argv or create_recovery_only
+    if '--schema-recovery-only' in sys.argv:
+        sys.argv.remove('--schema-recovery-only')
+    sql_only = '--sql-ddl-only' in sys.argv or schema_recovery_only
     tpcds_nightly = '--tpcds-nightly-partition' in sys.argv
     tpcds_partition = '--tpcds-partition' in sys.argv or tpcds_nightly
     pruning_suite = os.environ.get('LEMO_ICEBERG_PRUNING_SF10_SOURCE') if tpcds_nightly else None
@@ -569,7 +575,7 @@ def main():
             run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = new_ddl_client()
-        if sql_only:
+        if sql_only and not schema_recovery_only:
             from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
                                                       exercise_interleaved_append, exercise_temporal_binary_float,
                                                       exercise_text, exercise_time_uuid_smallint)
@@ -1784,7 +1790,8 @@ def main():
                 workers[index]=worker
             from metadata_create_sql_cases import exercise as exercise_create
             exercise_create(binary, endpoint, store, root, schema, run, query, client, new_ddl_client,
-                            faults, restart_ddl_frontend, restart_metadata, restart_master, reads_drained)
+                            faults, restart_ddl_frontend, restart_metadata, restart_master, reads_drained,
+                            recovery_only=create_recovery_only)
             partition = None
             if real_hdfs:
                 from metadata_partition_sql_cases import exercise as exercise_partition
@@ -1792,6 +1799,7 @@ def main():
                                                new_ddl_client, faults, restart_metadata,
                                                dict(zip(worker_endpoints, workers)), replace_worker)
             (root / 'result.json').write_text(json.dumps({'status': 'passed', 'sql_ddl': True,
+                'schema_recovery_only': schema_recovery_only, 'create_recovery_only': create_recovery_only,
                 'real_hadoop': real_hdfs, 'identity_partition': partition}, indent=2) + '\n')
             print('PASS SQL optional-column DDL / PG mapping / plans / crash recovery')
             return

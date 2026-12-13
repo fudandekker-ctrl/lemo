@@ -230,9 +230,15 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
         assert errors and errors[0]['C'] == state, (ddl, errors)
         assert not rows and description is None and client.tags == [], (ddl, rows, description, client.tags)
         assert head() == sql_after, ddl
-    assert query("SELECT column_name,is_nullable,data_type,column_default FROM information_schema.columns "
-                 "WHERE table_schema='business' AND table_name='schema_orders' "
-                 "AND column_name IN ('extra','forbidden','another')") == [['extra', 'YES', 'bigint', None]]
+    # Inspect the same plain BIGINT column contract directly: information_schema
+    # invokes non-pg_catalog helpers outside the current local execution guard.
+    assert query("SELECT a.attname,CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,"
+                 "pg_catalog.format_type(a.atttypid,NULL),pg_catalog.pg_get_expr(d.adbin,d.adrelid) "
+                 "FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d "
+                 "ON d.adrelid=a.attrelid AND d.adnum=a.attnum "
+                 "WHERE a.attrelid='business.schema_orders'::pg_catalog.regclass "
+                 "AND a.attnum>0 AND NOT a.attisdropped "
+                 "AND a.attname IN ('extra','forbidden','another')") == [['extra', 'YES', 'bigint', None]]
     missing = 'ALTER TABLE business.missing_schema_orders ADD COLUMN extra bigint'
     rows, errors, description, _ = client.query(missing)
     assert [error['C'] for error in errors] == ['42P01'], (missing, errors)

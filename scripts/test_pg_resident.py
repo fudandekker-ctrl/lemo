@@ -2402,6 +2402,7 @@ print(json.dumps(result))
                 'WITH x AS MATERIALIZED (SELECT user_id AS k,CAST(user_id AS double precision) AS v FROM business.orders WHERE user_id<$1 UNION ALL SELECT a.user_id,(SELECT AVG(b.user_id) FROM business.orders b WHERE b.user_id<=a.user_id) FROM business.orders a WHERE a.user_id<$1) SELECT count(*) FROM x a JOIN x b ON a.k=b.k',
             ]
             evidence=[]
+            failures=[]
             for mode in ['force_generic_plan','force_custom_plan']:
                 query('SET plan_cache_mode='+mode)
                 for index,body in enumerate(bodies):
@@ -2417,15 +2418,26 @@ print(json.dumps(result))
                     for value in [4,0,None,2]:
                         argument='NULL' if value is None else str(value)
                         rows,errors,executed_desc,_=client.query('EXECUTE '+name+'('+argument+')')
-                        assert not errors and executed_desc==description,(mode,index,value,errors,executed_desc,description)
+                        # Record each independent mode/value case, then fail after writing evidence.
+                        if errors or executed_desc!=description:
+                            failures.append({'mode':mode,'query':index,'value':value,'stage':'execute',
+                                'errors':errors,'actual_description':executed_desc.hex() if executed_desc else None,
+                                'expected_description':description.hex()})
+                            evidence.append({'mode':mode,'query':index,'value':value,'status':'failed'})
+                            continue
                         oracle=body.replace('business.orders','read_parquet('+literal(file)+')')
                         expected=db.execute(oracle,[value]).fetchall()
                         def normalized(items):return Counter(tuple(None if v is None else 't' if v is True else 'f' if v is False else Decimal(str(v)) for v in row) for row in items)
-                        assert normalized(rows)==normalized(expected),(mode,body,value,rows,expected)
-                        evidence.append({'mode':mode,'query':index,'value':value,'rows':len(rows)})
+                        matched=normalized(rows)==normalized(expected)
+                        if not matched:
+                            failures.append({'mode':mode,'query':index,'value':value,'stage':'result',
+                                             'rows':repr(rows),'expected':repr(expected)})
+                        evidence.append({'mode':mode,'query':index,'value':value,'rows':len(rows),
+                                         'status':'passed' if matched else 'failed'})
                     query('DEALLOCATE '+name)
             query('SET plan_cache_mode=auto')
-            (root/'native-set-scope.json').write_text(json.dumps({'queries':evidence,'materialized_cte':True,'full_lexical_root':True},indent=2)+'\n')
+            (root/'native-set-scope.json').write_text(json.dumps({'queries':evidence,'failures':failures,'materialized_cte':True,'full_lexical_root':True},indent=2)+'\n')
+            assert not failures,failures
             print('PASS native set probe lexical CTE/SubLinks/generic/custom scopes',root)
             return
         if args.case=='native-analyzer':

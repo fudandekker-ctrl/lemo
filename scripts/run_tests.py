@@ -34,6 +34,7 @@ def foundation_only(selection, prepare_targets=()):
 
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
+    'pg_frontend_contracts': ('ut', 'test_pg_frontend_contracts.py'),
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
     'hdfs_writer_contract': ('it', 'test_hdfs_writer_contract.py'),
     'duckdb_initialization': ('tooling', 'test_duckdb_initialization.py'),
@@ -324,6 +325,7 @@ def parser():
     result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Select remote native tests: prepare-only builds; execute-only runs; check-only validates readiness without compilation')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
+    result.add_argument('--pg-coverage', action='store_true', help='Collect LLVM coverage for PostgreSQL frontend owners; use a dedicated --build-dir')
     result.add_argument('--core-coverage', action='store_true', help='Instrument core control-plane owners and collect LLVM coverage; use a dedicated --build-dir')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
@@ -609,10 +611,13 @@ class Runner:
                            '-DLEMO_GRPC_PREFIX=' + dependency_prefix,
                            '-DLEMO_FAST_DEBUG_LINK=' + ('ON' if self.args.debug_link_mode == 'fast' else 'OFF'),
                            *compiler_arguments]
-        coverage = getattr(self.args, 'core_coverage', False)
+        coverage = (getattr(self.args, 'core_coverage', False) or getattr(self.args, 'pg_coverage', False))
         if coverage and self.build == self.root / 'build/test-runner':
             raise EnvironmentError('--core-coverage requires a dedicated --build-dir')
-        cache_arguments.append('-DLEMO_CORE_COVERAGE=' + ('ON' if coverage else 'OFF'))
+        if self.args.pg_coverage and self.args.core_coverage:
+            raise EnvironmentError('Select only one of --pg-coverage and --core-coverage')
+        cache_arguments.append('-DLEMO_PG_COVERAGE=' + ('ON' if self.args.pg_coverage else 'OFF'))
+        cache_arguments.append('-DLEMO_CORE_COVERAGE=' + ('ON' if self.args.core_coverage else 'OFF'))
         self.report['build_cache'] = {'compiler_launcher': cache_launcher, 'grpc_prefix': dependency_prefix}
         cache_status = ('enabled' if cache_launcher else
                         'disabled by request' if self.args.compiler_cache == 'off' else
@@ -679,7 +684,8 @@ class Runner:
             if (saved.get('debug_link_mode', 'standard') != self.args.debug_link_mode
                     or saved.get('compiler_cache', '') != cache_launcher
                     or saved.get('script_tests_only', False) != script_tests_only
-                    or saved.get('core_coverage', False) != coverage
+                    or saved.get('core_coverage', False) != self.args.core_coverage
+                    or saved.get('pg_coverage', False) != self.args.pg_coverage
                     or saved.get('foundation_tests_only', False) != foundation_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
@@ -718,7 +724,7 @@ class Runner:
                 'compiler_cache': cache_launcher, 'debug_link_mode': self.args.debug_link_mode,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
                 'build_type': self.args.build_type, 'optimization': self.args.optimization, 'script_tests_only': script_tests_only,
-                'foundation_tests_only': foundation_tests_only, 'core_coverage': coverage,
+                'foundation_tests_only': foundation_tests_only, 'core_coverage': self.args.core_coverage, 'pg_coverage': self.args.pg_coverage,
                 'metadata_configuration': environment.metadata_configuration() if 'metadata' in features else None,
                 'registration': registrations}, indent=2) + '\n')
         if selection['metadata']:
@@ -763,7 +769,7 @@ class Runner:
         if not binaries:
             raise EnvironmentError('Core coverage requires native main tests')
         sources = [self.root / path for path in
-                   (self.root / 'cmake/core_coverage_sources.txt').read_text().splitlines() if path]
+                   (self.root / ('cmake/pg_coverage_sources.txt' if self.args.pg_coverage else 'cmake/core_coverage_sources.txt')).read_text().splitlines() if path]
         objects = [arg for binary in binaries[1:] for arg in ('-object', binary)]
         result = self.command([llvm_tool('llvm-cov'), 'export', binaries[0], *objects,
                                '-instr-profile=' + str(profdata), *sources], capture=True)
@@ -772,15 +778,16 @@ class Runner:
         data = json.loads(result.stdout)
         summaries = {item['filename']: item['summary'] for group in data['data']
                      for item in group['files']}
-        self.report['core_coverage'] = {
+        self.report['pg_coverage' if self.args.pg_coverage else 'core_coverage'] = {
             'export': str(exported), 'profile': str(profdata),
             'sources_sha256': {str(path): digest(path) for path in sources},
             'files': summaries,
-            'scope': 'Selected tests and four control-plane sources; absent sources have no linked instrumentation'}
+            'scope': 'Selected tests only; absent sources have no linked instrumentation',
+            'unlinked_sources': [str(path) for path in sources if str(path) not in summaries]}
 
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
-        if getattr(self.args, 'core_coverage', False):
+        if (getattr(self.args, 'core_coverage', False) or getattr(self.args, 'pg_coverage', False)):
             profiles = self.output / 'coverage' / 'profiles'
             profiles.mkdir(parents=True, exist_ok=True)
             env['LLVM_PROFILE_FILE'] = str(profiles / '%m-%p.profraw')
@@ -1021,7 +1028,7 @@ class Runner:
                 self.report['status'] = 'running'
                 phase_started = time.monotonic()
                 success = self.execute(environment, selection)
-                if getattr(self.args, 'core_coverage', False):
+                if (getattr(self.args, 'core_coverage', False) or getattr(self.args, 'pg_coverage', False)):
                     self.collect_core_coverage()
                 self.report['timings']['test_seconds'] = round(time.monotonic() - phase_started, 3)
                 self.report['status'] = 'passed' if success else 'test-failure'

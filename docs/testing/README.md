@@ -231,6 +231,41 @@ ParameterSpellings 私有头文件提取已获用户确认。类定义原样移�
 
 有界变异在独立完整源码副本中，分别关闭 TaskRuntime 的 cancel-first fence 与 Registry 的 registration 拒绝条件，正式 runner 的两个目标 case 均在预期断言失败；证据保存在上述目录的 mutation-evidence，原始报告同时保留。它只证明这两个断言能捕获对应突变，不是总体 mutation score。变异副本及构建已清理，回收 1,205,305,245 字节；主工作区源码未参与变异。独立 agent 静态审查已核对新增断言、注册、标签与覆盖率入口，未发现可操作问题；LLVM 运行结果、全部现有 UT 与完整 Worker/RPC 生命周期不在该静态审查结论内。
 
+<a id="pg-frontend-ut-completion"></a>
+#### PostgreSQL 前端 UT 完善
+
+目标状态：已完成（本轮直接 UT 范围）。用户最新明确本轮只完善直接 UT、必要的最小可测试性提取及目标 UT/覆盖率采集，E2E 放在后续修复；已有 E2E 失败保留记录，本轮不再追查、补测或修复，不将其作为继续扩展范围的理由。目标是完善 `modules/frontend/postgres` 的 UT，以行为契约与断言充分性判断完成；前一批 ABI/Python 补测仅是已有基础，不构成模块完成。覆盖率只用于定位待核查路径，不设覆盖率百分比完成门槛。范围包括两个 C++ ABI 实现、四个 PG backend C 实现，以及 `runtime/pg_frontend.py`、`runtime/catalog_binding.py` 的本地策略。固定 PG 内核与补丁不纳入 Lemo 自有代码插桩分母。采集方式见 [PG 覆盖率入口](runner.md#postgresql-前端覆盖率)。
+
+完成标准：
+
+- 每项生产职责明确输入、输出、不变量和调用方依赖的行为，具名用例直接调用生产实现，预期有独立依据。
+- 正常路径、边界与拒绝后无副作用有断言；Session/RPC 的查询和游标身份、状态通知、取消、重试、错误传播、流控及资源退出按实际行为补齐，不以空句柄和构造准入替代生命周期验证。
+- PG backend 的类型/参数、权限、Portal、目录事务及错误出口逐项核对可单测部分；确需真实 PG/RPC 的路径说明源码原因、具体测试及已有证据，不因依赖重就整体划出目标。
+- 审查断言能否发现对应行为被破坏；反例只违反目标条件，检查合法对照、失败后恢复以及必要的事件顺序。
+- 未覆盖、证据不足和机制未明确分别记录。本轮直接 UT 的必要行为或验证未完成时目标保持进行中；部分通过、静态审查和覆盖率提升均不构成模块完成。依赖真实 PG 的 E2E 缺口按用户最新范围明确留待后续，不声称直接 UT 已证明它们。
+- 集中完成代码、注册和文档及静态审查后，最后通过正式入口统一构建/测试，实际结果与模块完成判断分别报告。本目标不授权改变 PG Portal、RPC 或提交机制，普通兼容的私有可测试性整理不改变现有行为和状态所有者。
+
+| 生产职责 | 直接 UT（已通过的选定用例） | 真实交接与验收证据 |
+|---|---|---|
+| owned 查询、字段/作用域、类型和签名 | `pg_adapter` 保留既有语义组合；`pg_adapter_contract` 验来源/表/字段身份、analysis 计数与公开类型、wire 边界及失败恢复、DELETE/UPDATE/INSERT 模式和签名隔离；原三个 ABI 准入入口保留 | `pg_native_analyzer`、`pg_native_set_scope` 经 PG Query/ParamListInfo 进入 adapter，保护 DTO UT 无法证明的绑定交接 |
+| ABI 输入、读取上下文及 DDL 本地投影 | `pg_gateway_contract` 验非法准入、错误后恢复、来源 binding、DDL base/result 身份；两个 Session 构造准入保留 | `pg_gateway_transport` 新接入真实 gRPC 夹具；本地投影不证明远端提交 |
+| future/pipe、信号及异常 ABI | `pg_gateway_runtime` 验通知先于等待、重复通知与排空、非阻塞/CLOEXEC、销毁释放、helper 屏蔽信号与调用线程恢复、pending→success/failure、重复 poll、metadata 检查、销毁先等 helper、SQLSTATE/异常及错误缓冲区边界 | 生产 `RpcHandle` 已有请求回调为窄输入，不另造异步算法；真实 transport 完成和取消由 `pg_gateway_transport` 验证 |
+| Session 固定读取、身份、需求和退出 | `pg_session` 使用生产 `BasicSession<Client>` 和窄传输替身，验固定版本/表/Schema、读取重试、未知提交不重放、不伪造清理身份、状态错误、取批重试序号/游标、退避取消、错误 descriptor/batch、需求流控、空/NULL/NUL cell、排空/释放重试/独立 Session 取消、写确认矩阵与未知结果 operation | 别名仍固定 `ClusterClient`；`pg_gateway_transport` 验状态重试及长 fetch 续租；`pg_native_lifecycle` 验 PG 客户端取消和 Portal 生命周期 |
+| backend 类型与 GUC 准入 | `pg_backend_contract` 直接用 `field_contract.h`：全部 owned carrier、DECIMAL/UBigInt typmod 区别、unset/合法/非法 operation | `plan_adapter.c`、`resident.c` 保留 PG ERROR；真实类型定型/Describe 与 PG 缓存由 analyzer/Portal 场景验证 |
+| Portal 事务准入与标量可表示性 | 同一 backend UT 验只读事务/自动提交/隔离级别的拒绝顺序，写入必须可写自动提交，以及按字节范围检测 NUL | `runtime.c` 仍拥有 Portal/Slot、MemoryContext、DestReceiver、权限检查和 PG_TRY 清理；`pg_native_lifecycle` 的事务拒绝、部分 FETCH、取消后再用及客户端退出不可由纯策略 UT 替代 |
+| DDL 回包与目录恢复 | backend UT 分别破坏 operation/mapping/source/table 坐标，验证同名而不同身份不能匹配 | `ddl.c` 的目录锁/SPI、映射事务、持久 receipt 和确认需真实 PG/TM；`pg_iceberg_sql_ddl` 覆盖失败/回复丢失与映射恢复；helper 不代表已验证提交协议 |
+| PG Python 本地策略 | `pg_frontend_contracts` 验 quoting、CIDR、密码/环境、部署 ABI、init 无创建副作用；binding 字段域/唯一性、配置/名称拒绝先于 resolver、internal/external 组合保留身份 | 仅替换外部 resolver；真实启动、目录解析和存储读取分别归正式入口及其责任模块 |
+
+backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/ParseState、缓存计划与参数缺失/错误类型须由真实 backend 消费；`pg_portal_probe.c` 在正式 PG 夹具中检查 copyObject/nodeToString 的身份保持、Executor 围栏及参数错误。`runtime.c` 的 PG_TRY/MemoryContext/Slot、DestReceiver 和 ACL 依赖 PG 的所有权与 longjmp，不通过仿造 PG runtime 测试。`pg_resident_lifecycle.py` 已有 Bind/Describe 不提交、关闭未执行 Portal 清理和类型描述一致的具体断言；`test_pg_internal.py` 已有拒绝显式写事务、PREPARE 后撤权、列级 ACL 与目标版本无变化断言。`test_pg_iceberg.py --sql-ddl-only` 的 SchemaControl 代理在真实 TM/PG 交接处注入回复丢失与确认围栏。上述边界区分源码断言与实际运行结果，运行状态见下文；依赖真实 PG 的后续修复按用户最新范围留待 E2E 专项，不纳入本轮直接 UT 验收。
+
+`status_retry_contracts.hpp`、`result_event_contracts.hpp` 原先只有定义而无调用入口，不能作为已有 IT 证据；现已接入 `pg_gateway_transport`，两个真实 RPC case 已通过。其 HTTP/gRPC、信号和真实 backend 边界不与 UT 重复统计。
+
+私有提取保留同一生产实现：`pg_gateway_runtime.hpp` 保存原异步帮助和异常边界；`pg_session.hpp` 只将现有具体客户端参数化，生产仍使用 ClusterClient，poll/next/cell 由 C ABI 委派同一方法；`field_contract.h` 只承载原有纯准入与描述规则，PG 错误出口、目录提交及状态权威不变。固定 PostgreSQL 17.4 的 [xact.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/access/transam/xact.c) 已核对 IsTransactionBlock/IsInTransactionBlock 的只读状态观察；[numeric.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/adt/numeric.c) 已核对 make_numeric_typmod 的 precision/scale 与 VARHDRSZ 编码。Lemo 仍只传既有非负且不超过 38 的 scale，不宣称迁移 PG 全部 NUMERIC 域或事务机制。
+
+验证状态：生产 C++/PG 构建、11 个 C++ UT 入口（58 个具名 GoogleTest case 与五个原边界入口）、真实 RPC IT 的两个 case、9 个 Python UT、模块/文档与 runner 合同已通过。真实 PG 的 analyzer/lifecycle/network/internal 四项通过；SQL DDL 与 set-scope 两项在候选和 HEAD 控制制品上均失败，分别归 [Task83 空写入交接](../reference/protocols/task.md#task83-empty-table-output-handoff)及 [generic producer occurrence](../reference/rdd-core.md#generic-set-scope-producer-occurrence)，不在本目标自动实施机制修复。
+
+为取得被首个失败阻断的独立证据，新增 `pg_iceberg_schema_recovery --schema-recovery-only`，沿同一正式 fixture 验证 Schema 变更/映射/drop/create 恢复；原 `pg_iceberg_sql_ddl` 保留原全部分区类型场景和断言。`pg_native_set_scope` 改为记录所有 generic/custom、query/value 的独立结果后统一断言失败，原成功条件未放宽。组织补强已运行：set-scope 记录了完整 32 个组合（20 通过、12 失败），所有失败仍使入口非零退出。Schema 恢复组推进到列状态检查时，被 information_schema.columns 的辅助函数触发现有 local guard；夹具改用 pg_catalog 查询同一普通 BIGINT 列的名称/可空性/类型/默认值，期望保持不变。依据固定 PG 17.4 的 [columns view 定义](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/catalog/information_schema.sql)，该窄检查使用同一 pg_attribute/pg_attrdef 字段与 format_type/pg_get_expr，不声明支持任意 information_schema 查询。修订后恢复组已越过 Schema 变更阶段，随后 DROP 组的普通本地 CREATE 被当前受管 CREATE 门禁拒绝。控制对象改为另一 FDW 的非受管 foreign table，以目录查询验证列类型、关系种类和 FDW 归属不变，保留混合 DROP 的两种顺序及受管表身份/版本不变断言；修复同一循环的结果变量覆盖 rows() helper。产品门禁未变。DROP 夹具修订通过独立审查，运行已越过 DROP 组。CREATE 夹具另有同名结果变量覆盖目录 helper 的问题，已将 helper 一致改为 catalog_rows 并通过独立审查。随后真实 INSERT 断言失败，归 [新建类型表的 target projection](../reference/frontend.md#insert-target-projection-followup)。该错误及完整 set-scope 的 12 个失败均在 HEAD 五文件控制制品复现，后者失败坐标/SQLSTATE/消息一致，不推断为同一根因。候选已逐文件恢复，正式 prepare_dev.py 构建通过。恢复组失败之后的 CREATE 故障场景尚未执行。新增独立 `pg_iceberg_create_recovery --create-recovery-only` 沿同一正式环境执行 CREATE 准入拒绝、竞争提交、提交前/后退出、namespace/name 冲突、PG/metadata 重启和同名重建围栏，保留原完整入口及所有类型/写入断言。该入口明确不执行前置类型写入和动态数据生命周期，在结果中将相应能力标记为 false，不将其统计为通过；新入口已通过独立审查，正式运行也通过（报告 runs/test-runner/20261213T044705Z-34ca8b4d），但不代表前置类型/写入路径通过。用户随后收回到 UT 范围：尚未验证的 INSERT 产品修复已撤回，E2E 后续工作不再纳入本轮。直接 UT 新补读取上下文重试耗尽、同表来源/目标单次刷新并固定相同版本、取消消息传播、release 三次失败上限、写入 Submit 响应丢失保留原 operation/08007/不重放且不伪造 Query 清理身份，以及提交 principal/partitions 透传，已通过独立静态审查与首次统一 UT/覆盖率验证（runs/test-runner/20261213T050848Z-f98601d7）。九个生产路径中，三个私有策略/模板头已实际采集；四个 PG runtime C 文件明确未链接。依据遗漏线索再补 PendingFetch/等待消费背压期间同 Query 续租且无需求不取新批次，以及状态观测持续失败后 10 秒预算退出、不重放及诊断截断的直接 UT，保留生产等待预算。最终独立复审未发现可操作问题，正式统一直接 UT/覆盖率通过：11 个 C++ 入口包含 65 个具名 GoogleTest case 及五个原 ABI 边界入口，另有 9 个 Python case 全通过、无跳过；报告为 runs/test-runner/20261213T051311Z-22267278，Session 运行约 13 秒。覆盖率不作百分比验收：剩余非命中包括 OS 信号/pipe/fcntl 故障出口及依赖真实服务的 ABI 消费者，四个 PG C 文件仍明确未链接；不把这些写成直接 UT 已验证，也不因其存在继续本轮 E2E 修复。最终 runner 合同（95 case）、文档（12 case）和模块边界检查通过，报告为 runs/test-runner/20261213T051514Z-4e2cc4d7；文档零错误，既有过程措辞提示不作为产品验证。该完成结论严格按用户最新的直接 UT 范围，E2E 缺陷仍在各自 owner 保留，不宣称整个 PG runtime 或所有分支已经验证。
+
 #### Dataset 输出选择
 
 状态：已补用例。原盘点基线为 `51205fde1`，范围限于 `dataset` 入口中的登记、完成、失效和替换。盘点覆盖状态根据源码断言判定。行为定义见 [Master 输出管理合同](../design/master.md)和 [OutputTracker 登记与失效实现](../../modules/query/runtime/master/src/query/output_tracker.cpp)。
