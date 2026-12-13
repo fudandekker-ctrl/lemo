@@ -1,6 +1,16 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  cluster_shuffle_writer_unit
+  cluster_scan_preparation_unit
+  cluster_shuffle_window_unit cluster_metadata_handoff
+  task_protocol_scan_capability_network
+  cluster_shuffle_owners
+  cluster_worker_client_contract cluster_execution_unit cluster_hdfs_candidates cluster_registration_contract cluster_scan_key_contract
+  cluster_input_routes cluster_host_contract cluster_result_lifecycle cluster_client_contract
+  cluster_registry_contract cluster_metadata_lifecycle cluster_local_storage_contract cluster_runtime_boundaries cluster_resource_boundaries
+  storage_publication_failure_contract
+  storage_local_contract storage_s3_contract storage_hdfs_contract storage_parquet_contract storage_s3_engine_contract storage_s3_metadata_contract storage_hdfs_writer_contract storage_engine_contract storage_native_hdfs_contract
   output_fingerprint
   engine_output_contract
   engine_contract

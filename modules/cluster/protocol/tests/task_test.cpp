@@ -591,14 +591,17 @@ void scan_key_capability_fallback(const RemoteTask &request) {
         require(peer.received==3,"scan capability fixture lost a submission");
     }
 }
-void scan_key_roundtrip(TaskSpec task) {
+RemoteTask scan_key_request(TaskSpec task) {
     const auto &source=task_native_fragment(task)->sources.front();
     RemoteTask request;request.spec=std::move(task);request.files.resize(request.spec.inputs.size());
     ScanKeyDomain domain;domain.target_port=source.port;domain.schema=source.schema;
     ScanKeyBlock block;block.producer={request.spec.identity.query_id,99,0,2};block.incarnation="producer-incarnation";
     block.file={{"127.0.0.1",9},"selected-key-domain",32,{}, {},InputOrigin::ExchangeOutput};block.sha256=std::string(64,'a');
     domain.blocks.push_back(block);request.scan_keys.push_back(domain);
-    scan_key_capability_fallback(request);
+    return request;
+}
+void scan_key_roundtrip(TaskSpec task) {
+    auto request=scan_key_request(std::move(task));
     const auto canonical=encode_remote_task(request);
     require(canonical.rfind("LEMO_REMOTE 11\n",0)==0,"scan preparation lost protocol gate");
     require(encode_remote_task(decode_remote_task(canonical))==canonical &&
@@ -2211,7 +2214,18 @@ TEST(TaskProtocol, TaskRemoteAndResultWireLifecycle) {
         "native Shuffle input format lost on wire");
 }
 
+TEST(TaskProtocol, ScanKeyCapabilityNetwork) {
+    TaskProtocolFixture fixture("scan-capability-network");
+    auto definition=TableDefinition({fixture.root/"region-input.parquet"},fixture.task.native_fragment->output_schema);
+    const auto query=test::scan_query_fixture("region_input",definition);
+    const auto identity=test::fixed_task_fragment(query,{{"region_input",definition}});
+    auto scan=fixture.task;scan.native_fragment=identity;
+    scan.inputs={{{},0,{},true}};scan.input_ports={{identity.sources.front().port,{0}}};
+    scan_key_capability_fallback(scan_key_request(std::move(scan)));
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
+    if (testing::GTEST_FLAG(filter) == "*") testing::GTEST_FLAG(filter) = "-TaskProtocol.ScanKeyCapabilityNetwork";
     return RUN_ALL_TESTS();
 }

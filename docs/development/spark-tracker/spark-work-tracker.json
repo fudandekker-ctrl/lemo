@@ -31962,14 +31962,14 @@
         "title": "storage 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "当前 storage UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "方案成型",
-        "goal": "完善 modules/storage 中 files、formats 的约定直接 UT。",
-        "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点FileIO、URI/身份、不可变发布及格式访问，对照实际断言形成补强清单，再按统一标准推进。",
+        "status": "已完成",
+        "goal": "完成整个modules/storage的files/formats直接UT职责验收；全部约定职责/断言、独立审查及最终验证齐备才关闭。",
+        "scope_note": "仅storage全部生产职责及直接UT、配套注册和文档；必要外部依赖窄替身不修改生产transport/SDK；不运行或修复IT/E2E，不自动提交推送；本次用户已明确授权发布origin/main。",
+        "next": "整模块直接UT已完成并发布origin/main；其他模块沿各自任务卡选择。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 16 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点FileIO、URI/身份、不可变发布及格式访问，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "note": "用户授权完整storage模块UT，不以单批替代模块完成。基于996d68cc0，按15组完成15个生产cpp及相关helper职责盘点；新增10个独立GoogleTest入口、194个具名case。生产实现未改；16个既有+10个新入口按最终源码等价复用/聚焦复验，合计26入口、195 GTest+15既有standalone=210报告场景通过；独立隔离静态审查及最终夹具复审未发现可操作问题。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -31977,15 +31977,44 @@
           "ctest_ut_entries": 16,
           "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
         },
-        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "completed_scope": "基于996d68cc0，按15组完成15个生产cpp及相关helper职责盘点；新增10个独立GoogleTest入口、194个具名case。生产实现未改；16个既有+10个新入口按最终源码等价复用/聚焦复验，合计26入口、195 GTest+15既有standalone=210报告场景通过；独立隔离静态审查及最终夹具复审未发现可操作问题。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        "pending_verification": [],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T102159Z-abe156a2/report.html",
+            "result": "partial",
+            "scope": "首轮全26入口，24通过2失败；最终复用其中23个未变入口的成功证据。S3 curl、S3 metadata、S3 engine三个入口以后续报告替换，不能把该首轮称为全通过。"
+          },
+          {
+            "report": "runs/test-runner/20261213T102410Z-309fbc50/report.html",
+            "result": "passed",
+            "scope": "最终S3 curl入口38 case通过；非法SSL由统一environment bool校验先行抛invalid_argument，保留派发前拒绝/零请求断言。"
+          },
+          {
+            "report": "runs/test-runner/20261213T102703Z-3b2fa4e0/report.html",
+            "result": "passed",
+            "scope": "最终S3 metadata4及原生S3 engine8 case通过；共享filesystem假件仅补外部接口（OnDisk、顺序读/游标），生产代码不变。"
+          },
+          {
+            "report": "runs/test-runner/20261213T103128Z-42b782b5/report.json",
+            "result": "passed",
+            "scope": "最终工程检查：documentation、module_boundaries、file_io_contracts、file_io_binding_api全部通过。"
+          },
+          {
+            "report": "runs/test-runner/20261213T113328Z-e9b86795/report.html",
+            "result": "passed",
+            "scope": "合并main 5e954fe62后的整合制品a8570e0aa；storage26+cluster44共70直接UT入口、393 GTest+27既有standalone=420报告场景全部通过。新固定DuckDB2.0.0/static ICU组件09f8bbf82eaeab59bd2d25bc经runner校验复用。"
+          },
+          {
+            "report": "runs/test-runner/20261213T114303Z-1c172e27/report.json",
+            "result": "passed",
+            "scope": "合并后module_boundaries、task_contracts、file_io_contracts、file_io_binding_api和documentation工程检查通过。"
+          }
         ],
-        "existing_validation": [],
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "delivery": "代码已于2026-12-13发布至origin/main，源码提交8cc9af9ad、整合制品a8570e0aa。合并最新main 5e954fe62，Task124及静态ICU依赖基线的storage/cluster全部70直接UT入口420报告场景通过；模块边界、Task/FileIO工程检查与文档检查通过。未执行IT/E2E，不外推全仓或真实远端互操作。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -31994,7 +32023,152 @@
           "docs/reference/modules.md#模块构建声明的组织"
         ],
         "target_branch": "main",
-        "source": "modules/storage"
+        "source": "modules/storage",
+        "responsibility_assertions": [
+          {
+            "sources": "files/src/uri.cpp",
+            "behavior": "精确S3/HDFS/file URI拒绝与结果存储模式/根",
+            "evidence": "ObjectUris/StorageUri、ResultRoots/StorageRoot固定命名参数矩阵"
+          },
+          {
+            "sources": "files/src/file_io.cpp",
+            "behavior": "LocalFileIO身份/路径及1..8MiB二进制元信息读取",
+            "evidence": "既有local_file_io五入口；MetadataSizes/LocalMetadata四个边界"
+          },
+          {
+            "sources": "files/src/file_io_binding.cpp",
+            "behavior": "显式原生能力派发、metadata-only拒绝及错误身份",
+            "evidence": "既有file_io_capability三个入口与LocalFileIO no-op对照"
+          },
+          {
+            "sources": "files/src/immutable_file.cpp",
+            "behavior": "copy/bytes/buffer/adopt不可变发布、碰撞/保护/清理、可见后的未知结果",
+            "evidence": "既有immutable_file；LocalPublication/InvalidDestinations；PublicationBoundaries七项窄fsync/unlinkat故障"
+          },
+          {
+            "sources": "files/src/s3_write.cpp",
+            "behavior": "单次conditional PUT、回执/验证/取消/unknown、同GET ETag conditional DELETE、无自动重试/不盲删",
+            "evidence": "storage_s3_contract：受控curl easy API边界，固定abc digest及固定HTTP/内容/版本/ETag矩阵；生产源直接编译，无网络"
+          },
+          {
+            "sources": "files/src/hdfs.cpp",
+            "behavior": "精确namespace/URL编码、bounded GET/range/stats/停止、CREATE redirect/DataNode派发、DELETE确认、fingerprint",
+            "evidence": "storage_hdfs_contract：生产WebHdfsReader+窄curl替身；状态/范围/删除命名变体；请求/字节/计数断言"
+          },
+          {
+            "sources": "files/src/hdfs_read_backend.cpp",
+            "behavior": "Web/native显式选择、完整读/目标size校验、buf/cancel委派",
+            "evidence": "storage_hdfs_contract的ReadOutput拒绝、真实WebBackend内部调用；storage_engine_contract backend选择/未构建拒绝"
+          },
+          {
+            "sources": "files/src/hdfs_native_backend.cpp",
+            "behavior": "扫描/warehouse handle scope、SDK部分读/零进展、stat/closed/remove、stop/drain及workers退出",
+            "evidence": "storage_native_hdfs_contract：Hadoop3.4.2 consumed SDK surface替身，真实NativeBackend源码；不声称真实SDK或RPC互操作；SdkOperations三种失败后恢复及三种延迟回调cancel/drain，Open晚成功raw handle销毁。"
+          },
+          {
+            "sources": "files/src/hdfs_filesystem.cpp、hdfs_status.hpp",
+            "behavior": "冻结FileStatus、能力location注册/复用/失效、read/seek/close/bounds、metadata/fingerprint前后身份校验、JSON拒绝",
+            "evidence": "storage_hdfs_contract：StatusValidation、metadata修改、租约失效、直接HdfsFileSystem与窄Backend、fixed digest"
+          },
+          {
+            "sources": "files/src/hdfs_fileio.cpp",
+            "behavior": "持久namespace、process-local扫描位置、stop fence",
+            "evidence": "既有hdfs_file_io三入口；production内部readsession受控HTTP测试"
+          },
+          {
+            "sources": "files/src/hdfs_writer.cpp",
+            "behavior": "显式可用性、opaque桥的ready/append/close、归属/unknown/drain、析构cancel/free",
+            "evidence": "storage_hdfs_writer_contract：真实wrapper启用分支+窄C bridge；storage_engine_contract实际未构建分支"
+          },
+          {
+            "sources": "files/src/storage.cpp",
+            "behavior": "扫描session/local/HDFS准备与停止、httpfs初始化、S3 secret配置/拒绝/retry",
+            "evidence": "storage_engine_contract；本地文件固定夹具；无远端I/O；内部配置结果/secret条目断言"
+          },
+          {
+            "sources": "files/src/s3_result.cpp",
+            "behavior": "原生文件句柄逐字节上传、handle-local header/retry、sync/abort、clean412与secondary failure、取消及源指纹拒绝",
+            "evidence": "storage_s3_engine_contract：生产S3ResultWriter源码+窄native FileSystem，固定字节/写次数/abort/policy断言"
+          },
+          {
+            "sources": "files/src/file_io_engine.cpp",
+            "behavior": "S3身份与bounded metadata、显式configure委派/private executor",
+            "evidence": "既有s3_file_io四入口；storage_s3_metadata_contract以仅配置协作者替身注册native filesystem，真实read_metadata(含私有executor)读取0/1/8MiB/超限对象；多结果防御分支未直接驱动，范围限制见coverage_limits。"
+          },
+          {
+            "sources": "formats/src/parquet.cpp、include/lemo/storage/format_metadata.hpp",
+            "behavior": "schema/rows/bytes/groups与预算、重复文件袋、local/shared/object身份、保留provided证据、NULL/DATE/Decimal精确范围及失败不发布部分结果",
+            "evidence": "storage_parquet_contract：固定SQL生成本地Parquet、19种标量类型具名矩阵、窄FileIO provider；只依赖真实engine内核，不经过query/Task/Worker"
+          }
+        ],
+        "external_evidence": {
+          "hadoop": "实际阅读Apache Hadoop rel/release-3.4.2的libhdfspp include/hdfspp/{hdfspp.h,ioservice.h,statinfo.h,block_location.h}；对照当前SDK调用签名/回调、FileHandle取消、IoService生命周期；仅测试项目adapter，不迁移/替代生产SDK。",
+          "urls": [
+            "https://raw.githubusercontent.com/apache/hadoop/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs-native-client/src/main/native/libhdfspp/include/hdfspp/hdfspp.h",
+            "https://raw.githubusercontent.com/apache/hadoop/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs-native-client/src/main/native/libhdfspp/include/hdfspp/ioservice.h",
+            "https://raw.githubusercontent.com/apache/hadoop/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs-native-client/src/main/native/libhdfspp/include/hdfspp/statinfo.h",
+            "https://raw.githubusercontent.com/apache/hadoop/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs-native-client/src/main/native/libhdfspp/include/hdfspp/block_location.h"
+          ],
+          "local_dependency": "本地下载入口为LFS指针，未声称已读完整SDK源码/测试；固定原生DuckDB2.0.0公共FileSystem/HTTPException头来自已验证依赖包。生产机制没有变更。",
+          "duckdb_read_text": {
+            "version": "v2.0.0",
+            "files": [
+              "src/function/table/read_file.cpp",
+              "src/function/table/direct_file_reader.cpp"
+            ],
+            "urls": [
+              "https://raw.githubusercontent.com/duckdb/duckdb/v2.0.0/src/function/table/read_file.cpp",
+              "https://raw.githubusercontent.com/duckdb/duckdb/v2.0.0/src/function/table/direct_file_reader.cpp"
+            ],
+            "mechanism": "实际核读投影/文件打开、顺序读取及NOT_IMPLEMENTED转NULL；仅使测试filesystem满足原依赖接口，没有移植/修改生产读取机制。"
+          }
+        },
+        "coverage_limits": [
+          "真实S3/WebHDFS/libhdfspp/Rust bridge ABI和网络互操作未执行；本轮只证明生产adapter与外部窄替身的合同。实际主构建未启用可选HDFS SDK/writer，已分别验证未构建拒绝和隔离启用adapter源码。",
+          "S3 read_metadata的多结果防御分支未直接驱动：当前合法精确单对象URI/本fixture返回一行，未发现合法可达多结果输入；不将其记录为已验证或产品缺陷。",
+          "没有运行IT/E2E、真实表提交/GC、Task/Worker或跨进程恢复；不外推远端持久化和完整Hadoop/DuckDB内核功能。"
+        ],
+        "verification_baseline": {
+          "revision": "996d68cc01d01225efd477d9c5822e74157bfd46",
+          "artifact": "build/test-runner，当前worktree独立受管构建；固定DuckDB2.0.0、C++17；依赖经runner provenance校验只读复用。",
+          "selection": "全部当前storage注册UT：原16+新10；新增UT GoogleTest具名XML，层级UT、owner storage、resource_1与原预算/超时。",
+          "source_registration": "正式run_tests.py --suite all --list通过，选集证据runs/storage-ut-registration.json。"
+        },
+        "iteration_evidence": [
+          {
+            "report": "runs/test-runner/20261213T101953Z-d94a2f12/report.html",
+            "result": "environment-failure",
+            "reason": "测试夹具缺FileOpener直接include，未执行产品断言；已补齐。"
+          },
+          {
+            "report": "runs/test-runner/20261213T102049Z-ecdcb875/report.html",
+            "result": "environment-failure",
+            "reason": "mock SDK中std::min的size_t/uint64_t在macOS不同，补显式size_t；未执行产品断言。"
+          },
+          {
+            "report": "runs/test-runner/20261213T102320Z-2b4d3c0d/report.html",
+            "result": "test-failure",
+            "reason": "S3配置修订尚未应用到源文件；metadata假件缺完整顺序读取/游标接口，read_text得到NULL；保留原失败并补依赖假件。"
+          },
+          {
+            "report": "runs/test-runner/20261213T102527Z-5ba84634/report.html",
+            "result": "test-failure",
+            "reason": "临时原生read_text/C API探针确认native content和C API均NULL，排除仅C API表示问题；DuckDB固定源码证实NOT_IMPLEMENTED转NULL。诊断case移除，最终4生产case以102703报告验收。"
+          }
+        ],
+        "review": {
+          "method": "两名未参与实现的独立agent，完整隔离源码快照lemo-storage-ut-review-4u3gdhnc及V1/V2/V3 manifest；分别覆盖local/Parquet/注册与remote/native/external假件，最终小范围夹具修订复审。",
+          "result": "未发现可操作问题；HDFS Connect/Open/BlockLocations失败恢复与延迟取消的初始证据缺口已补6个具名case并复审。",
+          "limits": "静态审查未独立运行；不声称真实SDK ABI/network或S3多结果防御分支已测试。"
+        },
+        "publication": {
+          "source_revision": "8cc9af9ad",
+          "validated_merge_revision": "a8570e0aa9207712a54116ae43ef8f8d57f6617e",
+          "integrated_main": "5e954fe625249e68864a8bf09ea45cbd5fd0d113",
+          "target": "origin refs/heads/main",
+          "status": "pushed",
+          "standard_alignment": "最新main的module-ut-standard/test-contribution未变；新Task124和static ICU使原运行依赖证据需补验，已按两个模块全部直接UT重验。无冲突整合，原测试/私有RPC接缝行为保留。"
+        }
       },
       {
         "id": "UT-CATALOG",
@@ -32358,14 +32532,14 @@
         "title": "cluster 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "当前 cluster UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "方案成型",
-        "goal": "完善 modules/cluster 中 成员/容量、协议/客户端、Worker 承载 的约定直接 UT。",
+        "status": "已完成",
+        "goal": "完成整个modules/cluster的成员/容量、协议/客户端、Worker承载直接UT职责验收；逐项断言、独立审查及最终报告齐备才完成。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点身份/注册代次、容量、任务准入/取消、输出承载与退出，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "整模块直接UT已完成并发布origin/main；其他模块沿各自任务卡选择。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 29 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点身份/注册代次、容量、任务准入/取消、输出承载与退出，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "note": "基于996d68cc0完成27个生产cpp及相关helper职责盘点；新增19个GoogleTest入口、182个具名case。原29个UT入口中4个实际网络入口改归IT，task_protocol内原网络子流程保留为独立IT case；本轮不运行IT。最终源码对应44个直接UT入口、198 GTest+12既有standalone=210报告场景通过。三个独立agent隔离静态审查及V6复审无遗留可操作问题。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -32373,15 +32547,39 @@
           "ctest_ut_entries": 29,
           "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
         },
-        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "completed_scope": "基于996d68cc0完成27个生产cpp及相关helper职责盘点；新增19个GoogleTest入口、182个具名case。原29个UT入口中4个实际网络入口改归IT，task_protocol内原网络子流程保留为独立IT case；本轮不运行IT。最终源码对应44个直接UT入口、198 GTest+12既有standalone=210报告场景通过。三个独立agent隔离静态审查及V6复审无遗留可操作问题。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        "pending_verification": [],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T112443Z-89876bc0/report.html",
+            "result": "partial",
+            "scope": "首轮全部44入口：36通过8失败；最终复用36个源码未变入口成功证据，不将首轮称为全通过。"
+          },
+          {
+            "report": "runs/test-runner/20261213T112650Z-f85a65d0/report.html",
+            "result": "passed",
+            "scope": "最终8个修订入口全部通过；测试按wire_text::require期望stdruntime，Range夹具按生产data+bucket Schema/key构造，逐桶固定值/拒绝/副作用断言不变。"
+          },
+          {
+            "report": "runs/test-runner/20261213T112740Z-1cb08fc6/report.json",
+            "result": "passed",
+            "scope": "最终工程检查：documentation、module_boundaries、task_contracts通过。"
+          },
+          {
+            "report": "runs/test-runner/20261213T113328Z-e9b86795/report.html",
+            "result": "passed",
+            "scope": "合并main 5e954fe62后的整合制品a8570e0aa；storage26+cluster44共70直接UT入口、393 GTest+27既有standalone=420报告场景全部通过。新固定DuckDB2.0.0/static ICU组件09f8bbf82eaeab59bd2d25bc经runner校验复用。"
+          },
+          {
+            "report": "runs/test-runner/20261213T114303Z-1c172e27/report.json",
+            "result": "passed",
+            "scope": "合并后module_boundaries、task_contracts、file_io_contracts、file_io_binding_api和documentation工程检查通过。"
+          }
         ],
-        "existing_validation": [],
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "delivery": "代码已于2026-12-13发布至origin/main，源码提交8cc9af9ad、整合制品a8570e0aa。合并最新main 5e954fe62，Task124及静态ICU依赖基线的storage/cluster全部70直接UT入口420报告场景通过；模块边界、Task/FileIO工程检查与文档检查通过。未执行IT/E2E，不外推全仓或真实远端互操作。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32390,7 +32588,161 @@
           "docs/reference/modules.md#模块构建声明的组织"
         ],
         "target_branch": "main",
-        "source": "modules/cluster"
+        "source": "modules/cluster",
+        "responsibility_assertions": [
+          {
+            "sources": "membership/src/registry.cpp",
+            "behavior": "成员/注册身份，快照与资源修订，reservation/active并集、completion围栏、drain/maintenance及观察版本",
+            "evidence": "既有RegistryIdentity五case；cluster_registry_contract容量/并发账本、过期报告、旧身份无副作用及恢复"
+          },
+          {
+            "sources": "protocol/src/task.cpp、remote_task.cpp、protocol_wire/src/worker_wire.cpp",
+            "behavior": "Task/Remote/manifest/wire校验、精确重放、能力和稀疏/版本合同",
+            "evidence": "既有task_protocol四个纯协议case、result_batch；新增ReplayProof二项；真实network子流程单独IT不运行"
+          },
+          {
+            "sources": "protocol/src/scan_key_domain.cpp",
+            "behavior": "域schema/生产者坐标/摘要/字节预算及空证明",
+            "evidence": "cluster_scan_key_contract固定字段和具名拒绝矩阵"
+          },
+          {
+            "sources": "protocol/src/worker_resources.cpp",
+            "behavior": "资源值/状态编码、边界、optional零值和版本关系",
+            "evidence": "cluster_resource_boundaries固定文本及具名非法矩阵"
+          },
+          {
+            "sources": "protocol/src/metrics.cpp",
+            "behavior": "指标程序身份、嵌套/图遍历、schema和绑定预算",
+            "evidence": "既有task_protocol RegionGraph指标程序与receipt直接断言；不重复验收query表达式计算"
+          },
+          {
+            "sources": "worker/src/client.cpp、client_rpc.hpp",
+            "behavior": "请求/响应校验、未知派发/Busy分类、两次重试及异步许可退出",
+            "evidence": "cluster_worker_client_contract；私有RPC薄适配提取，生产状态/预算/重试不变；cluster_metadata_lifecycle归档退避/调用者预算"
+          },
+          {
+            "sources": "client/src/cluster.cpp",
+            "behavior": "查询/结果客户端字段、大小/序列和错误、生命周期ACK",
+            "evidence": "cluster_client_contract窄RPC固定回复和同步/异步拒绝"
+          },
+          {
+            "sources": "worker/src/registration.cpp",
+            "behavior": "注册请求/安装、心跳失败代际退休及重连、后台退出",
+            "evidence": "cluster_registration_contract假RPC及未启动的真实WorkerServer；不发网络"
+          },
+          {
+            "sources": "worker/src/server.cpp",
+            "behavior": "目录身份/锁/boot证据、注册序号/迟到回复，状态和各owner组合",
+            "evidence": "cluster_host_contract直接public方法；复杂请求接纳/运行/结果状态按下列owner直接验证；真实gRPC dispatch不属于本轮UT"
+          },
+          {
+            "sources": "worker/src/worker.cpp",
+            "behavior": "共享实例、独立连接、配置/外来executor拒绝和remote store组装",
+            "evidence": "cluster_host_contract固定真实DuckDB；不运行全查询规划链"
+          },
+          {
+            "sources": "worker/src/task_runtime.cpp、cancellation_marks.hpp",
+            "behavior": "接纳/去重/取消、运行终态与物理退出/清理分离、注册退休",
+            "evidence": "既有task_transition/admission、worker_task_runtime；cluster_runtime_boundaries"
+          },
+          {
+            "sources": "worker/src/resource_configuration.cpp、resource_publication.hpp、memory_admission.hpp",
+            "behavior": "配置生效/回滚/持久化/确认与关闭，RSS迟滞及cgroup层级",
+            "evidence": "既有worker_resource_configuration、resource_rejection、memory_admission；cluster_local_storage_contract与host环境预算"
+          },
+          {
+            "sources": "worker/src/task_definition_cache.hpp、shuffle_metadata_cache.hpp、task_result_metadata.hpp",
+            "behavior": "metadata-only代际/预算/别名生命周期，完整selection key和结果头预算",
+            "evidence": "cluster_metadata_lifecycle；cluster_metadata_handoff；不把derived cache作为状态权威"
+          },
+          {
+            "sources": "worker/src/artifact_lifecycle.cpp、staging_cleanup.hpp、attempt_artifacts.hpp",
+            "behavior": "普通产物metadata读者、发布、cache pin、删除及staging额度退出",
+            "evidence": "cluster_result_lifecycle窄transport ACK/drain及真实文件；cluster_local_storage_contract失败清理重试"
+          },
+          {
+            "sources": "worker/src/result_store.cpp",
+            "behavior": "独立结果hold/replay、cursor身份、dispatch未知、删除重试、durable archive",
+            "evidence": "cluster_result_lifecycle固定abc摘要、窄source/transport/storage，实际journal落盘；不声明网络/SDK互操作"
+          },
+          {
+            "sources": "worker/src/hdfs_results.cpp",
+            "behavior": "原生候选计费、pin/删除、unknown quarantine、恢复预留",
+            "evidence": "cluster_hdfs_candidates生产owner+窄writer/delete假件；不执行SDK ABI/真实HDFS"
+          },
+          {
+            "sources": "worker/src/disk_cache_partitions.cpp、disk_cache_control.cpp",
+            "behavior": "ticket/epoch、选中内容身份、旧读者/新版本、注册计费及ID拒绝围栏",
+            "evidence": "cluster_local_storage_contract与cluster_result_lifecycle；无需真实调度器/传输"
+          },
+          {
+            "sources": "worker/src/block_store.cpp",
+            "behavior": "内存分页/磁盘额度、spill与不可变handle、完整性/停止",
+            "evidence": "cluster_local_storage_contract固定二进制跨页、同长度破坏和失败额度复用"
+          },
+          {
+            "sources": "worker/src/shuffle_inputs.cpp、shuffle_input_filesystem.hpp",
+            "behavior": "弱路由、数组实际生命周期、multipart offset、只读seek、取消/故障分类",
+            "evidence": "cluster_input_routes固定字节与别名/文件句柄退出"
+          },
+          {
+            "sources": "worker/src/shuffle_io.cpp、shuffle_window.cpp",
+            "behavior": "staging/read预算、每owner准入，broadcast生命周期，window驱逐/预取/身份",
+            "evidence": "cluster_shuffle_owners窄local resolver；cluster_shuffle_window_unit窄fetch，不证明真实远端下载"
+          },
+          {
+            "sources": "worker/src/scan_preparation.cpp",
+            "behavior": "可选域固定输入、空证明、失败回退/取消与强制校验",
+            "evidence": "cluster_scan_preparation_unit生产adapter，固定值合同；无真实fetch"
+          },
+          {
+            "sources": "worker/src/task_execution.cpp、fragment_execution.cpp、task_computation.hpp、table_write.hpp",
+            "behavior": "固定Task的engine恢复/写候选、完整manifest发布、取消和失败目录退出",
+            "evidence": "cluster_execution_unit直接固定source-free Task+真实自有engine；其余非法Task/表输出协议由task_protocol直接校验；完整query lowering/表提交属IT"
+          },
+          {
+            "sources": "worker/src/duckdb_shuffle_writer.cpp",
+            "behavior": "任务输出坐标、Single/Hash/Range/RoundRobin路由、摘要及Immediate/Buffered",
+            "evidence": "cluster_execution_unit Single；cluster_shuffle_writer_unit NULL/重复固定行与逐bucket完整值；Hash按固定engine scalar独立参考"
+          }
+        ],
+        "coverage_limits": [
+          "真实gRPC、远端下载/S3/HDFS/SDK ABI、完整集群、表提交及恢复属于IT/E2E/专项，本轮不运行也不宣称通过。",
+          "原task_protocol内真实network子流程保留为独立IT case；四个原网络入口仅纠正分类，保留场景/超时/资源，本轮不运行。",
+          "UT按行为职责验收，不声称覆盖每个私有防御分支、OS syscall组合或依赖内核全部能力。",
+          "归档重试旧success的generation围栏未由可控时钟直接驱动；现直接验证退避界限、probe成功恢复、取消/截止、exact-peer调用者预算；代际分支仅静态核对，不冒称该分支已运行。"
+        ],
+        "verification_baseline": {
+          "revision": "996d68cc01d01225efd477d9c5822e74157bfd46",
+          "worktree": "当前d79f独立受管构建；已有storage未提交改动保留，不纳入cluster交付声明。",
+          "registration": "正式run_tests.py --suite all --list；源码选择保存在runs/cluster-ut-registration.json。",
+          "selection": "44个cluster当前直接UT入口；新增19，原29减去4个实际网络入口。选集runs/cluster-ut-selection.json，最终等价证据索引runs/cluster-final-evidence.json。"
+        },
+        "iteration_evidence": [
+          {
+            "report": "runs/test-runner/20261213T112309Z-d9696457/report.html",
+            "result": "environment-failure",
+            "reason": "新增测试同一行多个EXPECT_THROW宏标签冲突；拆行，未运行产品断言。"
+          },
+          {
+            "report": "runs/test-runner/20261213T112354Z-696033b7/report.html",
+            "result": "environment-failure",
+            "reason": "注册循环测试显式客户端include依赖未链接；补lemo_cluster_client，未运行产品断言。"
+          }
+        ],
+        "review": {
+          "method": "三名未参与实现的独立agent，完整隔离源码快照lemo-cluster-ut-review-m_6woa9e；V1-V6 manifest及修订复审；未运行测试，不冒称独立动态复验。",
+          "result": "无遗留可操作问题；初始短退避时间窗、同步RPC假件回调时序、计数无锁读取已修订；非空scan交接与metadata header预算证据缺口已补齐。首轮暴露的异常类型及Range夹具Schema修订由对应reviewer定向复审。",
+          "limits": "不证明真实transport/SDK/network或产品IT/E2E；不将审查无finding写成全面正确。"
+        },
+        "publication": {
+          "source_revision": "8cc9af9ad",
+          "validated_merge_revision": "a8570e0aa9207712a54116ae43ef8f8d57f6617e",
+          "integrated_main": "5e954fe625249e68864a8bf09ea45cbd5fd0d113",
+          "target": "origin refs/heads/main",
+          "status": "pushed",
+          "standard_alignment": "最新main的module-ut-standard/test-contribution未变；新Task124和static ICU使原运行依赖证据需补验，已按两个模块全部直接UT重验。无冲突整合，原测试/私有RPC接缝行为保留。"
+        }
       },
       {
         "id": "UT-APPLICATION",
