@@ -1,0 +1,169 @@
+#include "catalog_sqlite_fixture.hpp"
+#include "../../transaction/src/iceberg/service_algorithms.hpp"
+#include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
+namespace {
+using namespace lemo;
+namespace algorithm = lemo::metadata::service_algorithms;
+namespace fs = std::filesystem;
+TEST(MetadataAlgorithmsUnit, ErrorMappingPreservesUnknownConflictIoNotFoundAndMessages) {
+    const std::vector<std::pair<iceberg::ErrorKind, MetadataErrorCode>> cases{
+        {iceberg::ErrorKind::kCommitStateUnknown, MetadataErrorCode::Unknown}, {iceberg::ErrorKind::kCommitFailed, MetadataErrorCode::Conflict},
+        {iceberg::ErrorKind::kAlreadyExists, MetadataErrorCode::Conflict}, {iceberg::ErrorKind::kIOError, MetadataErrorCode::IO},
+        {iceberg::ErrorKind::kNotFound, MetadataErrorCode::NotFound}, {iceberg::ErrorKind::kNoSuchNamespace, MetadataErrorCode::NotFound}, {iceberg::ErrorKind::kNoSuchTable, MetadataErrorCode::NotFound}, {iceberg::ErrorKind::kInvalidArgument, MetadataErrorCode::Validation}};
+    for (auto entry : cases) { const auto result = algorithm::convert({entry.first, "diagnostic"}); EXPECT_EQ(result.code, entry.second); EXPECT_STREQ(result.what(), "diagnostic"); }
+}
+TEST(MetadataAlgorithmsUnit, ServerErrorBoundaryMapsOnlyItsOwnedExceptionsAndKeepsUnknownOutcome) {
+    const std::vector<std::pair<MetadataErrorCode, grpc::StatusCode>> cases{
+        {MetadataErrorCode::Validation, grpc::StatusCode::INVALID_ARGUMENT}, {MetadataErrorCode::Conflict, grpc::StatusCode::ALREADY_EXISTS},
+        {MetadataErrorCode::NotFound, grpc::StatusCode::NOT_FOUND}, {MetadataErrorCode::IO, grpc::StatusCode::DATA_LOSS},
+        {MetadataErrorCode::Unsupported, grpc::StatusCode::UNIMPLEMENTED}, {MetadataErrorCode::PermissionDenied, grpc::StatusCode::PERMISSION_DENIED},
+        {MetadataErrorCode::Unknown, grpc::StatusCode::FAILED_PRECONDITION}};
+    for (auto entry : cases) {
+        try { algorithm::checked([&] { throw MetadataError(entry.first, "diagnostic"); }); FAIL() << "expected mapped status"; }
+        catch (const RpcStatusError &error) { EXPECT_EQ(error.status.error_code(), entry.second); EXPECT_STREQ(error.what(), "diagnostic"); }
+    }
+    try { algorithm::checked([] { throw lemo::metadata::CatalogStorageError("storage"); }); FAIL() << "expected storage status"; }
+    catch (const RpcStatusError &error) { EXPECT_EQ(error.status.error_code(), grpc::StatusCode::DATA_LOSS); }
+    try { algorithm::checked([] { throw std::out_of_range("missing"); }); FAIL() << "expected not-found status"; }
+    catch (const RpcStatusError &error) { EXPECT_EQ(error.status.error_code(), grpc::StatusCode::NOT_FOUND); }
+    try { algorithm::checked([] { throw std::runtime_error("unclassified"); }); FAIL() << "expected original failure"; }
+    catch (const RpcStatusError &) { FAIL() << "unclassified failure changed type"; }
+    catch (const std::runtime_error &error) { EXPECT_STREQ(error.what(), "unclassified"); }
+}
+TEST(MetadataAlgorithmsUnit, ObservationCancellationChecksLiveContextAndKeepsCancelledStatus) {
+    struct Context { bool cancelled = false; bool IsCancelled() const { return cancelled; } } context;
+    const auto check = algorithm::observation_check(&context); EXPECT_NO_THROW(check()); context.cancelled = true;
+    try { check(); FAIL() << "expected cancellation"; }
+    catch (const RpcStatusError &error) { EXPECT_EQ(error.status.error_code(), grpc::StatusCode::CANCELLED); EXPECT_STREQ(error.what(), "metadata observation cancelled"); }
+}
+TEST(MetadataAlgorithmsUnit, IdentifiersAndPgReceiptOperationsUseDifferentExactDomains) {
+    EXPECT_NO_THROW(algorithm::identifier("a_b-C9"));
+    EXPECT_NO_THROW(algorithm::identifier(std::string(128, 'x')));
+    for (const auto &invalid : {std::string{}, std::string(129, 'x'), std::string("with space"), std::string("a\0b", 3)}) EXPECT_THROW(algorithm::identifier(invalid), std::runtime_error);
+    EXPECT_TRUE(algorithm::valid_pg_receipt_operation("pg-receipt-" + std::string(64, 'a')));
+    EXPECT_FALSE(algorithm::valid_pg_receipt_operation("pg-receipt-" + std::string(63, 'a')));
+    EXPECT_FALSE(algorithm::valid_pg_receipt_operation("pg-receipt-" + std::string(64, 'A')));
+    EXPECT_FALSE(algorithm::valid_pg_receipt_operation("pg-receipt-" + std::string(63, 'a') + "g"));
+}
+TEST(MetadataAlgorithmsUnit, CommandTextBudgetsRejectNulAndOversizedIdentityBeforeStatefulWork) {
+    algorithm::Command command; command.action = "catalogs";
+    EXPECT_NO_THROW(algorithm::validate_command(command));
+    command.operation.assign(16384, 'x'); EXPECT_NO_THROW(algorithm::validate_command(command));
+    command.operation.push_back('x'); EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
+    command.operation = std::string("op\0id", 5); EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
+    command.operation.clear(); command.write.query.assign(1048577, 'x'); EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
+    command.write.query.clear(); command.write.rewrite_files = {""}; EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
+    command.write.rewrite_files = {std::string(4097, 'x')}; EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
+}
+TEST(MetadataAlgorithmsUnit, CommandPropertiesAndPublicSchemaHaveIndependentValidationDomains) {
+    algorithm::Command command; command.action = "manage";
+    for (const auto &key : {"", "exists", "location"}) { command.properties = {{key, "value"}}; EXPECT_THROW(algorithm::validate_command(command), std::runtime_error); }
+    command.properties = {{"key", std::string(16384, 'x')}}; EXPECT_NO_THROW(algorithm::validate_command(command));
+    command.properties["key"].push_back('x'); EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
+    command.properties.clear(); for (int i = 0; i < 1001; ++i) command.properties["key" + std::to_string(i)] = "value";
+    EXPECT_THROW(algorithm::validate_command(command), std::runtime_error);
+    command.properties.clear(); command.action = "create"; EXPECT_THROW(algorithm::validate_command(command), std::invalid_argument);
+    command.schema = {{9, "id", {TypeKind::BigInt}, false}}; EXPECT_NO_THROW(algorithm::validate_command(command));
+    command.schema.push_back(command.schema[0]); EXPECT_THROW(algorithm::validate_command(command), std::invalid_argument);
+}
+TEST(MetadataAlgorithmsUnit, PublicTypesMapToNamedIcebergTypesAndRetainSchemaCoordinates) {
+    const std::vector<std::pair<DataType, iceberg::TypeId>> kinds{
+        {{TypeKind::BigInt}, iceberg::TypeId::kLong}, {{TypeKind::Integer}, iceberg::TypeId::kInt},
+        {{TypeKind::Boolean}, iceberg::TypeId::kBoolean}, {{TypeKind::Varchar}, iceberg::TypeId::kString},
+        {{TypeKind::Date}, iceberg::TypeId::kDate}, {{TypeKind::Float}, iceberg::TypeId::kFloat},
+        {{TypeKind::Double}, iceberg::TypeId::kDouble}, {{TypeKind::Blob}, iceberg::TypeId::kBinary},
+        {{TypeKind::Timestamp}, iceberg::TypeId::kTimestamp}, {{TypeKind::TimestampTz}, iceberg::TypeId::kTimestampTz},
+        {{TypeKind::Time}, iceberg::TypeId::kTime}, {{TypeKind::Uuid}, iceberg::TypeId::kUuid}, {{TypeKind::Decimal, 18, 3}, iceberg::TypeId::kDecimal}};
+    for (const auto &entry : kinds) EXPECT_EQ(algorithm::ice_type(entry.first)->type_id(), entry.second);
+    const auto decimal = std::static_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({TypeKind::Decimal, 18, 3})); EXPECT_EQ(decimal->precision(), 18); EXPECT_EQ(decimal->scale(), 3);
+    for (auto kind : {TypeKind::TinyInt, TypeKind::UTinyInt, TypeKind::SmallInt, TypeKind::USmallInt, TypeKind::UInteger, TypeKind::UBigInt}) EXPECT_THROW(algorithm::ice_type({kind}), MetadataError);
+    const auto schema = algorithm::ice_schema({{9, "id", {TypeKind::BigInt}, false}, {2, "name", {TypeKind::Varchar}, true}});
+    ASSERT_EQ(schema->fields().size(), 2u); EXPECT_EQ(schema->fields()[0].field_id(), 9); EXPECT_EQ(schema->fields()[0].name(), "id"); EXPECT_FALSE(schema->fields()[0].optional()); EXPECT_EQ(schema->fields()[1].field_id(), 2); EXPECT_TRUE(schema->fields()[1].optional());
+}
+TEST(MetadataAlgorithmsUnit, SealSummariesUseIndependentMarkersAndRejectMalformedOrTrailingContent) {
+    const std::string digest(64, 'a');
+    for (const auto &marker : {"seal_log_v1 ", "seal_summary_v1 "}) {
+        const auto result = algorithm::seal_summary(std::string(marker) + digest + " 4294967301"); ASSERT_TRUE(result); EXPECT_EQ(result->digest, digest); EXPECT_EQ(result->rows, 4294967301ULL); EXPECT_EQ(result->has_log, std::string(marker) == "seal_log_v1 "); EXPECT_EQ(result->encode(), std::string(marker) + digest + " 4294967301");
+    }
+    EXPECT_FALSE(algorithm::seal_summary("0\n"));
+    for (const auto &record : std::vector<std::string>{"seal_log_v1 bad 0", "seal_summary_v1 " + std::string(64, 'A') + " 0", "seal_log_v1 " + digest + " 0 trailing", "seal_log_v1 " + digest}) EXPECT_THROW(algorithm::seal_summary(record), std::runtime_error);
+    EXPECT_TRUE(algorithm::decode_seal("0\n").empty()); EXPECT_THROW(algorithm::decode_seal("0\ntrailing"), std::runtime_error);
+}
+TEST(MetadataAlgorithmsUnit, ReceiptRowSumChecksUnsignedOverflowRatherThanWrapping) {
+    MetadataFile first, second; first.rows = 4294967301ULL; second.rows = 7;
+    EXPECT_EQ(algorithm::selected_row_count({first, second}), 4294967308ULL);
+    first.rows = std::numeric_limits<uint64_t>::max(); second.rows = 0; EXPECT_EQ(algorithm::selected_row_count({first, second}), first.rows);
+    second.rows = 1; EXPECT_THROW(algorithm::selected_row_count({first, second}), std::runtime_error);
+}
+TEST(MetadataAlgorithmsUnit, DayBoundsUseHalfOpenFiniteTimestampIntervalsForPositiveAndNegativeDays) {
+    EXPECT_EQ(algorithm::overwrite_day_bounds(0), (std::pair<int64_t, int64_t>{0, 86400000000LL}));
+    EXPECT_EQ(algorithm::overwrite_day_bounds(-1), (std::pair<int64_t, int64_t>{-86400000000LL, 0}));
+    EXPECT_THROW(algorithm::overwrite_day_bounds(std::numeric_limits<int32_t>::max()), std::runtime_error);
+    EXPECT_THROW(algorithm::overwrite_day_bounds(std::numeric_limits<int32_t>::min()), std::runtime_error);
+}
+TEST(MetadataAlgorithmsUnit, RewritePartitionEqualityKeepsNullAndEmptyAndDifferentTypesDistinct) {
+    iceberg::PartitionValues null_value, empty_value, text_value;
+    null_value.AddValue(iceberg::Literal::Null(iceberg::string())); empty_value.AddValue(iceberg::Literal::String("")); text_value.AddValue(iceberg::Literal::String("value"));
+    EXPECT_TRUE(algorithm::same_rewrite_partition(null_value, null_value)); EXPECT_FALSE(algorithm::same_rewrite_partition(null_value, empty_value)); EXPECT_FALSE(algorithm::same_rewrite_partition(empty_value, text_value));
+    iceberg::DataFile file; file.partition_spec_id = 0;
+    EXPECT_TRUE(algorithm::rewrite_partition_matches(file, *iceberg::PartitionSpec::Unpartitioned(), {})); EXPECT_FALSE(algorithm::rewrite_partition_matches(file, *iceberg::PartitionSpec::Unpartitioned(), 0));
+    file.partition_spec_id = 1; EXPECT_FALSE(algorithm::rewrite_partition_matches(file, *iceberg::PartitionSpec::Unpartitioned(), {}));
+}
+TEST(MetadataAlgorithmsUnit, TypedOverwriteLiteralsKeepNullAndLittleEndianIntegerAndRejectWrongWidth) {
+    MetadataWrite write; write.schema = {{9, "id", {TypeKind::Integer}, true}};
+    const std::string bytes("\x2a\0\0\0", 4); write.overwrite_values = MetadataPartitionValues{9, {bytes, std::nullopt}};
+    const auto result = algorithm::typed_overwrite_literals(write, false); ASSERT_EQ(result.size(), 2u); EXPECT_TRUE(result[0].IsNull()); EXPECT_EQ(std::get<int32_t>(result[1].value()), 42);
+    write.overwrite_values->values = {std::string(3, '\0')}; EXPECT_THROW(algorithm::typed_overwrite_literals(write, false), MetadataError);
+    write.overwrite_values->source_id = 99; EXPECT_THROW(algorithm::typed_overwrite_literals(write, false), std::runtime_error);
+}
+TEST(MetadataAlgorithmsUnit, SelectedOverwriteFileMustStayInsideTypedScopeExceptZeroRowOutput) {
+    MetadataWrite write; write.overwrite = true; write.overwrite_values = MetadataPartitionValues{9, {std::nullopt, std::string{}}};
+    iceberg::DataFile file; file.record_count = 3; file.partition.AddValue(iceberg::Literal::String(""));
+    EXPECT_NO_THROW(algorithm::validate_overwrite_file(write, file));
+    iceberg::DataFile outside; outside.record_count = 3; outside.partition.AddValue(iceberg::Literal::String("other")); EXPECT_THROW(algorithm::validate_overwrite_file(write, outside), std::runtime_error);
+    outside.record_count = 0; EXPECT_NO_THROW(algorithm::validate_overwrite_file(write, outside));
+}
+class MetadataAlgorithmsFiles : public lemo::test::CatalogSqliteFixture {
+protected:
+    MetadataFile file;
+    Schema schema{{9, "id", {TypeKind::BigInt}, false}};
+    void parquet(bool nullable = false, bool with_null = false, int field_id = 9) {
+        const auto path = root / "file.parquet"; arrow::Int64Builder builder;
+        if (!builder.Append(1).ok() || !(with_null ? builder.AppendNull() : builder.Append(2)).ok()) throw std::runtime_error("fixture array append");
+        std::shared_ptr<arrow::Array> array; if (!builder.Finish(&array).ok()) throw std::runtime_error("fixture array finish");
+        auto field = arrow::field("id", arrow::int64(), nullable, arrow::key_value_metadata({"PARQUET:field_id"}, {std::to_string(field_id)}));
+        auto table = arrow::Table::Make(arrow::schema({field}), {array}); auto output = arrow::io::FileOutputStream::Open(path.string()); if (!output.ok()) throw std::runtime_error(output.status().ToString());
+        auto status = ::parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *output, 1024); if (!status.ok()) throw std::runtime_error(status.ToString());
+        status = (*output)->Close(); if (!status.ok()) throw std::runtime_error(status.ToString());
+        const auto digest = fingerprint_local_file(path); file.path = path.string(); file.rows = 2; file.bytes = digest.bytes; file.sha256 = digest.sha256;
+    }
+};
+TEST_F(MetadataAlgorithmsFiles, LocalParquetValidationBindsFingerprintRowsStableFieldIdsAndNativeStatistics) {
+    parquet(); const auto result = algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned());
+    EXPECT_EQ(result->record_count, 2); EXPECT_EQ(result->file_size_in_bytes, static_cast<int64_t>(file.bytes)); EXPECT_EQ(result->value_counts.at(9), 2); EXPECT_EQ(result->null_value_counts.at(9), 0);
+    auto bad = file; bad.sha256.assign(64, 'b'); EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
+    bad = file; bad.rows = 3; EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
+}
+TEST_F(MetadataAlgorithmsFiles, WrongParquetFieldIdentityAndRequiredNullsAreRejected) {
+    parquet(false, false, 10); EXPECT_THROW(algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
+    parquet(true, true, 9); EXPECT_THROW(algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
+    schema[0].nullable = true; EXPECT_NO_THROW(algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned()));
+}
+TEST_F(MetadataAlgorithmsFiles, DurableSealLogMustMatchDigestAndNeverSilentlyFallBackWhenMissing) {
+    fs::create_directory(root / "sealed-writes"); const auto path = algorithm::seal_log_path(root, "payload");
+    const std::string contents = "0\n"; durable_metadata::write(path, contents);
+    const algorithm::SealSummary summary{fingerprint_bytes(contents).sha256, 0, true}; EXPECT_EQ(algorithm::read_seal_log(path, summary), contents);
+    auto wrong = summary; wrong.digest.assign(64, 'b'); EXPECT_THROW(algorithm::read_seal_log(path, wrong), MetadataError);
+    fs::remove(path); EXPECT_THROW(algorithm::read_seal_log(path, summary), MetadataError);
+}
+TEST_F(MetadataAlgorithmsFiles, ManifestRewriteThresholdRequiresZeroOrAtLeastTwoAndRestoresEnvironment) {
+    const char *before = std::getenv("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT"); const auto previous = before ? std::optional<std::string>(before) : std::nullopt;
+    struct Restore { std::optional<std::string> value; ~Restore() { if (value) setenv("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT", value->c_str(), 1); else unsetenv("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT"); } } restore{previous};
+    unsetenv("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT"); EXPECT_EQ(algorithm::manifest_rewrite_threshold(), 100);
+    for (const auto &text : {"0", "2", "100"}) { setenv("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT", text, 1); EXPECT_EQ(algorithm::manifest_rewrite_threshold(), std::stoi(text)); }
+    for (const auto &text : {"1", "-1", "2x", ""}) { setenv("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT", text, 1); EXPECT_THROW(algorithm::manifest_rewrite_threshold(), std::runtime_error); }
+}
+} // namespace
+int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

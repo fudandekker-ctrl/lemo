@@ -2,6 +2,11 @@
 
 本文维护元信息服务的当前描述、固定读取、目录管理及受管表接口；对象职责见[元信息设计](../design/metadata.md)，事务与维护合同见[受管内表设计](../design/managed-tables.md)。外部 Iceberg/Hudi 元信息连接器见[外部目录](../guides/tables/external-catalog.md)，不能由接口存在推导外部分区数据读写、索引或通用事务能力。
 
+## Catalog UT 发现的未闭合项
+
+- **CAT-UT-SCHEMA-DEFAULT（Bug，L3，待讨论，待分配）**：`SqliteStore::schema_clients(origin)` 的默认 `std::string_view{}` 通过 `Statement::bind` 传入空指针，被 SQLite 绑定为 NULL；筛选 `?='' OR operation=?` 不匹配已登记的待确认记录。本轮直接 Store UT 在 af4fc2b 基线及未提交 UT 快照复现，报告 `runs/test-runner/20261213T080012Z-a7a51e81`；显式传入 `""` 的生产调用和 UT 不受该条件影响。修复尚未授权，本轮不修改 Store；最小后续范围为默认参数/空文本绑定的兼容修正及默认/显式空值和指定 operation 的直接 UT，先核对绑定与调用者，再确认产品修复范围。SQL 恢复与服务完整交接未执行，不从此局部失败推断其结果。总览待同步。
+- **CAT-UT-AVRO-WRITER（Task，L2，待分配）**：本地受管 C++23 包 `697a0282896855c4ca199126` 下，验证缓存 UT 在 `ManifestWriter::MakeWriter → AvroWriter::Open → avro::Node::addName → std::map::lower_bound` 持续计算，30 秒超时；报告 `runs/test-runner/20261213T080554Z-908943c0`，采样保留于 `runs/catalog-ut-goal/warehouse-timeout.sample.txt`。已排除 selected data URI 网络访问：当时尚在创建本地 descriptor artifact。工具链/依赖 ABI 或库内算法原因未确认，不称为死锁或已修复。本轮缓存 UT 改用私有可注入 codec 替身，原生 codec 逻辑不变；替身通过不覆盖原生 Avro 路径。下一步由依赖/环境专项核对包的编译来源与运行标准库，再以相同最小 artifact 取证；未获本轮授权，不重建/替换依赖、不运行 IT/E2E。总览待同步。
+
 ## 单表只读事务协议
 
 `BeginReadTransaction(MetadataBeginReadTransactionRequest)` 接收表、transaction_id、revision 和必需的 expected_table_id，并可携带整数等值约束或 snapshot_only，返回固定版本的 MetadataRead；响应的 transaction_id 是调用方事务身份。`CommitReadTransaction` / `AbortReadTransaction` 接收表和 transaction_id，结束只读事务。`CancelReadAcquisition` 使用同一 MetadataReadTransactionRequest，未知获取也原子登记 aborted 围栏，拒绝迟到 Begin；已有 active 获取可取消，同 aborted 重放幂等，表不匹配或 committed 冲突拒绝。原 Abort 对未知身份仍返回 NotFound。调用方须先确认所有读取退出。内部 pin ID 不在公共 C++ 值、RPC 消息或 CLI 参数中出现。

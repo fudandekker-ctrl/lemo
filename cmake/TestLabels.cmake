@@ -8,6 +8,21 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  metadata_algorithms_unit
+  internal_transaction_unit
+  view_publication_unit
+  warehouse_validation_unit
+  iceberg_references_unit
+  hudi_adapter_unit
+  catalog_provider_unit
+  file_publication_unit
+  view_metadata_unit
+  iceberg_store_unit
+  catalog_management_unit
+  catalog_rpc_unit
+  metadata_client_unit
+  metadata_wire_unit
+  catalog_client_unit
   catalog_wire_unit
   catalog_store_contract
   internal_metadata_unit
@@ -674,6 +689,21 @@ lemo_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 lemo_label_tests(table
+  metadata_algorithms_unit
+  internal_transaction_unit
+  view_publication_unit
+  warehouse_validation_unit
+  iceberg_references_unit
+  hudi_adapter_unit
+  catalog_provider_unit
+  file_publication_unit
+  view_metadata_unit
+  iceberg_store_unit
+  catalog_management_unit
+  catalog_rpc_unit
+  metadata_client_unit
+  metadata_wire_unit
+  catalog_client_unit
   catalog_wire_unit
   catalog_store_contract
   internal_metadata_unit

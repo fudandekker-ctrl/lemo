@@ -270,6 +270,34 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 为取得被首个失败阻断的独立证据，新增 `pg_iceberg_schema_recovery --schema-recovery-only`，沿同一正式 fixture 验证 Schema 变更/映射/drop/create 恢复；原 `pg_iceberg_sql_ddl` 保留原全部分区类型场景和断言。`pg_native_set_scope` 改为记录所有 generic/custom、query/value 的独立结果后统一断言失败，原成功条件未放宽。组织补强已运行：set-scope 记录了完整 32 个组合（20 通过、12 失败），所有失败仍使入口非零退出。Schema 恢复组推进到列状态检查时，被 information_schema.columns 的辅助函数触发现有 local guard；夹具改用 pg_catalog 查询同一普通 BIGINT 列的名称/可空性/类型/默认值，期望保持不变。依据固定 PG 17.4 的 [columns view 定义](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/catalog/information_schema.sql)，该窄检查使用同一 pg_attribute/pg_attrdef 字段与 format_type/pg_get_expr，不声明支持任意 information_schema 查询。修订后恢复组已越过 Schema 变更阶段，随后 DROP 组的普通本地 CREATE 被当前受管 CREATE 门禁拒绝。控制对象改为另一 FDW 的非受管 foreign table，以目录查询验证列类型、关系种类和 FDW 归属不变，保留混合 DROP 的两种顺序及受管表身份/版本不变断言；修复同一循环的结果变量覆盖 rows() helper。产品门禁未变。DROP 夹具修订通过独立审查，运行已越过 DROP 组。CREATE 夹具另有同名结果变量覆盖目录 helper 的问题，已将 helper 一致改为 catalog_rows 并通过独立审查。随后真实 INSERT 断言失败，归 [新建类型表的 target projection](../reference/frontend.md#insert-target-projection-followup)。该错误及完整 set-scope 的 12 个失败均在 HEAD 五文件控制制品复现，后者失败坐标/SQLSTATE/消息一致，不推断为同一根因。候选已逐文件恢复，正式 prepare_dev.py 构建通过。恢复组失败之后的 CREATE 故障场景尚未执行。新增独立 `pg_iceberg_create_recovery --create-recovery-only` 沿同一正式环境执行 CREATE 准入拒绝、竞争提交、提交前/后退出、namespace/name 冲突、PG/metadata 重启和同名重建围栏，保留原完整入口及所有类型/写入断言。该入口明确不执行前置类型写入和动态数据生命周期，在结果中将相应能力标记为 false，不将其统计为通过；新入口已通过独立审查，正式运行也通过（报告 runs/test-runner/20261213T044705Z-34ca8b4d），但不代表前置类型/写入路径通过。用户随后收回到 UT 范围：尚未验证的 INSERT 产品修复已撤回，E2E 后续工作不再纳入本轮。直接 UT 新补读取上下文重试耗尽、同表来源/目标单次刷新并固定相同版本、取消消息传播、release 三次失败上限、写入 Submit 响应丢失保留原 operation/08007/不重放且不伪造 Query 清理身份，以及提交 principal/partitions 透传，已通过独立静态审查与首次统一 UT/覆盖率验证（runs/test-runner/20261213T050848Z-f98601d7）。九个生产路径中，三个私有策略/模板头已实际采集；四个 PG runtime C 文件明确未链接。依据遗漏线索再补 PendingFetch/等待消费背压期间同 Query 续租且无需求不取新批次，以及状态观测持续失败后 10 秒预算退出、不重放及诊断截断的直接 UT，保留生产等待预算。最终独立复审未发现可操作问题，正式统一直接 UT/覆盖率通过：11 个 C++ 入口包含 65 个具名 GoogleTest case 及五个原 ABI 边界入口，另有 9 个 Python case 全通过、无跳过；报告为 runs/test-runner/20261213T051311Z-22267278，Session 运行约 13 秒。覆盖率不作百分比验收：剩余非命中包括 OS 信号/pipe/fcntl 故障出口及依赖真实服务的 ABI 消费者，四个 PG C 文件仍明确未链接；不把这些写成直接 UT 已验证，也不因其存在继续本轮 E2E 修复。最终 runner 合同（95 case）、文档（12 case）和模块边界检查通过，报告为 runs/test-runner/20261213T051514Z-4e2cc4d7；文档零错误，既有过程措辞提示不作为产品验证。该完成结论严格按用户最新的直接 UT 范围，E2E 缺陷仍在各自 owner 保留，不宣称整个 PG runtime 或所有分支已经验证。
 
+#### Catalog 模块 UT 完善目标
+
+状态：本轮直接 UT 完善范围已完成。独立静态复审候选 `e56c18113a5192113e9afb58853c7b83dff78d9bf7e9ea6177ef985186c4a3d0` 未发现新增可操作问题；正式入口统一编译测试报告 `runs/test-runner/20261213T080820Z-411ccf38` 的 33 个入口全部通过（27 个 UT、6 个工程检查）：276 个产品 C++ GoogleTest、6 个既有 standalone UT、9 个 Java 场景，共 291 个直接测试场景；文档检查另有 12 个场景。日常 native/PG 构建报告 `runs/dev-prepare/b685b111233e-build-only/report.json` 通过。范围按 `modules/catalog` 的生产归属，覆盖下表可隔离的值、适配、持久状态和策略边界；只盘点和完善直接 UT，不查看、运行或修复 IT/E2E，不以覆盖率百分比验收。此前四部分的直接断言保留，本轮新增的 186 个具名 C++ UT 和 9 个 Java 适配场景均在上述报告通过。
+
+| 责任 | 直接 UT 入口与本轮断言 |
+|---|---|
+| metadata/catalog 值模型 | `metadata_model_contract` 及模型隔离夹具，见下节 |
+| InternalMetadata、CatalogStore、catalog wire | `internal_metadata_unit`、`catalog`、`catalog_gc`、`catalog_store_contract`、三个 write intent UT、`catalog_wire_unit`，见各节 |
+| CatalogClient | `catalog_client_unit`：21 个方法的请求/响应、endpoint/timeout、必填或可选 presence、不同冲突与不重放；共用私有 Operations 模板，传输用替身 |
+| metadata wire / MetadataClient | `metadata_wire_unit` / `metadata_client_unit`：完整字段、可选零值、NULL/空/binary 分区键、旧服务围栏、54 个客户端方法家族、错误/取消/读取/写入/维护/视图、分页和计数批次；传输用替身 |
+| Catalog RPC 适配 | `catalog_rpc_unit`：具名处理器路由、8 MiB 精确请求边界、错误映射及注册/停止/等待顺序；共用私有 Service 模板，Store/Server 均为替身，不启动服务 |
+| CatalogManager | 独立 C++23 `catalog_management_unit`：身份/名称/配置版本、管理回执幂等、namespace 属性、保留证据围栏，以及后项语句失败的完整回滚/重试 |
+| 原生 SQLite store | 独立 C++23 `iceberg_store_unit`：初始化与只读连接、事务返回失败/异常回滚、写入状态与 head CAS、历史 receipt/读 pin、对象及 Attempt 所有权、上传清单/绑定、DROP/GC 代次和 Schema client 记录；只调用 Store，SQLite 夹具无服务/metadata 文件 |
+| provider / 外部目录 | `catalog_provider_unit`：已捕获描述的纯读取/Schema 转换使用内存 FileIO；router 使用 fakeInternal，检查挂载回执、目录/符号链接、独立 v2 JSON、Hadoop hint/后继版本、版本身份/取消和缺失 Hudi bridge。真实 provider↔Store/manager 交接不作为 UT |
+| 引用解析 | `iceberg_references_unit`：受控 DuckDB FileIO、独立 Avro OCF 样例，保守保留已删除项、递归 metadata/statistics、去重与限制；使用该模块既有 native Avro 依赖，不打开数据文件 |
+| 文件发布 | `file_publication_unit`：fake Catalog/S3 验先决条件、PUT 前/后取消、未知确认、durable receipt/intent、恢复与精确回收；无 S3 网络 |
+| 旧内部事务 | `internal_transaction_unit` 及三个 transaction_admission UT：共用 Core，Catalog 与文件验证使用替身；真实私有日志检查幂等、状态恢复、追加重试、确认丢失不重放、abandon/reclaim 围栏和清理策略，不启动 RPC 或实际 Parquet 验证 |
+| 原生事务可隔离算法 | `metadata_algorithms_unit`：类型/错误转换、取消与参数边界、seal 摘要/行数溢出、分区与覆盖范围、独立 Parquet 字段/统计/NULL 校验；不构造 Service，不贯通创建/提交/读取交接 |
+| warehouse / validation cache | `warehouse_validation_unit`：本地 Warehouse 的范围、不可变发布和 reader 行为；ValidatedFiles 使用 fakeWarehouse/fakeManifestCodec 验缺失/禁用回退、操作/选择/对象身份、私有 artifact 损坏、清理命名及符号链接保护。原生 Avro 编解码、HDFS 协议及 lease 进程交接不纳入 |
+| 视图元信息与发布 | `view_metadata_unit` / `view_publication_unit`：独立 v1 JSON、Schema/版本/属性/历史预算、流失败关闭与错误优先级；发布使用 fakeStore/fakeWarehouse 验前置条件、顺序及未知 CAS 核对 |
+| Hudi 生产适配 | `hudi_adapter_unit`：隔离 Java UT 复用 runner 验证的 native adapter 类，检查标量/nullable union、Schema 文本、SHA、durable properties 和历史写入 fence；不创建 HudiTable 或执行 Spark/oracle |
+
+两个独立未闭合项见[元信息服务记录](../reference/metadata-service.md#catalog-ut-发现的未闭合项)：Store 默认空参数漏查未修，显式空字符串测试不覆盖该默认调用；原生 Avro writer 超时未修，缓存替身测试不覆盖原生 codec。原始失败报告 `runs/test-runner/20261213T080012Z-a7a51e81` 与超时报告 `runs/test-runner/20261213T080554Z-908943c0` 保留，不以最终绿测替代。
+
+验收按本表的直接责任、独立断言及实际报告，不等于所有实现分支或组件交接均已验证。原生 Service 完整创建/追加/提交/读取、provider/Store 交接、真实 HDFS/S3/Hudi、事务中途崩溃/断电、后台完整维护与多组件恢复属于未执行的交接/环境证据，不为补 UT 改标签或缩小原有 IT/E2E。
+
+本轮生产改动仅为私有可测试性提取：客户端/旧 RPC、内部事务/清理扫描、S3 发布、固定 provider 描述、ValidatedFiles、view publication 与原生纯算法共用原逻辑，Native 调用沿原路径；公开接口、协议、重试预算及状态权威不变。生产声明的完整语义仍归[模块职责](../reference/modules.md)、[元信息服务](../reference/metadata-service.md)及[旧 Catalog 合同](../reference/compatibility/catalog.md)。Avro 夹具按[1.12 OCF 规范](https://avro.apache.org/docs/1.12.0/specification/#object-container-files)独立构造，仅用于验证原解析入口，不向生产引入 codec。
+
 #### Catalog model 直接 UT
 
 状态：本轮直接 UT 补强已完成。新增 30 个具名 UT、两个原有模型隔离夹具，以及文档/模块边界检查均通过，报告为 runs/test-runner/20261213T055800Z-3e91e5d3；独立静态复审未发现可操作问题。既有模型夹具的写入输入补齐非空合法 Schema，保留原标记/字段断言，生产实现未改。范围仅 `modules/catalog/model` 的值模型、现有文本编解码与本地规范化，不扩展 Catalog 服务、metastore、事务或 IT/E2E。保留 `metadata_model` 和 `catalog_contracts` 的依赖隔离夹具；新增 `metadata_model_contract`，直接链接生产 `lemo_metadata_model`，禁止 RPC、存储执行器、CatalogStore 和 SQLite 依赖。

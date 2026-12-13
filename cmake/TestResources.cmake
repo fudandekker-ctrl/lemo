@@ -1,6 +1,21 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  metadata_algorithms_unit
+  internal_transaction_unit
+  view_publication_unit
+  warehouse_validation_unit
+  iceberg_references_unit
+  hudi_adapter_unit
+  catalog_provider_unit
+  file_publication_unit
+  view_metadata_unit
+  iceberg_store_unit
+  catalog_management_unit
+  catalog_rpc_unit
+  metadata_client_unit
+  metadata_wire_unit
+  catalog_client_unit
   catalog_wire_unit
   catalog_store_contract
   internal_metadata_unit

@@ -1,0 +1,270 @@
+#include "catalog_sqlite_fixture.hpp"
+#include "../src/iceberg/sqlite_store.hpp"
+#include <stdexcept>
+namespace {
+using namespace lemo::metadata;
+void require_ok(const iceberg::Status &status) {
+    if (!status) throw std::runtime_error(status.error().message);
+}
+template<class T> T take(iceberg::Result<T> result) {
+    if (!result) throw std::runtime_error(result.error().message);
+    return std::move(*result);
+}
+class IcebergStoreUnit : public lemo::test::CatalogSqliteFixture {
+protected:
+    std::unique_ptr<SqliteStore> store;
+    CommitContext context{"operation", "payload", "table-id", "analytics", "orders"};
+    void SetUp() override {
+        CatalogSqliteFixture::SetUp();
+        store = std::make_unique<SqliteStore>(database, "catalog", context);
+        require_ok(store->InitializeSchema()); require_ok(store->Initialize());
+    }
+    void TearDown() override { store.reset(); CatalogSqliteFixture::TearDown(); }
+    void preparing(const CommitContext &ctx) { require_ok(store->begin_write(ctx)); }
+    void committing(const CommitContext &ctx) {
+        preparing(ctx); require_ok(store->seal_write(ctx, "0\n")); require_ok(store->mark_committing(ctx));
+    }
+    void create() { committing(context); require_ok(store->InsertTable("analytics", "orders", "/metadata/v1")); }
+    CommitContext update(std::string id = "update") { auto next = context; next.operation_id = std::move(id); return next; }
+};
+TEST_F(IcebergStoreUnit, ReadinessRequiresSchemaBootstrapAndCanBeReopened) {
+    const auto fresh = root / "fresh.sqlite"; SqliteStore unready(fresh, "catalog");
+    EXPECT_FALSE(unready.Initialize()); require_ok(unready.InitializeSchema()); require_ok(unready.Initialize()); require_ok(unready.Initialize());
+    SqliteStore reopened(database, "catalog"); require_ok(reopened.Initialize());
+    EXPECT_THROW(SqliteStore("relative.sqlite", "catalog"), std::invalid_argument);
+    EXPECT_THROW(SqliteStore(database, ""), std::invalid_argument);
+}
+TEST_F(IcebergStoreUnit, NamespacePropertiesKeepNullAndEmptyDistinctAndCatalogsIsolated) {
+    require_ok(store->InsertNamespaceProperty("z", "null", {})); require_ok(store->InsertNamespaceProperty("a", "empty", std::string_view{""}));
+    EXPECT_EQ(take(store->ListNamespaceNames()), (std::vector<std::string>{"a", "z"}));
+    const auto nulls = take(store->GetNamespaceProperties("z")); ASSERT_EQ(nulls.size(), 1u); EXPECT_FALSE(nulls[0].value);
+    const auto empty = take(store->GetNamespaceProperties("a")); ASSERT_EQ(empty.size(), 1u); ASSERT_TRUE(empty[0].value); EXPECT_TRUE(empty[0].value->empty());
+    EXPECT_FALSE(store->InsertNamespaceProperty("a", "empty", "other"));
+    SqliteStore other(database, "other"); require_ok(other.Initialize()); EXPECT_TRUE(take(other.ListNamespaceNames()).empty());
+    require_ok(store->DeleteNamespaceProperty("a", "empty")); EXPECT_TRUE(take(store->GetNamespaceProperties("a")).empty());
+    EXPECT_EQ(take(store->DeleteNamespace("z")), 1); EXPECT_EQ(take(store->DeleteNamespace("z")), 0);
+}
+TEST_F(IcebergStoreUnit, TransactionsRollbackBothReturnedFailureAndThrownExceptionAndRejectNestedEntry) {
+    const auto status = store->RunInTransaction([&]() -> iceberg::Status {
+        require_ok(store->InsertNamespaceProperty("rollback", "key", "value"));
+        return iceberg::InvalidArgument("injected failure");
+    });
+    EXPECT_FALSE(status); EXPECT_TRUE(take(store->ListNamespaceNames()).empty());
+    EXPECT_THROW(store->RunInTransaction([&]() -> iceberg::Status {
+        require_ok(store->InsertNamespaceProperty("throw", "key", "value")); throw std::runtime_error("injected throw");
+    }), std::runtime_error);
+    EXPECT_TRUE(take(store->ListNamespaceNames()).empty());
+    require_ok(store->RunInTransaction([&]() -> iceberg::Status {
+        EXPECT_FALSE(store->RunInTransaction([] { return iceberg::Status{}; }));
+        return store->InsertNamespaceProperty("committed", "key", "value");
+    }));
+    EXPECT_EQ(take(store->ListNamespaceNames()), (std::vector<std::string>{"committed"}));
+}
+TEST_F(IcebergStoreUnit, WriteStateMachineRejectsSkippedStatesAndBindsCompleteIdentity) {
+    EXPECT_FALSE(store->write_state(context)); EXPECT_FALSE(store->mark_committing(context));
+    preparing(context); EXPECT_EQ(take(store->write_state(context)), "preparing");
+    EXPECT_FALSE(store->mark_committing(context));
+    auto changed = context; changed.payload = "other"; EXPECT_FALSE(store->begin_write(changed));
+    changed = context; changed.table_id = "other"; EXPECT_FALSE(store->begin_write(changed));
+    changed = context; changed.ns = "other"; EXPECT_FALSE(store->begin_write(changed));
+    changed = context; changed.table = "other"; EXPECT_FALSE(store->begin_write(changed));
+    require_ok(store->seal_write(context, "0\n")); EXPECT_EQ(take(store->write_state(context)), "ready");
+    require_ok(store->seal_write(context, "0\n")); EXPECT_FALSE(store->seal_write(context, "different"));
+    require_ok(store->mark_committing(context)); require_ok(store->mark_committing(context));
+    const auto abort = store->abort_write(context); ASSERT_FALSE(abort); EXPECT_EQ(abort.error().kind, iceberg::ErrorKind::kCommitStateUnknown);
+    EXPECT_EQ(take(store->write_state(context)), "committing");
+}
+TEST_F(IcebergStoreUnit, AbortedWriteDoesNotReviveOrAcquireObjectsAndSealCompactionUsesExactOldRecord) {
+    preparing(context); require_ok(store->seal_write(context, "0\n")); require_ok(store->abort_write(context)); require_ok(store->abort_write(context));
+    require_ok(store->begin_write(context)); EXPECT_EQ(take(store->write_state(context)), "aborted");
+    EXPECT_FALSE(store->seal_write(context, "0\n")); EXPECT_FALSE(store->mark_committing(context)); EXPECT_FALSE(store->reserve_object(context, "/late"));
+    EXPECT_FALSE(store->compact_terminal_seal(context, "wrong", "summary"));
+    require_ok(store->compact_terminal_seal(context, "0\n", "summary")); EXPECT_EQ(take(store->seal_record(context)), "summary");
+    SqliteStore reopened(database, "catalog", context); require_ok(reopened.Initialize()); EXPECT_EQ(take(reopened.write_state(context)), "aborted");
+}
+TEST_F(IcebergStoreUnit, PublicationRequiresExplicitCommittingIdentityAndRecordsImmutableReceipt) {
+    EXPECT_FALSE(store->InsertTable("analytics", "orders", "/metadata/v1"));
+    preparing(context); EXPECT_FALSE(store->InsertTable("analytics", "orders", "/metadata/v1"));
+    require_ok(store->seal_write(context, "0\n")); require_ok(store->mark_committing(context));
+    std::vector<bool> observed; store->publication_observer = [&](bool durable) { observed.push_back(durable); };
+    require_ok(store->InsertTable("analytics", "orders", "/metadata/v1")); EXPECT_EQ(observed, (std::vector<bool>{false, true}));
+    EXPECT_EQ(take(store->write_state(context)), "committed"); EXPECT_EQ(take(store->table_identity("analytics", "orders")), "table-id");
+    const auto receipt = take(store->receipt(context)); ASSERT_TRUE(receipt); EXPECT_EQ(receipt->table_id, "table-id"); EXPECT_EQ(receipt->metadata_location, "/metadata/v1");
+    EXPECT_FALSE(store->InsertTable("analytics", "orders", "/metadata/v2")); EXPECT_FALSE(store->abort_write(context));
+    auto changed = context; changed.payload = "other"; EXPECT_FALSE(store->receipt(changed));
+    EXPECT_EQ(take(store->GetTableMetadataLocation("analytics", "orders")), "/metadata/v1");
+}
+TEST_F(IcebergStoreUnit, FailedPublicationRollsBackHeadReceiptAndWriteStateAndCanRetry) {
+    committing(context);
+    sql("CREATE TRIGGER fail_commit BEFORE INSERT ON ice_commits BEGIN SELECT RAISE(ABORT,'commit receipt failed'); END");
+    EXPECT_FALSE(store->InsertTable("analytics", "orders", "/metadata/v1"));
+    EXPECT_FALSE(take(store->GetTableMetadataLocation("analytics", "orders"))); EXPECT_FALSE(take(store->receipt(context)));
+    EXPECT_EQ(take(store->write_state(context)), "committing");
+    sql("DROP TRIGGER fail_commit"); require_ok(store->InsertTable("analytics", "orders", "/metadata/v1"));
+    EXPECT_EQ(take(store->write_state(context)), "committed");
+}
+TEST_F(IcebergStoreUnit, HeadCasDoesNotPublishReceiptForStaleBaseAndKeepsHistoricalIdentity) {
+    create(); const auto next = update(); SqliteStore writer(database, "catalog", next); require_ok(writer.Initialize());
+    committing(next);
+    EXPECT_EQ(take(writer.UpdateTableMetadataLocation("analytics", "orders", "/metadata/v2", "/metadata/v1", "/stale")), 0);
+    EXPECT_FALSE(take(writer.receipt(next))); EXPECT_EQ(take(writer.write_state(next)), "committing");
+    EXPECT_EQ(take(writer.UpdateTableMetadataLocation("analytics", "orders", "/metadata/v2", "/metadata/v1", "/metadata/v1")), 1);
+    EXPECT_EQ(take(store->GetTableMetadataLocation("analytics", "orders")), "/metadata/v2");
+    EXPECT_EQ(take(store->table_versions("analytics", "orders")), (std::vector<std::string>{"/metadata/v1", "/metadata/v2"}));
+    EXPECT_EQ(take(store->revision_by_id("table-id", "/metadata/v1")), 1); EXPECT_EQ(take(store->revision_by_id("table-id", "/metadata/v2")), 2);
+    EXPECT_EQ(take(store->metadata_identity("analytics", "orders", "/metadata/v1")), "table-id");
+    const auto old = take(store->receipt(context)); ASSERT_TRUE(old); EXPECT_EQ(old->metadata_location, "/metadata/v1");
+}
+TEST_F(IcebergStoreUnit, CommitResultRequiresReceiptAndRemainsImmutableAfterReopen) {
+    EXPECT_FALSE(store->save_commit_result(context, "result")); EXPECT_FALSE(take(store->commit_result(context)));
+    create(); require_ok(store->save_commit_result(context, "result")); require_ok(store->save_commit_result(context, "result"));
+    EXPECT_FALSE(store->save_commit_result(context, "changed")); EXPECT_EQ(take(store->commit_result(context)), "result");
+    SqliteStore reopened(database, "catalog", context); require_ok(reopened.Initialize()); EXPECT_EQ(take(reopened.commit_result(context)), "result");
+}
+TEST_F(IcebergStoreUnit, ReadPinsFixHistoricalIdentityUntilMatchingTerminalActionAndCannotBeReused) {
+    create(); EXPECT_EQ(take(store->begin_read_transaction("read", "analytics", "orders", 1, "table-id")), "/metadata/v1");
+    EXPECT_TRUE(take(store->is_pinned("/metadata/v1"))); const auto identity = take(store->read_identity("read"));
+    EXPECT_EQ(identity.table_id, "table-id"); EXPECT_EQ(identity.metadata, "/metadata/v1"); EXPECT_EQ(identity.revision, 1);
+    EXPECT_EQ(take(store->begin_read_transaction("read", "analytics", "orders", 1, "table-id")), "/metadata/v1");
+    EXPECT_FALSE(store->begin_read_transaction("read", "analytics", "orders", 2, "table-id"));
+    EXPECT_FALSE(store->begin_read_transaction("read", "analytics", "orders", 1, "other"));
+    EXPECT_FALSE(store->finish_read_transaction("read", "wrong", "orders", true)); EXPECT_TRUE(take(store->is_pinned("/metadata/v1")));
+    require_ok(store->finish_read_transaction("read", "analytics", "orders", true)); require_ok(store->finish_read_transaction("read", "analytics", "orders", true));
+    EXPECT_FALSE(take(store->is_pinned("/metadata/v1"))); EXPECT_FALSE(store->finish_read_transaction("read", "analytics", "orders", false));
+    require_ok(store->compact_finished_read_pins()); EXPECT_FALSE(store->begin_read_transaction("read", "analytics", "orders"));
+}
+TEST_F(IcebergStoreUnit, CancelBeforeAcquirePersistsFenceWithoutInventingReadIdentity) {
+    create(); EXPECT_FALSE(store->finish_read_transaction("unknown", "analytics", "orders", false));
+    require_ok(store->finish_read_transaction("cancelled", "analytics", "orders", false, true));
+    require_ok(store->finish_read_transaction("cancelled", "analytics", "orders", false, true));
+    EXPECT_FALSE(store->read_identity("cancelled")); EXPECT_FALSE(store->begin_read_transaction("cancelled", "analytics", "orders"));
+    EXPECT_FALSE(take(store->is_pinned("/metadata/v1")));
+    SqliteStore reopened(database, "catalog"); require_ok(reopened.Initialize()); EXPECT_FALSE(reopened.begin_read_transaction("cancelled", "analytics", "orders"));
+}
+TEST_F(IcebergStoreUnit, ObjectsHaveSingleOwnerAndImmutablePublicationEvidence) {
+    preparing(context); require_ok(store->reserve_object(context, "/file")); require_ok(store->reserve_object(context, "/file"));
+    const auto other = update(); preparing(other); EXPECT_FALSE(store->reserve_object(other, "/file")); EXPECT_FALSE(store->acknowledge_object(other, "/file", 8, "digest"));
+    require_ok(store->acknowledge_object(context, "/file", 8, "digest", "identity:17"));
+    require_ok(store->acknowledge_object(context, "/file", 8, "digest", "identity:17"));
+    EXPECT_FALSE(store->acknowledge_object(context, "/file", 9, "digest")); EXPECT_FALSE(store->acknowledge_object(context, "/file", 8, "changed")); EXPECT_FALSE(store->acknowledge_object(context, "/file", 8, "digest", "identity:18"));
+    const auto files = take(store->objects(context)); ASSERT_EQ(files.size(), 1u); EXPECT_EQ(files[0].path, "/file"); EXPECT_EQ(files[0].bytes, 8); EXPECT_EQ(files[0].sha256, "digest"); EXPECT_EQ(files[0].gc_identity, "identity:17");
+}
+TEST_F(IcebergStoreUnit, ViewHeadsUseIdentityAndMetadataCasAndExcludeTablesFromSameName) {
+    require_ok(store->InsertNamespaceProperty("analytics", "exists", "true"));
+    EXPECT_FALSE(take(store->LoadViewHead("analytics", "view")));
+    require_ok(store->PublishViewHead("analytics", "view", {"view-id", "/view/v1"}));
+    EXPECT_FALSE(store->PublishViewHead("analytics", "view", {"view-id", "/view/v2"}));
+    EXPECT_FALSE(store->PublishViewHead("analytics", "view", {"wrong-id", "/view/v2"}, "/view/v1"));
+    EXPECT_FALSE(store->PublishViewHead("analytics", "view", {"view-id", "/view/v2"}, "/stale"));
+    require_ok(store->PublishViewHead("analytics", "view", {"view-id", "/view/v2"}, "/view/v1"));
+    const auto head = take(store->LoadViewHead("analytics", "view")); ASSERT_TRUE(head); EXPECT_EQ(head->view_id, "view-id"); EXPECT_EQ(head->metadata_location, "/view/v2");
+    EXPECT_FALSE(store->DeleteNamespace("analytics"));
+    create(); EXPECT_FALSE(store->PublishViewHead("analytics", "orders", {"other-view", "/view/v3"}));
+    EXPECT_EQ(take(store->GetTableMetadataLocation("analytics", "orders")), "/metadata/v1");
+    EXPECT_FALSE(store->PublishViewHead("missing", "view", {"id", "/metadata"}));
+}
+TEST_F(IcebergStoreUnit, RewriteCheckConsumptionUsesExactGenerationAndProbeQualificationQueuesMaintenance) {
+    create(); auto checks = take(store->data_rewrite_checks("analytics", "", 1)); ASSERT_EQ(checks.size(), 1u);
+    EXPECT_EQ(checks[0].table_id, "table-id"); EXPECT_EQ(checks[0].base, "/metadata/v1");
+    EXPECT_EQ(take(store->count_data_rewrite_checks("analytics", "")), 1u); EXPECT_FALSE(store->data_rewrite_checks("analytics", "", 0)); EXPECT_FALSE(store->data_rewrite_checks("analytics", "", 129));
+    auto stale = checks[0]; stale.base = "/stale"; require_ok(store->finish_data_rewrite_check(stale)); EXPECT_EQ(take(store->count_data_rewrite_checks("analytics", "orders")), 1u);
+    require_ok(store->finish_data_rewrite_check(checks[0])); EXPECT_EQ(take(store->count_data_rewrite_checks("analytics", "")), 0u);
+    auto probes = take(store->rewrite_probes()); ASSERT_EQ(probes.size(), 1u); require_ok(store->retry_rewrite_probe(probes[0]));
+    require_ok(store->finish_rewrite_probe(probes[0], true)); EXPECT_TRUE(take(store->rewrite_probes()).empty());
+    const auto jobs = take(store->maintenance_jobs()); ASSERT_EQ(jobs.size(), 1u); EXPECT_EQ(jobs[0].state, "queued"); EXPECT_EQ(jobs[0].base, "/metadata/v1");
+}
+TEST_F(IcebergStoreUnit, AttemptOwnershipTransfersOnlyAfterDefinitiveBusyAndSealDiscardsClosedLosers) {
+    preparing(context); const std::string hash(64, 'a');
+    require_ok(store->record_attempt(context, "/winner", "first", -1, ""));
+    EXPECT_FALSE(store->record_attempt(context, "/winner", "second", -1, ""));
+    require_ok(store->record_attempt(context, "/winner", "second", -1, "", "first"));
+    EXPECT_FALSE(store->record_attempt(context, "/winner", "first", 8, hash));
+    require_ok(store->record_attempt(context, "/winner", "second", 8, hash));
+    require_ok(store->record_attempt(context, "/loser", "worker", -1, "")); require_ok(store->record_attempt(context, "/loser", "worker", 9, hash));
+    EXPECT_FALSE(store->seal_write(context, "selected", {"/missing"})); EXPECT_EQ(take(store->write_state(context)), "preparing");
+    require_ok(store->seal_write(context, "selected", {"/winner"}));
+    const auto pending = take(store->pending_aborted_objects()); ASSERT_EQ(pending.size(), 1u); EXPECT_EQ(pending[0].object.path, "/loser");
+    require_ok(store->record_aborted_object_cleanup("/loser", false)); EXPECT_EQ(take(store->pending_aborted_objects()).size(), 1u);
+    require_ok(store->record_aborted_object_cleanup("/loser", true)); EXPECT_TRUE(take(store->pending_aborted_objects()).empty());
+    EXPECT_FALSE(store->record_attempt(context, "/new", "worker", -1, ""));
+}
+TEST_F(IcebergStoreUnit, UploadInventoryAndInodeBindingAreImmutableAndAbortRecoveryKeepsVerifiedIdentity) {
+    preparing(context); const std::string hash(64, 'a');
+    require_ok(store->record_attempt(context, "/root", "worker", -1, ""));
+    const std::vector<SqliteStore::Object> files{{"/root/p0", 7, hash}, {"/root/p1", 8, hash}};
+    EXPECT_TRUE(take(store->reserve_partition_uploads("/root", "worker", files)));
+    EXPECT_TRUE(take(store->reserve_partition_uploads("/root", "worker", files)));
+    EXPECT_FALSE(store->record_attempt(context, "/root", "new-worker", -1, "", "worker"));
+    auto changed = files; changed[1].bytes = 99; EXPECT_FALSE(store->reserve_partition_uploads("/root", "worker", changed));
+    EXPECT_TRUE(take(store->bind_partition_upload_inode("/root", "worker", "/root/p0", "17")));
+    EXPECT_TRUE(take(store->bind_partition_upload_inode("/root", "worker", "/root/p0", "17")));
+    EXPECT_FALSE(store->bind_partition_upload_inode("/root", "worker", "/root/p0", "18"));
+    EXPECT_TRUE(take(store->pending_partition_uploads()).empty()); require_ok(store->abort_write(context, true));
+    auto pending = take(store->pending_partition_uploads()); ASSERT_EQ(pending.size(), 2u); EXPECT_EQ(pending[0].inode, "17");
+    require_ok(store->progress_partition_upload("/root/p0", "identity:17", false));
+    EXPECT_FALSE(store->progress_partition_upload("/root/p0", "identity:18", true));
+    require_ok(store->progress_partition_upload("/root/p0", "identity:17", true));
+    pending = take(store->pending_partition_uploads()); ASSERT_EQ(pending.size(), 1u); EXPECT_EQ(pending[0].object.path, "/root/p1");
+}
+TEST_F(IcebergStoreUnit, PartitionCloseRequiresWholeRegisteredInventoryAndFailureDoesNotPublishPartialFiles) {
+    preparing(context); const std::string hash(64, 'a'); require_ok(store->record_attempt(context, "/root", "worker", -1, ""));
+    const std::vector<SqliteStore::Object> files{{"/root/p0", 7, hash}, {"/root/p1", 8, hash}};
+    EXPECT_TRUE(take(store->reserve_partition_uploads("/root", "worker", files)));
+    auto changed = files; changed[1].sha256.assign(64, 'b'); EXPECT_FALSE(store->close_partition_attempt(context, "/root", "worker", changed));
+    EXPECT_EQ(take(store->objects(context)).size(), 1u); EXPECT_FALSE(store->validate_partition_attempt(context, "/root", 2));
+    require_ok(store->close_partition_attempt(context, "/root", "worker", files)); require_ok(store->close_partition_attempt(context, "/root", "worker", files));
+    require_ok(store->validate_partition_attempt(context, "/root", 2)); EXPECT_FALSE(store->validate_partition_attempt(context, "/root", 1));
+    EXPECT_EQ(take(store->objects(context)).size(), 3u); EXPECT_TRUE(take(store->pending_partition_uploads()).empty());
+}
+TEST_F(IcebergStoreUnit, DropFencesPendingWritesAndDoesNotForgetReadersOrImmutableReceipts) {
+    preparing(context); require_ok(store->reserve_object(context, "/data")); require_ok(store->acknowledge_object(context, "/data", 7, std::string(64, 'a'))); create();
+    const auto pending = update(); preparing(pending);
+    store->drop_context = SqliteStore::Drop{"drop", "catalog", "analytics", "orders", "table-id", "/metadata/v1", "drop-payload", "purge", "", ""};
+    EXPECT_FALSE(store->DeleteTable("analytics", "orders")); EXPECT_TRUE(take(store->TableExists("analytics", "orders")));
+    require_ok(store->abort_write(pending)); take(store->begin_read_transaction("read", "analytics", "orders"));
+    EXPECT_EQ(take(store->DeleteTable("analytics", "orders")), 1); EXPECT_FALSE(take(store->TableExists("analytics", "orders")));
+    const auto job = take(store->drop_job("drop")); ASSERT_TRUE(job); EXPECT_EQ(job->state, "waiting_readers"); EXPECT_TRUE(take(store->drop_readers(*job)));
+    EXPECT_TRUE(take(store->receipt(context)).has_value()); EXPECT_FALSE(store->stage_drop_paths(*job, {"/unknown"}));
+    require_ok(store->finish_read_transaction("read", "analytics", "orders", false)); EXPECT_FALSE(take(store->drop_readers(*job)));
+    require_ok(store->seal_drop_plan(*job, {"/data"})); auto objects = take(store->drop_objects(*job)); ASSERT_EQ(objects.size(), 1u); EXPECT_EQ(objects[0].path, "/data");
+    require_ok(store->retry_drop_object(*job, "/data", "storage unavailable")); EXPECT_EQ(take(store->drop_objects(*job)).size(), 1u);
+    require_ok(store->complete_drop(*job)); EXPECT_EQ(take(store->pending_drops()).size(), 1u);
+    require_ok(store->finish_drop_object(*job, "/data")); require_ok(store->complete_drop(*job)); EXPECT_TRUE(take(store->pending_drops()).empty());
+    EXPECT_EQ(take(store->drop_job("drop"))->state, "done");
+}
+TEST_F(IcebergStoreUnit, SqlDropAbortBeforeAdmissionPreventsLateIrreversibleDirectoryChange) {
+    create(); EXPECT_TRUE(take(store->sql_drop_aborted("drop", true))); EXPECT_TRUE(take(store->sql_drop_aborted("drop")));
+    store->drop_context = SqliteStore::Drop{"drop", "catalog", "analytics", "orders", "table-id", "/metadata/v1", "payload", "retain", "", ""};
+    EXPECT_FALSE(store->DeleteTable("analytics", "orders")); EXPECT_TRUE(take(store->TableExists("analytics", "orders"))); EXPECT_FALSE(take(store->drop_job("drop")));
+    EXPECT_FALSE(store->RenameTable("analytics", "orders", "analytics", "renamed"));
+}
+TEST_F(IcebergStoreUnit, GcGenerationRequiresPublishedPlanAndConfirmedOwnershipBeforePermanentFence) {
+    preparing(context); require_ok(store->reserve_object(context, "/data")); require_ok(store->acknowledge_object(context, "/data", 7, std::string(64, 'a'))); create();
+    const auto maintenance = update("expire"); SqliteStore writer(database, "catalog", maintenance); require_ok(writer.Initialize());
+    require_ok(writer.enqueue_maintenance(maintenance, "/metadata/v1")); require_ok(writer.seal_write(maintenance, "0\n")); require_ok(writer.mark_committing(maintenance));
+    require_ok(writer.seal_gc_generation(maintenance, "/metadata/v2", {"/data", "/unknown"}, {"/metadata/v1"}));
+    EXPECT_TRUE(take(writer.gc_objects("expire")).empty()); EXPECT_FALSE(writer.fence_gc("expire", "/data"));
+    EXPECT_EQ(take(writer.UpdateTableMetadataLocation("analytics", "orders", "/metadata/v2", "/metadata/v1", "/metadata/v1")), 1);
+    EXPECT_FALSE(take(writer.version_readable("/metadata/v1"))); EXPECT_EQ(take(writer.gc_objects("expire")).size(), 2u);
+    EXPECT_FALSE(writer.fence_gc("expire", "/unknown")); require_ok(writer.fence_gc("expire", "/data"));
+    const auto late = update("late"); preparing(late); EXPECT_FALSE(store->reserve_object(late, "/data"));
+    require_ok(writer.finish_gc_object("expire", "/data")); require_ok(writer.checkpoint_gc("expire", "/data")); EXPECT_EQ(take(writer.maintenance_jobs())[0].state, "published");
+    require_ok(writer.finish_gc_object("expire", "/unknown")); require_ok(writer.checkpoint_gc("expire", "/unknown")); EXPECT_TRUE(take(writer.maintenance_jobs()).empty());
+    EXPECT_EQ(take(writer.maintenance_jobs(false))[0].state, "done");
+}
+TEST_F(IcebergStoreUnit, SchemaClientReceiptsPreserveBinaryPayloadAndBoundPendingBudgetUntilAcknowledged) {
+    SqliteStore::SchemaClient client{"schema-op", "origin", "mapping", "source", std::string("binary\0request", 14), "", "payload"};
+    require_ok(store->prepare_schema_client(nullptr, client)); require_ok(store->prepare_schema_client(nullptr, client));
+    auto rows = take(store->schema_clients("origin", "")); ASSERT_EQ(rows.size(), 1u); EXPECT_EQ(rows[0].request, client.request); EXPECT_EQ(rows[0].payload, "payload");
+    auto changed = client; changed.source = "other"; EXPECT_FALSE(store->prepare_schema_client(nullptr, changed));
+    require_ok(store->acknowledge_schema_client("origin", "schema-op")); EXPECT_TRUE(take(store->schema_clients("origin", "")).empty()); EXPECT_EQ(take(store->schema_clients("origin", "schema-op")).size(), 1u);
+    auto oversized = client; oversized.operation = "oversized"; oversized.request.assign(256 * 1024, 'x'); EXPECT_FALSE(store->prepare_schema_client(nullptr, oversized));
+    EXPECT_TRUE(take(store->schema_clients("origin", "")).empty());
+}
+TEST_F(IcebergStoreUnit, QueryOnlyReaderNeverMutatesExistingStoreState) {
+    create(); SqliteStore reader(database, "catalog"); require_ok(reader.Initialize()); require_ok(reader.enable_query_only());
+    EXPECT_EQ(take(reader.table_identity("analytics", "orders")), "table-id");
+    EXPECT_FALSE(reader.InsertNamespaceProperty("other", "key", "value")); EXPECT_EQ(take(reader.GetTableMetadataLocation("analytics", "orders")), "/metadata/v1");
+}
+} // namespace
+int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }
