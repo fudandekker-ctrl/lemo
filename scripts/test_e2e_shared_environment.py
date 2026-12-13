@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import socket
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -315,15 +316,20 @@ class SharedSelection(unittest.TestCase):
 
 
 
-WORKER = '''import json,os,socket,sys
+WORKER = '''import json,os,socket,sys,time
 with socket.socket(fileno=int(os.environ['LEMO_E2E_SHARED_FD'])) as peer, peer.makefile('rb') as stream:
  def reply(value): peer.sendall((json.dumps(value)+'\\n').encode())
  print('ordinary stdout is not a protocol channel',flush=True)
+ if os.environ.get('DELAY_READY'):
+  time.sleep(.6)
+  reply({'status':'preparing','root':'fake-owned-root'})
+  time.sleep(.6)
  reply({'status':'ready','root':'fake-owned-root'})
  for line in stream:
   request=json.loads(line)
   if request=={'shutdown':True}: break
   case=request['case']
+  if case=='hang': time.sleep(5)
   reply({'case':case,'status':'failed' if case=='fail' else 'passed',
          'seconds_by_phase':{'case_execution':0.25}})
 '''
@@ -339,6 +345,41 @@ class SharedProcess(unittest.TestCase):
         environment = patch.dict(os.environ, LEMO_PYTEST_REPORT_DIR=str(self.root), LEMO_E2E_CASE_TIMEOUT='10')
         environment.start()
         self.addCleanup(environment.stop)
+
+    def test_adapter_preserves_family_modes_and_report_configuration(self):
+        cases = [('test_pg_resident.py', [], '--shared-native-cases'),
+                 ('test_pg_resident_catalog.py', [], '--shared-read-cases'),
+                 ('test_pg_internal.py', [], '--shared-read-cases'),
+                 ('test_console_resident.py', [], '--shared-read-cases'),
+                 ('test_pg_iceberg.py', ['--shared-family', 'create'], '--shared-ddl-admission'),
+                 ('test_pg_iceberg.py', ['--shared-family', 'add-column'], '--shared-ddl-admission'),
+                 ('test_pg_iceberg.py', ['--shared-family', 'read'], '--shared-read-cases')]
+        for script, flags, mode in cases:
+            with self.subTest(script=script, flags=flags), patch.object(
+                    shared.SharedFixtureEnvironment, '__init__', return_value=None) as initialize:
+                cmd = [sys.executable, str(ROOT/'scripts'/script), *flags]
+                shared.SharedEnvironment(cmd)
+                initialize.assert_called_once_with(cmd, mode=mode, directory=self.root,
+                    case_seconds=10.0, directory_prefix='e2e-shared-')
+
+    def test_preparing_does_not_restart_e2e_startup_budget(self):
+        with patch.dict(os.environ, DELAY_READY='1', LEMO_E2E_CASE_TIMEOUT='1'):
+            with self.assertRaises(socket.timeout):
+                shared.SharedEnvironment([sys.executable, str(self.worker)])
+        report, = self.root.glob('e2e-shared-*/environment.json')
+        self.assertEqual(json.loads(report.read_text())['status'], 'cleanup-unconfirmed')
+
+    def test_case_timeout_discards_owned_e2e_process(self):
+        with patch.dict(os.environ, LEMO_E2E_CASE_TIMEOUT='.5'):
+            env = shared.SharedEnvironment([sys.executable, str(self.worker)])
+        self.addCleanup(env.abort)
+        with self.assertRaises(socket.timeout):
+            env.run('hang')
+        self.assertIsNotNone(env.process.poll())
+        with self.assertRaises(RuntimeError):
+            env.run('later')
+        with self.assertRaisesRegex(RuntimeError, 'cleanup is unconfirmed'):
+            env.close()
 
     def test_child_protocol_is_separate_from_stdout_and_closes_owned_process(self):
         env = shared.SharedEnvironment([sys.executable, str(self.worker)])

@@ -96,9 +96,9 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="aqe-it-shared-fixture"></a>
 ### IT 共享夹具
 
-普通规划组合夹具可通过既有 `set_call_site` 或 native-safe 函数指针回调提供具名测试来源，避免每个派生 RDD 重复解析本机调用栈；当前覆盖 AQE 链式结果、Expand、Sample Base/CountOther、Read Planning 的普通 context、Nested Full Outer Join 及普通 Sort Exchanges。生产调用栈采集、专门的真实栈断言和并发请求调用位置隔离检查保留。诊断这些链路时可在 runner 前设置 `LEMO_AQE_CHAIN_TIMING=1`，逐轮记录准备、初始规划、边界合同、结果工厂与拒绝检查、协调器创建、执行、oracle/断言及清理的互斥区间。该开关默认关闭，计时输出不是无观测性能成绩；恢复失败分支未单独拆出 oracle 和清理阶段。
+普通规划组合夹具可通过既有 `set_call_site` 或 native-safe 函数指针回调提供具名测试来源，避免每个派生 RDD 重复解析本机调用栈；当前覆盖 AQE 链式结果、Expand、Sample 四个聚合分组、Read Planning 的普通 context、Nested Full Outer Join 及普通 Sort Exchanges。生产调用栈采集、专门的真实栈断言和并发请求调用位置隔离检查保留。诊断这些链路时可在 runner 前设置 `LEMO_AQE_CHAIN_TIMING=1`，逐轮记录准备、初始规划、边界合同、结果工厂与拒绝检查、协调器创建、执行、oracle/断言及清理的互斥区间。该开关默认关闭，计时输出不是无观测性能成绩；恢复失败分支未单独拆出 oracle 和清理阶段。
 
-`native_rdd_sample_aggregate` 和 `native_rdd_sample_count_other` 显式使用 4 个聚合 Shuffle 分区，并检查降低后的每个 Stage 不超过 4 个 Task；它们验证小数据的跨分区语义，不承担默认 200 分区的规模验收。其他 Sample 分组及生产默认配置不因此改变。
+`native_rdd_sample_aggregate`、`native_rdd_sample_count_star`、`native_rdd_sample_count_value` 和 `native_rdd_sample_count_other` 显式使用 4 个聚合 Shuffle 分区，并检查降低后的每个 Stage 不超过 4 个 Task；它们验证小数据的跨分区语义，不承担默认 200 分区的规模验收。独立的 Sample 采样入口及生产默认配置不因此改变。
 
 Sample 组合夹具可设置 `LEMO_SAMPLE_TIMING=1`，记录输入准备、并行规划墙钟、Worker 准备、协调器准备、实际执行、结果读取及显式清理；分别列出两个规划 profile 的累计耗时、oracle 耗时和 SQL 数量。profile 相互重叠，oracle 也嵌套在其中，不与总墙钟相加。`measured_wall` 截止汇总打印前，不包含随后局部对象的自动析构；失败路径不输出完整统计。该开关默认关闭，诊断轮次不作为无观测性能成绩。
 
@@ -106,7 +106,7 @@ Sample 组合夹具可设置 `LEMO_SAMPLE_TIMING=1`，记录输入准备、并�
 
 共享组在独立 CTest 批次执行，原入口名称、GoogleTest 场景结果、`PROCESSORS`、`RUN_SERIAL` 和每入口 300 秒超时保留。单项选择、不同数据组以及 `LEMO_IT_SHARED_ENVIRONMENTS=0` 使用原独立进程路径；直接调用 CTest 不启用复用。多个共享组依次交给同一宿主实现，各组分别创建环境，不跨组保留服务。
 
-`scripts/shared_test_environment.py` 管进程组、私有 socketpair 控制通道、状态和启动/关闭计时；`scripts/it_shared_environment.py` 管 IT 准入及 CTest 桥接；`tests/support/shared_worker_fixture.hpp` 管 C++ 可选双 Worker、只读输入指纹、诊断与场景清理。沿用 E2E 的 JSON 场景/关闭信封及 `environment.json`、`seconds_by_phase` 格式，继承 FD 的 `LEMO_E2E_SHARED_FD` 为兼容保留。共享准备有独立的 300 秒总上限，`preparing` 消息不重置预算；随后每场景继续受原 CTest 超时约束。启动时间单独记录，不能只比较场景耗时宣称整体提速。
+IT/E2E 共用 `scripts/shared_test_environment.py` 的进程组、私有 socketpair 控制通道、状态、启动/关闭计时和回收实现，各自创建独立实例、进程及报告目录，不跨层共享服务。`scripts/it_shared_environment.py` 保留 IT 准入及 CTest 桥接；`scripts/e2e_shared_environment.py` 仅适配 E2E 启动模式、目录及超时，保留 E2E 准入、环境池和场景隔离。E2E 启动的 `preparing`/`ready` 共用一个总截止时间，case 的原超时和外围单一预算保持；IT 保留原准备预算。报告目录仍分别使用 `test-shared-*`、`e2e-shared-*` 前缀。`tests/support/shared_worker_fixture.hpp` 管 C++ 可选双 Worker、只读输入指纹、诊断与场景清理。沿用 E2E 的 JSON 场景/关闭信封及 `environment.json`、`seconds_by_phase` 格式，继承 FD 的 `LEMO_E2E_SHARED_FD` 为兼容保留。共享准备有独立的 300 秒总上限，`preparing` 消息不重置预算；随后每场景继续受原 CTest 超时约束。启动时间单独记录，不能只比较场景耗时宣称整体提速。
 
 RDD Source 与 AQE 私有执行组使用同一宿主的数据模式，不额外启动共享 Worker。RDD Source 直接读取共享固定文件；AQE 将固定输入复制到每场景私有目录，再保留原 Worker、file-backed 配置及恢复/取消生命周期。Range Preparation 只共用默认 Worker，各自输入、oracle 和规划 runtime 独立。
 
