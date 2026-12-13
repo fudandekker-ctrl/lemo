@@ -1,7 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
-  dataset_snapshot_lifetime
+  dataset_input_snapshot dataset_job_rebinding dataset_location_rejections dataset_snapshot_lifetime
   task_transition_execution task_transition_fetch task_transition_infrastructure
   parameter_spellings_alias_conflict parameter_spellings_repeatable parameter_spellings_role_isolation parameter_spellings_unknown
   file_io_capability_metadata_only file_io_capability_native file_io_capability_failure

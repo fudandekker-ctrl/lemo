@@ -8,7 +8,7 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
-  dataset_snapshot_lifetime
+  dataset_input_snapshot dataset_job_rebinding dataset_location_rejections dataset_snapshot_lifetime
   task_transition_execution task_transition_fetch task_transition_infrastructure
   parameter_spellings_alias_conflict parameter_spellings_repeatable parameter_spellings_role_isolation parameter_spellings_unknown
   file_io_capability_metadata_only file_io_capability_native file_io_capability_failure
@@ -552,7 +552,7 @@ lemo_label_tests(engineering
   module_boundaries
 )
 lemo_label_tests(master
-  dataset_snapshot_lifetime
+  dataset_input_snapshot dataset_job_rebinding dataset_location_rejections dataset_snapshot_lifetime
   coordinator_admission_missing_hooks coordinator_admission_missing_owner coordinator_shared_domain dag_installation_abort_fence dag_installation_duplicate_stage
   metadata_planning explicit_release
   scheduler_offers

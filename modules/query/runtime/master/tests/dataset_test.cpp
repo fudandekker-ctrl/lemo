@@ -220,6 +220,75 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     rejects([&] { restored.register_selected(replacement); });
 }
 
+void tracker_input_snapshot(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(plan, "q", std::string(64, 'a'));
+    const auto producer = manifests.front().identity.stage_id;
+    const auto consumer = plan.stages.back().id;
+    rejects([&]{tracker.inputs(consumer);});
+    for (const auto &manifest : manifests) tracker.register_selected(tracked(manifest));
+    tracker.complete(producer);
+    auto inputs = tracker.inputs(consumer);
+    check(inputs.size() == manifests.size());
+    const auto key = std::make_pair(producer, manifests.front().identity.task_id);
+    const auto old = inputs.at(key);
+    check(old.get() == tracker.selected(key.first, key.second));
+    const auto epoch = tracker.epoch();
+    check(tracker.invalidate(old->local.identity));
+    rejects([&]{tracker.inputs(consumer);});
+    auto replacement = manifests.front(); ++replacement.identity.attempt_id;
+    tracker.register_selected(tracked(replacement)); tracker.complete(producer);
+    auto current = tracker.inputs(consumer);
+    check(current.size() == inputs.size() && current.at(key)->local.identity == replacement.identity &&
+        old->local.identity == manifests.front().identity && tracker.epoch() == epoch + 2);
+    tracker.release();
+    check(inputs.at(key) == old && current.at(key)->local.identity == replacement.identity);
+    rejects([&]{tracker.inputs(consumer);});
+}
+
+void tracker_job_rebinding(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(make_plan_snapshot(plan, "q"), "q", std::string(64, 'a'));
+    const auto stage = manifests.front().identity.stage_id;
+    for (const auto &manifest : manifests) tracker.register_selected(tracked(manifest));
+    tracker.complete(stage);
+    const auto snapshot = tracker.materialization_snapshot(stage);
+    const auto epoch = tracker.epoch();
+    rejects([&]{tracker.begin_job({});});
+    rejects([&]{tracker.begin_job(make_plan_snapshot(plan, "foreign"));});
+    check(tracker.ready(stage) && tracker.materialization_snapshot(stage) == snapshot && tracker.epoch() == epoch);
+    auto next = plan; ++next.stages.back().id; next.result_stage = next.stages.back().id;
+    tracker.begin_job(make_plan_snapshot(next, "q"));
+    check(!tracker.ready(stage) && tracker.selected_count(stage) == manifests.size() && tracker.epoch() == epoch);
+    check(tracker.complete(stage)->generation == snapshot->generation + 1);
+    check(snapshot->blocks.size() == 8 && snapshot->generation == 1);
+    tracker.release();
+    rejects([&]{tracker.begin_job(make_plan_snapshot(plan, "q"));});
+}
+
+void tracker_location_rejections(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(plan, "q", std::string(64, 'a'));
+    const auto valid = tracked(manifests.front());
+    const auto stage = valid.local.identity.stage_id;
+    std::vector<SelectedTaskOutput> invalid;
+    auto bad = valid; bad.worker.incarnation.clear(); invalid.push_back(bad);
+    bad = valid; bad.worker.endpoint.port = 0; invalid.push_back(bad);
+    bad = valid; bad.sha256[0] = std::string(64, 'G'); invalid.push_back(bad);
+    bad = valid; bad.sources[0].owner.port++; invalid.push_back(bad);
+    bad = valid; bad.sources[0].key += "-foreign"; invalid.push_back(bad);
+    bad = valid; bad.sources[0].fallback.port = 0; invalid.push_back(bad);
+    for (const auto &candidate : invalid) {
+        rejects([&]{tracker.register_selected(candidate);});
+        check(tracker.epoch() == 0 && tracker.selected_count(stage) == 0 && !tracker.ready(stage));
+    }
+    check(tracker.register_selected(valid));
+    for (auto candidate : {valid}) {
+        candidate.worker.registration += "-changed";
+        rejects([&]{tracker.register_selected(candidate);});
+        check(tracker.epoch() == 1 && tracker.selected_count(stage) == 1 &&
+            tracker.selected(stage, valid.local.identity.task_id)->worker.registration == valid.worker.registration);
+    }
+    check(!tracker.register_selected(valid) && tracker.epoch() == 1);
+}
+
 void tracker_snapshot_lifetime(const ExecutionPlan &plan, const std::vector<ResultManifest> &manifests) {
     OutputTracker tracker(plan, "q", std::string(64, 'a'));
     for (const auto &manifest : manifests) tracker.register_selected(tracked(manifest));
@@ -322,7 +391,7 @@ TEST(Dataset, TrackerTableHandoff) {
     tracker_table_handoff();
 }
 
-void selected_output_contract(bool snapshot_only) {
+void selected_output_contract(const std::string &scenario) {
     const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
     const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
     ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
@@ -359,8 +428,11 @@ void selected_output_contract(bool snapshot_only) {
             manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
         selected.push_back(manifest);
     }
+    if (scenario == "inputs") { tracker_input_snapshot(coalesced_plan, selected); return; }
+    if (scenario == "job") { tracker_job_rebinding(coalesced_plan, selected); return; }
+    if (scenario == "locations") { tracker_location_rejections(coalesced_plan, selected); return; }
     tracker_snapshot_lifetime(coalesced_plan, selected);
-    if (snapshot_only) return;
+    if (scenario == "snapshot") return;
     tracker_contract(coalesced_plan,selected);
     check(!runtime.ready(7));
     for (const auto &manifest : selected) runtime.register_selected(tracked(manifest));
@@ -380,8 +452,12 @@ void selected_output_contract(bool snapshot_only) {
     check(!runtime.invalidate({"q", 7, 0, 0}));
 }
 
-TEST(Dataset, SelectedOutputGenerationAndInvalidation) { selected_output_contract(false); }
-TEST(Dataset, SnapshotLifetime) { selected_output_contract(true); }
+TEST(Dataset, SelectedOutputGenerationAndInvalidation) { selected_output_contract("all"); }
+TEST(Dataset, SnapshotLifetime) { selected_output_contract("snapshot"); }
+
+TEST(Dataset, InputSnapshot) { selected_output_contract("inputs"); }
+TEST(Dataset, JobRebinding) { selected_output_contract("job"); }
+TEST(Dataset, LocationRejections) { selected_output_contract("locations"); }
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);

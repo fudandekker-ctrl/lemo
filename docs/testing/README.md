@@ -1642,3 +1642,9 @@ cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 
 首轮 SF10 单轮 lemo 与历史 Spark 的混合来源基线见[项目 README](../../README.md#第一轮测试基线)。它单独保留，不作为标准 nightly 完整轮次记录；原始被测版本及每个引擎的来源不得随最新 main 更新而改写。
 
 本批与远端 GoogleTest 迁移集成后，TaskTransition、RegistryIdentity 与 Dataset SnapshotLifetime 使用具名 TEST 和 --gtest_filter，沿 lemo_use_googletest 注册标签与 XML 报告。集成前的函数式统计是原受测制品记录；当前不再将新增入口按自定义 main 分支交付。集成验证报告为 runs/test-runner/20261213T021408Z-3fb5c3df，10 个主入口与文档检查通过；runner 兼容验证见 runs/test-runner/20261213T021122Z-f5653425。
+
+#### OutputTracker 分支补充
+
+新增 dataset_location_rejections、dataset_input_snapshot、dataset_job_rebinding 三个具名入口，扩展既有 dataset_test.cpp，新增测试文件/class 均为 0。分别检查身份/摘要/位置拒绝后的 epoch 和选择不变；输入快照跨失效、替换、release 的不可变所有权；begin_job 非法域拒绝后的状态保留与合法同域重绑的 generation 推进。业务源码不修改。正式 runner 最终 23 个主入口和文档检查通过，证据为 runs/test-runner/20261213T015000Z-47f7897e；独立隔离快照静态复审未发现可操作问题。基线为 runs/test-runner/20261212T171728Z-a8181dec 的 OutputTracker 行 48.1%、分支 35.1%，本次相同测试集合加新增入口后，行覆盖率为 203/320（63.4%），分支为 116/228（50.9%）。规划替换边界已有 native_job_test.cpp 对已选输出拒绝重写及 source graph 安装/失败边界的断言，本轮未执行该完整 native Job 专项；未将该部分写为本轮验证通过。未覆盖的准备/压缩空桶和重规划分支仍需后续专项，不将本轮增量写为整个类完成。
+
+上述三个后续入口现已适配为 Dataset 的具名 GoogleTest TEST；旧覆盖率报告属于迁移前制品，迁移后 dataset 全套、四个独立入口和文档检查均通过，证据为 runs/test-runner/20261213T021750Z-aede71c5；独立复审核对 TEST/filter/注册及旧用例保留，未发现可操作问题。
