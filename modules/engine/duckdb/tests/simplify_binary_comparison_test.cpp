@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -170,4 +171,37 @@ void native_matrix(Fixture &f){
     check(cases==32,"native scenario count changed");
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;source_shapes(f);boolean_shapes(f);error_and_stability_shapes(f);native_matrix(f);});std::cout<<"SimplifyBinaryComparison source branches and native Tasks passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystSimplifyBinaryComparison, SourceShapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        source_shapes(f);
+    });
+}
+
+TEST(CatalystSimplifyBinaryComparison, BooleanShapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        boolean_shapes(f);
+    });
+}
+
+TEST(CatalystSimplifyBinaryComparison, ErrorAndStabilityShapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        error_and_stability_shapes(f);
+    });
+}
+
+TEST(CatalystSimplifyBinaryComparison, NativeMatrix) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_matrix(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

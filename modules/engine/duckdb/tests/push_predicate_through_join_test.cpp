@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <duckdb/planner/binder.hpp>
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
@@ -345,4 +346,37 @@ void batch_handoff(Fixture &f){
 }
 
 }
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;direction_matrix(f);facts_and_subqueries(f);native_equivalence(f);batch_handoff(f);});std::cout<<"PushPredicateThroughJoin source matrix, metadata/failure gates and complete native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystPushPredicateJoin, DirectionMatrix) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        direction_matrix(f);
+    });
+}
+
+TEST(CatalystPushPredicateJoin, FactsAndSubqueries) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        facts_and_subqueries(f);
+    });
+}
+
+TEST(CatalystPushPredicateJoin, NativeEquivalence) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_equivalence(f);
+    });
+}
+
+TEST(CatalystPushPredicateJoin, BatchHandoff) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        batch_handoff(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

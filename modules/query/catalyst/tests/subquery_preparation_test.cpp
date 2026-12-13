@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
@@ -254,5 +255,30 @@ void native_inline_values() {
     });
 }
 }
-int main() { lemo::test::initialize_planner_conf(); try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){one_row_contracts(); map_contracts(); native_inline_values();}); std::cout<<"subquery preparation contracts passed\n"; return 0; }
-catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }
+
+TEST(CatalystSubqueryPreparation, OneRowContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        one_row_contracts();
+    });
+}
+
+TEST(CatalystSubqueryPreparation, MapContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        map_contracts();
+    });
+}
+
+TEST(CatalystSubqueryPreparation, NativeInlineValues) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        native_inline_values();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

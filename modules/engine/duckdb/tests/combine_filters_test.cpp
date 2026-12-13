@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -176,5 +177,27 @@ void native_selection_and_facts() {
     check(allowed && allowed->child()==source,"actual deterministic native throwing inner is allowed by source mechanism");
 }
 }
-int main() {lemo::test::initialize_planner_conf();try {lemo::test::physical::owner_run([]{rule_contracts();prepared_filter_entry_contracts();native_selection_and_facts();});std::cout<<"CombineFilters source guards and native selections passed\n";return 0;}
-catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystCombineFilters, RuleContracts) {
+    lemo::test::physical::owner_run([] {
+        rule_contracts();
+    });
+}
+
+TEST(CatalystCombineFilters, PreparedFilterEntryContracts) {
+    lemo::test::physical::owner_run([] {
+        prepared_filter_entry_contracts();
+    });
+}
+
+TEST(CatalystCombineFilters, NativeSelectionAndFacts) {
+    lemo::test::physical::owner_run([] {
+        native_selection_and_facts();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

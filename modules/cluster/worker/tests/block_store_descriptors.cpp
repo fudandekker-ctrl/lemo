@@ -1,11 +1,11 @@
+#include "gtest_runner.hpp"
 #include "lemo/worker/block_store.hpp"
 #include <sys/resource.h>
 #include <unistd.h>
 #include <filesystem>
-#include <iostream>
 #include <vector>
 
-int main() {
+TEST(BlockStoreDescriptors, SealedBlocksRemainReadableUnderDescriptorPressure) {
     namespace fs=std::filesystem;
     const auto root=fs::temp_directory_path()/("lemo-block-fds-"+std::to_string(getpid()));
     try {
@@ -25,6 +25,14 @@ int main() {
         }
         store.wait_idle();blocks.clear();
         if(store.disk_used()!=0)throw std::runtime_error("descriptor pressure retained disk quota");
-        fs::remove_all(root);return 0;
-    } catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}
+        fs::remove_all(root);
+    } catch (...) {
+        fs::remove_all(root);
+        throw;
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

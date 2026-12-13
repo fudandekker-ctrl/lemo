@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -322,11 +323,30 @@ void filtered_failures() {
     }
 }
 } // namespace
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        e::PlanningHeapHost heap;
-        heap.invoke([](e::PlanningOwnerAccess &) { ordinary_sums(); filtered_sums(); filtered_failures(); });
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystDecimalAggregates, OrdinarySums) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) {
+        ordinary_sums();
+    });
+}
+
+TEST(CatalystDecimalAggregates, FilteredSums) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) {
+        filtered_sums();
+    });
+}
+
+TEST(CatalystDecimalAggregates, FilteredFailures) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) {
+        filtered_failures();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

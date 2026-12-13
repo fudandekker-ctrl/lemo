@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -321,4 +322,37 @@ void graph_filters_and_star_search(Fixture &f) {
 }
 
 }
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;source_shapes(f);guards_and_marker(f);cost_contracts(f);graph_filters_and_star_search(f);});std::cout<<"CostBasedJoinReorder/DP source shapes, costs, output, gates and marker contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystCostBasedJoinReorder, SourceShapes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        source_shapes(f);
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, GuardsAndMarker) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        guards_and_marker(f);
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, CostContracts) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        cost_contracts(f);
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, GraphFiltersAndStarSearch) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        graph_filters_and_star_search(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

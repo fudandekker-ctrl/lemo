@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -221,7 +222,27 @@ void hidden_stage_guard() {
     rejects([&] { planner->plan(wrapped).next(); },"AQE query ownership adapter");
 }
 } // namespace
-int main() {
-    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{metadata_and_planning(); native_empty_and_failures(); hidden_stage_guard();}); std::cout<<"Native EmptyRelation planning/schema contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(SparkNativeEmptyRelation, MetadataAndPlanning) {
+    lemo::test::physical::owner_run([] {
+        metadata_and_planning();
+    });
+}
+
+TEST(SparkNativeEmptyRelation, NativeEmptyAndFailures) {
+    lemo::test::physical::owner_run([] {
+        native_empty_and_failures();
+    });
+}
+
+TEST(SparkNativeEmptyRelation, HiddenStageGuard) {
+    lemo::test::physical::owner_run([] {
+        hidden_stage_guard();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

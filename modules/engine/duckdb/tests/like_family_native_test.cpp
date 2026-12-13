@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_like.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -320,4 +321,53 @@ void evaluate_once(Fixture &f) {
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){Fixture f;like_matrix(f);multi_matrix(f);binding_contracts(f);restoration();evaluate_once(f);});host.close();std::cout<<"Native Like family passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystLikeFamilyNative, LikeMatrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        like_matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystLikeFamilyNative, MultiMatrix) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        multi_matrix(f);
+    });
+    host.close();
+}
+
+TEST(CatalystLikeFamilyNative, BindingContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        binding_contracts(f);
+    });
+    host.close();
+}
+
+TEST(CatalystLikeFamilyNative, Restoration) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        restoration();
+    });
+    host.close();
+}
+
+TEST(CatalystLikeFamilyNative, EvaluateOnce) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        evaluate_once(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

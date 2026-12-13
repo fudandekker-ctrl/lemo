@@ -765,10 +765,10 @@ class Runner:
             print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
             pattern = '^(' + '|'.join(re.escape(name) for name in names) + ')$'
             googletest_names = {
-                test['name'] for test in self.report.get('main_registration', [])
+                test['name'] for test in self.report.get(namespace + '_registration', [])
                 if any(prop['name'] == 'LABELS' and 'googletest' in prop['value']
                        for prop in test.get('properties', []))
-            } if namespace == 'main' else set()
+            }
             test_env = env
             if googletest_names:
                 test_env = {
@@ -785,6 +785,10 @@ class Runner:
                     result['case_results'] = googletest_cases(case_xml)
                     if case_xml.is_file():
                         result['case_log'] = str(case_xml)
+                    if result['status'] == 'not-run' and result['case_results'] and all(
+                        case['status'] == 'skipped' for case in result['case_results']
+                    ):
+                        result['status'] = 'skipped'
                     if result['status'] == 'passed' and not result['case_results']:
                         result['status'] = 'failed'
                         result['case_error'] = 'GoogleTest produced no readable case results'

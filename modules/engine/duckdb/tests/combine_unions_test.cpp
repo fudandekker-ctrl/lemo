@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -277,4 +278,51 @@ void native_projections(Fixture &f) {
     // Executed per-branch Tasks only; no native Union/Distinct backend is claimed.
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;basic_flattening(f);distinct_scopes(f);projection_and_guards(f);projected_distinct_and_casts(f);batch_and_edge_cases(f);native_projections(f);});std::cout<<"CombineUnions source stack/flags/identity guards and native projection Tasks passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystCombineUnions, BasicFlattening) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        basic_flattening(f);
+    });
+}
+
+TEST(CatalystCombineUnions, DistinctScopes) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        distinct_scopes(f);
+    });
+}
+
+TEST(CatalystCombineUnions, ProjectionAndGuards) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        projection_and_guards(f);
+    });
+}
+
+TEST(CatalystCombineUnions, ProjectedDistinctAndCasts) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        projected_distinct_and_casts(f);
+    });
+}
+
+TEST(CatalystCombineUnions, BatchAndEdgeCases) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        batch_and_edge_cases(f);
+    });
+}
+
+TEST(CatalystCombineUnions, NativeProjections) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_projections(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

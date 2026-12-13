@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
@@ -123,4 +124,32 @@ void stack_binding() {
     rejects([&]{compiler.compile(stack);},"Unsupported Catalyst expression");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){collection_schemas();inline_schemas();stack_binding();});host.close();std::cout<<"Generator schema, metadata and native Stack control binding passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystGenerators, CollectionSchemas) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        collection_schemas();
+    });
+    host.close();
+}
+
+TEST(CatalystGenerators, InlineSchemas) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        inline_schemas();
+    });
+    host.close();
+}
+
+TEST(CatalystGenerators, StackBinding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        stack_binding();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

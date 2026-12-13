@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -222,4 +223,37 @@ void native_equivalence(Fixture &f) {
     check(execute_task(f,original_nested,rows,true)==execute_task(f,optimized_nested,rows,true),"native complete Task preserves nested path semantics");
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;root_and_path_identity(f);ordinary_rewrites(f);generator_rewrites(f);native_equivalence(f);});std::cout<<"Nested alias identity, config, generator schema and native Task contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystNestedColumnAliasing, RootAndPathIdentity) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        root_and_path_identity(f);
+    });
+}
+
+TEST(CatalystNestedColumnAliasing, OrdinaryRewrites) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        ordinary_rewrites(f);
+    });
+}
+
+TEST(CatalystNestedColumnAliasing, GeneratorRewrites) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        generator_rewrites(f);
+    });
+}
+
+TEST(CatalystNestedColumnAliasing, NativeEquivalence) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_equivalence(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

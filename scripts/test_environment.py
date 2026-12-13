@@ -596,7 +596,8 @@ class Environment:
                      '--compiler', configuration['compiler'], '--build-type', self.args.build_type,
                      '--build-dir', self.metadata, '--compiler-launcher', configuration['compiler_launcher'],
                      '--hudi-bridge', self.hudi / 'run', '--dependency-prefix', self.metadata_prefix,
-                     '--hdfspp-root', configuration['hdfspp'], '--hdfs-writer-root', configuration['hdfs_writer']]
+                     '--hdfspp-root', configuration['hdfspp'], '--hdfs-writer-root', configuration['hdfs_writer'],
+                     '--googletest']
         requested = project_build.signature(self.root, configure + [configuration['debug_link_mode']])
         if not project_build.matches(self.metadata, requested):
             self.command(configure)

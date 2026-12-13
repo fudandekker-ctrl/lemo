@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/reorder_join.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -191,12 +192,35 @@ void star_consumer(Fixture &f) {
     check_predicates(position,{c1,c2,c3,local});
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;
-        host.invoke([](c::PlanningOwnerAccess &) {
-            Fixture f; source_plans(f); predicate_and_identity_boundaries(f); star_consumer(f);
-        });
-        host.close();
-        std::cout << "ReorderJoin source topology, exact predicates/Cross/output, subquery Filter and star consumer passed\n"; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystReorderJoin, SourcePlans) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        Fixture f;
+        source_plans(f);
+    });
+    host.close();
+}
+
+TEST(CatalystReorderJoin, PredicateAndIdentityBoundaries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        Fixture f;
+        predicate_and_identity_boundaries(f);
+    });
+    host.close();
+}
+
+TEST(CatalystReorderJoin, StarConsumer) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        Fixture f;
+        star_consumer(f);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

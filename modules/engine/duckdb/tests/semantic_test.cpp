@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -137,7 +138,20 @@ void grouping_key_preparation() {
 }
 
 }
-int main() {
-    try { grouping_key_preparation(); unpivot_type_binding(); independent_binding(); std::cout << "Independent DuckDB semantic binding passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(DuckdbSemantics, GroupingKeyPreparation) {
+    grouping_key_preparation();
+}
+
+TEST(DuckdbSemantics, UnpivotTypeBinding) {
+    unpivot_type_binding();
+}
+
+TEST(DuckdbSemantics, IndependentBinding) {
+    independent_binding();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

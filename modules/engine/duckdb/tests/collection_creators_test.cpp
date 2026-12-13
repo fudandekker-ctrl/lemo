@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/catalyst/expressions/attribute_set.hpp"
@@ -225,7 +226,24 @@ void run() {
     check(fresh_map != ordinary_map && fresh_map->fast_equals(*ordinary_map), "source map stateful freshness clones the planning description");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](c::PlanningOwnerAccess &) { run(); map_parts(); }); host.close(); std::cout << "Native CreateArray/CreateMap/Size contracts passed\n"; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystCollectionCreators, Run) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        run();
+    });
+    host.close();
+}
+
+TEST(CatalystCollectionCreators, MapParts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        map_parts();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

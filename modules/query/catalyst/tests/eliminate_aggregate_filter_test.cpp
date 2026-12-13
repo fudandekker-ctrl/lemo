@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/eliminate_aggregate_filter.hpp"
 #include "lemo/catalyst/optimizer/constant_folding.hpp"
@@ -340,7 +341,48 @@ void independent_instance() {
     check(empty.IsNull() && empty.type().EqualsIncludingCollation(saved->data_type()),"fresh instance restores native definition and initializes empty aggregate");
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){lemo::test::initialize_planner_conf(); structural_contracts();native_results_and_combinations();native_relation_cardinality();original_task_error_boundary();independent_instance(); });std::cout<<"aggregate filter contracts passed\n";return 0; }
-    catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+
+TEST(CatalystEliminateAggregateFilter, StructuralContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        structural_contracts();
+    });
+}
+
+TEST(CatalystEliminateAggregateFilter, NativeResultsAndCombinations) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        native_results_and_combinations();
+    });
+}
+
+TEST(CatalystEliminateAggregateFilter, NativeRelationCardinality) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        native_relation_cardinality();
+    });
+}
+
+TEST(CatalystEliminateAggregateFilter, OriginalTaskErrorBoundary) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        original_task_error_boundary();
+    });
+}
+
+TEST(CatalystEliminateAggregateFilter, IndependentInstance) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        independent_instance();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

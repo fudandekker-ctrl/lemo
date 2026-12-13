@@ -16,9 +16,11 @@ def main():
     parser.add_argument('--dependency-prefix', required=True)
     parser.add_argument('--hdfspp-root', default='')
     parser.add_argument('--hdfs-writer-root', default='')
+    parser.add_argument('--googletest', action='store_true')
     args = parser.parse_args()
     os.environ['LEMO_METADATA_HDFSPP_ROOT'] = args.hdfspp_root
     os.environ['LEMO_METADATA_HDFS_WRITER_ROOT'] = args.hdfs_writer_root
+    os.environ["LEMO_METADATA_GOOGLETEST_CONFIGURE"] = "ON" if args.googletest else "OFF"
     configure_metadata(args.build_dir, args.compiler, args.build_type, args.hudi_bridge,
                        args.compiler_launcher, args.dependency_prefix)
 

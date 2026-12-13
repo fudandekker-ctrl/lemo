@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -267,4 +268,44 @@ void native_equivalence(Fixture &f) {
     check(execute_task(f,plans[0],excluded).empty()&&execute_task(f,planning_node<c::PushDownPredicates>()->apply(plans[0]),excluded).empty(),"all excluded input stays empty after pushdown");
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;project_and_aggregate(f);window_and_union(f);generic_unary(f);composition(f);native_equivalence(f);});std::cout<<"NonJoin and composite predicate pushdown source contracts and native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystPushPredicateNonJoin, ProjectAndAggregate) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        project_and_aggregate(f);
+    });
+}
+
+TEST(CatalystPushPredicateNonJoin, WindowAndUnion) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        window_and_union(f);
+    });
+}
+
+TEST(CatalystPushPredicateNonJoin, GenericUnary) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        generic_unary(f);
+    });
+}
+
+TEST(CatalystPushPredicateNonJoin, Composition) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        composition(f);
+    });
+}
+
+TEST(CatalystPushPredicateNonJoin, NativeEquivalence) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        native_equivalence(f);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -198,13 +199,40 @@ void target_schema_annotations() {
 }
 
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
-            target_schema_annotations(); descriptor_and_binding(); native_values(); batch_short_circuit();
-        });
-        host.close();
-        std::cout << "Cast native binding/execution passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystCast, TargetSchemaAnnotations) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        target_schema_annotations();
+    });
+    host.close();
+}
+
+TEST(CatalystCast, DescriptorAndBinding) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        descriptor_and_binding();
+    });
+    host.close();
+}
+
+TEST(CatalystCast, NativeValues) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        native_values();
+    });
+    host.close();
+}
+
+TEST(CatalystCast, BatchShortCircuit) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        batch_short_circuit();
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }
