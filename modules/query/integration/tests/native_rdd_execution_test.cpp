@@ -740,12 +740,10 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
             auto root = util::ThreadContext::bind_root();
             test::initialize_planner_conf();
             auto session = make<Session>(directory.path/(optional ? "sample-aggregate-optional" : "sample-aggregate-required"));
-            if (part == SampleAggregatePart::Base || part == SampleAggregatePart::CountOther) {
-                session->set_fixture_call_site("sample_aggregate_composition part="
-                    + std::to_string(static_cast<unsigned>(part)) + " optional=" + std::to_string(optional));
-                // This is a small-data semantic matrix, not a partition-scale test.
-                session->set_fixture_shuffle_partitions(4);
-            }
+            session->set_fixture_call_site("sample_aggregate_composition part="
+                + std::to_string(static_cast<unsigned>(part)) + " optional=" + std::to_string(optional));
+            // These four groups are small-data semantic matrices, not partition-scale tests.
+            session->set_fixture_shuffle_partitions(4);
             if (!optional) session->disable_optional_preparations();
             size_t scenario = (optional ? 28 * 3 : 0) + first_form * 3;
             // Forms 10..15 repeat the DISTINCT source shapes with one ordinary COUNT(*).
@@ -812,9 +810,8 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                 });
                 check(hashes == (distinct ? 4U : 2U), "Sample aggregate did not preserve its actual key/count or ordinary phase chain");
                 auto execution = lower_native_rdd_execution(query->to_rdd(),{p::PlanId(910),0},p::SessionId(911));
-                if (part == SampleAggregatePart::Base || part == SampleAggregatePart::CountOther)
-                    for (const auto &stage : execution.query.stages)
-                        check(stage.tasks.size() <= 4, "Sample semantic fixture exceeded its four-partition task budget");
+                for (const auto &stage : execution.query.stages)
+                    check(stage.tasks.size() <= 4, "Sample semantic fixture exceeded its four-partition task budget");
                 check(execution.query.stages.size() == (distinct ? 3U : 2U), "Sample aggregate lost a required Shuffle or added a Stage");
                 size_t samplers = 0;
                 for (const auto &stage : execution.query.stages) for (const auto &task : stage.tasks) {
