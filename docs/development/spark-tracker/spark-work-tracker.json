@@ -31922,30 +31922,31 @@
         "title": "foundation 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "当前 foundation UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "方案成型",
+        "status": "已完成",
         "goal": "完善 modules/foundation 中 common、configuration、planning_memory、transport 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点公共值/错误、配置作用域、规划内存、通信适配和准入，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "本模块约定直接UT已验收；后续IT/E2E按独立授权推进。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 32 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点公共值/错误、配置作用域、规划内存、通信适配和准入，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "note": "common、configuration、planning_memory、transport直接UT补强完成，8个新增合同入口；LIST形状与枚举修复按用户授权完成。33UT入口、153次具名执行（152个不同case名）通过，module_boundaries/task_contracts/documentation三项check通过。已对接main新框架：GTest过滤器、独立batch fixture及UT→check分层；未运行IT/E2E。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
-          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "revision": "4ea47be8c70d285771e05dfae76f8b363d8c7db9",
           "ctest_ut_entries": 32,
-          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+          "method": "原32入口为历史静态基线；本轮直接职责已核对并完成具名断言、隔离审查和正式runner验证。测试物理目录中的query SQL配置不视为foundation职责。"
         },
-        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "completed_scope": "四组生产职责均已盘点并对应直接断言；新增8组合同UT及原入口具名迁移。授权的LIST形状/枚举修复和协议owner说明完成。隔离独立静态审查及正式runner验证通过。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        "pending_verification": [],
+        "existing_validation": [
+          "runs/test-runner/20261213T121815Z-c9f4daed/report.html：合并67888de97上的全部33UT入口、153次具名执行与三项check通过。",
+          "runs/test-runner/20261213T120933Z-09323a1c/report.html：整合前foundation直接UT与三项原engineering检查通过；最终证据以上述新报告为准。"
         ],
-        "existing_validation": [],
-        "published": false,
-        "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "published": true,
+        "accepted": true,
+        "delivery": "用户授权发布至origin/main：实现6fc8f798f，整合远端b0eb5ca72的框架统一改动形成67888de97；本记录随收尾提交发布。合并后33UT入口和3项check全部通过。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -31954,7 +31955,81 @@
           "docs/reference/modules.md#模块构建声明的组织"
         ],
         "target_branch": "main",
-        "source": "modules/foundation"
+        "source": "modules/foundation",
+        "responsibility_inventory": [
+          {
+            "responsibility": "common值与schema/expression/series",
+            "assertions": "value_contract_test：固定标量SQL、decimal/identifier/binding、嵌套存储与公共拒绝、深度、inclusive范围溢出、scalar元信息、IEEE/Iceberg/wire固定值。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "common文件与生命周期",
+            "assertions": "file_contract_test：SHA固定向量、segment覆盖、取消/替换、durable摘要与原子拒绝、session清理、buffer lease；lifecycle_contract_test：cancel drain、queue容量/失败恢复、日志退休、trace TLS与diagnostic；复用statistics_contract、log_record、partition_rows实际断言。；补statistics Decimal证据门槛/合并/all-NULL/unknown/溢出与wire_text固定输入。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "configuration",
+            "assertions": "复用config_module/config_builder/config_reader/spark_conf直接断言；numeric_contract补Java grammar、int/double极值、TimeUnit饱和/ByteUnit Java溢出。SQL配置实际归query，不因测试路径纳入foundation产品职责。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "planning_memory owner/heap",
+            "assertions": "owner原8项职责保留并具名；heap复用真实cppgc owner、root/borrow、identity、service、错误恢复和退出断言。",
+            "remaining": "所列直接断言及独立审查通过；不声明穷尽所有实现分支。"
+          },
+          {
+            "responsibility": "transport",
+            "assertions": "endpoint/value_wire、WorkPool、RPC准入/status、artifact发布撤销/receipt、DownloadTimeout timer窄替身；复用channel_cache及原准入/registry断言。",
+            "remaining": "直接UT已通过；真实gRPC流、拦截器回调/关闭竞争和跨角色交接属IT，本轮不执行、不外推。"
+          }
+        ],
+        "upstream_evidence": {
+          "project": "DuckDB v2.0.0",
+          "archive_sha256": "7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00",
+          "files": [
+            "src/include/duckdb/common/logical_type_info.hpp",
+            "src/common/logical_type_info.cpp",
+            "src/common/types.cpp",
+            "test/sql/types/list/nested_list_extract.test"
+          ],
+          "adoption": "ListTypeInfo单无名child；StructTypeInfo命名children。修正现有形状校验并补现有InternalList=20 protobuf枚举，不改字段号/已有值，不授予Task执行资格；未迁移计算或编码机制。"
+        },
+        "verification_baseline": {
+          "base_revision": "4ea47be8c70d285771e05dfae76f8b363d8c7db9",
+          "source_sha256": "7b2731602bda9fc415d5012d18ded39fdaed66ae27e21832655e346e7d9b3d39",
+          "artifact": "build/test-runner，当前worktree受管Debug/C++17制品；固定DuckDB2.0.0/gRPC1.76.0/cppgc，依赖经正式runner来源与文件校验复用；report.json含22项制品摘要。",
+          "selection": "33个foundation直接UT入口（含实际归foundation职责的log_record/partition_rows），3项check；新runner按UT→CHECK执行，具名XML完整。",
+          "registration": "run_tests.py --suite all --list通过；planning_owner_executor由仅本模块真实实现证明归UT，原资源/时间预算保留。",
+          "revision": "67888de97",
+          "source_registration": "正式run_tests.py --suite all --list通过；check替代engineering，GTest每case过滤器对接上游。"
+        },
+        "independent_review": {
+          "method": "3个未参与实现agent，独立上下文、完整隔离只读源码快照；同宿主，不是机器隔离。",
+          "final_code_manifest_sha256": "1d7e9b43928279aabb5bdbf32a645bfc6d75a293d6c1ef4aa9f6f8e4bbf1ad33",
+          "result": "common取消drain保障缺口已补断言并复审关闭；其余分工和枚举/binary/协议说明增量复审无可操作finding。",
+          "evidence": "runs/foundation-ut-review/review-results.json",
+          "merge_manifest_sha256": "20ae54ab34382008ce8f7075bf3e81f96ce120aef7839742d41317856a04462a",
+          "merge_result": "固定完整隔离快照由独立agent只读审查冲突解决：原断言、过滤器、8个新增入口和资源预算保留，无可操作finding；其余上游改动不冒称重新全面审查。"
+        },
+        "iteration_evidence": [
+          {
+            "report": "runs/test-runner/20261213T120606Z-c5c54aa7/report.html",
+            "result": "test-failure",
+            "reason": "编译成功；合法LIST两case因protobuf缺枚举20失败；32/33UT入口和2工程检查通过。保留失败；再次取得枚举追加授权后修复，原强度最终复验通过。"
+          }
+        ],
+        "coverage_limits": [
+          "仅验证本worktree当前macOS受管制品及模块直接职责，不声明全分支或所有操作系统覆盖。",
+          "timer窄替身控制真实DownloadTimeout状态转换，不证明gRPC内部计时器/网络竞争；真实RPC、Task执行、跨进程恢复和IT/E2E未执行。",
+          "LIST wire枚举与形状修复不授予Task LIST执行资格，也不承诺旧节点接受LIST；节点需匹配制品。",
+          "上游实际读取固定DuckDB2.0.0的ListTypeInfo/StructTypeInfo与构造及nested_list_extract测试；未运行上游测试，未迁移引擎计算/serde。"
+        ],
+        "publication": {
+          "implementation_commit": "6fc8f798f9d7fe71ee6e561fe1cfc81f6f33abb4",
+          "upstream": "b0eb5ca7277574eba2d360aaa2f127e1829ef84b",
+          "tested_merge": "67888de97",
+          "standard_alignment": "module-ut-standard验收目标未变；贡献框架要求移除历史C++例外，工程检查归check、Python经pytest且分层执行。保留上游cancel/client/registry迁移、batch独立fixture与命名过滤器，owner保留八具名直接UT；新runner全选复验通过。"
+        }
       },
       {
         "id": "UT-STORAGE",
@@ -32181,9 +32256,9 @@
         "status": "已完成",
         "goal": "完善 modules/catalog 中 model、metastore、transaction、service、adapters 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "保留限定完成结论和两个独立未闭合项；出现相关源码变化时再核对证据，不重复整模块补强。",
+        "next": "空文本绑定修复及回归UT源码已补，按用户要求不编译/测试并发布main；Avro writer保留未解决，唯一正文见metadata-service.md；query留到最后。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 27 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 约定直接 UT 补强已完成并进入 main：新增186个C++具名UT和9个Java场景；本模块276个产品GTest、6个既有standalone和9个Java，共291场景通过；独立静态复审未发现新增可操作问题。 保留限定完成结论和两个独立未闭合项；出现相关源码变化时再核对证据，不重复整模块补强。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：默认空参数漏查、原生Avro writer超时未修，唯一正文见docs/reference/metadata-service.md#catalog-ut-发现的未闭合项；显式空值/fake codec通过不覆盖它们。；完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复未执行，不属于限定UT完成声明。 既有报告：runs/test-runner/20261213T080820Z-411ccf38/report.html（27个UT入口，291直接场景；另6个工程入口不计产品场景。只适用该被测源码与配置。）；报告路径相对被测工作区，其他窗口如不可访问应标为证据不可取得，不能声称已复验。",
+        "note": "既有catalog约定直接UT限定完成结论保留。2026-12-13跟进两个独立遗留项：默认空参数漏查已修源码并补默认/显式空视图、确认及origin隔离UT；本轮按用户要求未编译、未测试，不声明运行验收。原生Avro writer仅完成固定上游源码/包配方只读核对，根因未确认、问题未解决；不以fake codec成功关闭。状态正文唯一归docs/reference/metadata-service.md#catalog-ut-发现的未闭合项。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -32194,8 +32269,9 @@
         "completed_scope": "约定直接 UT 补强已完成并进入 main：新增186个C++具名UT和9个Java场景；本模块276个产品GTest、6个既有standalone和9个Java，共291场景通过；独立静态复审未发现新增可操作问题。",
         "confirmed_gaps": [],
         "pending_verification": [
-          "默认空参数漏查、原生Avro writer超时未修，唯一正文见docs/reference/metadata-service.md#catalog-ut-发现的未闭合项；显式空值/fake codec通过不覆盖它们。",
-          "完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复未执行，不属于限定UT完成声明。"
+          "CAT-UT-SCHEMA-DEFAULT：源码修复和新UT未编译/未运行，待正式runner验证。",
+          "CAT-UT-AVRO-WRITER：原生writer超时根因未确认、未修复，依赖/环境专项仍待运行授权。",
+          "完整Service、provider/Store真实交接及真实HDFS/S3/Hudi和崩溃恢复不在本轮范围。"
         ],
         "existing_validation": [
           {
@@ -32206,7 +32282,7 @@
         ],
         "published": true,
         "accepted": true,
-        "delivery": "315e5d70615117004db3413003da9c7012eaf287 已核实进入远端main；用户已接受限定UT交付，不代表独立问题已修复。",
+        "delivery": "既有UT已发布；2026-12-13遗留项跟进由用户授权直接发布main，本轮不编译、不测试；新增修复不复用旧UT结果作为通过证据。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32225,14 +32301,14 @@
         "title": "frontend 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "PG限定直接UT已交付，其余待分配",
         "owner_line": "模块 UT",
         "status": "方案成型",
         "goal": "完善 modules/frontend 中 postgres、spark_sql 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点复用 PG 限定证据，盘点 spark_sql 和其余职责，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "PG本轮直接UT已完成；spark_sql按用户要求暂缓，整个frontend任务仍未关闭。真实PG交接按独立授权推进。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 11 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 仅PG限定直接UT补强已交付：65个C++ GTest、5个ABI和9个Python，共79场景通过。额外Python入口不在11个CTest入口内；四个PG runtime C文件未直接链接。 先盘点复用 PG 限定证据，盘点 spark_sql 和其余职责，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：spark_sql及其余职责待逐项盘点；复用PG证据前核对相关源码差异。；PG runtime未直接链接部分及真实服务交接不纳入直接UT绿测声明。 既有报告：runs/test-runner/20261213T051311Z-22267278/report.html（历史PG制品的限定直接UT证据，接手核对源码变化；不代表整个frontend完成。）；报告路径相对被测工作区，其他窗口如不可访问应标为证据不可取得，不能声称已复验。",
+        "note": "2026-12-13，本轮仅PG直接UT。按元信息服务实际unchanged receipt合同对齐空append的旧预期；7种模式×12种回执共84项矩阵验证身份、版本、metadata、零行、刷新后快照与清理。当前11个C++入口146case及Python9case通过，2项check通过。没有修改生产机制、没有运行IT/E2E或spark_sql。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
@@ -32240,13 +32316,18 @@
           "ctest_ut_entries": 11,
           "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
         },
-        "completed_scope": "仅PG限定直接UT补强已交付：65个C++ GTest、5个ABI和9个Python，共79场景通过。额外Python入口不在11个CTest入口内；四个PG runtime C文件未直接链接。",
+        "completed_scope": "PG限定直接UT已更新到当前制品：146个C++ GoogleTest和9个Python场景共155项全部通过，无跳过；Session新增7×12写入回执矩阵。spark_sql未纳入，整个frontend尚未完成。",
         "confirmed_gaps": [],
         "pending_verification": [
-          "spark_sql及其余职责待逐项盘点；复用PG证据前核对相关源码差异。",
-          "PG runtime未直接链接部分及真实服务交接不纳入直接UT绿测声明。"
+          "spark_sql及其余frontend职责按用户要求暂缓，未做本轮验收。",
+          "四个PG C文件的真实backend/权限/绑定/Portal/longjmp交接未由本轮直接UT验证，后续独立授权。"
         ],
         "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T123158Z-10c07ccf/report.html",
+            "result": "passed",
+            "scope": "当前未提交PG候选：11个C++ UT入口146case、9个Python case、module_boundaries与documentation两项check通过；不含IT/E2E与spark_sql。"
+          },
           {
             "report": "runs/test-runner/20261213T051311Z-22267278/report.html",
             "result": "passed",
@@ -32255,7 +32336,7 @@
         ],
         "published": false,
         "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "delivery": "PG限定直接UT实现29a0223ec及收尾记录按用户授权发布至origin/main；整个frontend未关闭，spark_sql暂缓。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32265,7 +32346,35 @@
         ],
         "target_branch": "main",
         "source": "modules/frontend",
-        "acceptance_report": "runs/test-runner/20261213T051311Z-22267278/report.html"
+        "acceptance_report": "runs/test-runner/20261213T123158Z-10c07ccf/report.html",
+        "pg_followup": {
+          "scope": "仅PG：空写回执合同与7种写模式确认矩阵、现有PG直接UT/本地Python策略当前制品验收；不改生产机制，不运行IT/E2E，不含spark_sql。",
+          "base": "7f3cf8b821f6836c9ddd8b350a5c88a45aa66a62",
+          "status": "已完成（PG直接UT限定范围）",
+          "assertion_basis": [
+            "pg_session.hpp既有确认门槛；StatementPlan默认值、模式校验和encode/decode确认合法输入。",
+            "catalog transaction iceberg/service.cpp::commit empty_task_append、unchanged与record_unchanged_write，以及receipt deleted_rows投影：合法无变化写入保留head；file rewrite无此例外。",
+            "固定字面量operation-test/orders-id/revision3/metadata /tmp/v3与revision4对照，不用实际返回生成expected。"
+          ],
+          "changed_behavior": "替换旧8项回执参数表：7种写模式×12种回执84具名case；包含推进/零行推进、空写、两类身份在推进与空写中分别拒绝、旧revision、错误metadata、非零行原revision、刷新后新快照与缓存旧快照拒绝；保留原提交/游标/清理断言。",
+          "limitations": [
+            "PG C层Query/权限/Portal依赖真实backend及longjmp，本轮不运行这些真实交接。",
+            "历史报告之后plan_adapter.c/resident.c/pg_session.hpp有变化，本轮只重新验收直接UT范围。"
+          ],
+          "accepted": true,
+          "published": true,
+          "report": "runs/test-runner/20261213T123158Z-10c07ccf/report.html",
+          "source_sha256": "7dd6941b18e3a8d110f77f4b6e6498e3d39c2d53a5970a02072293a863fc66fd",
+          "result": "155具名UT全部通过，无失败/跳过；module_boundaries/documentation两项check通过。",
+          "review": {
+            "method": "独立agent、独立上下文、完整隔离源码快照，只读静态审查；同宿主非机器隔离。",
+            "manifest_sha256": "4bd118a8662d9e9cd0f9967fde4e90843b58555ebe0ba1ff50041245b5acf93b",
+            "result": "未发现可操作问题；已核对Statement输入、独立TM回执依据、刷新快照、失败状态和析构join后的身份/事件断言。",
+            "evidence": "runs/pg-ut-followup/review.json"
+          },
+          "implementation_commit": "29a0223ec3712be876ac3722202952333a15b0bb",
+          "delivery": "用户授权发布至origin/main；实现29a0223ec，本记录随收尾提交发布。155具名UT与2项check通过；生产源码未改，不自动扩大至spark_sql或IT/E2E。"
+        }
       },
       {
         "id": "UT-ENGINE",
@@ -32497,7 +32606,7 @@
         "status": "方案成型",
         "goal": "完善 modules/query 中 分析/规划、RDD/Stage/Task、调度、Shuffle、AQE、结果与集成适配 的约定直接 UT。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点按实际子职责分批，不把大量注册等同于完整，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "按用户2026-12-13安排留到最后；开始时先按实际子职责盘点现有断言，再分批推进整模块目标。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
         "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 297 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点按实际子职责分批，不把大量注册等同于完整，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
         "current_baseline": {
@@ -32750,30 +32859,49 @@
         "title": "application 模块直接 UT 完善",
         "epic": "EPIC-MODULE-UT",
         "component": "测试质量",
-        "owner": "待分配",
+        "owner": "当前 application UT 工作窗口",
         "owner_line": "模块 UT",
-        "status": "方案成型",
-        "goal": "完善 modules/application 中 命令、Console、部署、角色组装与生命周期 的约定直接 UT。",
+        "status": "已完成",
+        "goal": "完成modules/application命令、本地Console适配、部署/启动策略与子进程生命周期的约定直接UT职责验收。",
         "scope_note": "仅本模块生产职责及直接UT、必要的私有可测试性提取和配套注册/文档；不自动纳入产品机制修复、IT/E2E。",
-        "next": "先盘点配置注入、诊断和组装/退出；部署脚本工程检查单独计数，对照实际断言形成补强清单，再按统一标准推进。",
+        "next": "本模块约定直接UT已验收并发布origin/main；后续模块由用户选择。",
         "acceptance": "按 docs/testing/README.md#module-ut-standard 逐项交付职责/断言、独立审查、最终制品对应的报告和明确剩余项；覆盖率/数量不作完成条件。",
-        "note": "2026-12-13，main 315e5d70615117004db3413003da9c7012eaf287，当前受管配置注册 5 个 CTest UT 入口；入口不等于场景，可选配置可能不同。 已有注册；尚无本任务逐项验收结论。 先盘点配置注入、诊断和组装/退出；部署脚本工程检查单独计数，对照实际断言形成补强清单，再按统一标准推进。 本次仅登记，未执行其他模块验证；登记不等于实现或发布授权。 待核实/限制：职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。",
+        "note": "2026-12-13 基于7fc14dc23按7组生产职责完成盘点与直接UT完善。新增4个C++及1个Python入口，补UI/部署配置边界，共新增56个具名用例；最终12个UT入口、110用例通过。独立隔离静态审查和构建配方/框架夹具复审未发现确认缺陷。",
         "current_baseline": {
           "at": "2026-12-13",
           "branch": "main",
-          "revision": "315e5d70615117004db3413003da9c7012eaf287",
+          "revision": "7fc14dc23fada836e5d42dddd0992d2b4d19ac85",
           "ctest_ut_entries": 5,
-          "method": "现有受管配置UT标签和模块注册backtrace静态盘点，非行为完整性审计；无本次测试执行。"
+          "method": "从干净HEAD按实际生产职责/断言盘点；旧5入口不包括辅助Python工具UT，新增候选尚未验证。"
         },
-        "completed_scope": "已有注册；尚无本任务逐项验收结论。",
+        "completed_scope": "7组约定职责有直接断言及最终运行证据；4个生产命令源各归application私有静态库一次，主程序与UT复用原实现；compaction serve仅参数化selector，不改传输或监督策略。工具UT不计为SQL产品覆盖。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "职责与现有断言尚未逐项核查；具体缺口待盘点，不能预先认定产品缺陷。"
+        "pending_verification": [],
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261213T130137Z-a8b36dd8/report.html",
+            "result": "partial",
+            "scope": "首轮全部C++和新增Python/UI用例通过；deployment两既有夹具不符新框架、module_boundaries重复源声明失败，已修正后以后续报告替代。"
+          },
+          {
+            "report": "runs/test-runner/20261213T133858Z-fdf46dc2/report.html",
+            "result": "prepared",
+            "scope": "调整构建归属后正式runner准备lemo主程序及两个受影响UT目标，成功编译链接；未执行测试。"
+          },
+          {
+            "report": "runs/test-runner/20261213T133934Z-96808d10/report.html",
+            "result": "passed",
+            "scope": "最终12个UT入口、110具名用例全部通过；module_boundaries及documentation检查通过；未运行IT/E2E。"
+          },
+          {
+            "report": "runs/test-runner/20261213T134036Z-ec1f770a/report.html",
+            "result": "passed",
+            "scope": "最终验收任务卡及HTML镜像更新后，documentation检查通过；交付仅文档状态变化，复用源码等价的110直接UT及模块边界证据。"
+          }
         ],
-        "existing_validation": [],
-        "published": false,
-        "accepted": false,
-        "delivery": "本次仅登记，无该模块新增代码交付。",
+        "published": true,
+        "accepted": true,
+        "delivery": "用户接受约定直接UT交付并授权发布；源码提交da6a2bb98已于2026-12-13推送origin/main。未运行IT/E2E。",
         "depends_on": [],
         "related_task_ids": [],
         "documents": [
@@ -32782,7 +32910,58 @@
           "docs/reference/modules.md#模块构建声明的组织"
         ],
         "target_branch": "main",
-        "source": "modules/application"
+        "source": "modules/application",
+        "responsibility_inventory": [
+          {
+            "sources": "src/parameter_spellings.hpp、runtime/parameter_names.py/json、runtime/start_role.py",
+            "behavior": "角色命名与别名、重复/角色隔离、单位转换、启动argv/env、无shell参数、仅公开字段startup snapshot与exec失败清理",
+            "assertions": "原4入口与新application_parameter_contract；application_contracts及既有deployment launch_spec/实例目录断言",
+            "status": "直接UT已通过"
+          },
+          {
+            "sources": "src/cluster.cpp、metadata_cli.cpp、internal_execution.cpp、main.cpp",
+            "behavior": "命令分派/本地入参、固定模式/预算/来源、拒绝先于文件打开和RPC/服务创建；主入口自身组合真实角色/后端的正常执行属交接",
+            "assertions": "application_cli_admission直接编译原3个实现，精确拒绝原因与空角色目录；正常角色argv由launch_spec直接UT；实际服务正常启动/业务执行不运行",
+            "status": "直接UT已通过；真实组装与远端结果不外推"
+          },
+          {
+            "sources": "src/compaction_process.hpp",
+            "behavior": "1MiB本地帧边界、空/EOF/截断、selector错误、原Child监督的preview/error/empty/退出/清理",
+            "assertions": "application_compaction_contract；同一测试binary作为窄selector子进程，不启动查询/元信息服务；私有serve只参数化selector，原生产传输/监督未变",
+            "status": "直接UT已通过"
+          },
+          {
+            "sources": "src/open_table_execution.cpp",
+            "behavior": "Hudi命令argv、原生进程control输入、退出码/信号、错误不重放且保留调用者输入",
+            "assertions": "application_open_table_contract编译原实现，用本地测试binary替代外部Hudi协作者，成功/失败/信号/缺失/无执行权限",
+            "status": "直接UT已通过；不证明JVM/Hudi事务互操作"
+          },
+          {
+            "sources": "console/server.py、resident.py、diagnostics.py、retention.py、plan_description.py",
+            "behavior": "HTTP同源/身份/JSON边界、提交拒绝无副作用、CSV读者退出、PG连接/逐批/NULL/SQLSTATE/清理、观察/目录值投影/边界、查询与保留生命周期",
+            "assertions": "application_contracts新增，复用console_diagnostics实际断言及导入的RetentionContracts；不启动HTTP/PG/RPC服务",
+            "status": "直接UT已通过"
+          },
+          {
+            "sources": "console/web/app.js",
+            "behavior": "异步轮询/提交/过期顺序、角色配置分组、HTML/标识符转义及未知/数值单位显示",
+            "assertions": "console_ui控制Node VM直接执行生产JS，新增固定显示与转义值",
+            "status": "直接UT已通过；不证明浏览器端到端"
+          },
+          {
+            "sources": "deployment/deploy_cluster.py、runtime/grpc_transport.py",
+            "behavior": "部署配置、包来源/清单/安全解包、远端操作参数与资源归属、失败策略；typed RPC方法/序列化器/超时/禁止自动重试配置",
+            "assertions": "复用deployment并补合法配置对照和拒绝矩阵；application_contracts使用窄channel/descriptor，不运行SSH/Docker/RPC",
+            "status": "直接UT已通过；工具行为UT独立于SQL产品覆盖"
+          }
+        ],
+        "coverage_limits": [
+          "不启动实际PG/Master/Worker/Metadata、Docker/SSH或Hudi/JVM，不运行IT/E2E。",
+          "main/cluster正常角色组装和远端管理/查询执行是跨模块交接，直接UT不证明这些完整流程；原生产职责不改变。",
+          "没有注入每个OS系统调用的分配/信号/描述符资源失败，不声明全分支、所有平台或浏览器实测。",
+          "libpq generator提前关闭只验证当前result清理，不声明剩余结果drain；HTTP下载替身证明Handler释放lease，真实reader/延期清理由既有RetentionContracts另行覆盖。",
+          "参数表不穷举所有值组合；未逐个注入serve非法请求、preview所有拒绝和OS失败。Hudi桥退出不作为FD数量/完整进程回收证明。"
+        ]
       }
     ],
     "legacy_entries": [

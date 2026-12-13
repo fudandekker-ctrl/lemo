@@ -39,6 +39,7 @@ TOOLING_AUXILIARY = {
     'documentation',
     'duckdb_initialization',
     'fixture_cleanup',
+    'shared_test_environment',
     'http_observer',
     'hudi_oracle_session',
     'native_preflight',
@@ -72,6 +73,8 @@ def foundation_only(selection, prepare_targets=()):
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
     'e2e_shared_environment': ('ut', 'test_e2e_shared_environment.py'),
+
+    'application_contracts': ('ut', 'test_application_contracts.py'),
     'pg_frontend_contracts': ('ut', 'test_pg_frontend_contracts.py'),
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
     'hdfs_writer_contract': ('it', 'test_hdfs_writer_contract.py'),
@@ -98,6 +101,7 @@ AUXILIARY = {
     'nightly_report': ('it', 'test_nightly_report.py'),
     'nightly_stages': ('it', 'test_nightly_stages.py'),
     'fixture_cleanup': ('ut', 'test_fixture_cleanup_contracts.py'),
+    'shared_test_environment': ('ut', 'test_shared_test_environment.py'),
     'documentation': ('check', 'test_documentation.py'),
     'native_query_oracle': ('ut', 'test_native_query_oracle.py'),
     'console_ui': ('ut', 'test_console_ui.py'),
@@ -1013,7 +1017,47 @@ class Runner:
                 self.save_report()
         return all(result['status'] == 'passed' for result in self.report['results'])
 
-    def _execute_stage(self, environment, selection, env, layer):
+    def _execute_stage(self, environment, selection, env, layer, share_it=True):
+        if share_it and layer == 'it' and not self.args.case:
+            from it_shared_environment import SharedITBatch, shared_selection
+            tests = shared_selection(self.report.get('main_registration', []), selection['main'], env, self.args.jobs)
+            if tests:
+                names = [test['name'] for test in tests]
+                group = {'main': names, 'metadata': [], 'auxiliary': []}
+                start = len(self.report['results'])
+                batch = SharedITBatch(tests, self.output / 'shared-environments', env)
+                cleanup_error = None
+                try:
+                    with batch:
+                        self._execute_stage(environment, group,
+                            {**env, 'LEMO_IT_SHARED_SOCKET': batch.address,
+                             'LEMO_IT_SHARED_CASES': '|' + '|'.join(names) + '|'}, layer, share_it=False)
+                except RuntimeError as error:
+                    if batch.host is None:
+                        raise
+                    cleanup_error = str(error)
+                selected_results = self.report['results'][start:]
+                if not selected_results:
+                    raise EnvironmentError('Shared IT batch produced no CTest results')
+                evidence = str(batch.host.directory / 'environment.json')
+                history = {item['case']: item for item in batch.host.history}
+                for result in selected_results:
+                    record = history.get(result['name'], {})
+                    result['environment'] = evidence
+                    for case in result.get('case_results', []):
+                        case.setdefault('properties', {}).update({
+                            'environment': evidence,
+                            'seconds_by_phase': json.dumps(record.get('seconds_by_phase', {})),
+                        })
+                if cleanup_error:
+                    selected_results[-1]['status'] = 'failed'
+                    selected_results[-1]['case_error'] = cleanup_error
+                    for case in selected_results[-1].get('case_results', []):
+                        case['status'] = 'failed'
+                        case['detail'] = (case.get('detail', '') + '\nShared fixture teardown: ' + cleanup_error).strip()
+                rest = {**selection, 'main': [name for name in selection['main'] if name not in names]}
+                self._execute_stage(environment, rest, env, layer, share_it=cleanup_error is None)
+                return
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
             names = selection[namespace]
             if not names:
@@ -1039,8 +1083,8 @@ class Runner:
                     attach_pytest_cases(record, self.output)
                 self.report['results'].append(record)
                 continue
-            xml = self.output / (namespace + '-' + layer + '-results.xml')
-            print('Running %s %s: %d tests, %d resource slots' % (layer.upper(), namespace, len(names), self.args.jobs), flush=True)
+            xml = self.output / (namespace + '-' + layer +
+                ('-shared' if env.get('LEMO_IT_SHARED_SOCKET') else '') + '-results.xml')
             pattern = '^(' + '|'.join(re.escape(name) for name in names) + ')$'
             googletest_names = {
                 test['name'] for test in self.report.get(namespace + '_registration', [])
@@ -1053,7 +1097,16 @@ class Runner:
                     **env, 'LEMO_GTEST_REPORT_DIR': str(self.output / 'googletest'),
                     'GTEST_FILTER': '*', 'GTEST_SHARD_INDEX': '0', 'GTEST_TOTAL_SHARDS': '1',
                 }
-            self.command(['ctest', '--test-dir', build, '-j', self.args.jobs, '--no-tests=error',
+            ctest_jobs = self.args.jobs
+            if env.get('LEMO_IT_SHARED_SOCKET'):
+                # One resident environment executes one scenario at a time. Give
+                # CTest exactly its largest existing resource charge, so a waiting
+                # second scenario cannot consume its timeout before admission.
+                ctest_jobs = max(int(prop['value'])
+                    for test in self.report['main_registration'] if test['name'] in names
+                    for prop in test['properties'] if prop['name'] == 'PROCESSORS')
+            print('Running %s %s: %d tests, %d resource slots' % (layer.upper(), namespace, len(names), ctest_jobs), flush=True)
+            self.command(['ctest', '--test-dir', build, '-j', ctest_jobs, '--no-tests=error',
                           '--output-on-failure', '--output-junit', xml, '-R', pattern],
                          env=test_env, allow_failure=True)
             results = junit_results(xml, namespace, names)

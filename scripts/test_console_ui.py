@@ -65,6 +65,29 @@ assert.equal(updatedInstance.open,true,'refresh lost the expanded instance');
                                str(ROOT/'modules/application/console/web/app.js')],capture_output=True,text=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
+    def test_rendering_helpers_escape_untrusted_text_and_preserve_unknown_values(self):
+        program = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const source=fs.readFileSync(process.argv[1],'utf8');
+const prelude=source.slice(0,source.indexOf('function notify('));
+const identifier=source.slice(source.indexOf('function identifier('),source.indexOf('function sample('));
+const context={document:{},Date};vm.createContext(context);
+vm.runInContext(prelude+'\n'+identifier+String.raw`
+assert.equal(h(String.fromCharCode(60,62,38,34,39)),'&lt;&gt;&amp;&quot;&#39;');
+assert.equal(h(null),'');assert.equal(h(9007199254740991),'9007199254740991');
+assert.equal(bytes(null),'未知');assert.equal(bytes(0),'0 B');assert.equal(bytes(1000),'1 kB');assert.equal(bytes(1000000),'1 MB');
+assert.equal(duration(null),'—');assert.equal(duration(.125),'125 ms');assert.equal(duration(1.5),'1.50 s');
+assert.equal(busy('running'),true);assert.equal(busy('cancelled'),false);
+assert.equal(workerState({stale:true,membership:'alive'}),'状态未知');assert.equal(workerState({membership:'lost'}),'失联');
+assert.equal(identifier('normal_id'),'normal_id');assert.equal(identifier('a"b'),'"a""b"');assert.equal(identifier('schema.name'),'"schema.name"');
+`,Object.assign(context,{assert}));
+"""
+        node = shutil.which('node')
+        self.assertIsNotNone(node)
+        result = subprocess.run([node, '-e', program, str(ROOT / 'modules/application/console/web/app.js')],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_poll_submit_and_expiration_order(self):
         program=r'''
 const fs=require('fs'), vm=require('vm'), assert=require('assert');

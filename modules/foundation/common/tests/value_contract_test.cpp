@@ -1,0 +1,208 @@
+#include "gtest_runner.hpp"
+#include "lemo/common/schema.hpp"
+#include "lemo/common/statistics.hpp"
+#include "lemo/common/wire_text.hpp"
+#include "lemo/common/expression.hpp"
+#include "lemo/common/integer_series.hpp"
+#include "lemo/common/floating_point.hpp"
+#include "lemo/common/iceberg_day.hpp"
+#include "lemo/common/wire_size.hpp"
+#include <sstream>
+#include <climits>
+namespace {
+using namespace lemo;
+struct TypeCase { const char *name; TypeKind kind; const char *sql; };
+class FoundationType : public testing::TestWithParam<TypeCase> {};
+TEST_P(FoundationType, PublicTypeHasFixedSqlAndRejectsPrecision) {
+    DataType type{GetParam().kind};
+    EXPECT_EQ(type_sql(type), GetParam().sql);
+    validate_schema({{1, "value", type, true}});
+    type.precision = 1;
+    EXPECT_THROW(type_sql(type), std::invalid_argument);
+}
+INSTANTIATE_TEST_SUITE_P(Scalars, FoundationType, testing::Values(
+    TypeCase{"BigInt", TypeKind::BigInt, "BIGINT"}, TypeCase{"Integer", TypeKind::Integer, "INTEGER"},
+    TypeCase{"SmallInt", TypeKind::SmallInt, "SMALLINT"}, TypeCase{"TinyInt", TypeKind::TinyInt, "TINYINT"},
+    TypeCase{"UTinyInt", TypeKind::UTinyInt, "UTINYINT"}, TypeCase{"USmallInt", TypeKind::USmallInt, "USMALLINT"},
+    TypeCase{"UInteger", TypeKind::UInteger, "UINTEGER"}, TypeCase{"UBigInt", TypeKind::UBigInt, "UBIGINT"},
+    TypeCase{"Double", TypeKind::Double, "DOUBLE"}, TypeCase{"Float", TypeKind::Float, "FLOAT"},
+    TypeCase{"Boolean", TypeKind::Boolean, "BOOLEAN"}, TypeCase{"Varchar", TypeKind::Varchar, "VARCHAR"},
+    TypeCase{"Date", TypeKind::Date, "DATE"}, TypeCase{"Time", TypeKind::Time, "TIME"},
+    TypeCase{"Timestamp", TypeKind::Timestamp, "TIMESTAMP"}, TypeCase{"TimestampTz", TypeKind::TimestampTz, "TIMESTAMP WITH TIME ZONE"},
+    TypeCase{"Uuid", TypeKind::Uuid, "UUID"}, TypeCase{"Blob", TypeKind::Blob, "BLOB"}), [](const auto &v) { return v.param.name; });
+TEST(FoundationSchema, DecimalIdentifierBindingAndCastKeepExactMetadata) {
+    EXPECT_EQ(type_sql({TypeKind::Decimal, 38, 38}), "DECIMAL(38,38)");
+    EXPECT_THROW(type_sql({TypeKind::Decimal, 0, 0}), std::invalid_argument);
+    EXPECT_THROW(type_sql({TypeKind::Decimal, 39, 0}), std::invalid_argument);
+    EXPECT_THROW(type_sql({TypeKind::Decimal, 3, 4}), std::invalid_argument);
+    EXPECT_EQ(sql_identifier("a\"b"), "\"a\"\"b\"");
+    EXPECT_THROW(sql_identifier(std::string("a\0b", 3)), std::invalid_argument);
+    Schema schema{{7, "x", {TypeKind::Integer}, true}}; auto value = bind_column(3, "table", schema, "x");
+    EXPECT_EQ(value->relation_id, 3u);
+    EXPECT_EQ(value->column_id, 7u);
+    EXPECT_EQ(value->qualifier, "table");
+    EXPECT_TRUE(value->nullable);
+    EXPECT_THROW(bind_column(0, "table", schema, "x"), std::invalid_argument);
+    EXPECT_THROW(bind_column(3, "table", schema, "missing"), std::invalid_argument);
+    EXPECT_EQ(cast_expression(value, value->type), value); auto cast = cast_expression(value, {TypeKind::BigInt});
+    EXPECT_EQ(cast->kind, ExpressionKind::Cast);
+    EXPECT_TRUE(cast->nullable);
+    ASSERT_EQ(cast->children.size(), 1u);
+    EXPECT_EQ(cast->children[0], value);
+    EXPECT_THROW(cast_expression({}, {}), std::invalid_argument);
+}
+TEST(FoundationSchema, InternalTreeRoundTripAndPublicRejection) {
+    DataType structure{TypeKind::InternalStruct}; structure.child_names = {"A\"B", "items"};
+    DataType list{TypeKind::InternalList}; list.children = {{TypeKind::BigInt}}; structure.children = {{TypeKind::Decimal, 5, 2}, list};
+    EXPECT_EQ(type_sql(structure), "STRUCT(\"A\"\"B\" DECIMAL(5,2), \"items\" BIGINT[])");
+    DataType decoded{TypeKind::InternalStruct}; std::istringstream in(storage_type_suffix(structure)); read_storage_type_suffix(in, decoded);
+    EXPECT_EQ(decoded, structure);
+    EXPECT_NO_THROW(validate_storage_schema({{1, "s", structure, false}}));
+    EXPECT_THROW(validate_schema({{1, "s", structure, false}}), std::invalid_argument);
+    auto duplicate = structure; duplicate.child_names = {"x", "X"};
+    EXPECT_THROW(type_sql(duplicate), std::invalid_argument);
+    auto malformed = list; malformed.children.clear();
+    EXPECT_THROW(type_sql(malformed), std::invalid_argument);
+    DataType scalar{TypeKind::BigInt}; scalar.children = {{TypeKind::BigInt}};
+    EXPECT_THROW(type_sql(scalar), std::invalid_argument);
+}
+TEST(FoundationSchema, DuplicateIdsNamesAndStorageDepthAreRejected) {
+    EXPECT_THROW(validate_schema({}), std::invalid_argument);
+    EXPECT_THROW(validate_schema({{1, "a", {}, false}, {1, "b", {}, false}}), std::invalid_argument);
+    EXPECT_THROW(validate_schema({{1, "a", {}, false}, {2, "a", {}, false}}), std::invalid_argument);
+    DataType deep{TypeKind::BigInt}; for (unsigned i = 0; i < 32; ++i) { DataType next{TypeKind::InternalList}; next.children = {deep}; deep = std::move(next); }
+    EXPECT_NO_THROW(type_sql(deep)); DataType excess{TypeKind::InternalList}; excess.children = {deep};
+    EXPECT_THROW(type_sql(excess), std::invalid_argument);
+    EXPECT_EQ(widened_integer_type({TypeKind::UBigInt}), (DataType{TypeKind::Decimal, 20, 0}));
+}
+struct SeriesCase { const char *name; int64_t first, last, step; std::optional<uint64_t> count; };
+class FoundationSeries : public testing::TestWithParam<SeriesCase> {};
+TEST_P(FoundationSeries, InclusiveCardinalityDoesNotOverflowSignedEndpoints) {
+    const auto &v = GetParam();
+    EXPECT_EQ(integer_series_cardinality({integer_expression(v.first), integer_expression(v.last), integer_expression(v.step)}), v.count);
+}
+INSTANTIATE_TEST_SUITE_P(Domains, FoundationSeries, testing::Values(
+    SeriesCase{"Ascending", -5, 5, 2, 6}, SeriesCase{"Descending", 5, -5, -3, 4},
+    SeriesCase{"EmptyAscending", 2, 1, 1, 0}, SeriesCase{"EmptyDescending", 1, 2, -1, 0},
+    SeriesCase{"ZeroStepUnknown", 0, 10, 0, {}}, SeriesCase{"Singleton", INT64_MAX, INT64_MAX, 1, 1},
+    SeriesCase{"MinimumStride", 0, INT64_MIN, INT64_MIN, 2}, SeriesCase{"WideDistance", INT64_MIN, INT64_MAX, INT64_MAX, 3}), [](const auto &v) { return v.param.name; });
+TEST(FoundationSeries, NullInvalidDimensionsAndUnrepresentableDomain) {
+    EXPECT_EQ(integer_series_cardinality({null_expression(), integer_expression(1), integer_expression(0)}), std::optional<uint64_t>{0});
+    EXPECT_THROW(integer_series_cardinality({}), std::invalid_argument);
+    EXPECT_THROW(integer_series_cardinality({{}, integer_expression(1), integer_expression(1)}), std::invalid_argument);
+    EXPECT_THROW(integer_series_cardinality({integer_expression(INT64_MIN), integer_expression(INT64_MAX), integer_expression(1)}), std::invalid_argument);
+    auto decimal = decimal_expression("-12.30");
+    EXPECT_EQ(decimal->name, "-12.30");
+    EXPECT_EQ(decimal->type, (DataType{TypeKind::Decimal, 4, 2}));
+    EXPECT_THROW(decimal_expression("1."), std::invalid_argument);
+    EXPECT_THROW(decimal_expression("+1.0"), std::invalid_argument);
+}
+TEST(FoundationStatistics, DecimalRangeRequiresExactCompatibleEvidenceAndBounds) {
+    ColumnStatistics column; column.type = {TypeKind::Decimal, 3, 1};
+    column.decimal_range = DecimalStatisticsRange{-999, 999};
+    column.range_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
+    EXPECT_TRUE(statistics_has_exact_decimal_range(column, column.type));
+    column.decimal_range->maximum = 1000;
+    EXPECT_FALSE(statistics_has_exact_decimal_range(column, column.type));
+    column.decimal_range = DecimalStatisticsRange{1, -1};
+    EXPECT_FALSE(statistics_has_exact_decimal_range(column, column.type));
+    column.decimal_range = DecimalStatisticsRange{-999, 999};
+    column.range_evidence.origin = StatisticsOrigin::Provided;
+    EXPECT_FALSE(statistics_has_exact_decimal_range(column, column.type));
+    column.range_evidence.origin = StatisticsOrigin::ParquetFooter;
+    EXPECT_TRUE(statistics_has_exact_decimal_range(column, column.type));
+    EXPECT_FALSE(statistics_has_exact_decimal_range(column, {TypeKind::Decimal, 4, 1}));
+}
+TEST(FoundationStatistics, DecimalMergeAllNullAndUnknownCountsDoNotInventFacts) {
+    TableStatistics first{3, 10}, second{2, 20};
+    ColumnStatistics column; column.type = {TypeKind::Decimal, 3, 1};
+    column.decimal_range = DecimalStatisticsRange{-20, 50}; column.null_count = 0;
+    column.range_evidence = {StatisticsOrigin::FullScan, StatisticsUnavailable::None};
+    first.columns[1] = column;
+    column.decimal_range = DecimalStatisticsRange{-30, 40}; second.columns[1] = column;
+    add_statistics(first, second);
+    ASSERT_TRUE(first.columns.at(1).decimal_range);
+    EXPECT_EQ(first.columns.at(1).decimal_range->minimum, -30);
+    EXPECT_EQ(first.columns.at(1).decimal_range->maximum, 50);
+    column.decimal_range.reset(); column.null_count = 2;
+    column.range_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::NoNonNullValues}; second.columns[1] = column;
+    add_statistics(first, second);
+    EXPECT_EQ(first.columns.at(1).decimal_range->minimum, -30);
+    second.rows_known = false; add_statistics(first, second);
+    EXPECT_FALSE(first.rows_known); EXPECT_EQ(first.rows, 0u); EXPECT_TRUE(first.columns.empty());
+    EXPECT_EQ(first.column_evidence.unavailable, StatisticsUnavailable::MissingInput);
+    TableStatistics full{1, UINT64_MAX}, extra{1, 1};
+    EXPECT_THROW(add_statistics(full, extra), std::runtime_error);
+    EXPECT_EQ(full.rows, 1u); EXPECT_EQ(full.data_bytes, UINT64_MAX);
+}
+TEST(FoundationStatistics, PrimitiveAndDateRangeBoundsRejectSentinelsAndWrongDomains) {
+    EXPECT_TRUE(statistics_valid_range({TypeKind::TinyInt}, -128, 127));
+    EXPECT_FALSE(statistics_valid_range({TypeKind::TinyInt}, -129, 127));
+    EXPECT_TRUE(statistics_valid_range({TypeKind::UInteger}, 0, UINT32_MAX));
+    EXPECT_FALSE(statistics_valid_range({TypeKind::UInteger}, -1, UINT32_MAX));
+    EXPECT_FALSE(statistics_valid_range({TypeKind::Date}, -INT32_MAX, 0));
+    EXPECT_FALSE(statistics_valid_range({TypeKind::Date}, 0, INT32_MAX));
+    EXPECT_TRUE(statistics_valid_range({TypeKind::Date}, -INT32_MAX + 1, INT32_MAX - 1));
+    EXPECT_FALSE(statistics_valid_range({TypeKind::Double}, 0, 1));
+    EXPECT_FALSE(statistics_valid_range({TypeKind::BigInt}, 2, 1));
+    EXPECT_STREQ(statistics_unavailable_name(StatisticsUnavailable::BudgetExceeded), "budget-exceeded");
+    EXPECT_STREQ(statistics_unavailable_name(static_cast<StatisticsUnavailable>(999)), "unknown");
+}
+TEST(FoundationEncoding, TextReaderRefusesMalformedAndTrailingFieldsWithSuccessControl) {
+    EXPECT_TRUE(wire_text::valid_key(std::string(240, 'a')));
+    EXPECT_FALSE(wire_text::valid_key(std::string(241, 'a')));
+    EXPECT_FALSE(wire_text::valid_key("../a"));
+    EXPECT_EQ(wire_text::integer("65535", 65535), 65535u);
+    EXPECT_THROW(wire_text::integer("65536", 65535), std::runtime_error);
+    EXPECT_THROW(wire_text::integer("+1", 65535), std::runtime_error);
+    std::istringstream valid(" \"a\\\"b\"  ");
+    EXPECT_EQ(wire_text::quoted(valid), "a\"b"); wire_text::finish(valid);
+    std::istringstream unquoted("a");
+    EXPECT_THROW(wire_text::quoted(unquoted), std::runtime_error);
+    std::istringstream trailing("extra");
+    EXPECT_THROW(wire_text::finish(trailing), std::runtime_error);
+}
+TEST(FoundationExpression, ScalarWhitelistPreservesAliasesArityAndFamilies) {
+    const auto ceiling = scalar_contract("ceiling");
+    EXPECT_STREQ(ceiling.native_name, "ceil");
+    EXPECT_EQ(ceiling.family, ScalarFamily::NumericIntegral);
+    EXPECT_EQ(ceiling.min_args, 1u); EXPECT_EQ(ceiling.max_args, 1u);
+    const auto substring = scalar_contract("substring");
+    EXPECT_EQ(substring.family, ScalarFamily::Substring);
+    EXPECT_EQ(substring.min_args, 2u); EXPECT_EQ(substring.max_args, 3u);
+    const auto in = scalar_contract("not_in");
+    EXPECT_EQ(in.family, ScalarFamily::Membership);
+    EXPECT_EQ(in.min_args, 2u); EXPECT_EQ(in.max_args, 10000u);
+    EXPECT_STREQ(scalar_contract("null_if").native_name, "nullif");
+    EXPECT_STREQ(scalar_contract("concat_operator").native_name, "||");
+    EXPECT_THROW(scalar_contract("ABS"), std::invalid_argument);
+    EXPECT_THROW(scalar_contract("unknown"), std::invalid_argument);
+    EXPECT_EQ(scalar_contract("abs").family, ScalarFamily::Absolute);
+}
+TEST(FoundationEncoding, BinaryFloatIdentityAndNegativeDayFloorHaveFixedValues) {
+    EXPECT_EQ(iceberg_float_bits(float_from_bits<double>(0x7ff0000000000001ULL)), 0x7ff8000000000000ULL);
+    EXPECT_EQ(iceberg_float_bits(-0.0), 0x8000000000000000ULL);
+    EXPECT_EQ(float_equality_key(-0.0), 0u);
+    EXPECT_EQ(iceberg_float_bits(float_from_bits<float>(0x7f800001U)), 0x7fc00000U);
+    EXPECT_EQ(iceberg_day(-1), -1);
+    EXPECT_EQ(iceberg_day(-86400000000LL), -1);
+    EXPECT_EQ(iceberg_day(-86400000001LL), -2);
+    EXPECT_EQ(iceberg_day(86400000000LL), 1);
+}
+TEST(FoundationEncoding, WireEscapingCountingAndSignedMinimumAreExact) {
+    WireSizeCounter counter; counter << wire_quoted("a\"b\\c"); const auto size = counter.size();
+    EXPECT_EQ(size.bytes, 9u);
+    EXPECT_EQ(size.quotes, 3u);
+    EXPECT_EQ(size.backslashes, 3u);
+    std::ostringstream out; out << wire_quoted("a\"b\\c");
+    EXPECT_EQ(out.str(), "\"a\\\"b\\\\c\"");
+    WireSizeCounter nested; nested << wire_quoted(out.str());
+    EXPECT_EQ(nested.size().bytes, 17u);
+    WireSizeCounter number; number << INT64_MIN;
+    EXPECT_EQ(number.size().bytes, 20u);
+    WireSizeCounter hex; hex << wire_quoted_hex(std::string("\0\xff", 2));
+    EXPECT_EQ(hex.size().bytes, 6u);
+    EXPECT_THROW(counter << std::string_view("x\0y", 3), std::invalid_argument);
+}
+}
+int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

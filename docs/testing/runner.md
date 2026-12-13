@@ -93,6 +93,19 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、分区读取/布局/准入与 COW 只读/拒绝/零行写入白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符以及 PG oracle 子查询家族，Catalog 四个只读 case、Internal 只读/拒绝、Console 八项检查及 Spark INSERT 23 项拒绝检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+<a id="aqe-it-shared-fixture"></a>
+### IT 共享夹具
+
+同一准入组至少选择两项，且每项原 `PROCESSORS` 已占满本次 `--jobs` 预算时，runner 才启用 run-local 共享夹具。资源有剩余时保留原并行路径，避免共享批次串行化或阻塞其他测试。准入表统一维护在 `tests/support/it_shared_cases.def`，C++ 夹具和 Python 适配共同消费；当前包括 AQE Source Driver/Extended Source Chains、Gather Join、Gather Sort、Aggregate、Aggregate Window、Sample/Generate、普通 Range、RDD Source、AQE 私有执行及 Range Preparation 共十个资源组。完整核查状态归[IT 台账](it-fixture-reuse.json)。
+
+共享组在独立 CTest 批次执行，原入口名称、GoogleTest 场景结果、`PROCESSORS`、`RUN_SERIAL` 和每入口 300 秒超时保留。单项选择、不同数据组以及 `LEMO_IT_SHARED_ENVIRONMENTS=0` 使用原独立进程路径；直接调用 CTest 不启用复用。多个共享组依次交给同一宿主实现，各组分别创建环境，不跨组保留服务。
+
+`scripts/shared_test_environment.py` 管进程组、私有 socketpair 控制通道、状态和启动/关闭计时；`scripts/it_shared_environment.py` 管 IT 准入及 CTest 桥接；`tests/support/shared_worker_fixture.hpp` 管 C++ 可选双 Worker、只读输入指纹、诊断与场景清理。沿用 E2E 的 JSON 场景/关闭信封及 `environment.json`、`seconds_by_phase` 格式，继承 FD 的 `LEMO_E2E_SHARED_FD` 为兼容保留。共享准备有独立的 300 秒总上限，`preparing` 消息不重置预算；随后每场景继续受原 CTest 超时约束。启动时间单独记录，不能只比较场景耗时宣称整体提速。
+
+RDD Source 与 AQE 私有执行组使用同一宿主的数据模式，不额外启动共享 Worker。RDD Source 直接读取共享固定文件；AQE 将固定输入复制到每场景私有目录，再保留原 Worker、file-backed 配置及恢复/取消生命周期。Range Preparation 只共用默认 Worker，各自输入、oracle 和规划 runtime 独立。
+
+每场景保留独立查询、规划 owner 和输出目录；前后检查 Worker 未完成工作与固定输入指纹，排空异步诊断后检查场景日志及 stderr 中的清理未知状态，成功再回收场景目录。失败或清理未知时停止该环境接纳后续场景，并停止后续组的共享复用；失败现场和环境报告保留。HTML 中每项链接同一环境证据及自身阶段耗时。恢复、取消、生命周期和缓存初始状态场景逐项核查后决定，不因具备 Worker 就强制共享。当前仅静态接入，用户要求不编译、不测试，不表示运行验收或已证明提速。
+
 ### 增量验证使用现有入口
 
 本地聚焦验证先预览，再由同一 runner 复用当前 checkout 的依赖和构建目录：

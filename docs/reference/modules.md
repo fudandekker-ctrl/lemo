@@ -23,7 +23,7 @@
 
 各 `.cmake` 文件由根工程通过 `include()` 加载，构建声明中的源码路径相对根工程解析；不能直接以子工程配置。根 CMake 保留依赖准备、加载顺序、跨模块依赖检查及测试注册调度；模块测试声明归各 modules/<模块>/tests/registration，跨模块夹具归 tests/registration；`cmake/Foundations.cmake`、`cmake/Frontend.cmake` 分别组装基础与前端选择并保留各自闭包检查。同一模块内客户端和服务实现保持独立链接入口，例如 [Worker 客户端](../../modules/cluster/worker/client.cmake)与[服务实现](../../modules/cluster/worker/server.cmake)。
 
-应用管理命令由可执行目标 `lemo` 编译，入口声明收在 `modules/application/src/admin_commands.hpp`。查询编译、读会话、AQE、指标完成及数据接入适配归 `modules/query/integration/`；现有 `lemo/cli/...` 公共 include 拼写继续兼容，头文件目标为 `lemo_query_integration_headers`。产品入口只创建依赖、选择配置并注入固定来源、授权、读取租约与表提交回调。
+应用管理命令由 application 私有静态目标 `lemo_application_commands` 和 `lemo_application_open_table` 各编译一次，`lemo` 与模块直接 UT 复用同一实现；模块测试注册归 `modules/application/tests/registration/main.cmake`。入口声明收在 `modules/application/src/admin_commands.hpp`。查询编译、读会话、AQE、指标完成及数据接入适配归 `modules/query/integration/`；现有 `lemo/cli/...` 公共 include 拼写继续兼容，头文件目标为 `lemo_query_integration_headers`。产品入口只创建依赖、选择配置并注入固定来源、授权、读取租约与表提交回调。
 
 `lemo_master` 保留既有查询运行库名，源码归 query/runtime/master：Coordinator、DAGScheduler、TaskScheduler、TaskSetManager、OutputTracker 和 ShuffleManager 均是查询执行职责。`lemo_cluster_membership` 独立编译 Registry，公开消费 `lemo_cluster_contracts` 的成员/容量合同；查询运行侧消费该能力，Registry 不链接查询运行实现。TaskScheduler 继续跨查询统一推进 TaskSet 并选择 Attempt；Registry 仍唯一裁决成员与容量，不新增调度循环或状态权威。现有查询 RPC 与注册心跳继续共用服务端入口并委派 Registry，不改变进程、endpoint 或 wire。
 
