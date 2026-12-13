@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/rules/planning_rules_settings.hpp"
 #include <iostream>
 namespace {
@@ -134,7 +135,8 @@ void sql_conf_producer_contracts() {
     host.close();
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ProducerRuntime>());
         lemo::execution::PlanningHeapHost host;
@@ -197,5 +199,18 @@ int main() {
         check(SettingsObserver::last_provider_calls==1 && SettingsObserver::last_log_calls==5,
             "closed settings changed lazy provider or rule/batch/metrics logging order");
         host.close();sql_conf_producer_contracts();std::cout<<"Managed rule batches and real cycles passed\n";return 0;
-    } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+    } catch(const std::exception &error) {ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(CatalystManagedRules, ManagedRuleMetricsAndConfigurationLifetime) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

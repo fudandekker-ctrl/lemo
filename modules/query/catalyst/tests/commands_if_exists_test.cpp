@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolve_commands_with_if_exists.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
@@ -138,8 +139,24 @@ void post_hoc_batch_and_unsupported_lookup() {
     // not reclassified as a missing function to gain a silent no-op.
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](lemo::execution::PlanningOwnerAccess &){source_rewrite_contract();permanent_descriptors_and_analysis();post_hoc_batch_and_unsupported_lookup();});}
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
-    return 0;
+
+TEST(CatalystCommandsIfExists, SourceRewriteContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) { source_rewrite_contract(); });
+}
+
+TEST(CatalystCommandsIfExists, PermanentDescriptorsAndAnalysis) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) { permanent_descriptors_and_analysis(); });
+}
+
+TEST(CatalystCommandsIfExists, PostHocBatchAndUnsupportedLookup) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) { post_hoc_batch_and_unsupported_lookup(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

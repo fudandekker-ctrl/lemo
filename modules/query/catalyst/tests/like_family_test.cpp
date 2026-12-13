@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Planning contracts adapted from Spark 4.0.1, commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e: regexpExpressions.scala,
 // RegexpExpressionsSuite and LikeSimplificationSuite. No LIKE value evaluator
@@ -186,15 +187,56 @@ void plan_consumers_and_rejection() {
           !family[1]->semantic_equals(*family[3]), "quantifier and per-pattern negation have distinct node identity");
 }
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;host.invoke([](Access &) {
+
+TEST(LikeFamily, BinaryContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
         binary_contracts();
-        multi_contracts<LikeAll>(false); multi_contracts<NotLikeAll>(true);
-        multi_contracts<LikeAny>(false); multi_contracts<NotLikeAny>(true);
+    });
+    host.close();
+}
+
+TEST(LikeFamily, PlanConsumersAndRejection) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
         plan_consumers_and_rejection();
-        });host.close();
-        std::cout << "Like family planning contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    });
+    host.close();
+}
+
+TEST(LikeFamily, LikeAll) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        multi_contracts<LikeAll>(false);
+    });
+    host.close();
+}
+
+TEST(LikeFamily, NotLikeAll) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        multi_contracts<NotLikeAll>(true);
+    });
+    host.close();
+}
+
+TEST(LikeFamily, LikeAny) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        multi_contracts<LikeAny>(false);
+    });
+    host.close();
+}
+
+TEST(LikeFamily, NotLikeAny) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        multi_contracts<NotLikeAny>(true);
+    });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/common/partition_rows.hpp"
 #include <algorithm>
 #include <iostream>
@@ -14,7 +15,8 @@ template<class F> void rejects(F action) {
     require(failed, "invalid partition operation accepted");
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         rejects([] { PartitionRowSplitter invalid(0, 10); });
         rejects([] { PartitionRowSplitter invalid(3, 0); });
@@ -81,5 +83,18 @@ int main() {
         require(zero.count==2 && zero.rows[0]==0 && zero.rows[1]==2 && two.count==1 && two.rows[0]==1,
             "selected bucket batch copied, reordered or validated unselected values");
         std::cout << "PASS engine-neutral partition row coverage, stable order, empty/skew and failed-batch isolation\n";
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(PartitionRows, PartitionRowRoutingAndStableOffsets) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

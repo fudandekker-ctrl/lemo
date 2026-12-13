@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -181,7 +182,38 @@ void guards() {
 }
 
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){renewal(); collector(); complete_type_mapping(); subqueries(); merge_source_renewal(); guards();}); std::cout << "deduplicate relations contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystDeduplicateRelations, Renewal) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { renewal(); });
+}
+
+TEST(CatalystDeduplicateRelations, Collector) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { collector(); });
+}
+
+TEST(CatalystDeduplicateRelations, CompleteTypeMapping) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { complete_type_mapping(); });
+}
+
+TEST(CatalystDeduplicateRelations, Subqueries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { subqueries(); });
+}
+
+TEST(CatalystDeduplicateRelations, MergeSourceRenewal) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { merge_source_renewal(); });
+}
+
+TEST(CatalystDeduplicateRelations, Guards) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { guards(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

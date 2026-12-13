@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <unistd.h>
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
@@ -728,19 +729,58 @@ void empty_and_retry() {
     }
 }
 }
+
+TEST(FixedScan, CatalogAndLifetimes) {
+    real_catalog_and_lifetimes();
+}
+
+TEST(FixedScan, StatisticsAndCbo) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { fixed_statistics_and_cbo(); });
+}
+
+TEST(FixedScan, Validation) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { fixed_validation(); });
+}
+
+TEST(FixedScan, PrunedReadDomain) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { fixed_pruned_read_domain(); });
+}
+
+TEST(FixedScan, BigIntRuntimePruning) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { fixed_runtime_pruning(TypeKind::BigInt); });
+}
+
+TEST(FixedScan, IntegerRuntimePruning) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { fixed_runtime_pruning(TypeKind::Integer); });
+}
+
+TEST(FixedScan, EmptyAndRetry) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { empty_and_retry(); });
+}
+
+TEST(FixedScan, ReplacementScan) {
+    execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &access) { fixed_replacement_scan(access); });
+}
+
 int main(int argc, char **argv) {
-    try {
-        lemo::test::initialize_planner_conf();
-        if (argc == 2 && std::string(argv[1]) == "--runtime-pruning") {
-            execution::PlanningHeapHost host;
-            host.invoke([](c::PlanningOwnerAccess &) { fixed_pruned_read_domain(); fixed_runtime_pruning(TypeKind::BigInt); fixed_runtime_pruning(TypeKind::Integer); });
-            return 0;
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--runtime-pruning") {
+            testing::GTEST_FLAG(filter) = "FixedScan.PrunedReadDomain:FixedScan.BigIntRuntimePruning:FixedScan.IntegerRuntimePruning";
+        } else {
+            return 1;
         }
-        check(argc == 1, "unknown fixed scan test selection");
-        real_catalog_and_lifetimes();execution::PlanningHeapHost host;
-        host.invoke([](c::PlanningOwnerAccess &access) {
-            fixed_statistics_and_cbo(); fixed_validation(); fixed_pruned_read_domain(); fixed_runtime_pruning(TypeKind::BigInt); fixed_runtime_pruning(TypeKind::Integer); empty_and_retry(); fixed_replacement_scan(access);
-        });
-        std::cout << "native fixed scan contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } else if (argc != 1) {
+        return 1;
+    }
+    return RUN_ALL_TESTS();
 }

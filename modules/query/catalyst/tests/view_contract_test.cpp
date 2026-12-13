@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -411,10 +412,48 @@ auto consumer_contracts() {
     return metadata_view;
 }
 }
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();complete_view_description_contracts();view_canonical_type_contracts();effective_view_configuration_contracts();legacy_view_projection_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
-    catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(ViewContract, MetadataContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { metadata_contracts(); });
+}
+
+TEST(ViewContract, ViewAndCanonicalContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { view_and_canonical_contracts(); });
+}
+
+TEST(ViewContract, CompleteViewDescriptionContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { complete_view_description_contracts(); });
+}
+
+TEST(ViewContract, ViewCanonicalTypeContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { view_canonical_type_contracts(); });
+}
+
+TEST(ViewContract, EffectiveViewConfigurationContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { effective_view_configuration_contracts(); });
+}
+
+TEST(ViewContract, LegacyViewProjectionContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { legacy_view_projection_contracts(); });
+}
+
+TEST(ViewContract, EliminationContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { elimination_contracts(); });
+}
+
+TEST(ViewContract, ConsumerContractsAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});
+}
+
+int main(int argc, char **argv) {
+    const auto conf = lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

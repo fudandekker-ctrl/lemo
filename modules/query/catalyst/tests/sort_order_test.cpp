@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -65,11 +66,14 @@ void sort_contracts() {
     check(!plain->resolved() && plain->check_input_data_types().is_failure(), "unported native capability check cannot masquerade as analyzed ordering");
 }
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &) { sort_contracts(); });
-        host.close();
-        std::cout << "Sort description and satisfaction contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystSortOrder, SortContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { sort_contracts(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

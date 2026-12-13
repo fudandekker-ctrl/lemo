@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
@@ -598,7 +599,8 @@ void exercise(const TableDefinition &fixed) {
 }
 
 }
-int main() {
+
+static int run_contract() {
     fs::path directory;
     try {
         auto binding = lemo::util::ThreadContext::bind_root();
@@ -613,6 +615,19 @@ int main() {
         fs::remove_all(directory);
         std::cout << "native Join zip RDD and typed native region cutoff contracts passed\n"; return 0;
     } catch (const std::exception &error) {
-        std::cerr << error.what() << " fixture retained: " << directory << '\n'; return 1;
+        ADD_FAILURE() << error.what() << " fixture retained: " << directory << '\n'; return 1;
     }
+    return 0;
+}
+
+TEST(NativeJoinRdd, FixedInputJoinAndNativeCutoff) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

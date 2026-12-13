@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/metric_registry.hpp"
 #include "lemo/rdd/exponentially_decaying_reservoir.hpp"
 #include <atomic>
@@ -311,10 +312,36 @@ void gauge_contracts() {
     check(destroyed && saw_null && holder->get_value()==replacement,"native last-value destruction reenters gauge after publication without atomic internal lock");
 }
 }
-int main() {
-    try {
-        registration_and_views();factories_and_failures();concurrent_factory_identity();listener_snapshots_and_equality();
-        filters_and_names();metric_sets_and_children();gauge_contracts();
-        std::cout<<"MetricRegistry/Gauge/live child contracts passed\n";return 0;
-    } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(MetricRegistry, RegistrationAndViews) {
+    registration_and_views();
+}
+
+TEST(MetricRegistry, FactoriesAndFailures) {
+    factories_and_failures();
+}
+
+TEST(MetricRegistry, ConcurrentFactoryIdentity) {
+    concurrent_factory_identity();
+}
+
+TEST(MetricRegistry, ListenerSnapshotsAndEquality) {
+    listener_snapshots_and_equality();
+}
+
+TEST(MetricRegistry, FiltersAndNames) {
+    filters_and_names();
+}
+
+TEST(MetricRegistry, MetricSetsAndChildren) {
+    metric_sets_and_children();
+}
+
+TEST(MetricRegistry, GaugeContracts) {
+    gauge_contracts();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

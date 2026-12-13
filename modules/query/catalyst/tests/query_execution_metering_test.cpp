@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -201,15 +202,20 @@ void concurrent_accumulation() {
     }
 }
 } // namespace
-int main() {
-    try {
-        failed_validation_visibility();
-        independent_counters_and_sorted_rows();
-        concurrent_accumulation();
-        std::cout << "QueryExecutionMetering contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+
+TEST(CatalystQueryExecutionMetering, FailedValidationVisibility) {
+    failed_validation_visibility();
+}
+
+TEST(CatalystQueryExecutionMetering, IndependentCountersAndSortedRows) {
+    independent_counters_and_sorted_rows();
+}
+
+TEST(CatalystQueryExecutionMetering, ConcurrentAccumulation) {
+    concurrent_accumulation();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

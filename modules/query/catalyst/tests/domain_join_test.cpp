@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -117,12 +118,39 @@ void deduplicate_contract(const DomainJoinRewriteOptions &options){
     check(identity.first==inner && identity.second[0]==condition,"no collision returns original plan/conditions");
 }
 }
-int main(){try{
- lemo::test::initialize_planner_conf();
- duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
- lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
- using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
- DomainJoinRewriteOptions options;options.bind_comparison=closure<CorrelationComparisonBinder>(Captures{qualify_native(lease)},[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).bind_comparison(e);});
- node_contract();rewrite_and_guards(options);set_ops(options);deduplicate_contract(options);
- });std::cout<<"DomainJoin node and lowering contracts passed\n";return 0;
-}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    duckdb::DuckDB db(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+        DomainJoinRewriteOptions options;options.bind_comparison=closure<CorrelationComparisonBinder>(Captures{qualify_native(lease)},[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).bind_comparison(e);});
+        scenario(options);
+    });
+}
+} // namespace
+
+TEST(DomainJoin, NodeContract) {
+    with_fixture([](auto &) { node_contract(); });
+}
+
+TEST(DomainJoin, RewriteAndGuards) {
+    with_fixture([](auto &options) { rewrite_and_guards(options); });
+}
+
+TEST(DomainJoin, SetOps) {
+    with_fixture([](auto &options) { set_ops(options); });
+}
+
+TEST(DomainJoin, DeduplicateContract) {
+    with_fixture([](auto &options) { deduplicate_contract(options); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

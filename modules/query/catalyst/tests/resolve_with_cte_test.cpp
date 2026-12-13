@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -26,7 +27,6 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/execution/planning_heap.hpp"
-#include <iostream>
 namespace {
 using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -133,5 +133,29 @@ void positions() {
     error([&]{ResolveWithCTE::check_if_self_reference_is_placed_correctly(recursive,55,false);},"INVALID_RECURSIVE_REFERENCE.PLACE");
 }
 }
-int main(){
-    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){regular_references();recursive_shapes();rejects_and_waits();positions();});std::cout<<"CTE resolution contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(ResolveWithCte, RegularReferences) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { regular_references(); });
+}
+
+TEST(ResolveWithCte, RecursiveShapes) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { recursive_shapes(); });
+}
+
+TEST(ResolveWithCte, RejectsAndWaits) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { rejects_and_waits(); });
+}
+
+TEST(ResolveWithCte, Positions) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { positions(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

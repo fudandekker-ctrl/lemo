@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/analysis/resolve_lambda_variables.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
@@ -119,7 +120,21 @@ void run() {
     auto analyzed = plan(simple); analyzed->set_analyzed(); check(rule->apply(analyzed) == analyzed, "analyzed subtree skipped");
 }
 }
-int main() {
+
+static int run_contract() {
     try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();}); std::cout << "Lambda variable resolution contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystResolveLambdaVariables, LambdaVariablesAndLexicalBinding) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

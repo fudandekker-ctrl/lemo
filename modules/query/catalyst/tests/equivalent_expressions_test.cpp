@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/equivalent_expressions.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
@@ -240,5 +241,22 @@ void retained_state_contract(lemo::execution::PlanningHeapHost &host) {
     check(TestSwitch::destroyed() == destroyed_before + 1, "last Eq root removal releases callback captures");
 }
 }
-int main() { try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { run(); }); retained_state_contract(host); host.close(); std::cout << "EquivalentExpressions contracts passed\n"; return 0; }
-catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(EquivalentExpressions, GroupingAndEquivalence) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        run();
+    });
+    host.close();
+}
+
+TEST(EquivalentExpressions, RetainedStateAcrossFrames) {
+    lemo::execution::PlanningHeapHost host;
+    retained_state_contract(host);
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

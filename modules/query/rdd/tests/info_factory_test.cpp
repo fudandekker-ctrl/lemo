@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/rdd/rdd.hpp"
 #include "lemo/rdd/rdd_info.hpp"
@@ -132,8 +133,22 @@ void failure_boundaries() {
     rejects([&] { std::make_shared<Input>(context); }, "native call-site capture is not connected");
 }
 }
-int main() {
+
+static int run_contract() {
     const auto original = lemo::SparkEnv::get();
     try { snapshots();checkpoint_factory();failure_boundaries();lemo::SparkEnv::set(original);std::cout << "RDDInfo source factory contracts passed\n";return 0; }
     catch (const std::exception &error) { lemo::SparkEnv::set(original);std::cerr << error.what() << '\n';return 1; }
+    return 0;
+}
+
+TEST(RddInfoFactory, RddInfoSnapshotsAndCheckpointFactory) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

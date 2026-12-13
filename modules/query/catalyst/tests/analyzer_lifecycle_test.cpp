@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -310,7 +311,48 @@ void analyzer_entry() {
     });
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){ lemo::test::initialize_planner_conf(); inherited_configuration_scope(); priorities(); lifecycle(); preparation_failures(); analyzer_entry(); }); std::cout << "Analyzer lifecycle passed\n"; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystAnalyzerLifecycle, InheritedConfigurationScope) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        inherited_configuration_scope();
+    });
+}
+
+TEST(CatalystAnalyzerLifecycle, Priorities) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        priorities();
+    });
+}
+
+TEST(CatalystAnalyzerLifecycle, Lifecycle) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        lifecycle();
+    });
+}
+
+TEST(CatalystAnalyzerLifecycle, PreparationFailures) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        preparation_failures();
+    });
+}
+
+TEST(CatalystAnalyzerLifecycle, AnalyzerEntry) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        analyzer_entry();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

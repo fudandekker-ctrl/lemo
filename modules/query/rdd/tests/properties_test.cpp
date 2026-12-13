@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/rdd/rdd.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
@@ -194,7 +195,24 @@ void checkpoint_lock_order() {
     check(node->output_deterministic_level()==Level::INDETERMINATE,"generic checkpoint metadata is not incorrectly promoted as ReliableRDDCheckpointData");
 }
 } // namespace
-int main() {
-    try { propagation();barriers_and_laziness();failures();checkpoint_lock_order();std::cout<<"RDD determinism/barrier source contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(RddProperties, Propagation) {
+    propagation();
+}
+
+TEST(RddProperties, BarriersAndLaziness) {
+    barriers_and_laziness();
+}
+
+TEST(RddProperties, Failures) {
+    failures();
+}
+
+TEST(RddProperties, CheckpointLockOrder) {
+    checkpoint_lock_order();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

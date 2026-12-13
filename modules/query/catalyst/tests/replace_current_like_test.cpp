@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -150,6 +151,20 @@ void retained_catalog_manager(lemo::execution::PlanningHeapHost &host){
 }
 
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){contracts();});retained_catalog_manager(host); } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }return 0;
+
+static int run_contract() {
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){contracts();});retained_catalog_manager(host); } catch(const std::exception &e) { ADD_FAILURE() <<e.what()<<'\n';return 1; }return 0;
+    return 0;
+}
+
+TEST(CatalystReplaceCurrentLike, CurrentSessionValuesAndRetainedCatalog) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

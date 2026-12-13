@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/eliminate_offsets.hpp"
 #include "lemo/catalyst/optimizer/constant_folding.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -174,4 +175,20 @@ void failures(){
     rejects([&]{rule->apply({});},"null plan");
 }
 }
-int main(){try{duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){auto executor=source_contracts(database);failures();return executor;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto source=make<Source>(LogicalPlan::Attributes{});auto nested=make<Offset>(literal(3),make<Offset>(literal(2),source));auto result=as<Offset>(access.borrow(root)->execute(nested));check(result->child()==source && IntegerLiteral::unapply(*result->offset_expr())==5,"Root retains actual offset options, native closures and counters across frames");});std::cout<<"EliminateOffsets contracts passed"<<std::endl;return 0;}catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}}
+
+static int run_contract() {
+try{duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){auto executor=source_contracts(database);failures();return executor;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto source=make<Source>(LogicalPlan::Attributes{});auto nested=make<Offset>(literal(3),make<Offset>(literal(2),source));auto result=as<Offset>(access.borrow(root)->execute(nested));check(result->child()==source && IntegerLiteral::unapply(*result->offset_expr())==5,"Root retains actual offset options, native closures and counters across frames");});std::cout<<"EliminateOffsets contracts passed"<<std::endl;return 0;}catch(const std::exception&e){ADD_FAILURE() <<e.what()<<std::endl;return 1;}
+    return 0;
+}
+
+TEST(CatalystEliminateOffsets, NativeOffsetCombinationAcrossCollection) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

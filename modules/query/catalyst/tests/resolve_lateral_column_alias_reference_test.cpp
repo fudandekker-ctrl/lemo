@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -228,4 +229,23 @@ void aggregate_contracts(){
     check(preserved->aggregate_expressions()[1]->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE) && !preserved->child()->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"Having protects only direct Aggregate, children still resolve");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){marker_contracts();project_contracts();aggregate_contracts();});std::cout<<"LCA two-phase contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystResolveLateralColumnAliasReference, MarkerContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { marker_contracts(); });
+}
+
+TEST(CatalystResolveLateralColumnAliasReference, ProjectContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { project_contracts(); });
+}
+
+TEST(CatalystResolveLateralColumnAliasReference, AggregateContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { aggregate_contracts(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/sql/internal/sql_conf_module.hpp"
 #include "lemo/sql/internal/sql_api_conf_helper.hpp"
@@ -298,20 +299,51 @@ void sticky_module_failure() {
     check(api_error == first, "failed linked core is not hidden behind independent API defaults");
 }
 }
+TEST(SqlApiConf, ValuesAndBridge) {
+    values_and_bridge();
+}
+
+TEST(SqlApiConf, ReentrantBootstrap) {
+    reentrant_bootstrap();
+}
+
+TEST(SqlApiConf, ConcurrentFirstUse) {
+    concurrent_first_use();
+}
+
+TEST(SqlApiConf, StickyModuleFailure) {
+    sticky_module_failure();
+}
+
+TEST(SqlApiConf, SqlFirstBootstrap) {
+    auto runtime = std::make_shared<Runtime>();
+    SQLConf::set_runtime(runtime);
+    auto sql = SQLConf::get();
+    runtime->finish_bootstrap();
+    check(SqlApiConf::get().get() == sql.get(), "SQL-first bootstrap installs API dynamic getter");
+    runtime->check_no_later_testing();
+}
+
 int main(int argc, char **argv) {
-    try {
-        const std::string mode = argc > 1 ? argv[1] : "values";
-        if (mode == "reentrant") reentrant_bootstrap();
-        else if (mode == "concurrent") concurrent_first_use();
-        else if (mode == "failure") sticky_module_failure();
-        else if (mode == "sql-first") {
-            auto runtime = std::make_shared<Runtime>();
-            SQLConf::set_runtime(runtime);
-            auto sql = SQLConf::get();
-            runtime->finish_bootstrap();
-            check(SqlApiConf::get().get() == sql.get(), "SQL-first bootstrap installs API dynamic getter");
-            runtime->check_no_later_testing();
-        } else values_and_bridge();
-    } catch (const std::exception &error) { lemo::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 1 && testing::GTEST_FLAG(filter) != "*") {
+        return RUN_ALL_TESTS();
+    }
+    const std::string mode = argc > 1 ? argv[1] : "values";
+    if (mode == "reentrant") {
+        testing::GTEST_FLAG(filter) = "SqlApiConf.ReentrantBootstrap";
+    } else if (mode == "concurrent") {
+        testing::GTEST_FLAG(filter) = "SqlApiConf.ConcurrentFirstUse";
+    } else if (mode == "failure") {
+        testing::GTEST_FLAG(filter) = "SqlApiConf.StickyModuleFailure";
+    } else if (mode == "sql-first") {
+        testing::GTEST_FLAG(filter) = "SqlApiConf.SqlFirstBootstrap";
+    } else {
+        testing::GTEST_FLAG(filter) = "SqlApiConf.ValuesAndBridge";
+    }
+    const int result = RUN_ALL_TESTS();
+    if (result != 0) {
+        lemo::TaskContext::unset();
+    }
+    return result;
 }

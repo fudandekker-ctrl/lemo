@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/spark_planner.hpp"
@@ -251,7 +252,43 @@ void planning() {
         physical->output_partitioning()->num_partitions() == 6, "legal multi-slice Range consumer retains parallelism without a Gather");
 }
 } // namespace
-int main() {
-    try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { logical_contracts(); rendering_contracts(); histogram_contracts(); physical_contracts(); planning(); }); host.collect(); host.close(); std::cout << "Range permanent planning/BigInt bounds contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
+
+TEST(SparkRangePlanning, LogicalContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { logical_contracts(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkRangePlanning, RenderingContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { rendering_contracts(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkRangePlanning, HistogramContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { histogram_contracts(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkRangePlanning, PhysicalContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { physical_contracts(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkRangePlanning, Planning) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { planning(); });
+    host.collect();
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

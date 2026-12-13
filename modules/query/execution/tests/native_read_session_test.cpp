@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cli/metadata_view_command_host.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
@@ -950,7 +951,8 @@ void session_and_connection_lifetime(const Directory &directory) {
 }
 
 } // namespace
-int main() {
+
+static int run_contract() {
     try {
         Directory directory; test::native_query::check_services_backing(directory.path/"provider-backing");
         e::PlanningHeapHost host;
@@ -961,5 +963,18 @@ int main() {
         analyzer_extensions_lifetime(directory); session_and_connection_lifetime(directory);
         directory.success = true;
         std::cout << "Native read Session original QueryExecution composition contracts passed\n";
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(NativeReadSession, NativeReadSessionDependenciesAndExecution) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

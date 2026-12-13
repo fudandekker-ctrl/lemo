@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -99,5 +100,15 @@ auto run() {
     return mixed;
 }
 }
-int main() { try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);auto result=c::PhysicalAggregation::unapply(plan);check(result && result->aggregate_expressions.size()==3 && !result->aggregate_expressions[0]->is_distinct() && result->aggregate_expressions[1]->is_distinct() && result->aggregate_expressions[2]->filter() && result->child==plan->child(),"Root retains aggregate DISTINCT/filter identity and actual pattern consumer across frames");}); std::cout << "PhysicalAggregation contracts passed\n"; return 0; }
-catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(CatalystPhysicalAggregation, PhysicalAggregateExtractionAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;
+    auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});
+    heap.collect();
+    heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);auto result=c::PhysicalAggregation::unapply(plan);check(result && result->aggregate_expressions.size()==3 && !result->aggregate_expressions[0]->is_distinct() && result->aggregate_expressions[1]->is_distinct() && result->aggregate_expressions[2]->filter() && result->child==plan->child(),"Root retains aggregate DISTINCT/filter identity and actual pattern consumer across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

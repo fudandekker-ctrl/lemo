@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -194,8 +195,23 @@ void expressions_and_real_runner() {
     check(resolved->resolved() && !resolved->analyzed(), "actual resolver, validator and cleanup succeed without premature analyzed mark");
 }
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ configuration_and_variables(); operators_and_names(); expressions_and_real_runner(); }); }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystResolverGuard, ConfigurationAndVariables) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { configuration_and_variables(); });
+}
+
+TEST(CatalystResolverGuard, OperatorsAndNames) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { operators_and_names(); });
+}
+
+TEST(CatalystResolverGuard, ExpressionsAndRealRunner) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { expressions_and_real_runner(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

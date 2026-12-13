@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -238,7 +239,9 @@ void handler_ownership(lemo::execution::PlanningHeapHost &heap,const lemo::Nativ
     check(observed_destructions==destroyed+1,"hint collaborator released with owning FinishAnalysis");
 }
 }
-int main() { lemo::test::initialize_planner_conf();
+
+static int run_contract() {
+ lemo::test::initialize_planner_conf();
     try {
         d::DuckDB database(nullptr);
         auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
@@ -257,6 +260,19 @@ int main() { lemo::test::initialize_planner_conf();
         std::cout << "Complete FinishAnalysis composition contracts passed\n";
         return 0;
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n'; return 1;
+        ADD_FAILURE() << error.what() << '\n'; return 1;
     }
+    return 0;
+}
+
+TEST(CatalystFinishAnalysisPipeline, OrderedCleanupAndFailureBeforePublication) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

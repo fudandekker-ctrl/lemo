@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Contract adaptation of Spark 4.0.1, commit
  * 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
@@ -333,19 +334,37 @@ void real_listener_failure_stops_original_bus_from_another_thread() {
         "listener integration releases all Context references after worker and bus teardown");
 }
 } // namespace
-int main() {
-    try {
-        unbound_and_unowned_refuse();
-        auto root = u::ThreadContext::bind_root();
-        inherited_scope_identity_and_worker_release();
-        every_request_invokes_the_stop_consumer();
-        all_stop_failures_keep_identity_and_log_owner();
-        default_stop_is_an_observable_refusal();
-        real_listener_failure_stops_original_bus_from_another_thread();
-        std::cout << "context_stop_thread: all contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << "context_stop_thread: " << error.what() << '\n';
-        return 1;
-    }
+
+TEST(ContextStopThread, UnboundAndUnownedRefuse) {
+    unbound_and_unowned_refuse();
+}
+
+TEST(ContextStopThread, InheritedScopeIdentityAndWorkerRelease) {
+    auto root = u::ThreadContext::bind_root();
+    inherited_scope_identity_and_worker_release();
+}
+
+TEST(ContextStopThread, EveryRequestInvokesTheStopConsumer) {
+    auto root = u::ThreadContext::bind_root();
+    every_request_invokes_the_stop_consumer();
+}
+
+TEST(ContextStopThread, AllStopFailuresKeepIdentityAndLogOwner) {
+    auto root = u::ThreadContext::bind_root();
+    all_stop_failures_keep_identity_and_log_owner();
+}
+
+TEST(ContextStopThread, DefaultStopIsAnObservableRefusal) {
+    auto root = u::ThreadContext::bind_root();
+    default_stop_is_an_observable_refusal();
+}
+
+TEST(ContextStopThread, RealListenerFailureStopsOriginalBusFromAnotherThread) {
+    auto root = u::ThreadContext::bind_root();
+    real_listener_failure_stops_original_bus_from_another_thread();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Fixed Spark 4.0.1 SQLMetrics.scala; SQLMetricsSuite.scala SPARK-28332,
 // SPARK-34399 and SPARK-34567; BasicWriteStatsTracker.scala source contracts.
 #include "lemo/execution/metric/sql_metrics.hpp"
@@ -215,7 +216,8 @@ void writer_contracts(Context &context) {
     context.set_local_property(execution::SQLExecution::EXECUTION_ID_KEY,{});
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         Context context;
         // SQLMetric copy/reset intentionally drops metadata. Observe it only after registering.
@@ -226,5 +228,18 @@ int main() {
         original->merge(*sent);check(original->value()==9 && sent->id()==original->id(),"task copy preserves original ID and merge authority");
         accumulator_contracts(context);factories_and_driver(context);writer_contracts(context);
         return 0;
-    } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() <<error.what()<<'\n';return 1; }
+    return 0;
+}
+
+TEST(SqlMetrics, SqlMetricMetadataAndRegistration) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

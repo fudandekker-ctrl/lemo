@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Oracle: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // ExecutorLossReason.scala, ExecutorExitCode.scala and SparkExitCode.scala definitions.
 // Dedicated suite names were searched in the pinned recursive source tree listing;
@@ -163,15 +164,20 @@ void event_consumer() {
         "real event accepts pending singleton without cloning");
 }
 }
-int main() {
-    try {
-        exit_codes();
-        loss_reasons();
-        event_consumer();
-        std::cout << "ExecutorLossReason metadata and exit-code contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+
+TEST(ExecutorLossReason, ExitCodes) {
+    exit_codes();
+}
+
+TEST(ExecutorLossReason, LossReasons) {
+    loss_reasons();
+}
+
+TEST(ExecutorLossReason, EventConsumer) {
+    event_consumer();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

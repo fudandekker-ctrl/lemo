@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -127,5 +128,32 @@ void joins_and_aggregates(Fixture&f){
  rejects([&]{f.rewrite(nullptr);},"null plan rejected");
 }
 }
-int main(){
-    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){duckdb::DuckDB db(nullptr);Fixture f(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db)));filters(f);value_contexts(f);joins_and_aggregates(f);});std::cout<<"Predicate subquery source mechanisms and native qualification passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        duckdb::DuckDB db(nullptr);Fixture f(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db)));
+        scenario(f);
+    });
+}
+} // namespace
+
+TEST(PredicateSubqueryRewrite, Filters) {
+    with_fixture([](auto &f) { filters(f); });
+}
+
+TEST(PredicateSubqueryRewrite, ValueContexts) {
+    with_fixture([](auto &f) { value_contexts(f); });
+}
+
+TEST(PredicateSubqueryRewrite, JoinsAndAggregates) {
+    with_fixture([](auto &f) { joins_and_aggregates(f); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

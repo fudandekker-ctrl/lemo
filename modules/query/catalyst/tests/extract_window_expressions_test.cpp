@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -213,8 +214,28 @@ void errors() {
     error([&] { f.rule->apply(make<Aggregate>(LogicalPlan::Expressions{}, Aggregate::AggregateList{invalid}, f.data)); }, "_LEGACY_ERROR_TEMP_1031");
 }
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ project_extraction(); grouping_and_nested_outputs(); aggregate_and_having(); errors(); }); }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystExtractWindowExpressions, ProjectExtraction) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { project_extraction(); });
+}
+
+TEST(CatalystExtractWindowExpressions, GroupingAndNestedOutputs) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { grouping_and_nested_outputs(); });
+}
+
+TEST(CatalystExtractWindowExpressions, AggregateAndHaving) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { aggregate_and_having(); });
+}
+
+TEST(CatalystExtractWindowExpressions, Errors) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { errors(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

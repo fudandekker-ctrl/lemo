@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Source oracle: Spark 4.0.1 AQEOptimizer.scala and AdaptiveQueryExecSuite
 // SPARK-32717 (29434ea766b0fc3c3bf6eaadb43a8f931133649e).
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
@@ -97,11 +98,16 @@ void run() {
     check(missing, "missing native evaluator must not silently omit a default rule");
 }
 } // namespace fixture
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost heap;
-        heap.invoke([](fixture::Access &) { fixture::run(); });
-        heap.collect(); heap.close();
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkAqeOptimizer, AdaptiveOptimizerRuleAssemblyAndLifetime) {
+    lemo::test::initialize_planner_conf();
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](fixture::Access &) { fixture::run(); });
+    heap.collect();
+    heap.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

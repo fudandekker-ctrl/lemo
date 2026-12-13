@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <atomic>
 #include <cmath>
@@ -343,8 +344,44 @@ void deprecated_removed_and_concurrency() {
         c::ConfigEntryNode::find_entry(entry->key) == entry, "test-only unregister affects SQL entries, not global entries or static classification");
 }
 }
-int main() {
-    try { missing_file_policy(); native_attachment_provenance(); native_warning_scope_contracts(); adaptive_query_policy(); cbo_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(SqlConf, MissingFilePolicy) {
+    missing_file_policy();
+}
+
+TEST(SqlConf, NativeAttachmentProvenance) {
+    native_attachment_provenance();
+}
+
+TEST(SqlConf, NativeWarningScopeContracts) {
+    native_warning_scope_contracts();
+}
+
+TEST(SqlConf, AdaptiveQueryPolicy) {
+    adaptive_query_policy();
+}
+
+TEST(SqlConf, CboQueryPolicy) {
+    cbo_query_policy();
+}
+
+TEST(SqlConf, RegistryAndReads) {
+    registry_and_reads();
+}
+
+TEST(SqlConf, LiveConversionAndClone) {
+    live_conversion_and_clone();
+}
+
+TEST(SqlConf, StaticMergeAndLifecycle) {
+    static_merge_and_lifecycle();
+}
+
+TEST(SqlConf, DeprecatedRemovedAndConcurrency) {
+    deprecated_removed_and_concurrency();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Oracle: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // scheduler/TaskSet.scala, FakeTask.scala constructor helpers and
 // TaskSetManagerSuite.scala's taskSetFailed observer. No Task runner is installed.
@@ -82,14 +83,16 @@ void event_payload() {
     // consumer is claimed. Nonempty real Task identity is covered by task_core.
 }
 }
-int main() {
-    try {
-        descriptor();
-        event_payload();
-        std::cout << "TaskSet descriptor and nonnull event contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+
+TEST(TaskSet, Descriptor) {
+    descriptor();
+}
+
+TEST(TaskSet, EventPayload) {
+    event_payload();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
@@ -241,7 +242,26 @@ void planning() {
     rejects([&] { make<c::Repartition>(0, true, first); }, "positive");
 }
 } // namespace
-int main() {
-    try { lemo::test::physical::owner_run([] { union_output(); modes_and_rejection(); planning(); }); std::cout << "Union/repartition permanent planning contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkUnionRepartition, UnionOutput) {
+    lemo::test::physical::owner_run([] {
+        union_output();
+    });
+}
+
+TEST(SparkUnionRepartition, ModesAndRejection) {
+    lemo::test::physical::owner_run([] {
+        modes_and_rejection();
+    });
+}
+
+TEST(SparkUnionRepartition, Planning) {
+    lemo::test::physical::owner_run([] {
+        planning();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

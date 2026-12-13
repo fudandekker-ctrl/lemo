@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -132,10 +133,17 @@ void contracts(lemo::NativePlanningConnection owner) {
     check(captured.value>=before.value && captured.value<=after.value && snapshot->timezone()==d::Value("UTC"),"native production capture lies within native clock bounds and uses native session setting");
 }
 }
-int main() {
-    try {d::DuckDB database(nullptr);
-        auto connection = std::make_unique<d::Connection>(database);
-        check(!connection->Query("SET TimeZone='UTC'")->HasError(), "native timezone available");
-        auto owner = lemo::NativePlanningConnection::create(std::move(connection));lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){contracts(owner);});}
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } return 0;
+
+TEST(CatalystComputeCurrentTime, UtcPlanningAndNativeTimeEvaluation) {
+    d::DuckDB database(nullptr);
+    auto connection = std::make_unique<d::Connection>(database);
+    check(!connection->Query("SET TimeZone='UTC'")->HasError(), "native timezone available");
+    auto owner = lemo::NativePlanningConnection::create(std::move(connection));
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &){contracts(owner);});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

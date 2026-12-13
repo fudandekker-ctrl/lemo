@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/catalyst/expressions/codegen/code_and_comment.hpp"
 #include "lemo/execution/codegen_support.hpp"
@@ -2590,10 +2591,41 @@ void concurrent_lifecycle() {
 }
 
 }
-int main(int argc, char **argv) { try { lemo::test::initialize_planner_conf();
-    if (argc == 2 && std::string(argv[1]) == "--broadcast-cache") {
-        lemo::test::physical::owner_run(input_adapter_definition);
-        input_adapter_lifetimes();
-        return 0;
+
+TEST(SparkPlan, TreeAndExecution) {
+    lemo::test::physical::owner_run(run);
+}
+
+TEST(SparkPlan, CodegenSupport) {
+    lemo::test::physical::owner_run(codegen_support_definition);
+}
+
+TEST(SparkPlan, InputAdapterLifetimes) {
+    input_adapter_lifetimes();
+}
+
+TEST(SparkPlan, ConcurrentLifecycle) {
+    concurrent_lifecycle();
+}
+
+TEST(SparkPlan, InputAdapterDefinition) {
+    lemo::test::physical::owner_run(input_adapter_definition);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--broadcast-cache") {
+            testing::GTEST_FLAG(filter) = "SparkPlan.InputAdapterDefinition:SparkPlan.InputAdapterLifetimes";
+        } else {
+            return 1;
+        }
+    } else if (argc != 1) {
+        return 1;
+    } else if (testing::GTEST_FLAG(filter) == "*") {
+        testing::GTEST_FLAG(filter) = "*-SparkPlan.InputAdapterDefinition";
     }
-    if (argc != 1) throw std::invalid_argument("unknown SparkPlan test selection"); lemo::test::physical::owner_run(run); lemo::test::physical::owner_run(codegen_support_definition); input_adapter_lifetimes(); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
 #include "lemo/rdd/native_daemon_thread.hpp"
 #include "lemo/rdd/thread_interruption.hpp"
@@ -264,12 +265,80 @@ void self_release_contract() {
         "last execution owner may release native thread object on its own worker without self-join or std::terminate");
 }
 }
-int main() {
-    try {
-        unbound_contract();captured_binding_contracts();
-        { auto root=u::ThreadContext::bind_root();dynamic_scope_contracts();inheritance_contracts();listener_marker_contracts();
-          join_and_failure_contracts();actual_thread_exit_contract();abandoned_daemon_contract();lifetime_contracts();self_release_contract(); }
-        check(!u::ThreadContext::is_bound(),"root scope publishes unbound on exit");
-        std::cout<<"DynamicVariable/native daemon thread contracts passed\n";return 0;
-    } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(ThreadContext, UnboundContract) {
+    unbound_contract();
+}
+
+TEST(ThreadContext, CapturedBindingContracts) {
+    captured_binding_contracts();
+}
+
+TEST(ThreadContext, DynamicScopeContracts) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        dynamic_scope_contracts();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+TEST(ThreadContext, InheritanceContracts) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        inheritance_contracts();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+TEST(ThreadContext, ListenerMarkerContracts) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        listener_marker_contracts();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+TEST(ThreadContext, JoinAndFailureContracts) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        join_and_failure_contracts();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+TEST(ThreadContext, ActualThreadExitContract) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        actual_thread_exit_contract();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+TEST(ThreadContext, AbandonedDaemonContract) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        abandoned_daemon_contract();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+TEST(ThreadContext, LifetimeContracts) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        lifetime_contracts();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+TEST(ThreadContext, SelfReleaseContract) {
+    {
+        auto root = u::ThreadContext::bind_root();
+        self_release_contract();
+    }
+    check(!u::ThreadContext::is_bound(), "root scope publishes unbound on exit");
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

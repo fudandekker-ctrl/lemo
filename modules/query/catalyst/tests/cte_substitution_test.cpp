@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -173,8 +174,28 @@ void expression_subqueries() {
     check(refs(inherited_result->plan())[0]->cte_id() == inherited_result->cte_defs()[0]->id(), "outer CTE remains visible in expression subquery");
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){order_visibility_and_identity();grouping_and_precedence();commands_and_recursion();expression_subqueries();}); }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystCteSubstitution, OrderVisibilityAndIdentity) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { order_visibility_and_identity(); });
+}
+
+TEST(CatalystCteSubstitution, GroupingAndPrecedence) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { grouping_and_precedence(); });
+}
+
+TEST(CatalystCteSubstitution, CommandsAndRecursion) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { commands_and_recursion(); });
+}
+
+TEST(CatalystCteSubstitution, ExpressionSubqueries) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { expression_subqueries(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

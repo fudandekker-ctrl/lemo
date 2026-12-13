@@ -33,6 +33,7 @@ macro(lemo_register_integration_tests_part_073)
   add_executable(log_record_test tests/log_record_test.cpp)
   target_link_libraries(log_record_test PRIVATE lemo_common)
   add_test(NAME log_record COMMAND log_record_test)
+  lemo_use_googletest(log_record_test log_record)
 endmacro()
 
 macro(lemo_register_integration_tests_part_075)

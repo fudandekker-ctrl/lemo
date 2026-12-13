@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -132,8 +133,20 @@ void windows_and_structural_identity() {
     check(!GlobalAggregates::contains_aggregates({}), "empty expression sequence has no aggregate");
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_unresolved();windows_and_structural_identity();});host.close(); }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystGlobalAggregates, OrdinaryAndUnresolved) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { ordinary_and_unresolved(); });
+    host.close();
+}
+
+TEST(CatalystGlobalAggregates, WindowsAndStructuralIdentity) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { windows_and_structural_identity(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

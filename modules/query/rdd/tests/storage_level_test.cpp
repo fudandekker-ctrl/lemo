@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -160,15 +161,19 @@ void concurrency() {
 }
 }
 
-int main() {
-    try {
-        constants();
-        metadata();
-        concurrency();
-        std::cout << "StorageLevel source metadata contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+TEST(StorageLevel, Constants) {
+    constants();
+}
+
+TEST(StorageLevel, Metadata) {
+    metadata();
+}
+
+TEST(StorageLevel, Concurrency) {
+    concurrency();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

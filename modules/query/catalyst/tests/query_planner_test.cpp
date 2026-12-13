@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/planning/query_planner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -240,9 +241,35 @@ void planner_lifetime() {
     host.close();
 }
 }
-int main() {try {
-        lemo::test::initialize_planner_conf();
-    iterators();lemo::execution::PlanningHeapHost host;
-    host.invoke([](PlanningOwnerAccess &){Observations scope;candidate_order_and_pruning();placeholder_consumption();});
-    host.close();planner_lifetime();std::cout<<"GenericStrategy/QueryPlanner iterator and placeholder contracts passed\n";return 0;
-} catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(QueryPlanner, CandidateOrderAndPruning) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        Observations scope;
+        candidate_order_and_pruning();
+    });
+    host.close();
+}
+
+TEST(QueryPlanner, PlaceholderConsumption) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        Observations scope;
+        placeholder_consumption();
+    });
+    host.close();
+}
+
+TEST(QueryPlanner, Iterators) {
+    iterators();
+}
+
+TEST(QueryPlanner, PlannerLifetime) {
+    planner_lifetime();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

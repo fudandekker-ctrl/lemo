@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -257,12 +258,26 @@ auto duplicates_and_aggregate(const RewriteBatch &batch, d::Connection &connecti
     return aggregate_result;
 }
 }
-int main() {
+
+static int run_contract() {
     try {
         d::DuckDB database(nullptr);d::Connection connection(database);lemo::execution::PlanningHeapHost heap;
         auto root=heap.export_root([&](PlanningOwnerAccess &){auto batch=make<RewriteBatch>();expression_contracts(connection);simple_and_projection(*batch);joins_conditionals_and_nested(*batch);return duplicates_and_aggregate(*batch,connection);});
         heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto result=access.borrow(root);no_with(result);check(result->output().size()==1 && cast<const Aggregate>(result->child())->aggregate_expressions().size()==2 && result->clone()->fast_equals(*result),"Root retains lowered common-expression aggregate and public identity across frames");});
         std::cout << "With expression and rewrite contracts passed (native evaluator only for aggregate binding)\n";
         return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystRewriteWith, WithExpressionScopingAndRetainedRewrite) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

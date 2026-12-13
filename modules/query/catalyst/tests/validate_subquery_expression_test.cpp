@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -301,5 +302,34 @@ void native_cast_and_pullup() {
     rejected=false;try{DecorrelateInnerQuery::can_pull_up_over_agg(make_node<EqualTo>(unbound,outer_long));}catch(const UnsupportedAnalysisPath &){rejected=true;}check(rejected,"unbound cast proof is explicitly refused");
 }
 }
-int main(){
-    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){scalar_contracts();correlation_paths();outer_and_lateral();check_analysis_entry_order();native_cast_and_pullup();});std::cout<<"subquery validation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystValidateSubqueryExpression, ScalarContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { scalar_contracts(); });
+}
+
+TEST(CatalystValidateSubqueryExpression, CorrelationPaths) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { correlation_paths(); });
+}
+
+TEST(CatalystValidateSubqueryExpression, OuterAndLateral) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { outer_and_lateral(); });
+}
+
+TEST(CatalystValidateSubqueryExpression, CheckAnalysisEntryOrder) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { check_analysis_entry_order(); });
+}
+
+TEST(CatalystValidateSubqueryExpression, NativeCastAndPullup) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { native_cast_and_pullup(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

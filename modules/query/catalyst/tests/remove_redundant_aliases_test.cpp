@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/remove_redundant_aliases.hpp"
 #include "lemo/catalyst/optimizer/push_projection_through_union.hpp"
@@ -231,5 +232,21 @@ auto original_rewrite_batch(duckdb::DuckDB &database){
     return optimizer;
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){ordinary_and_metadata();sequential_join_union_and_subquery();subquery_reference_switch();return original_rewrite_batch(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto a=attr("retained");auto leaf=make<LocalRelation>(LogicalPlan::Attributes{a});auto optimizer=access.borrow(root);check(optimizer->batch().rules.size()==7 && optimizer->execute(project({alias(a,"retained")},leaf))==leaf,"Root retains seven-rule services and actual alias cleanup across frames");});
-    std::cout<<"redundant aliases and original RewriteSubquery contracts passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+static int run_contract() {
+ lemo::test::initialize_planner_conf();try{duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){ordinary_and_metadata();sequential_join_union_and_subquery();subquery_reference_switch();return original_rewrite_batch(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto a=attr("retained");auto leaf=make<LocalRelation>(LogicalPlan::Attributes{a});auto optimizer=access.borrow(root);check(optimizer->batch().rules.size()==7 && optimizer->execute(project({alias(a,"retained")},leaf))==leaf,"Root retains seven-rule services and actual alias cleanup across frames");});
+    std::cout<<"redundant aliases and original RewriteSubquery contracts passed\n";return 0;}catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(CatalystRemoveRedundantAliases, AliasRestorationAcrossNativeOptimizerFrames) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

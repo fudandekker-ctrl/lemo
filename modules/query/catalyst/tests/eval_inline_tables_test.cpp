@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -134,8 +135,15 @@ void contracts(lemo::NativePlanningConnection owner) {
     check(malformed, "reject corrupt resolved row width without inventing implicit casts");
 }
 }
-int main() {
-    try { d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));lemo::execution::PlanningHeapHost host;host.invoke([&](PlanningOwnerAccess &){contracts(owner);}); }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystEvalInlineTables, NativeConstantEvaluationAndRejection) {
+    d::DuckDB database(nullptr);
+    auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([&](PlanningOwnerAccess &){contracts(owner);});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

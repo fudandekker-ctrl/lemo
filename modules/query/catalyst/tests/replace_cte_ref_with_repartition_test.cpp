@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/execution/native_preparations.hpp"
@@ -153,4 +154,29 @@ void original_batch_and_real_planning() {
     auto enabled=make<Optimizer>(8,true);auto inlined=enabled->execute(original);check(!inlined->tree_pattern_bits().contains_pattern(c::TreePattern::CTE) && !inlined->tree_pattern_bits().contains_pattern(c::TreePattern::REPARTITION_OPERATION),"deterministic inline path remains legal with no forced shared shuffle");
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{e::PlanningHeapHost heap;heap.invoke([&](e::PlanningOwnerAccess &){lowering_and_scope();skip_existing_and_restore_identity();original_batch_and_real_planning();native_materialized_sharing();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+
+TEST(CatalystReplaceCteRepartition, LoweringAndScope) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) { lowering_and_scope(); });
+}
+
+TEST(CatalystReplaceCteRepartition, SkipExistingAndRestoreIdentity) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) { skip_existing_and_restore_identity(); });
+}
+
+TEST(CatalystReplaceCteRepartition, OriginalBatchAndRealPlanning) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) { original_batch_and_real_planning(); });
+}
+
+TEST(CatalystReplaceCteRepartition, NativeMaterializedSharing) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](e::PlanningOwnerAccess &) { native_materialized_sharing(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

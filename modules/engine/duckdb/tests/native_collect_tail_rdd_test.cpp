@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/limit.hpp"
@@ -177,11 +178,20 @@ void exercise(const TableDefinition &fixed, const fs::path &directory) {
     });
 }
 } // namespace
-int main() { try {
-    const auto directory=fs::temp_directory_path()/("lemo-tail-"+std::to_string(getpid()));fs::create_directories(directory);
-    DuckDBExecutor writer((directory/"writer").string());auto first=directory/"a.parquet", second=directory/"b.parquet";
+
+TEST(NativeCollectTailRdd, CollectTailFromFixedParquetPartitions) {
+    const auto directory=fs::temp_directory_path()/("lemo-tail-"+std::to_string(getpid()));
+    fs::create_directories(directory);
+    DuckDBExecutor writer((directory/"writer").string());
+    auto first=directory/"a.parquet", second=directory/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT i::BIGINT k,NULL::BIGINT v FROM range(4)t(i)) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
     exercise(discover_parquet_table({first,second}),directory);
-    std::error_code error;fs::remove_all(directory,error);std::cout<<"Native Tail contracts passed\n";
-} catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; } }
+    std::error_code error;
+    fs::remove_all(directory,error);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

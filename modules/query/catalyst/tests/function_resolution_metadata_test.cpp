@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -163,7 +164,23 @@ void dispatch_and_rejection() {
           "helper accepts lambda shape but requires all non-lambda arguments resolved; it is not a binding certificate");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_operators(); view_context(); dispatch_and_rejection();}); std::cout << "Function metadata contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystFunctionResolutionMetadata, OrdinaryAndOperators) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { ordinary_and_operators(); });
+}
+
+TEST(CatalystFunctionResolutionMetadata, ViewContext) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { view_context(); });
+}
+
+TEST(CatalystFunctionResolutionMetadata, DispatchAndRejection) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { dispatch_and_rejection(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

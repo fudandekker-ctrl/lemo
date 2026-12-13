@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/plan_subqueries.hpp"
 #include "lemo/execution/adaptive/plan_adaptive_subqueries.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
@@ -327,12 +328,29 @@ void adaptive_rule_lifetime() {
     root.reset(); host.collect(); check(connection.expired(), "last adaptive rule root releases compiled map and native backing"); host.close();
 }
 } // namespace
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::test::physical::owner_run([] { preparation_contract(); adaptive_preparation_contract(); });
-        rule_lifetime();
-        adaptive_rule_lifetime();
-        std::cout << "plan_subqueries_test passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkPlanSubqueries, PreparationContract) {
+    lemo::test::physical::owner_run([] {
+        preparation_contract();
+    });
+}
+
+TEST(SparkPlanSubqueries, AdaptivePreparationContract) {
+    lemo::test::physical::owner_run([] {
+        adaptive_preparation_contract();
+    });
+}
+
+TEST(SparkPlanSubqueries, RuleLifetime) {
+    rule_lifetime();
+}
+
+TEST(SparkPlanSubqueries, AdaptiveRuleLifetime) {
+    adaptive_rule_lifetime();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

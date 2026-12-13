@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -215,4 +216,23 @@ void outer_collection_and_having() {
     check(AnalysisContext::get()->values().outer_plan==nullptr,"HAVING recursion leaves no context leak");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){recursive_resolution();guards_and_rebuild();outer_collection_and_having();});std::cout<<"subquery resolution contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystResolveSubquery, RecursiveResolution) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { recursive_resolution(); });
+}
+
+TEST(CatalystResolveSubquery, GuardsAndRebuild) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { guards_and_rebuild(); });
+}
+
+TEST(CatalystResolveSubquery, OuterCollectionAndHaving) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { outer_collection_and_having(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

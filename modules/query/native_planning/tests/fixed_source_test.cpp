@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include <unistd.h>
 #include "../src/shared/fixed_source.hpp"
 #include "lemo/table/parquet.hpp"
@@ -252,9 +253,20 @@ void fixed_range_facts() {
         "range extraction reset or expanded the original shared row-group metadata budget");
 }
 }
-int main() {
-    try {
-        fixed_binding_contracts(); fixed_range_facts(); real_parquet_range_contract();
-        std::cout << "fixed source metadata/domain contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(NativeFixedSourceContract, FixedBindingContracts) {
+    fixed_binding_contracts();
+}
+
+TEST(NativeFixedSourceContract, FixedRangeFacts) {
+    fixed_range_facts();
+}
+
+TEST(NativeFixedSourceContract, RealParquetRangeContract) {
+    real_parquet_range_contract();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

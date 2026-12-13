@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -83,7 +84,21 @@ void join_hint_presence_and_diagnostics() {
     check(!(JoinHint{broadcast, none} == JoinHint{broadcast, std::nullopt}), "hint value equality retains Option presence");
 }
 }
-int main() {
+
+static int run_contract() {
     try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){strategy_membership_and_names();auto handler=merge_contracts();join_hint_presence_and_diagnostics();return handler;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){check(access.borrow(root)->overridden()==std::vector<HintInfo>({HintInfo{SHUFFLE_MERGE},HintInfo{BROADCAST},HintInfo{BROADCAST}}),"Root retains complete conflict callback order including rejected merge across frames");}); std::cout << "Join hint descriptor contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystHints, JoinHintsAndRetainedDiagnosticsAcrossCollection) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

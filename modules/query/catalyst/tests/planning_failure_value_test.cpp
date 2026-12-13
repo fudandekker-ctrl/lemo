@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -114,18 +115,36 @@ void reject_unknown_types() {
     check(escaped, "nonstandard failure remains caller policy");
 }
 } // namespace
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &access) {
-            structured_fields_and_detachment(access);
-            distinct_kinds_and_simple_message(access);
-            reject_unknown_types();
-        });
-        host.collect();
-        host.close();
-    }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(PlanningFailureValue, StructuredFieldsAndDetachment) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &access) {
+        structured_fields_and_detachment(access);
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(PlanningFailureValue, DistinctKindsAndSimpleMessage) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &access) {
+        distinct_kinds_and_simple_message(access);
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(PlanningFailureValue, RejectUnknownTypes) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &access) {
+        reject_unknown_types();
+    });
+    host.collect();
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

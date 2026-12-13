@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/analysis/type_coercion_rule.hpp"
 #include "lemo/catalyst/analysis/collation_type_casts.hpp"
 #include "lemo/catalyst/analysis/resolve_aliases.hpp"
@@ -227,7 +228,18 @@ void retained_owner_lifecycle(lemo::execution::PlanningHeapHost &heap) {
     check(TransformRule::finalized.load()==baseline+1,"dropping the final train Root permits rule collection after outer frame exit");
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){run();});retained_owner_lifecycle(heap); std::cout << "Type coercion traversal contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystTypeCoercionRule, SourceTypeCoercion) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { run(); });
+}
+
+TEST(CatalystTypeCoercionRule, RetainedOwnerLifecycle) {
+    lemo::execution::PlanningHeapHost heap;
+    retained_owner_lifecycle(heap);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -209,4 +210,48 @@ void arithmetic(){
     check(nulls.distinct_count==0 && nulls.null_count==7 && nulls.avg_len==24 && nulls.max_len==24 && !nulls.min && !nulls.histogram,"null column default width comes from native tuple layout");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){Fixture fixture;source_fixtures(fixture);histogram_fixtures(fixture);source_edges(fixture);typed_single_rows(fixture);arithmetic();});std::cout<<"JoinEstimation source branches, cardinality and column statistics passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystJoinEstimation, SourceFixtures) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        Fixture fixture;
+        source_fixtures(fixture);
+    });
+}
+
+TEST(CatalystJoinEstimation, HistogramFixtures) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        Fixture fixture;
+        histogram_fixtures(fixture);
+    });
+}
+
+TEST(CatalystJoinEstimation, SourceEdges) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        Fixture fixture;
+        source_edges(fixture);
+    });
+}
+
+TEST(CatalystJoinEstimation, TypedSingleRows) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        Fixture fixture;
+        typed_single_rows(fixture);
+    });
+}
+
+TEST(CatalystJoinEstimation, Arithmetic) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        Fixture fixture;
+        arithmetic();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

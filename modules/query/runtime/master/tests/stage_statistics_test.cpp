@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../../tests/schema_fixture.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "lemo/adaptive/stage_statistics.hpp"
@@ -77,7 +78,8 @@ void sql_job_materialization_contract() {
     rejects([&]{tracker.begin_job(make_plan_snapshot(next,"another-sql"));});
     tracker.release();rejects([&]{tracker.begin_job(second);});
 }
-int main() {
+
+static int run_contract() {
     try {
         indexed_task_contract();
         sql_job_materialization_contract();
@@ -179,5 +181,18 @@ int main() {
         scan.stages[0].table_output=TableOutput{0,raw_schema()};scan_output.table_output=true;scan_output.outputs.resize(1);
         rejects([&] { summarize_stage(scan,"q",digest,0,{scan_output}); });
         std::cout << "PASS selected statistics validation, explicit empty partitions, deterministic aggregation and overflow\n";
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    } catch (const std::exception &e) { ADD_FAILURE() << e.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(StageStatistics, StageStatisticsFromSelectedTaskResults) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

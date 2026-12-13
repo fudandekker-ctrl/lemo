@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // MetricsSystem.scala / MetricsConfig.scala and their suites; TaskContextImpl.scala:293.
 #include "lemo/rdd/metrics_system.hpp"
@@ -194,11 +195,32 @@ void polling() {
     rejects<std::invalid_argument>([] { m::MetricsSystem::check_minimal_polling_period(U::SECONDS, -1); });
 }
 }
-int main() {
-    try {
-        naming(); configuration(); registration_and_removal(); real_context_consumer();
-        source_monitor_and_mutation(); polling();
-        std::cout << "MetricsSystem registry and TaskContext delegation contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(MetricsSystem, Naming) {
+    naming();
+}
+
+TEST(MetricsSystem, Configuration) {
+    configuration();
+}
+
+TEST(MetricsSystem, RegistrationAndRemoval) {
+    registration_and_removal();
+}
+
+TEST(MetricsSystem, RealContextConsumer) {
+    real_context_consumer();
+}
+
+TEST(MetricsSystem, SourceMonitorAndMutation) {
+    source_monitor_and_mutation();
+}
+
+TEST(MetricsSystem, Polling) {
+    polling();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

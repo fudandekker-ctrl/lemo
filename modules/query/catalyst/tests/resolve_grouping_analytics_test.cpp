@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -215,4 +216,23 @@ void having_and_limits() {
     auto analyzed=f.plan(f.cube(),{f.a}); analyzed->set_analyzed(); check(f.rule->apply(analyzed)==analyzed,"analyzed skipped");
 }
 }
-int main() {try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){expansion_and_identity();grouping_id_and_filters();having_and_limits();});std::cout<<"grouping analysis contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystResolveGroupingAnalytics, ExpansionAndIdentity) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { expansion_and_identity(); });
+}
+
+TEST(CatalystResolveGroupingAnalytics, GroupingIdAndFilters) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { grouping_id_and_filters(); });
+}
+
+TEST(CatalystResolveGroupingAnalytics, HavingAndLimits) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { having_and_limits(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

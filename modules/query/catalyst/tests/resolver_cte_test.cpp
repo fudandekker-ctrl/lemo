@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -142,8 +143,23 @@ void unused_and_failure_boundaries() {
           "source does not roll back previously registered definitions; failed resolver is discarded");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){declaration_order_and_identity(); nested_shadow_and_collection(); unused_and_failure_boundaries();});
-          std::cout << "Resolver CTE contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystResolverCte, DeclarationOrderAndIdentity) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { declaration_order_and_identity(); });
+}
+
+TEST(CatalystResolverCte, NestedShadowAndCollection) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { nested_shadow_and_collection(); });
+}
+
+TEST(CatalystResolverCte, UnusedAndFailureBoundaries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { unused_and_failure_boundaries(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

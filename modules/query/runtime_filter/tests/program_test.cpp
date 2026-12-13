@@ -1,10 +1,12 @@
+#include "gtest_runner.hpp"
 #include "lemo/runtime_filter/program.hpp"
 #include "lemo/plan/broadcast_coverage.hpp"
 #include <iostream>
 
 using namespace lemo;
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
-int main() {
+
+static int run_contract() {
     try {
         check(!runtime_filter::make_preparation({}),"empty plugin installed a factory");
         const auto factory=runtime_filter::make_preparation({{1,0,0,2,9,1}},std::chrono::milliseconds(0));
@@ -68,5 +70,18 @@ int main() {
         check(!consumes_complete_broadcast(target,build,0,7),"different producer reused file pruning");
         std::cout<<"PASS runtime filter optional preparation contracts\n";
         return 0;
-    } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+    } catch(const std::exception &error) {ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(RuntimeFilterContract, RuntimeFilterPayloadAndSourceBinding) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

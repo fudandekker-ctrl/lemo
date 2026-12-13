@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -246,11 +247,36 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
     } else std::cout<<"ICU en unavailable: BLOB collator path not runtime-covered\n";
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
         d::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto con=lease.get();
         auto backend=make<lemo::NativeCollationJoinBackend>(lease);
-        scalar_contracts(con,backend);nested_contracts(con,backend);aliased_container_contracts(con,backend);environment_contracts(con,backend);
-    });} catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
-    return 0;
+        scenario(con, backend);
+    });
+}
+} // namespace
+
+TEST(RewriteCollationJoin, ScalarContracts) {
+    with_fixture([](const auto &con, auto &backend) { scalar_contracts(con,backend); });
+}
+
+TEST(RewriteCollationJoin, NestedContracts) {
+    with_fixture([](const auto &con, auto &backend) { nested_contracts(con,backend); });
+}
+
+TEST(RewriteCollationJoin, AliasedContainerContracts) {
+    with_fixture([](const auto &con, auto &backend) { aliased_container_contracts(con,backend); });
+}
+
+TEST(RewriteCollationJoin, EnvironmentContracts) {
+    with_fixture([](const auto &con, auto &backend) { environment_contracts(con,backend); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

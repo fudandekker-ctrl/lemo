@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/bound_attribute.hpp"
@@ -123,9 +124,15 @@ void contracts() {
 
 }
 }
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-         lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { contracts(); }); host.close(); std::cout << "Type annotation contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystTypeAnnotations, AnnotationPropagationAndRejection) {
+    lemo::test::initialize_planner_conf();
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { contracts(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

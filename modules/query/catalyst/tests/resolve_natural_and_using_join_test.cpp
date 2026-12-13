@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -159,8 +160,23 @@ void hidden_and_errors() {
     missing([&] { f.rule->apply(bad_path); }, "left", "`d`.`f1`", "`d`");
 }
 } // namespace
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){join_variants();conditions_and_names();hidden_and_errors();}); }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystResolveNaturalAndUsingJoin, JoinVariants) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { join_variants(); });
+}
+
+TEST(CatalystResolveNaturalAndUsingJoin, ConditionsAndNames) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { conditions_and_names(); });
+}
+
+TEST(CatalystResolveNaturalAndUsingJoin, HiddenAndErrors) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { hidden_and_errors(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

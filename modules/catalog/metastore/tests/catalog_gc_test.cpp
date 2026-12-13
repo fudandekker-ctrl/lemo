@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
 #include "lemo/catalog/catalog.hpp"
@@ -13,7 +14,8 @@ void conflict(const std::function<void()> &action) {
     try { action(); } catch (const CatalogConflict &) { return; }
     throw std::runtime_error("expected conflict");
 }
-int main() {
+
+static int run_contract() {
     const auto root = fs::temp_directory_path() / ("lemo-gc-catalog-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
@@ -158,5 +160,18 @@ int main() {
         }
         fs::remove_all(root);
         std::cout << "PASS complete-history gate, abort/checksum constraints, durable fences and commit races\n";
-    } catch (const std::exception &e) { std::cerr << e.what() << " artifacts=" << root << '\n'; return 1; }
+    } catch (const std::exception &e) { ADD_FAILURE() << e.what() << " artifacts=" << root << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalogGc, RetentionFenceAndHistoricalClosure) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

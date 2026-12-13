@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -105,7 +106,23 @@ void output_and_histogram_contracts() {
     check(!(stat == changed), "column equality includes histogram bins");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){statistics_contracts(); column_contracts(); output_and_histogram_contracts();}); std::cout << "Catalyst statistics contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystStatistics, StatisticsContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { statistics_contracts(); });
+}
+
+TEST(CatalystStatistics, ColumnContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { column_contracts(); });
+}
+
+TEST(CatalystStatistics, OutputAndHistogramContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { output_and_histogram_contracts(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

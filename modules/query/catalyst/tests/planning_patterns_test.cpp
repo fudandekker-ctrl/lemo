@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -161,10 +162,23 @@ void deterministic_prefix() {
     check(Pattern::unapply(deep) == base, "tail-recursive source traversal");
 }
 } // namespace
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_join_cases();boundaries();deterministic_prefix();});
-        std::cout << "Planning pattern contracts passed\n";
-        return 0;
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystPlanningPatterns, SourceJoinCases) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { source_join_cases(); });
+}
+
+TEST(CatalystPlanningPatterns, Boundaries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { boundaries(); });
+}
+
+TEST(CatalystPlanningPatterns, DeterministicPrefix) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { deterministic_prefix(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

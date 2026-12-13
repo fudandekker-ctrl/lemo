@@ -1,6 +1,6 @@
+#include "gtest_runner.hpp"
 #include "lemo/configuration/spark_conf.hpp"
 #include <atomic>
-#include <iostream>
 #include <map>
 #include <stdexcept>
 #include <thread>
@@ -99,7 +99,20 @@ void concurrent_settings() {
     check(winner == "0" || winner == "1" || winner == "2" || winner == "3", "one real first writer wins");
 }
 }
-int main() {
-    try { settings(); alternatives(); concurrent_settings(); std::cout << "SparkConf core contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << "\n"; return 1; }
+
+TEST(SparkConf, Settings) {
+    settings();
+}
+
+TEST(SparkConf, Alternatives) {
+    alternatives();
+}
+
+TEST(SparkConf, ConcurrentSettings) {
+    concurrent_settings();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

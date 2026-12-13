@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -85,10 +86,16 @@ void contracts(lemo::NativePlanningConnection owner) {
     auto try_plan=project(try_cast);check(rule->apply(try_plan)==try_plan && compiler.evaluate_constant(try_cast).IsNull(),"unsupported TRY_CAST token retains native NULL semantics");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){d::DuckDB database(nullptr);
-        auto connection = std::make_unique<d::Connection>(database);
-        check(!connection->Query("SET TimeZone='UTC'")->HasError(), "native UTC setting");
-        contracts(lemo::NativePlanningConnection::create(std::move(connection)));}); }
-    catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }return 0;
+
+TEST(CatalystSpecialDatetimeValues, ReplaceSpecialValuesWithPinnedUtcConnection) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &){d::DuckDB database(nullptr);
+            auto connection = std::make_unique<d::Connection>(database);
+            check(!connection->Query("SET TimeZone='UTC'")->HasError(), "native UTC setting");
+            contracts(lemo::NativePlanningConnection::create(std::move(connection)));});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

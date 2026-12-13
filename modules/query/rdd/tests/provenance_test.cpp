@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/call_site.hpp"
 #include "lemo/rdd/operation_scope.hpp"
 #include "lemo/rdd/rdd_info.hpp"
@@ -71,7 +72,20 @@ void concurrent_ids() {
         std::adjacent_find(ids.begin(), ids.end()) == ids.end(), "one process counter across callers, no lost or duplicated allocation");
 }
 }
-int main() {
-    try { call_sites();identity_and_ancestry();concurrent_ids();std::cout << "RDD provenance value contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
+
+TEST(RddProvenance, CallSites) {
+    call_sites();
+}
+
+TEST(RddProvenance, IdentityAndAncestry) {
+    identity_and_ancestry();
+}
+
+TEST(RddProvenance, ConcurrentIds) {
+    concurrent_ids();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

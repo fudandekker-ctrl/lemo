@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -137,4 +138,23 @@ void whole_expression_matching() {
     check(reference && reference->expr_id()==selected->expr_id(),"source matches whole outer-containing expression before children");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){column_aliases();aggregate_reference_update();whole_expression_matching();});std::cout<<"subquery output contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystSubqueryOutputs, ColumnAliases) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { column_aliases(); });
+}
+
+TEST(CatalystSubqueryOutputs, AggregateReferenceUpdate) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { aggregate_reference_update(); });
+}
+
+TEST(CatalystSubqueryOutputs, WholeExpressionMatching) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { whole_expression_matching(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

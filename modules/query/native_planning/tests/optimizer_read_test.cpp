@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 /*
@@ -2098,30 +2099,177 @@ void factory_lifetime_contract(e::PlanningHeapHost &heap,bool ansi){
 }
 
 } // namespace
-int main(int argc, char **argv) {
-    try {
-        const bool subquery_only=argc==2 && std::string(argv[1])=="--subquery-boundary";
-        const bool diagnostics_only=argc==2 && std::string(argv[1])=="--diagnostics";
-        const bool scan_only=argc==2 && std::string(argv[1])=="--scan-description-boundary";
-        const bool cte_only=argc==2 && std::string(argv[1])=="--cte-boundary";
-        const bool semi_anti_only=argc==2 && std::string(argv[1])=="--semi-anti-settings";
-        if (argc!=1 && !subquery_only && !diagnostics_only && !scan_only && !cte_only && !semi_anti_only) throw std::invalid_argument("unknown optimizer test selection");
-        e::PlanningHeapHost heap;d::DuckDB database(nullptr);
-        for (const bool ansi : {false, true}) {
-            heap.invoke([&](PlanningOwnerAccess &){
+
+namespace {
+class OptimizerRead : public testing::TestWithParam<bool> {
+protected:
+    void run_fixture(void (*scenario)(Fixture &)) {
+        d::DuckDB database(nullptr);
+        e::PlanningHeapHost heap;
+        heap.invoke([&](PlanningOwnerAccess &) {
             Fixture fixture(database);
-            fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            if (semi_anti_only) { semi_anti_settings_contract(fixture); return; }
-            if (scan_only) { fixed_scan_identity(fixture); return; }
-            if (cte_only) { materialized_cte_boundary(fixture); return; }
-            if (diagnostics_only) { optimizer_diagnostic_contract(fixture); deep_optimizer_validation(fixture); return; }
-            if (subquery_only) { subquery_optimizer_boundary(fixture); recursive_domain_join_boundary(fixture); return; }
-            deep_optimizer_validation(fixture);
-            materialized_cte_boundary(fixture); original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); unwrap_integer_comparison_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
-            real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture); semi_anti_settings_contract(fixture);
-            });
-            if (!subquery_only && !diagnostics_only && !scan_only && !cte_only && !semi_anti_only) factory_lifetime_contract(heap,ansi);
+            fixture.conf->set_conf_string("spark.sql.ansi.enabled", GetParam() ? "true" : "false");
+            scenario(fixture);
+        });
+    }
+};
+} // namespace
+
+TEST_P(OptimizerRead, DeepOptimizerValidation) {
+    run_fixture(deep_optimizer_validation);
+}
+
+TEST_P(OptimizerRead, MaterializedCteBoundary) {
+    run_fixture(materialized_cte_boundary);
+}
+
+TEST_P(OptimizerRead, OriginalDefaultChain) {
+    run_fixture(original_default_chain);
+}
+
+TEST_P(OptimizerRead, OptimizeInDefaultProfile) {
+    run_fixture(optimize_in_default_profile);
+}
+
+TEST_P(OptimizerRead, SimplifyCastsDefaultProfile) {
+    run_fixture(simplify_casts_default_profile);
+}
+
+TEST_P(OptimizerRead, UnwrapIntegerComparisonDefaultProfile) {
+    run_fixture(unwrap_integer_comparison_default_profile);
+}
+
+TEST_P(OptimizerRead, CaseConversionDefaultProfile) {
+    run_fixture(case_conversion_default_profile);
+}
+
+TEST_P(OptimizerRead, CombineConcatsDefaultProfile) {
+    run_fixture(combine_concats_default_profile);
+}
+
+TEST_P(OptimizerRead, LikeSimplificationDefaultProfile) {
+    run_fixture(like_simplification_default_profile);
+}
+
+TEST_P(OptimizerRead, DecimalSumProfile) {
+    run_fixture(decimal_sum_profile);
+}
+
+TEST_P(OptimizerRead, JsonPruningProfile) {
+    run_fixture(json_pruning_profile);
+}
+
+TEST_P(OptimizerRead, WindowProfile) {
+    run_fixture(window_profile);
+}
+
+TEST_P(OptimizerRead, UnionProfile) {
+    run_fixture(union_profile);
+}
+
+TEST_P(OptimizerRead, CoalesceProfile) {
+    run_fixture(coalesce_profile);
+}
+
+TEST_P(OptimizerRead, ExpandProfile) {
+    run_fixture(expand_profile);
+}
+
+TEST_P(OptimizerRead, LimitProfile) {
+    run_fixture(limit_profile);
+}
+
+TEST_P(OptimizerRead, MixedAggregateFilterProfile) {
+    run_fixture(mixed_aggregate_filter_profile);
+}
+
+TEST_P(OptimizerRead, CountOneShuffleProfile) {
+    run_fixture(count_one_shuffle_profile);
+}
+
+TEST_P(OptimizerRead, InnerJoinProfile) {
+    run_fixture(inner_join_profile);
+}
+
+TEST_P(OptimizerRead, SortProfile) {
+    run_fixture(sort_profile);
+}
+
+TEST_P(OptimizerRead, ClosureAndGuards) {
+    run_fixture(closure_and_guards);
+}
+
+TEST_P(OptimizerRead, FixedScanIdentity) {
+    run_fixture(fixed_scan_identity);
+}
+
+TEST_P(OptimizerRead, RealLocalRelation) {
+    run_fixture(real_local_relation);
+}
+
+TEST_P(OptimizerRead, LocalMaterializationProfile) {
+    run_fixture(local_materialization_profile);
+}
+
+TEST_P(OptimizerRead, JsonRoundTripProfile) {
+    run_fixture(json_round_trip_profile);
+}
+
+TEST_P(OptimizerRead, CboConfigurationProfile) {
+    run_fixture(cbo_configuration_profile);
+}
+
+TEST_P(OptimizerRead, FactoryContract) {
+    run_fixture(factory_contract);
+}
+
+TEST_P(OptimizerRead, SemiAntiSettingsContract) {
+    run_fixture(semi_anti_settings_contract);
+}
+
+TEST_P(OptimizerRead, SubqueryOptimizerBoundary) {
+    run_fixture(subquery_optimizer_boundary);
+}
+
+TEST_P(OptimizerRead, RecursiveDomainJoinBoundary) {
+    run_fixture(recursive_domain_join_boundary);
+}
+
+TEST_P(OptimizerRead, OptimizerDiagnosticContract) {
+    run_fixture(optimizer_diagnostic_contract);
+}
+
+TEST_P(OptimizerRead, FactoryLifetimeAcrossCollection) {
+    e::PlanningHeapHost heap;
+    factory_lifetime_contract(heap, GetParam());
+}
+
+INSTANTIATE_TEST_SUITE_P(AnsiModes, OptimizerRead, testing::Bool(),
+    [](const testing::TestParamInfo<bool> &info) {
+        return info.param ? "AnsiEnabled" : "AnsiDisabled";
+    });
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--subquery-boundary") {
+            testing::GTEST_FLAG(filter) = "AnsiModes/OptimizerRead.SubqueryOptimizerBoundary/*:AnsiModes/OptimizerRead.RecursiveDomainJoinBoundary/*";
+        } else if (mode == "--diagnostics") {
+            testing::GTEST_FLAG(filter) = "AnsiModes/OptimizerRead.OptimizerDiagnosticContract/*:AnsiModes/OptimizerRead.DeepOptimizerValidation/*";
+        } else if (mode == "--scan-description-boundary") {
+            testing::GTEST_FLAG(filter) = "AnsiModes/OptimizerRead.FixedScanIdentity/*";
+        } else if (mode == "--cte-boundary") {
+            testing::GTEST_FLAG(filter) = "AnsiModes/OptimizerRead.MaterializedCteBoundary/*";
+        } else if (mode == "--semi-anti-settings") {
+            testing::GTEST_FLAG(filter) = "AnsiModes/OptimizerRead.SemiAntiSettingsContract/*";
+        } else {
+            return 1;
         }
-        std::cout << (scan_only ? "Native scan description/admission contracts passed\n" : "Original native read SparkOptimizer default assembly contracts passed\n");
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } else if (argc != 1) {
+        return 1;
+    } else if (testing::GTEST_FLAG(filter) == "*") {
+        testing::GTEST_FLAG(filter) = "*-AnsiModes/OptimizerRead.SubqueryOptimizerBoundary/*:AnsiModes/OptimizerRead.RecursiveDomainJoinBoundary/*:AnsiModes/OptimizerRead.OptimizerDiagnosticContract/*";
+    }
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -200,8 +201,37 @@ void subquery_precedence(duckdb::Connection &connection) {
     check(!cast<const Filter>(result->cte_defs()[0]->child()),"equal precedence self reference excluded from pushed predicate");
 }
 }
-int main(){try{
-    duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
-    lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){lemo::test::initialize_planner_conf();combined_and_fixed_point(connection);pruning_and_true(connection);boundaries(connection);subquery_precedence(connection);});
-    std::cout<<"CTE pushdown and cleanup source contracts passed\n";return 0;
-}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    duckdb::DuckDB database(nullptr);
+    duckdb::Connection connection(database);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        lemo::test::initialize_planner_conf();
+        scenario(connection);
+    });
+}
+} // namespace
+
+TEST(CtePushdown, CombinedAndFixedPoint) {
+    with_fixture([](auto &connection) { combined_and_fixed_point(connection); });
+}
+
+TEST(CtePushdown, PruningAndTrue) {
+    with_fixture([](auto &connection) { pruning_and_true(connection); });
+}
+
+TEST(CtePushdown, Boundaries) {
+    with_fixture([](auto &connection) { boundaries(connection); });
+}
+
+TEST(CtePushdown, SubqueryPrecedence) {
+    with_fixture([](auto &connection) { subquery_precedence(connection); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

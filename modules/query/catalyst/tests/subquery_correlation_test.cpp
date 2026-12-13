@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -120,4 +121,28 @@ void aggregate_aliases_and_barriers() {
     check(SubExprUtils::non_equivalent_groupby_cols(*g,*g).empty() && SubExprUtils::non_equivalent_groupby_cols(*g,*g,false).contains(f.a),"cardinality check forwards constant-grouping setting");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){predicates_and_candidates();aggregate_keys();join_and_set_barriers();aggregate_aliases_and_barriers();});std::cout<<"subquery correlation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystSubqueryCorrelation, PredicatesAndCandidates) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { predicates_and_candidates(); });
+}
+
+TEST(CatalystSubqueryCorrelation, AggregateKeys) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { aggregate_keys(); });
+}
+
+TEST(CatalystSubqueryCorrelation, JoinAndSetBarriers) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { join_and_set_barriers(); });
+}
+
+TEST(CatalystSubqueryCorrelation, AggregateAliasesAndBarriers) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { aggregate_aliases_and_barriers(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

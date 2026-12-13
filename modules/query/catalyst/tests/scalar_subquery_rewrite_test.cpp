@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -153,8 +154,39 @@ void aggregate_host_and_failures(Fixture&f){
  rejects([&]{f.rewrite(host(preannotated,input));},"actual native error during empty-input evaluation propagates");
 }
 }
-int main(){
-    lemo::test::initialize_planner_conf();try{static_assert(!std::is_abstract_v<RewriteCorrelatedScalarSubquery>);duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
- lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){Fixture fixture(lease);single_and_duplicates(fixture);count_project_filter(fixture);having_and_wrappers(fixture);aggregate_host_and_failures(fixture);});
- std::cout<<"Correlated scalar rewrite and native empty-input contracts passed\n";return 0;
-}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    static_assert(!std::is_abstract_v<RewriteCorrelatedScalarSubquery>);
+    duckdb::DuckDB db(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        Fixture fixture(lease);
+        scenario(fixture);
+    });
+}
+} // namespace
+
+TEST(ScalarSubqueryRewrite, SingleAndDuplicates) {
+    with_fixture([](auto &fixture) { single_and_duplicates(fixture); });
+}
+
+TEST(ScalarSubqueryRewrite, CountProjectFilter) {
+    with_fixture([](auto &fixture) { count_project_filter(fixture); });
+}
+
+TEST(ScalarSubqueryRewrite, HavingAndWrappers) {
+    with_fixture([](auto &fixture) { having_and_wrappers(fixture); });
+}
+
+TEST(ScalarSubqueryRewrite, AggregateHostAndFailures) {
+    with_fixture([](auto &fixture) { aggregate_host_and_failures(fixture); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

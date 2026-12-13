@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../execution/tests/managed_physical_fixture.hpp"
 #include "planner_conf_fixture.hpp"
@@ -136,5 +137,25 @@ void concurrent_positions(){
 }
 
 }
-int main() {try {lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{distributions();ranges_and_collections();shuffle_specs();});concurrent_positions();std::cout<<"Distribution, Partitioning and batch ShuffleSpec contracts passed\n";return 0;}
-catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystPartitioning, Distributions) {
+    lemo::test::physical::owner_run([] { distributions(); });
+}
+
+TEST(CatalystPartitioning, RangesAndCollections) {
+    lemo::test::physical::owner_run([] { ranges_and_collections(); });
+}
+
+TEST(CatalystPartitioning, ShuffleSpecs) {
+    lemo::test::physical::owner_run([] { shuffle_specs(); });
+}
+
+TEST(CatalystPartitioning, ConcurrentPositions) {
+    concurrent_positions();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

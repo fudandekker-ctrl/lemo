@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -723,25 +724,98 @@ void union_compatibility_lifetime(lemo::execution::PlanningHeapHost &heap,d::Duc
 }
 
 } // namespace
+
+TEST(AnalyzerRead, NativeDomain) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        native_domain(*connection.get());
+    });
+    heap.close();
+}
+
+TEST(AnalyzerRead, WindowProfile) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        window_profile(*connection.get());
+    });
+    heap.close();
+}
+
+TEST(AnalyzerRead, UnionProfile) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        union_profile(*connection.get());
+    });
+    heap.close();
+}
+
+TEST(AnalyzerRead, CoalesceProfile) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        coalesce_profile(*connection.get());
+    });
+    heap.close();
+}
+
+TEST(AnalyzerRead, ExpandProfile) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        expand_profile(*connection.get());
+    });
+    heap.close();
+}
+
+TEST(AnalyzerRead, OriginalAnalyzer) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        original_analyzer(database, connection);
+    });
+    heap.close();
+}
+
+TEST(AnalyzerRead, UnionCompatibilityLifetime) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    union_compatibility_lifetime(heap, database);
+    heap.close();
+}
+
+TEST(AnalyzerRead, IntersectDistinctCompatibility) {
+    d::DuckDB database(nullptr);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &) {
+        auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        intersect_distinct_compatibility(connection);
+    });
+    heap.close();
+}
+
 int main(int argc, char **argv) {
-    try {
-        lemo::test::initialize_planner_conf();
-        d::DuckDB database(nullptr);
-        lemo::execution::PlanningHeapHost heap;
-        if (argc == 2 && std::string(argv[1]) == "--intersect-distinct") {
-            heap.invoke([&](c::PlanningOwnerAccess &) {
-                intersect_distinct_compatibility(NativePlanningConnection::create(std::make_unique<d::Connection>(database)));
-            });
-            heap.close();
-            return 0;
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--intersect-distinct") {
+            testing::GTEST_FLAG(filter) = "AnalyzerRead.IntersectDistinctCompatibility";
+        } else {
+            return 1;
         }
-        heap.invoke([&](c::PlanningOwnerAccess &) {
-            auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-            native_domain(*connection.get());window_profile(*connection.get());union_profile(*connection.get());
-            coalesce_profile(*connection.get());expand_profile(*connection.get());original_analyzer(database,connection);
-        });
-        union_compatibility_lifetime(heap,database);
-        heap.close();
-        std::cout << "Native read Analyzer default assembly and capability contracts passed\n"; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } else if (argc != 1) {
+        return 1;
+    } else if (testing::GTEST_FLAG(filter) == "*") {
+        testing::GTEST_FLAG(filter) = "*-AnalyzerRead.IntersectDistinctCompatibility";
+    }
+    return RUN_ALL_TESTS();
 }

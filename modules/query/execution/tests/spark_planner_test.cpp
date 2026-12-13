@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
@@ -558,4 +559,66 @@ void cursor_lifetime() {
 }
 
 }
-int main(){try{lemo::test::physical::owner_run([]{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();default_scan_planning();python_udtf_strategy_contract();python_batch_map_strategy_contract();r_arrow_batch_strategy_contract();});cursor_lifetime();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(SparkPlanner, SourceNodes) {
+    lemo::test::physical::owner_run([] {
+        source_nodes();
+    });
+}
+
+TEST(SparkPlanner, RecursivePlanningAndLinks) {
+    lemo::test::physical::owner_run([] {
+        recursive_planning_and_links();
+    });
+}
+
+TEST(SparkPlanner, CandidatesErrorsAndLifetime) {
+    lemo::test::physical::owner_run([] {
+        candidates_errors_and_lifetime();
+    });
+}
+
+TEST(SparkPlanner, AssembledStrategyOrder) {
+    lemo::test::physical::owner_run([] {
+        assembled_strategy_order();
+    });
+}
+
+TEST(SparkPlanner, ScanProjectionContracts) {
+    lemo::test::physical::owner_run([] {
+        scan_projection_contracts();
+    });
+}
+
+TEST(SparkPlanner, DefaultScanPlanning) {
+    lemo::test::physical::owner_run([] {
+        default_scan_planning();
+    });
+}
+
+TEST(SparkPlanner, PythonUdtfStrategyContract) {
+    lemo::test::physical::owner_run([] {
+        python_udtf_strategy_contract();
+    });
+}
+
+TEST(SparkPlanner, PythonBatchMapStrategyContract) {
+    lemo::test::physical::owner_run([] {
+        python_batch_map_strategy_contract();
+    });
+}
+
+TEST(SparkPlanner, RArrowBatchStrategyContract) {
+    lemo::test::physical::owner_run([] {
+        r_arrow_batch_strategy_contract();
+    });
+}
+
+TEST(SparkPlanner, CursorLifetime) {
+    cursor_lifetime();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -184,8 +185,29 @@ void invariants_and_failures() {
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "recursive optimizer failure", "recursive exception propagates unchanged"); }
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_nested(); dynamic_pruning_retains_optimized_build(); protected_aggregate_and_identity(); invariants_and_failures();});}
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystOptimizeSubqueries, OrdinaryAndNested) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { ordinary_and_nested(); });
+}
+
+TEST(CatalystOptimizeSubqueries, DynamicPruningRetainsOptimizedBuild) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { dynamic_pruning_retains_optimized_build(); });
+}
+
+TEST(CatalystOptimizeSubqueries, ProtectedAggregateAndIdentity) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { protected_aggregate_and_identity(); });
+}
+
+TEST(CatalystOptimizeSubqueries, InvariantsAndFailures) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { invariants_and_failures(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

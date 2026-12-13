@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include <iostream>
 #include <sstream>
@@ -140,8 +141,17 @@ void warning_routing_and_cycles() {
     host.close();
 }
 }
-int main(){try {
+
+TEST(CatalystPlanningSqlConf, Provenance) {
+    provenance();
+}
+
+TEST(CatalystPlanningSqlConf, WarningRoutingAndCycles) {
+    warning_routing_and_cycles();
+}
+
+int main(int argc, char **argv) {
     SQLConf::set_runtime(std::make_shared<Runtime>());
-    provenance();warning_routing_and_cycles();
-    std::cout<<"Planning SQLConf identity, typed warning dispatch and GC cycles passed\n";return 0;
-}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

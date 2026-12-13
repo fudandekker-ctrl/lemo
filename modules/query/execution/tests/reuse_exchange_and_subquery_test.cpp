@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <limits>
@@ -792,7 +793,8 @@ void wrapper_lifecycle_and_leaf_boundary() {
     check(failure->prepares() == 1 && failure->executes() == 1, "failure remains visible and cached across wrappers");
 }
 } // namespace
-int main() {
+
+static int run_contract() {
     try {
         lemo::test::physical::owner_run([] {
             ordinary_subquery_rejects_bounded_actions(); subquery_tree_rendering(); switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder(); collected_subquery_results(); in_subquery_state();
@@ -803,5 +805,18 @@ int main() {
         collected_result_lifetime();
         in_subquery_state_lifetime();
         std::cout << "reuse_exchange_and_subquery_test passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(SparkReuseExchangeAndSubquery, ExchangeAndSubqueryReuseBoundaries) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

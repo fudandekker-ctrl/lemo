@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
@@ -212,9 +213,21 @@ void physical_requirements() {
     check(make<e::RemoveRedundantWindowGroupLimits>()->apply(global_ready)->children()[0] == single, "single input permits global Partial removal");
 }
 } // namespace
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-         lemo::test::physical::owner_run([] { logical_and_planner(); physical_requirements(); }); std::cout << "Window planning contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkWindowPlanning, LogicalAndPlanner) {
+    lemo::test::physical::owner_run([] {
+        logical_and_planner();
+    });
+}
+
+TEST(SparkWindowPlanning, PhysicalRequirements) {
+    lemo::test::physical::owner_run([] {
+        physical_requirements();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -210,7 +211,32 @@ void trimming_contracts() {
 }
 
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { trimming_contracts(); logical_overloads(); collection_and_output_name(); nested_replacement_and_one_pass(); });host.close(); std::cout << "AliasHelper collection/name-preserving replacement contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystAliasHelper, TrimmingContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { trimming_contracts(); });
+    host.close();
+}
+
+TEST(CatalystAliasHelper, LogicalOverloads) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { logical_overloads(); });
+    host.close();
+}
+
+TEST(CatalystAliasHelper, CollectionAndOutputName) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { collection_and_output_name(); });
+    host.close();
+}
+
+TEST(CatalystAliasHelper, NestedReplacementAndOnePass) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { nested_replacement_and_one_pass(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

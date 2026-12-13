@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -174,12 +175,28 @@ void grouping_structure(const lemo::NativePlanningConnection &lease) {
 
 }
 }
-int main() {
-    try { duckdb::DuckDB database(nullptr);
-        auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        lemo::execution::PlanningHeapHost heap;
-        heap.invoke([&](PlanningOwnerAccess &) { exists_structure(*lease.get()); grouping_structure(lease); });
-    }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    duckdb::DuckDB database(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        scenario(lease);
+    });
+}
+} // namespace
+
+TEST(FinishAnalysisRules, ExistsStructure) {
+    with_fixture([](auto &lease) { exists_structure(*lease.get()); });
+}
+
+TEST(FinishAnalysisRules, GroupingStructure) {
+    with_fixture([](auto &lease) { grouping_structure(lease); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

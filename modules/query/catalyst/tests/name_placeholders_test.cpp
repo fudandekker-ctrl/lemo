@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/analysis/resolve_expressions_with_name_placeholders.hpp"
 #include "lemo/catalyst/analysis/resolve_aliases.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
@@ -121,7 +122,18 @@ void rule_and_composition() {
     check(rejected, "unresolved placeholder cannot execute in the native engine");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){factories();rule_and_composition();}); std::cout << "name placeholder contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystNamePlaceholders, Factories) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { factories(); });
+}
+
+TEST(CatalystNamePlaceholders, RuleAndComposition) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { rule_and_composition(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

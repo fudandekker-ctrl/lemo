@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -871,8 +872,65 @@ void origin_owns_native_control_blocks() {
 }
 
 } // namespace
-int main() {
+
+TEST(CatalystTrees, PreparedBaseContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); });
+    host.close();
+}
+
+TEST(CatalystTrees, RenderingContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { rendering_contracts(); });
+    host.close();
+}
+
+TEST(CatalystTrees, StructuralContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { structural_contracts(); });
+    host.close();
+}
+
+TEST(CatalystTrees, FixedArityMapFastPaths) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { fixed_arity_map_fast_paths(); });
+    host.close();
+}
+
+TEST(CatalystTrees, MetadataAndPruning) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { metadata_and_pruning(); });
+    host.close();
+}
+
+TEST(CatalystTrees, LazyContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { lazy_contracts(); });
+    host.close();
+}
+
+TEST(CatalystTrees, DeferredCaptureLifetimes) {
+    deferred_capture_lifetimes();
+}
+
+TEST(CatalystTrees, ViewLifetimeContracts) {
+    view_lifetime_contracts();
+}
+
+TEST(CatalystTrees, MetadataOwnerBoundaries) {
+    metadata_owner_boundaries();
+}
+
+TEST(CatalystTrees, TypedGraphTagsAndAtomicCopy) {
+    typed_graph_tags_and_atomic_copy();
+}
+
+TEST(CatalystTrees, OriginOwnsNativeControlBlocks) {
+    origin_owns_native_control_blocks();
+}
+
+int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); rendering_contracts(); structural_contracts(); fixed_arity_map_fast_paths(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

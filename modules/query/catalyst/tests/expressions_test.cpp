@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/expressions_evaluator.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
@@ -492,7 +493,8 @@ void real_heap_lifetime_and_frame_boundaries() {
     expired_set.reset();
 }
 } // namespace
-int main() {
+
+static int run_contract() {
     try {
         lemo::execution::PlanningHeapHost host;
         host.invoke([](PlanningOwnerAccess &) {
@@ -514,5 +516,18 @@ int main() {
         real_heap_lifetime_and_frame_boundaries();
         stored_collection_fields_survive_collection();
         std::cout << "Catalyst expression contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CatalystExpressions, ExpressionDescriptorsAndManagedValueLifetimes) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

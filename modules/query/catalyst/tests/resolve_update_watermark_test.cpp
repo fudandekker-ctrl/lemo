@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
 #include "lemo/catalyst/analysis/eliminate_event_time_watermark.hpp"
@@ -90,8 +91,19 @@ void missing_watermark_error_and_composition() {
     auto batch=f.watermark(f.leaf(false));check(make_node<Host>()->execute(batch)==batch->child(),"same original final batch still eliminates resolved batch watermark");
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](lemo::execution::PlanningOwnerAccess &){first_delay_and_boundaries();missing_watermark_error_and_composition();});}
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
-    return 0;
+
+TEST(CatalystResolveUpdateWatermark, FirstDelayAndBoundaries) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) { first_delay_and_boundaries(); });
+}
+
+TEST(CatalystResolveUpdateWatermark, MissingWatermarkErrorAndComposition) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](lemo::execution::PlanningOwnerAccess &) { missing_watermark_error_and_composition(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

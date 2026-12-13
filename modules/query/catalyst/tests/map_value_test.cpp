@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -70,7 +71,20 @@ void map_contracts() {
     check(node->sql().find('[') != std::string::npos, "map SQL diagnostic");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { input_contracts(); map_contracts(); }); host.close(); std::cout << "Input type/Map value contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystMapValue, InputContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { input_contracts(); });
+    host.close();
+}
+
+TEST(CatalystMapValue, MapContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { map_contracts(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

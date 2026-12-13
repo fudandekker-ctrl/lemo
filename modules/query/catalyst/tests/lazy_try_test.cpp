@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -246,18 +247,32 @@ void managed_lazy_contracts() {
     check(ManagedLazyProbe::destroyed > before, "unrooted lazy initializer cycle is collected");
 }
 } // namespace
-int main() {
-    try {
-        success_and_failure();
-        concurrent_access(false);
-        concurrent_access(true);
-        independent_locks();
-        allocation_failure_and_handles();
-        managed_lazy_contracts();
-        std::cout << "LazyTry contracts passed\n";
-        return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << '\n';
-        return 1;
-    }
+
+TEST(LazyTry, SuccessAndFailure) {
+    success_and_failure();
+}
+
+TEST(LazyTry, IndependentLocks) {
+    independent_locks();
+}
+
+TEST(LazyTry, AllocationFailureAndHandles) {
+    allocation_failure_and_handles();
+}
+
+TEST(LazyTry, ManagedLazyContracts) {
+    managed_lazy_contracts();
+}
+
+TEST(LazyTry, ConcurrentSuccess) {
+    concurrent_access(false);
+}
+
+TEST(LazyTry, ConcurrentFailure) {
+    concurrent_access(true);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

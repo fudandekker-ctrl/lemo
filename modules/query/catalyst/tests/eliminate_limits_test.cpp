@@ -10,7 +10,7 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
-#include <iostream>
+#include "gtest_runner.hpp"
 #include <limits>
 
 // Spark 4.0.1 / 29434ea: Optimizer.scala2123-2146, CombiningLimitsSuite,
@@ -216,7 +216,23 @@ void failures() {
 
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){bounds_and_zero();combinations();failures();});std::cout<<"EliminateLimits contracts passed"<<std::endl;return 0; }
-    catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}
+TEST(EliminateLimits, BoundsAndZero) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { bounds_and_zero(); });
+}
+
+TEST(EliminateLimits, Combinations) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { combinations(); });
+}
+
+TEST(EliminateLimits, Failures) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { failures(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

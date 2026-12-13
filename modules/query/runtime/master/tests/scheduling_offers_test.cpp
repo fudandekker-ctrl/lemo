@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/master/scheduling.hpp"
 #include <chrono>
 #include <iostream>
@@ -73,7 +74,16 @@ void measure_candidate_counts() {
     }
 }
 }
-int main() {
-    try {ordering_contract();measure_candidate_counts();}
-    catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+
+TEST(SchedulerOffers, OrderingContract) {
+    ordering_contract();
+}
+
+TEST(SchedulerOffers, MeasureCandidateCounts) {
+    measure_candidate_counts();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

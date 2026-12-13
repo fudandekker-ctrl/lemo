@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -20,7 +21,6 @@
 #include "lemo/catalyst/analysis/keep_legacy_outputs.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/execution/planning_heap.hpp"
-#include <iostream>
 namespace {
 using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -152,7 +152,24 @@ void batch_contract() {
     check(make<Host>(false)->execute(input) == input, "Analyzer query configuration reaches actual rule");
 }
 } // namespace
-int main() { lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){descriptors();rewrite_contract();batch_contract();}); std::cout << "KeepLegacyOutputs contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(KeepLegacyOutputs, Descriptors) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { descriptors(); });
+}
+
+TEST(KeepLegacyOutputs, RewriteContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { rewrite_contract(); });
+}
+
+TEST(KeepLegacyOutputs, BatchContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { batch_contract(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -320,13 +321,27 @@ void owned_binding_after_query_connection(lemo::execution::PlanningHeapHost &hos
     bound.reset();host.collect();
 }
 }
-int main() {
+
+static int run_contract() {
     try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost host;
         host.invoke([&](Access &) {
             auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
             actual_string_collations(database);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);native_numeric_casts(lease);
         });
         owned_binding_after_query_connection(host,database);host.close(); }
-    catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+    catch(const std::exception &error) { ADD_FAILURE() <<error.what()<<'\n';return 1; }
     return 0;
+    return 0;
+}
+
+TEST(CatalystNativeCollationTypeCasts, NativeCollationTypeSyntaxAndConversion) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

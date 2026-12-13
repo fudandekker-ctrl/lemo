@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
@@ -160,4 +161,28 @@ void null_safe_and_failures(){
     rejects([&]{join(l,bad_stats,make_node<Inner>(),eq(a,b))->stats({});},"stats failed");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){size_only();distinct_propagation();source_evaluation_order();null_safe_and_failures();});std::cout<<"Join statistics and distinct-key source contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystJoinStatistics, SizeOnly) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { size_only(); });
+}
+
+TEST(CatalystJoinStatistics, DistinctPropagation) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { distinct_propagation(); });
+}
+
+TEST(CatalystJoinStatistics, SourceEvaluationOrder) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { source_evaluation_order(); });
+}
+
+TEST(CatalystJoinStatistics, NullSafeAndFailures) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { null_safe_and_failures(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

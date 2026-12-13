@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -201,7 +202,27 @@ auto constraints_and_canonicalization() {
     return hinted;
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){output_contracts();bounds_and_resolution();complete_description_contracts();return constraints_and_canonicalization();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->output().size()==2 && join->hint()==c::JoinHint{c::HintInfo{c::BROADCAST},{}} && join->clone()->fast_equals(*join),"Root retains join children, condition and complete hint value across frames");});std::cout<<"Join logical contracts passed\n";return 0; }
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(Join, OutputContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { output_contracts(); });
+}
+
+TEST(Join, BoundsAndResolution) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { bounds_and_resolution(); });
+}
+
+TEST(Join, CompleteDescriptionContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { complete_description_contracts(); });
+}
+
+TEST(Join, ConstraintsAndCanonicalizationAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return constraints_and_canonicalization();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->output().size()==2 && join->hint()==c::JoinHint{c::HintInfo{c::BROADCAST},{}} && join->clone()->fast_equals(*join),"Root retains join children, condition and complete hint value across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

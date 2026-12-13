@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -20,7 +21,6 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/execution/planning_heap.hpp"
-#include <iostream>
 
 namespace {
 using namespace lemo::catalyst;
@@ -136,8 +136,14 @@ void source_cases() {
     check(make_node<Executor>(true)->execute(invalid) == invalid, "enabled configuration independent of previous failed checks");
 }
 } // namespace
-int main() {
+
+TEST(CartesianProducts, SourceCases) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { source_cases(); });
+}
+
+int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_cases();}); std::cout << "Cartesian product check contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

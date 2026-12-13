@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/planning_failure.hpp"
 #include "lemo/catalyst/analysis/planning_native_error.hpp"
@@ -401,10 +402,45 @@ void system_error_requires_stock_category_provenance() {
 }
 
 }
-int main() {
-    try {
-        lemo::test::initialize_planner_conf();
-        retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); external_native_witness_preserves_original_object(); external_native_witness_rejects_unknown_graph_and_nested_payloads(); system_error_requires_stock_category_provenance(); }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "planning failure record tests passed\n";
+
+TEST(PlanningFailureRecord, RetainedRecordAndActualPlan) {
+    retained_record_and_actual_plan();
+}
+
+TEST(PlanningFailureRecord, AllocationFailureRetriesWithoutPublishingFailure) {
+    allocation_failure_retries_without_publishing_failure();
+}
+
+TEST(PlanningFailureRecord, NativeErrorIdentityAndClosedAdapter) {
+    native_error_identity_and_closed_adapter();
+}
+
+TEST(PlanningFailureRecord, SingleSourceNativeLeafPreservesExactException) {
+    single_source_native_leaf_preserves_exact_exception();
+}
+
+TEST(PlanningFailureRecord, ActualCatalogFailureHierarchy) {
+    actual_catalog_failure_hierarchy();
+}
+
+TEST(PlanningFailureRecord, CatalogLeafPreservesActualPlanCauseAndOrigin) {
+    catalog_leaf_preserves_actual_plan_cause_and_origin();
+}
+
+TEST(PlanningFailureRecord, ExternalNativeWitnessPreservesOriginalObject) {
+    external_native_witness_preserves_original_object();
+}
+
+TEST(PlanningFailureRecord, ExternalNativeWitnessRejectsUnknownGraphAndNestedPayloads) {
+    external_native_witness_rejects_unknown_graph_and_nested_payloads();
+}
+
+TEST(PlanningFailureRecord, SystemErrorRequiresStockCategoryProvenance) {
+    system_error_requires_stock_category_provenance();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

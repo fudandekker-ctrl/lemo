@@ -253,6 +253,28 @@ def junit_results(path, namespace, expected):
     return results
 
 
+def googletest_cases(path):
+    if not path.is_file():
+        return []
+    try:
+        cases = ET.parse(path).iter('testcase')
+        results = []
+        for case in cases:
+            failures = case.findall('failure')
+            status = ('not-run' if case.get('status') == 'notrun'
+                      else 'failed' if failures else 'skipped'
+                      if case.find('skipped') is not None or case.get('result') == 'skipped'
+                      else 'passed')
+            results.append({
+                'name': case.attrib['classname'] + '.' + case.attrib['name'],
+                'status': status,
+                'detail': '\n'.join(failure.text or failure.get('message', '') for failure in failures),
+            })
+        return results
+    except (ET.ParseError, KeyError):
+        return []
+
+
 def auxiliary_timeout(name, env, default):
     """Only an explicit remote-observation config may opt out of its process deadline."""
     path = env.get('LEMO_TPCDS_REMOTE_CONFIG') if name == 'tpcds_remote' else None
@@ -742,10 +764,31 @@ class Runner:
             xml = self.output / (namespace + '-results.xml')
             print('Running %s: %d tests, %d resource slots' % (namespace, len(names), self.args.jobs), flush=True)
             pattern = '^(' + '|'.join(re.escape(name) for name in names) + ')$'
+            googletest_names = {
+                test['name'] for test in self.report.get('main_registration', [])
+                if any(prop['name'] == 'LABELS' and 'googletest' in prop['value']
+                       for prop in test.get('properties', []))
+            } if namespace == 'main' else set()
+            test_env = env
+            if googletest_names:
+                test_env = {
+                    **env, 'LEMO_GTEST_REPORT_DIR': str(self.output / 'googletest'),
+                    'GTEST_FILTER': '*', 'GTEST_SHARD_INDEX': '0', 'GTEST_TOTAL_SHARDS': '1',
+                }
             self.command(['ctest', '--test-dir', build, '-j', self.args.jobs, '--no-tests=error',
                           '--output-on-failure', '--output-junit', xml, '-R', pattern],
-                         env=env, allow_failure=True)
-            self.report['results'].extend(junit_results(xml, namespace, names))
+                         env=test_env, allow_failure=True)
+            results = junit_results(xml, namespace, names)
+            for result in results:
+                if result['name'] in googletest_names:
+                    case_xml = self.output / 'googletest' / (result['name'] + '.xml')
+                    result['case_results'] = googletest_cases(case_xml)
+                    if case_xml.is_file():
+                        result['case_log'] = str(case_xml)
+                    if result['status'] == 'passed' and not result['case_results']:
+                        result['status'] = 'failed'
+                        result['case_error'] = 'GoogleTest produced no readable case results'
+            self.report['results'].extend(results)
         if 'hdfs_writer_contract' in selection['auxiliary']:
             env['LEMO_HDFS_WRITER_ROOT'] = str(environment.hdfs_writer)
         if 'hdfspp_contract' in selection['auxiliary']:
@@ -947,7 +990,7 @@ class Runner:
                 if hasattr(environment, 'component_package_info'):
                     self.report['native_components'] = environment.component_package_info
                 self.save_report()
-                if {'ut', 'it', 'e2e'}.intersection(self.report['layers'].values()):
+                if {'ut', 'it', 'e2e'}.intersection(self.report.get('layers', {}).values()):
                     from html_test_report import render
                     temporary = self.output / 'report.html.tmp'
                     temporary.write_text(render(self.report, self.output), encoding='utf-8')

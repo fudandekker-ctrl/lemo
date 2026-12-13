@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -145,17 +146,23 @@ void subtree_boundaries() {
           "source has no failure rollback: discard failed one-shot resolver tree");
 }
 }
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
-        result_contracts();
-        child_resolution();
-        subtree_boundaries();
-        });
-        std::cout << "Expression resolution support contracts passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
+
+TEST(CatalystExpressionResolutionSupport, ResultContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { result_contracts(); });
+}
+
+TEST(CatalystExpressionResolutionSupport, ChildResolution) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { child_resolution(); });
+}
+
+TEST(CatalystExpressionResolutionSupport, SubtreeBoundaries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { subtree_boundaries(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

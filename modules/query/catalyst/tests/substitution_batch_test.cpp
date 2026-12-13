@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -172,8 +173,29 @@ void complete_batch() {
           "all six rules execute through real tracker and scopes restore");
 }
 } // namespace
-int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){window_contract(); ordinals_and_descriptors(); lazy_and_union(); complete_batch();});}
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystSubstitutionBatch, WindowContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { window_contract(); });
+}
+
+TEST(CatalystSubstitutionBatch, OrdinalsAndDescriptors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { ordinals_and_descriptors(); });
+}
+
+TEST(CatalystSubstitutionBatch, LazyAndUnion) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { lazy_and_union(); });
+}
+
+TEST(CatalystSubstitutionBatch, CompleteBatch) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { complete_batch(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -230,10 +231,44 @@ void empty_input_oracle(d::Connection &connection) {
         "native oracle confirms retaining grouped empty-input semantics differs from global aggregate");
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
-        d::DuckDB database(nullptr); d::Connection connection(database);
-        distinct_native_facts(connection); distinct_child_keys(connection); grouping_cleanup(connection); empty_input_oracle(connection);
-        });std::cout << "Aggregate cleanup contracts passed with fixed native semantic facts\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystAggregateCleanup, DistinctNativeFacts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        distinct_native_facts(connection);
+    });
+}
+
+TEST(CatalystAggregateCleanup, DistinctChildKeys) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        distinct_child_keys(connection);
+    });
+}
+
+TEST(CatalystAggregateCleanup, GroupingCleanup) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        grouping_cleanup(connection);
+    });
+}
+
+TEST(CatalystAggregateCleanup, EmptyInputOracle) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        empty_input_oracle(connection);
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

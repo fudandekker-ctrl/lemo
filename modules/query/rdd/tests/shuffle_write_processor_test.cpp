@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/shuffle_write_processor.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
 #include "lemo/rdd/task_metrics.hpp"
@@ -169,7 +170,20 @@ void refusals() {
     }
 }
 } // namespace
-int main() {
-    try { lifecycle();default_metrics();refusals();std::cout<<"ShuffleWriteProcessor control lifecycle passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(ShuffleWriteProcessor, Lifecycle) {
+    lifecycle();
+}
+
+TEST(ShuffleWriteProcessor, DefaultMetrics) {
+    default_metrics();
+}
+
+TEST(ShuffleWriteProcessor, Refusals) {
+    refusals();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

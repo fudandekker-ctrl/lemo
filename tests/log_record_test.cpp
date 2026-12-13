@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "log_gate_fixture.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/log_record.hpp"
@@ -133,7 +134,8 @@ void compilation_diagnostic_contracts() {
     catch(int value) {check(value==42);}
     check(records.size()==7 && records.back().find("non-standard compilation exception")!=std::string::npos);
 }
-int main() {
+
+static int run_contract() {
     try {
         compilation_diagnostic_contracts();
         // A blocked sink keeps its in-flight budget, while admission returns
@@ -342,5 +344,18 @@ int main() {
         check(count == 256);
         std::cout << text << '\n';
         return 0;
-    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    } catch (const std::exception &e) { ADD_FAILURE() << e.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(LogRecord, RecordFormattingAndAsyncLoggingLifecycle) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

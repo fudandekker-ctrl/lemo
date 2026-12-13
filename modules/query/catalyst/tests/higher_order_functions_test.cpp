@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include "lemo/catalyst/expressions/attribute_set.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
@@ -109,7 +110,14 @@ void run() {
     check(bound->clone()->fast_equals(*bound) && bound->clone()->hash_code() == bound->hash_code(), "copy preserves higher-order fields and lambda identities");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Higher-order planning contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystHigherOrderFunctions, LambdaBindingAndHigherOrderPlanning) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { run(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

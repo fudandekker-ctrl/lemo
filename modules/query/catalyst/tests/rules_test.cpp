@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -693,17 +694,88 @@ void tracking_and_logging_contracts() {
     check((meter.get_metrics() - before).time == 5, "metrics delta");
 }
 } // namespace
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        const auto run=[&](auto function) {
-            host.invoke([&](PlanningOwnerAccess &) {NativeObservations observations;function();});
-            host.collect();
-        };
-        run(sql_conf_settings_contracts);run(rule_sql_conf_inheritance_contracts);run(strategy_contracts);
-        run(validation_contracts);run(ordered_failure_and_success_contracts);run(once_recheck_accounting);
-        run(rule_id_errors_and_laziness);run(tracking_and_logging_contracts);
-        host.close();std::cout<<"Catalyst rules contracts passed\n";return 0;
-    }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(Rules, SqlConfSettingsContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        sql_conf_settings_contracts();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(Rules, RuleSqlConfInheritanceContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        rule_sql_conf_inheritance_contracts();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(Rules, StrategyContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        strategy_contracts();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(Rules, ValidationContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        validation_contracts();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(Rules, OrderedFailureAndSuccessContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        ordered_failure_and_success_contracts();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(Rules, OnceRecheckAccounting) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        once_recheck_accounting();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(Rules, RuleIdErrorsAndLaziness) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        rule_id_errors_and_laziness();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(Rules, TrackingAndLoggingContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        NativeObservations observations;
+        tracking_and_logging_contracts();
+    });
+    host.collect();
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

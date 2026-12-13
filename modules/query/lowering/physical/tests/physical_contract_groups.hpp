@@ -47,32 +47,3 @@ void closed_evaluation_contract() {
     check(partitioned.output({p::NodeId(1),0}).partitions==std::vector<uint32_t>{0} &&
         lowered.execution.stages.back().tasks.size()==1,"evaluation domain did not lower to one complete task");
 }
-void run_physical_contract_group(const std::string &group) {
-    if (group == "core") {
-        native_type_boundaries();
-        source_row_group_contract();
-        small_file_packing_contract();
-        statistics_contract();
-        closed_evaluation_contract();
-        closed_seed_contract();
-        public_result_contract();
-    } else if (group == "layout") {
-        union_contract();
-        single_branch_union_contract();
-        heterogeneous_union_contract();
-        repeated_branch_contract();
-        narrow_contract();
-        rdd_partition_capacity_diagnostic();
-        mapped_columns_contract();
-    } else if (group == "distribution") {
-        window_tuple_contract();
-        set_tuple_contract();
-        aggregate_retained_hash_contract();
-        retained_hash_contract();
-        join_retained_hash_contract();
-        composite_join_properties_contract();
-        hash_reuse_preparation_boundary();
-        exchange_writer_contract();
-        ordered_local_contract();
-    } else throw std::invalid_argument("unknown physical contract group");
-}

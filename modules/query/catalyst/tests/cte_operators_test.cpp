@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -146,5 +147,24 @@ void wrappers_and_visitors() {
     auto attached=cast<const WithCTE>(wrapped->children()[0]);check(attached&&attached->plan()==replacement&&attached->cte_defs()[0]==def,"CTEInChildren wraps each ordinary child without changing command family");
 }
 } // namespace
-int main(){
-    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){references_and_instances();definitions_and_recursive_shapes();wrappers_and_visitors();});std::cout<<"CTE node identities, recursion metadata, wrappers and visitors passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystCteOperators, ReferencesAndInstances) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { references_and_instances(); });
+}
+
+TEST(CatalystCteOperators, DefinitionsAndRecursiveShapes) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { definitions_and_recursive_shapes(); });
+}
+
+TEST(CatalystCteOperators, WrappersAndVisitors) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { wrappers_and_visitors(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
@@ -316,4 +317,54 @@ void reordering(){
     check(guarded->left_keys()==nondet->left_keys() && guarded->right_keys()==nondet->right_keys(),"nondeterministic key guard keeps original paired sequence");
 }
 }
-int main(){try{ lemo::test::initialize_planner_conf(); e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){properties();broadcast_hash_properties();broadcast_properties();cartesian_properties();reordering();});host.collect();host.close();std::cout<<"Concrete shuffled join planning contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(SparkConcreteShuffledJoin, Properties) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        properties();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkConcreteShuffledJoin, BroadcastHashProperties) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        broadcast_hash_properties();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkConcreteShuffledJoin, BroadcastProperties) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        broadcast_properties();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkConcreteShuffledJoin, CartesianProperties) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        cartesian_properties();
+    });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkConcreteShuffledJoin, Reordering) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        reordering();
+    });
+    host.collect();
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include <utility>
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -125,6 +126,37 @@ void bigints_empty_and_errors(){
     rejects([&]{make_node<c::Union>(missing,repeated)->stats(cbo());},"child stats failed");
 }
 }
-int main(){try{
-        lemo::test::initialize_planner_conf();
-        lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){source_positions_and_independence();native_type_domain();native_floating_order();bigints_empty_and_errors();});std::cout<<"UnionEstimation source phases and native bound ordering passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+
+TEST(CatalystUnionEstimation, SourcePositionsAndIndependence) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        source_positions_and_independence();
+    });
+}
+
+TEST(CatalystUnionEstimation, NativeTypeDomain) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        native_type_domain();
+    });
+}
+
+TEST(CatalystUnionEstimation, NativeFloatingOrder) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        native_floating_order();
+    });
+}
+
+TEST(CatalystUnionEstimation, BigintsEmptyAndErrors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        bigints_empty_and_errors();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../query/execution/tests/completed_native_fixture.hpp"
 #include "lemo/cli/native_plan_result.hpp"
 #include "lemo/cli/native_subquery_result.hpp"
@@ -254,11 +255,25 @@ void native_lifetime() {
     batch.reset(); check(native.expired(), "last returned batch releases the exact native Connection without a graph lease");
 }
 } // namespace completed_fixture
-int main() {
+
+static int run_contract() {
     try {
         lemo::test::initialize_planner_conf();
         lemo::test::physical::owner_run([] { completed_fixture::data_contract(); completed_fixture::base_and_rdd_contract(); });
         completed_fixture::native_lifetime();
         std::cout << "completed_plan_result_test passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(CompletedPlanResult, CompletedRowsAndRetainedNativeResult) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

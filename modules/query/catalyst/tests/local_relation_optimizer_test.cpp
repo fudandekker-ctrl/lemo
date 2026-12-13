@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -237,12 +238,32 @@ void nullability() {
     rejects([&] { rule->apply({}); }, "null nullable plan rejected");
 }
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
         d::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
         auto evaluator=make<lemo::NativeLocalRelationEvaluator>(lease);
-        conversion(lease,evaluator);limits(lease,evaluator);nullability();
-        });
-        std::cout << "LocalRelation conversion and nullable contracts passed with native batches\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+        scenario(lease, evaluator);
+    });
+}
+} // namespace
+
+TEST(LocalRelationOptimizer, Conversion) {
+    with_fixture([](auto &lease, auto &evaluator) { conversion(lease,evaluator); });
+}
+
+TEST(LocalRelationOptimizer, Limits) {
+    with_fixture([](auto &lease, auto &evaluator) { limits(lease,evaluator); });
+}
+
+TEST(LocalRelationOptimizer, Nullability) {
+    with_fixture([](auto &, auto &) { nullability(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

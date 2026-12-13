@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -207,8 +208,29 @@ void resolver_entry() {
     catch (const UnsupportedAnalysisPath &) {}
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){AnalysisContext::with_new_analysis_context([] { bridge_identity_and_refresh(); traversal_and_optional_fallback(); resolver_entry(); });});
-          std::cout << "Relation metadata contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(RelationMetadata, BridgeIdentityAndRefresh) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        AnalysisContext::with_new_analysis_context([] { bridge_identity_and_refresh(); });
+    });
+}
+
+TEST(RelationMetadata, TraversalAndOptionalFallback) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        AnalysisContext::with_new_analysis_context([] { traversal_and_optional_fallback(); });
+    });
+}
+
+TEST(RelationMetadata, ResolverEntry) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        AnalysisContext::with_new_analysis_context([] { resolver_entry(); });
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

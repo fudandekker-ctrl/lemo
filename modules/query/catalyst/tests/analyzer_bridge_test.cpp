@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -83,7 +84,23 @@ void bridge_identity_and_context() {
     AnalysisContext::reset();
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap; heap.invoke([&](PlanningOwnerAccess &) { options(); relation_and_privileges(); bridge_identity_and_context(); }); std::cout << "Analyzer bridge contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystAnalyzerBridge, Options) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { options(); });
+}
+
+TEST(CatalystAnalyzerBridge, RelationAndPrivileges) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { relation_and_privileges(); });
+}
+
+TEST(CatalystAnalyzerBridge, BridgeIdentityAndContext) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { bridge_identity_and_context(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

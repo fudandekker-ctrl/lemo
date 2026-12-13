@@ -34,6 +34,7 @@ def render(report, output):
         if not groups:
             continue
         layer_cases = []
+        reported_groups = 0
         blocks = []
         for namespace, name in groups:
             result = entries.get((namespace, name), {})
@@ -42,15 +43,22 @@ def render(report, output):
             if result.get('case'):
                 cases = [dict(name=result['case'], status=status)]
             layer_cases.extend(cases)
+            reported_groups += bool(cases)
             rows = {'passed': [], 'other': []}
             for case in cases:
                 case_status = case['status']
                 bucket = 'passed' if case_status == 'passed' else 'other'
-                rows[bucket].append(f"<li>{escape(case['name'])} · {STATES[case_status]}</li>")
+                detail = case.get('detail', '')
+                message = f"<pre>{escape(detail)}</pre>" if detail else ''
+                rows[bucket].append(f"<li>{escape(case['name'])} · {STATES[case_status]}{message}</li>")
             details = '<ul>' + ''.join(rows['other']) + '</ul>' if rows['other'] else ''
             if rows['passed']:
                 details += (f"<details><summary>展开 {len(rows['passed'])} 个通过用例</summary>"
                             f"<ul>{''.join(rows['passed'])}</ul></details>")
+            if result.get('case_error'):
+                details += '<p>' + escape(result['case_error']) + '</p>'
+            if result.get('case_log'):
+                details += link(result['case_log'], 'GoogleTest XML') + ' '
             evidence = result.get('log')
             xml = output / f'{namespace}-results.xml'
             if evidence:
@@ -61,8 +69,12 @@ def render(report, output):
             opened = ' open' if status != 'passed' or rows['other'] else ''
             blocks.append(f'<details{opened}><summary>{escape(name)} · {STATES[status]} · '
                           f'{count}</summary>{details}</details>')
-        summary.append(f'<li>{heading[layer]} · {len(groups)} 个测试组 · {totals(layer_cases)}（仅统计已记录用例）</li>')
+        counts = [sum(case['status'] == state for case in layer_cases) for state in STATES]
+        cells = [heading[layer], len(groups), len(groups) - reported_groups, len(layer_cases), *counts]
+        summary.append('<tr>' + ''.join(f'<td>{cell}</td>' for cell in cells) + '</tr>')
         sections.append(f"<section><h2>{heading[layer]}</h2>{''.join(blocks)}</section>")
+    headers = ['层级', '测试入口', '未采集用例的入口', '已采集用例', *STATES.values()]
+    columns = ''.join(f'<th scope="col">{label}</th>' for label in headers)
     metadata = {key: value for key, value in report.items() if key not in
                 {'commands', 'results', 'layers', 'selection'}}
     logs = ''.join(f"<li>{link(command['log'], Path(command['log']).name)}"
@@ -74,12 +86,16 @@ def render(report, output):
 <style>
 body {{ font: 16px/1.6 system-ui,sans-serif; max-width: 72rem; margin: 2rem auto; padding: 0 1rem; }}
 details {{ margin: .5rem 0; padding: .4rem .7rem; border: 1px solid #ccc; border-radius: .3rem; }}
+table {{ width: 100%; border-collapse: collapse; }}
+th, td {{ border: 1px solid #8794a5; padding: .5rem .75rem; text-align: left; }}
+th {{ background: #eaf0f7; color: #172b42; }}
 summary {{ cursor: pointer; }} pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 </style>
 <h1>Lemo 测试报告</h1>
 <p><strong>{escape(report['status'])}</strong> · 套件 {escape(report['suite'])}
  · 总耗时 {report.get('elapsed_seconds', 0)} 秒 · <a href="report.json">原始 JSON</a></p>
-<h2>分层摘要</h2><ul>{''.join(summary)}</ul>
+<h2>结果汇总</h2>
+<table><thead><tr>{columns}</tr></thead><tbody>{''.join(summary)}</tbody></table>
 <details><summary>运行信息与阶段耗时</summary><pre>{escape(json.dumps(metadata, ensure_ascii=False, indent=2))}</pre></details>
 {''.join(sections)}
 <h2>命令日志</h2><ul>{logs}</ul>

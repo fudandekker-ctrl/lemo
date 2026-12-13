@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/scheduler/stage_info.hpp"
 #include <chrono>
 #include <iostream>
@@ -69,7 +70,20 @@ void stage_info() {
     check(initial.attempt_number()==0 && !initial.task_metrics && initial.get_status_string()=="running","DAGScheduler SPARK-32920 initial/skipped-stage null-metrics oracle");
 }
 } // namespace
-int main() {
-    try { locations();rdd_info();stage_info();std::cout<<"Stage/RDD metadata and TaskLocation contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(StageMetadata, Locations) {
+    locations();
+}
+
+TEST(StageMetadata, RddInfo) {
+    rdd_info();
+}
+
+TEST(StageMetadata, StageInfo) {
+    stage_info();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

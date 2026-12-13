@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -135,8 +136,28 @@ void embedded_plan_boundary_and_protected_cache() {
     check(leaf->size_calls() == 1 && root->size_calls() == 1, "invalidation performs no estimation");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){first_configuration_and_invalidation(); failure_and_shared_subtree(); override_dispatch(); embedded_plan_boundary_and_protected_cache();});
-        std::cout << "LogicalPlanStats cache contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystLogicalPlanStats, FirstConfigurationAndInvalidation) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { first_configuration_and_invalidation(); });
+}
+
+TEST(CatalystLogicalPlanStats, FailureAndSharedSubtree) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { failure_and_shared_subtree(); });
+}
+
+TEST(CatalystLogicalPlanStats, OverrideDispatch) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { override_dispatch(); });
+}
+
+TEST(CatalystLogicalPlanStats, EmbeddedPlanBoundaryAndProtectedCache) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { embedded_plan_boundary_and_protected_cache(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

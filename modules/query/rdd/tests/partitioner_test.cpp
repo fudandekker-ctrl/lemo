@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "context_fixture.hpp"
 #include "lemo/rdd/partitioner.hpp"
 #include "lemo/rdd/range_partitioner.hpp"
@@ -169,7 +170,12 @@ void run() {
     }
 }
 } // namespace
-int main() {
-    try { run();std::cout<<"RDD Partitioner and ShuffleHandle source contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+
+TEST(RddPartitioner, PartitionerAndShuffleHandleIdentity) {
+    run();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -116,7 +117,29 @@ void unresolved_alias_function() {
     check(!changed->resolved(), "invoking callback alone is not analysis resolution");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { multiple_aliases(); unresolved_alias_function(); alias_helper_boundary(); }); host.collect(); host.close(); std::cout << "Unresolved alias descriptor contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystUnresolvedAlias, MultipleAliases) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { multiple_aliases(); });
+    host.collect();
+    host.close();
+}
+
+TEST(CatalystUnresolvedAlias, UnresolvedAliasFunction) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { unresolved_alias_function(); });
+    host.collect();
+    host.close();
+}
+
+TEST(CatalystUnresolvedAlias, AliasHelperBoundary) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) { alias_helper_boundary(); });
+    host.collect();
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

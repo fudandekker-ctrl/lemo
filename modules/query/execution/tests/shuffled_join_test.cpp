@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/joins/shuffled_join.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
@@ -199,4 +200,36 @@ void validate_real_join_contracts() {
 }
 
 }
-int main() { try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { distributions(); output_and_partitioning(); copying_and_explain(); validate_real_join_contracts(); }); host.collect(); host.close(); std::cout << "BaseJoinExec / ShuffledJoin planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(SparkShuffledJoin, Distributions) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { distributions(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkShuffledJoin, OutputAndPartitioning) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { output_and_partitioning(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkShuffledJoin, CopyingAndExplain) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { copying_and_explain(); });
+    host.collect();
+    host.close();
+}
+
+TEST(SparkShuffledJoin, ValidateRealJoinContracts) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) { validate_real_join_contracts(); });
+    host.collect();
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

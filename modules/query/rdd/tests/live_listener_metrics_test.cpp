@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/live_listener_bus_metrics.hpp"
 #include "lemo/rdd/spark_listener_bus.hpp"
 #include "lemo/configuration/internal_config.hpp"
@@ -138,7 +139,24 @@ void real_source_and_dispatch() {
     check(!root->get_gauges().get("LiveListenerBus.queue.shared.size"),"live Source removal is mirrored by key");
 }
 }
-int main() {
-    try { source_and_limits();actual_listener_consumer();failure_reentry_and_concurrency();real_source_and_dispatch();std::cout<<"LiveListenerBusMetrics Source/registry/timer contracts passed\n";return 0; }
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(LiveListenerMetrics, SourceAndLimits) {
+    source_and_limits();
+}
+
+TEST(LiveListenerMetrics, ActualListenerConsumer) {
+    actual_listener_consumer();
+}
+
+TEST(LiveListenerMetrics, FailureReentryAndConcurrency) {
+    failure_reentry_and_concurrency();
+}
+
+TEST(LiveListenerMetrics, RealSourceAndDispatch) {
+    real_source_and_dispatch();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

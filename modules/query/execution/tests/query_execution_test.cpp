@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -757,18 +758,88 @@ void retained_phases_after_collection() {
 }
 
 } // namespace qe_fixture
-int main() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
-            auto thread_context = lemo::util::ThreadContext::bind_root();
-            lemo::test::initialize_planner_conf();
-            qe_fixture::deep_native_rdd_admission();
-            qe_fixture::ordinary_preparation_entry_points();
-            qe_fixture::phases_and_clones(); qe_fixture::rdd_handoff(); qe_fixture::cached_failures();
-            qe_fixture::command_modes(); qe_fixture::normalization_and_lazy_detection(); qe_fixture::empty_cache_validation_boundary();
-        });
-        qe_fixture::retained_phases_after_collection();
-        qe_fixture::adaptive_context_cache_lifetime();
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(SparkQueryExecution, DeepNativeRddAdmission) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::deep_native_rdd_admission();
+    });
+}
+
+TEST(SparkQueryExecution, OrdinaryPreparationEntryPoints) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::ordinary_preparation_entry_points();
+    });
+}
+
+TEST(SparkQueryExecution, PhasesAndClones) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::phases_and_clones();
+    });
+}
+
+TEST(SparkQueryExecution, RddHandoff) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::rdd_handoff();
+    });
+}
+
+TEST(SparkQueryExecution, CachedFailures) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::cached_failures();
+    });
+}
+
+TEST(SparkQueryExecution, CommandModes) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::command_modes();
+    });
+}
+
+TEST(SparkQueryExecution, NormalizationAndLazyDetection) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::normalization_and_lazy_detection();
+    });
+}
+
+TEST(SparkQueryExecution, EmptyCacheValidationBoundary) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        qe_fixture::empty_cache_validation_boundary();
+    });
+}
+
+TEST(SparkQueryExecution, RetainedPhasesAfterCollection) {
+    qe_fixture::retained_phases_after_collection();
+}
+
+TEST(SparkQueryExecution, AdaptiveContextCacheLifetime) {
+    qe_fixture::adaptive_context_cache_lifetime();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

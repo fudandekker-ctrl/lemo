@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -104,8 +105,21 @@ void source_elimination_and_original_batch() {
     rejects([&]{rule->apply(nullptr);},"null EliminateEventTimeWatermark");
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){metadata_and_source_delay();source_elimination_and_original_batch();});host.close(); }
-    catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
-    return 0;
+
+TEST(CatalystEventTimeWatermark, MetadataAndSourceDelay) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { metadata_and_source_delay(); });
+    host.close();
+}
+
+TEST(CatalystEventTimeWatermark, SourceEliminationAndOriginalBatch) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { source_elimination_and_original_batch(); });
+    host.close();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

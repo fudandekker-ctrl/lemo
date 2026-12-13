@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -111,8 +112,23 @@ void context_dispatch_and_runner() {
     check(runner->apply(plan) == plan && following->calls() == 2,"same rule handles a later ordinary query without retained context");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){no_inherited_default();unsupported_metadata_domains();context_dispatch_and_runner();}); }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
-    return 0;
+
+TEST(CatalystDefaultCollation, NoInheritedDefault) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { no_inherited_default(); });
+}
+
+TEST(CatalystDefaultCollation, UnsupportedMetadataDomains) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { unsupported_metadata_domains(); });
+}
+
+TEST(CatalystDefaultCollation, ContextDispatchAndRunner) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { context_dispatch_and_runner(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../src/catalyst_ingress/catalyst_integer_series.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
@@ -8789,97 +8790,198 @@ void source_free(d::Connection &connection) {
     auto alias=planning_cast<const c::Alias>(project->project_list()[0]);auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(alias->child());check(native->GetReturnType()==d::LogicalType::BIGINT,"source-free literal consumed by native compiler");
 }
 }
-int main(int argc,char **argv) {
-    try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
-        const bool grouping_only=argc==2 && std::string(argv[1])=="--grouping";
-        const bool windows_only=argc==2 && std::string(argv[1])=="--window-controls";
-        const bool ordinal_series_only=argc==2 && std::string(argv[1])=="--ordinal-series";
-        if(argc!=1 && !types_only && !grouping_only && !windows_only && !ordinal_series_only)
-            throw std::invalid_argument("expected --type-coercion, --grouping, --window-controls, --ordinal-series or no arguments");
+
+namespace {
+struct IngressFixture {
+    d::DuckDB database{nullptr};
+    d::Connection connection{database};
+    execution::PlanningHeapHost host;
+
+    IngressFixture() {
+        lemo::initialize_builtin_identities(connection);
+    }
+};
+
+class CatalystIngressCase : public testing::Test {
+public:
+    using Scenario = void (*)(IngressFixture &);
+
+    explicit CatalystIngressCase(Scenario scenario) : scenario_(scenario) {}
+
+    static void SetUpTestSuite() {
         sql::internal::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
-        d::DuckDB database(nullptr);d::Connection connection(database); lemo::initialize_builtin_identities(connection); execution::PlanningHeapHost host; host.invoke([&](Access &) {
-            if(ordinal_series_only) {
-                ordinal_series_lp_ingress(NativePlanningConnection::create(std::make_unique<d::Connection>(database)));
-                return;
-            }
-            if(grouping_only) { grouping_lp_ingress(connection); return; }
-            if(windows_only) {
-                controlled_value_window_lp_ingress(connection);
-                return;
-            }
-            const std::pair<const char *, void (*)(d::Connection &)> type_cases[] = {
-                {"range_expression_lp_construction", range_expression_lp_construction},
-                {"duckdb_aggregate_output_types", duckdb_aggregate_output_types},
-                {"duckdb_comparison_coercion", duckdb_comparison_coercion},
-                {"duckdb_set_common_types", duckdb_set_common_types},
-                {"duckdb_subquery_comparison_coercion", duckdb_subquery_comparison_coercion},
-                {"quantified_predicate_lp_ingress", quantified_predicate_lp_ingress},
-                {"ordered_quantified_lp_ingress", ordered_quantified_lp_ingress},
-                {"total_leaf_quantified_lp_ingress", total_leaf_quantified_lp_ingress},
-                {"conditional_result_types", conditional_result_types},
-                {"in_list_lp_ingress", in_list_lp_ingress},
-                {"repeat_lp_ingress", repeat_lp_ingress},
-                {"instr_lp_ingress", instr_lp_ingress},
-                {"replace_lp_ingress", replace_lp_ingress},
-                {"trim_lp_ingress", trim_lp_ingress},
-                {"ltrim_lp_ingress", ltrim_lp_ingress},
-                {"rtrim_lp_ingress", rtrim_lp_ingress},
-                {"lpad_lp_ingress", lpad_lp_ingress},
-                {"rpad_lp_ingress", rpad_lp_ingress},
-                {"left_lp_ingress", left_lp_ingress},
-                {"right_lp_ingress", right_lp_ingress},
-                {"reverse_lp_ingress", reverse_lp_ingress},
-                {"concat_ws_lp_ingress", concat_ws_lp_ingress},
-                {"date_extract_lp_ingress", date_extract_lp_ingress},
-                {"interval_extract_lp_binding", interval_extract_lp_binding},
-                {"trunc_lp_ingress", trunc_lp_ingress},
-                {"remainder_lp_ingress", remainder_lp_ingress},
-                {"case_conversion_lp_ingress", case_conversion_lp_ingress},
-                {"text_length_lp_ingress", text_length_lp_ingress},
-                {"concat_lp_ingress", concat_lp_ingress},
-                {"like_lp_ingress", like_lp_ingress},
-                {"substring_lp_ingress", substring_lp_ingress},
-                {"nullif_lp_ingress", nullif_lp_ingress},
-                {"least_lp_ingress", least_lp_ingress},
-                {"greatest_lp_ingress", greatest_lp_ingress},
-                {"ascii_lp_ingress", ascii_lp_ingress},
-                {"chr_lp_ingress", chr_lp_ingress},
-                {"floor_lp_ingress", floor_lp_ingress},
-                {"ceil_lp_ingress", ceil_lp_ingress},
-                {"sign_lp_ingress", sign_lp_ingress},
-                {"sqrt_lp_ingress", sqrt_lp_ingress},
-                {"cbrt_lp_ingress", cbrt_lp_ingress},
-                {"exp_lp_ingress", exp_lp_ingress},
-                {"round_lp_ingress", round_lp_ingress},
-                {"round_control_lp_ingress", round_control_lp_ingress},
-                {"ln_lp_ingress", ln_lp_ingress},
-                {"log10_lp_ingress", log10_lp_ingress},
-                {"logarithm_lp_ingress", logarithm_lp_ingress},
-                {"power_lp_ingress", power_lp_ingress},
-            };
-            for (const auto &[name, run] : type_cases) {
-                try {
-                    run(connection);
-                } catch (const std::exception &error) {
-                    throw std::runtime_error(std::string(name) + ": " + error.what());
-                }
-            }
-            if(types_only)return;
-            const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"ordinal_lateral_lp_ingress",ordinal_lateral_lp_ingress},{"scalar_project_set_lp_ingress",scalar_project_set_lp_ingress},{"arithmetic_project_set_lp_ingress",arithmetic_project_set_lp_ingress},{"layered_project_set_lp_ingress",layered_project_set_lp_ingress},{"parallel_project_set_lp_ingress",parallel_project_set_lp_ingress},{"parallel_ordinal_input_lp_ingress",parallel_ordinal_input_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
-                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"sample_lp_ingress",sample_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
-                {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
-                {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
-                {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"navigation_constant_frame_lp_ingress",navigation_constant_frame_lp_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"excluded_window_lp_ingress",excluded_window_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"total_constant_frame_lp_ingress",total_constant_frame_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"typed_range_window_lp_ingress",typed_range_window_lp_ingress},{"total_constant_range_lp_ingress",total_constant_range_lp_ingress},{"calendar_range_window_lp_ingress",calendar_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
-                {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
-                 {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
-            std::string failures;
-            try { ordinal_series_lp_ingress(NativePlanningConnection::create(std::make_unique<d::Connection>(database))); }
-            catch(const std::exception &error) { failures+=std::string("ordinal_series_lp_ingress: ")+error.what()+"\n"; }
-            for(const auto &test:cases)try { test.second(connection); }
-            catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
-            if(!failures.empty())throw std::runtime_error(failures);
-        }); if(!types_only && !grouping_only && !windows_only && !ordinal_series_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
-    catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+        fixture_ = std::make_unique<IngressFixture>();
+    }
+
+    static void TearDownTestSuite() {
+        auto fixture = std::move(fixture_);
+        if (fixture) {
+            fixture->host.close();
+        }
+    }
+
+private:
+    void TestBody() override {
+        scenario_(*fixture_);
+    }
+
+    Scenario scenario_;
+    static inline std::unique_ptr<IngressFixture> fixture_;
+};
+
+void register_ingress(const char *name, CatalystIngressCase::Scenario scenario) {
+    testing::RegisterTest("CatalystQueryIngress", name, nullptr, nullptr, __FILE__, __LINE__,
+        [scenario]() -> CatalystIngressCase * { return new CatalystIngressCase(scenario); });
+}
+
+template<void (*Scenario)(d::Connection &)>
+void run_on_owner(IngressFixture &fixture) {
+    fixture.host.invoke([&](Access &) { Scenario(fixture.connection); });
+}
+
+void register_ingress_cases() {
+    register_ingress("type_range_expression_lp_construction", run_on_owner<range_expression_lp_construction>);
+    register_ingress("type_duckdb_aggregate_output_types", run_on_owner<duckdb_aggregate_output_types>);
+    register_ingress("type_duckdb_comparison_coercion", run_on_owner<duckdb_comparison_coercion>);
+    register_ingress("type_duckdb_set_common_types", run_on_owner<duckdb_set_common_types>);
+    register_ingress("type_duckdb_subquery_comparison_coercion", run_on_owner<duckdb_subquery_comparison_coercion>);
+    register_ingress("type_quantified_predicate_lp_ingress", run_on_owner<quantified_predicate_lp_ingress>);
+    register_ingress("type_ordered_quantified_lp_ingress", run_on_owner<ordered_quantified_lp_ingress>);
+    register_ingress("type_total_leaf_quantified_lp_ingress", run_on_owner<total_leaf_quantified_lp_ingress>);
+    register_ingress("type_conditional_result_types", run_on_owner<conditional_result_types>);
+    register_ingress("type_in_list_lp_ingress", run_on_owner<in_list_lp_ingress>);
+    register_ingress("type_repeat_lp_ingress", run_on_owner<repeat_lp_ingress>);
+    register_ingress("type_instr_lp_ingress", run_on_owner<instr_lp_ingress>);
+    register_ingress("type_replace_lp_ingress", run_on_owner<replace_lp_ingress>);
+    register_ingress("type_trim_lp_ingress", run_on_owner<trim_lp_ingress>);
+    register_ingress("type_ltrim_lp_ingress", run_on_owner<ltrim_lp_ingress>);
+    register_ingress("type_rtrim_lp_ingress", run_on_owner<rtrim_lp_ingress>);
+    register_ingress("type_lpad_lp_ingress", run_on_owner<lpad_lp_ingress>);
+    register_ingress("type_rpad_lp_ingress", run_on_owner<rpad_lp_ingress>);
+    register_ingress("type_left_lp_ingress", run_on_owner<left_lp_ingress>);
+    register_ingress("type_right_lp_ingress", run_on_owner<right_lp_ingress>);
+    register_ingress("type_reverse_lp_ingress", run_on_owner<reverse_lp_ingress>);
+    register_ingress("type_concat_ws_lp_ingress", run_on_owner<concat_ws_lp_ingress>);
+    register_ingress("type_date_extract_lp_ingress", run_on_owner<date_extract_lp_ingress>);
+    register_ingress("type_interval_extract_lp_binding", run_on_owner<interval_extract_lp_binding>);
+    register_ingress("type_trunc_lp_ingress", run_on_owner<trunc_lp_ingress>);
+    register_ingress("type_remainder_lp_ingress", run_on_owner<remainder_lp_ingress>);
+    register_ingress("type_case_conversion_lp_ingress", run_on_owner<case_conversion_lp_ingress>);
+    register_ingress("type_text_length_lp_ingress", run_on_owner<text_length_lp_ingress>);
+    register_ingress("type_concat_lp_ingress", run_on_owner<concat_lp_ingress>);
+    register_ingress("type_like_lp_ingress", run_on_owner<like_lp_ingress>);
+    register_ingress("type_substring_lp_ingress", run_on_owner<substring_lp_ingress>);
+    register_ingress("type_nullif_lp_ingress", run_on_owner<nullif_lp_ingress>);
+    register_ingress("type_least_lp_ingress", run_on_owner<least_lp_ingress>);
+    register_ingress("type_greatest_lp_ingress", run_on_owner<greatest_lp_ingress>);
+    register_ingress("type_ascii_lp_ingress", run_on_owner<ascii_lp_ingress>);
+    register_ingress("type_chr_lp_ingress", run_on_owner<chr_lp_ingress>);
+    register_ingress("type_floor_lp_ingress", run_on_owner<floor_lp_ingress>);
+    register_ingress("type_ceil_lp_ingress", run_on_owner<ceil_lp_ingress>);
+    register_ingress("type_sign_lp_ingress", run_on_owner<sign_lp_ingress>);
+    register_ingress("type_sqrt_lp_ingress", run_on_owner<sqrt_lp_ingress>);
+    register_ingress("type_cbrt_lp_ingress", run_on_owner<cbrt_lp_ingress>);
+    register_ingress("type_exp_lp_ingress", run_on_owner<exp_lp_ingress>);
+    register_ingress("type_round_lp_ingress", run_on_owner<round_lp_ingress>);
+    register_ingress("type_round_control_lp_ingress", run_on_owner<round_control_lp_ingress>);
+    register_ingress("type_ln_lp_ingress", run_on_owner<ln_lp_ingress>);
+    register_ingress("type_log10_lp_ingress", run_on_owner<log10_lp_ingress>);
+    register_ingress("type_logarithm_lp_ingress", run_on_owner<logarithm_lp_ingress>);
+    register_ingress("type_power_lp_ingress", run_on_owner<power_lp_ingress>);
+
+    register_ingress("ordinal_series_lp_ingress", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            ordinal_series_lp_ingress(
+                NativePlanningConnection::create(std::make_unique<d::Connection>(fixture.database)));
+        });
+    });
+    register_ingress("integer_series_generator_lp_contract", run_on_owner<integer_series_generator_lp_contract>);
+    register_ingress("project_set_lp_ingress", run_on_owner<project_set_lp_ingress>);
+    register_ingress("row_project_set_lp_ingress", run_on_owner<row_project_set_lp_ingress>);
+    register_ingress("ordinal_lateral_lp_ingress", run_on_owner<ordinal_lateral_lp_ingress>);
+    register_ingress("scalar_project_set_lp_ingress", run_on_owner<scalar_project_set_lp_ingress>);
+    register_ingress("arithmetic_project_set_lp_ingress", run_on_owner<arithmetic_project_set_lp_ingress>);
+    register_ingress("layered_project_set_lp_ingress", run_on_owner<layered_project_set_lp_ingress>);
+    register_ingress("parallel_project_set_lp_ingress", run_on_owner<parallel_project_set_lp_ingress>);
+    register_ingress("parallel_ordinal_input_lp_ingress", run_on_owner<parallel_ordinal_input_lp_ingress>);
+    register_ingress("grouping_lp_ingress", run_on_owner<grouping_lp_ingress>);
+    register_ingress("values_lp_ingress", run_on_owner<values_lp_ingress>);
+    register_ingress("zero_column_project", run_on_owner<zero_column_project>);
+    register_ingress("prepared_fixed_projection_closure", run_on_owner<prepared_fixed_projection_closure>);
+    register_ingress("scan_filter_project", run_on_owner<scan_filter_project>);
+    register_ingress("materialized_cte_lp_ingress", run_on_owner<materialized_cte_lp_ingress>);
+    register_ingress("recursive_cte_lp_ingress", run_on_owner<recursive_cte_lp_ingress>);
+    register_ingress("sample_lp_ingress", run_on_owner<sample_lp_ingress>);
+    register_ingress("selection_lp_ingress", run_on_owner<selection_lp_ingress>);
+    register_ingress("terminal_clauses", run_on_owner<terminal_clauses>);
+    register_ingress("frozen_slice_counts", run_on_owner<frozen_slice_counts>);
+    register_ingress("expression_slice_counts", run_on_owner<expression_slice_counts>);
+    register_ingress("arithmetic_terminal_order", run_on_owner<arithmetic_terminal_order>);
+    register_ingress("arithmetic_project", run_on_owner<arithmetic_project>);
+    register_ingress("arithmetic_filter", run_on_owner<arithmetic_filter>);
+    register_ingress("arithmetic_filter_scope", run_on_owner<arithmetic_filter_scope>);
+    register_ingress("typed_scalar_closure", run_on_owner<typed_scalar_closure>);
+    register_ingress("arithmetic_sort_preparation", run_on_owner<arithmetic_sort_preparation>);
+    register_ingress("hidden_terminal_order", run_on_owner<hidden_terminal_order>);
+    register_ingress("joins", run_on_owner<joins>);
+    register_ingress("merged_join_columns", run_on_owner<merged_join_columns>);
+    register_ingress("aggregates", run_on_owner<aggregates>);
+    register_ingress("window_terminal_ingress", run_on_owner<window_terminal_ingress>);
+    register_ingress("window_child_ingress", run_on_owner<window_child_ingress>);
+    register_ingress("ranking_window_ingress", run_on_owner<ranking_window_ingress>);
+    register_ingress("navigation_constant_frame_lp_ingress", run_on_owner<navigation_constant_frame_lp_ingress>);
+    register_ingress("controlled_value_window_lp_ingress", run_on_owner<controlled_value_window_lp_ingress>);
+    register_ingress("first_last_value_lp_ingress", run_on_owner<first_last_value_lp_ingress>);
+    register_ingress("window_function_lp_ingress", run_on_owner<window_function_lp_ingress>);
+    register_ingress("excluded_window_lp_ingress", run_on_owner<excluded_window_lp_ingress>);
+    register_ingress("static_rows_window_lp_ingress", run_on_owner<static_rows_window_lp_ingress>);
+    register_ingress("typed_rows_window_lp_ingress", run_on_owner<typed_rows_window_lp_ingress>);
+    register_ingress("total_constant_frame_lp_ingress", run_on_owner<total_constant_frame_lp_ingress>);
+    register_ingress("groups_window_lp_ingress", run_on_owner<groups_window_lp_ingress>);
+    register_ingress("groups_null_offsets", run_on_owner<groups_null_offsets>);
+    register_ingress("frozen_range_window_lp_ingress", run_on_owner<frozen_range_window_lp_ingress>);
+    register_ingress("typed_range_window_lp_ingress", run_on_owner<typed_range_window_lp_ingress>);
+    register_ingress("total_constant_range_lp_ingress", run_on_owner<total_constant_range_lp_ingress>);
+    register_ingress("calendar_range_window_lp_ingress", run_on_owner<calendar_range_window_lp_ingress>);
+    register_ingress("null_range_window_lp_ingress", run_on_owner<null_range_window_lp_ingress>);
+    register_ingress("window_scope_lp_ingress", run_on_owner<window_scope_lp_ingress>);
+    register_ingress("partitioned_ranking_window_ingress", run_on_owner<partitioned_ranking_window_ingress>);
+    register_ingress("expression_subquery_ingress", run_on_owner<expression_subquery_ingress>);
+    register_ingress("native_subquery_output_types", run_on_owner<native_subquery_output_types>);
+    register_ingress("lateral_lp_ingress", run_on_owner<lateral_lp_ingress>);
+    register_ingress("lateral_values_lp_ingress", run_on_owner<lateral_values_lp_ingress>);
+    register_ingress("nested_outer_scope_ingress", run_on_owner<nested_outer_scope_ingress>);
+    register_ingress("set_native_return_bridge", run_on_owner<set_native_return_bridge>);
+    register_ingress("union_native_return_bridge", run_on_owner<union_native_return_bridge>);
+    register_ingress("union_aggregate_consumers", run_on_owner<union_aggregate_consumers>);
+    register_ingress("union_window_consumers", run_on_owner<union_window_consumers>);
+    register_ingress("union_join_consumers", run_on_owner<union_join_consumers>);
+    register_ingress("source_free", run_on_owner<source_free>);
+
+    register_ingress("read_provider", [](IngressFixture &fixture) {
+        read_provider(fixture.host, fixture.connection);
+    });
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    register_ingress_cases();
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--type-coercion") {
+            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.type_*";
+        } else if (mode == "--grouping") {
+            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.grouping_lp_ingress";
+        } else if (mode == "--window-controls") {
+            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.controlled_value_window_lp_ingress";
+        } else if (mode == "--ordinal-series") {
+            testing::GTEST_FLAG(filter) = "CatalystQueryIngress.ordinal_series_lp_ingress";
+        } else {
+            return 1;
+        }
+    } else if (argc != 1) {
+        return 1;
+    }
+    return RUN_ALL_TESTS();
 }

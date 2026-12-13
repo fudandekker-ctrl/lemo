@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 // Real cppgc host contract; no LogicalPlan/PhysicalPlan migration is claimed.
 #include "lemo/execution/planning_heap.hpp"
 #include <atomic>
@@ -1126,8 +1127,80 @@ void dispatcher_invocation_queues_after_collection() {
     host.close();
 }
 } // namespace
-int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); indexed_mixin_lookup_and_collection(); shared_frame_pins_and_slot_growth(); current_frames_and_mixin_views(); opaque_object_identity_keys(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); dispatcher_invocation_queues_after_collection(); }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
-    return 0;
+
+TEST(PlanningHeap, ConcurrentProcessHosts) {
+    concurrent_process_hosts();
+}
+
+TEST(PlanningHeap, PreparedConstructionContract) {
+    prepared_construction_contract();
+}
+
+TEST(PlanningHeap, CyclesAndOpaqueRoots) {
+    cycles_and_opaque_roots();
+}
+
+TEST(PlanningHeap, BorrowedLifetimeAndRejection) {
+    borrowed_lifetime_and_rejection();
+}
+
+TEST(PlanningHeap, ManagedAllocationLayoutGate) {
+    managed_allocation_layout_gate();
+}
+
+TEST(PlanningHeap, IndexedMixinLookupAndCollection) {
+    indexed_mixin_lookup_and_collection();
+}
+
+TEST(PlanningHeap, SharedFramePinsAndSlotGrowth) {
+    shared_frame_pins_and_slot_growth();
+}
+
+TEST(PlanningHeap, CurrentFramesAndMixinViews) {
+    current_frames_and_mixin_views();
+}
+
+TEST(PlanningHeap, OpaqueObjectIdentityKeys) {
+    opaque_object_identity_keys();
+}
+
+TEST(PlanningHeap, HostServiceRoots) {
+    host_service_roots();
+}
+
+TEST(PlanningHeap, CopyableFrameProtocol) {
+    copyable_frame_protocol();
+}
+
+TEST(PlanningHeap, ExplicitRootOperations) {
+    explicit_root_operations();
+}
+
+TEST(PlanningHeap, FrameExceptionInvalidatesEscapes) {
+    frame_exception_invalidates_escapes();
+}
+
+TEST(PlanningHeap, CaptureAndFinalizerBoundaries) {
+    capture_and_finalizer_boundaries();
+}
+
+TEST(PlanningHeap, FacadeAndAdmittedLifetimes) {
+    facade_and_admitted_lifetimes();
+}
+
+TEST(PlanningHeap, DispatcherLeaseLifetimes) {
+    dispatcher_lease_lifetimes();
+}
+
+TEST(PlanningHeap, DispatcherCleanupQueuesAfterCollection) {
+    dispatcher_cleanup_queues_after_collection();
+}
+
+TEST(PlanningHeap, DispatcherInvocationQueuesAfterCollection) {
+    dispatcher_invocation_queues_after_collection();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

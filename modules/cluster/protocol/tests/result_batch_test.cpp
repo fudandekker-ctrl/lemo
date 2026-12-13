@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include <functional>
@@ -10,7 +11,8 @@ void rejects_batch(const wire::ResultBatch &batch,const ResultLimits &limits) {
     rejects([&]{protobuf::validate_result_batch(batch,limits);});
     rejects([&]{protobuf::from_wire(batch,limits);});
 }
-int main() {
+
+static int run_contract() {
     try {
         ResultLimits limits{3,256};ResultBatch batch;batch.sequence=UINT64_MAX;batch.columns=3;batch.end=true;
         batch.rows={{{},"",std::string("a\0b",3)},{"你好\n\"\\","-9223372036854775808","2026-10-23"}};
@@ -61,5 +63,18 @@ int main() {
         descriptor.schema[0].name=std::string(16385,'x');rejects([&]{protobuf::to_wire(descriptor);});
         rejects([&]{limits={0,256};limits.validate();});
         std::cout<<"PASS typed result messages, exact bytes, NULL/empty/binary Unicode values\n";
-    } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
+    } catch(const std::exception &error) {ADD_FAILURE() <<error.what()<<'\n';return 1;}
+    return 0;
+}
+
+TEST(ResultBatch, TypedCellBoundsAndResultBatchEncoding) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

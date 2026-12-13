@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/configuration/internal_config.hpp"
 #include "lemo/configuration/python_config.hpp"
 #include "lemo/configuration/tests_config.hpp"
@@ -5,7 +6,6 @@
 #include "lemo/configuration/config_builder.hpp"
 #include "lemo/configuration/spark_conf.hpp"
 #include <exception>
-#include <iostream>
 #include <thread>
 #include <vector>
 namespace c = lemo::internal::config;
@@ -92,12 +92,29 @@ void poisoned(bool python) {
     if (python) check(c::Package::get().executor_cores->key == "spark.executor.cores", "separate source module remains independently usable");
     else check(c::Python::get().pyspark_executor_memory->key == "spark.executor.pyspark.memory", "failed Package does not poison independent Python module");
 }
+TEST(ConfigModule, NormalInitialization) {
+    normal();
+}
+
+TEST(ConfigModule, PackageInitializationFailure) {
+    poisoned(false);
+}
+
+TEST(ConfigModule, PythonInitializationFailure) {
+    poisoned(true);
+}
+
 int main(int argc, char **argv) {
-    try {
-        if (argc == 1) normal();
-        else if (std::string(argv[1]) == "package-failure") poisoned(false);
-        else if (std::string(argv[1]) == "python-failure") poisoned(true);
-        else throw std::invalid_argument("unknown config module scenario");
-        std::cout << "configuration module contracts passed\n"; return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << "\n"; return 1; }
+    lemo::test::initialize_googletest(argc, argv);
+    // Each scenario needs a fresh process because initialization is cached.
+    if (argc == 1 && testing::GTEST_FLAG(filter) == "*") {
+        testing::GTEST_FLAG(filter) = "ConfigModule.NormalInitialization";
+    } else if (argc == 2 && std::string(argv[1]) == "package-failure") {
+        testing::GTEST_FLAG(filter) = "ConfigModule.PackageInitializationFailure";
+    } else if (argc == 2 && std::string(argv[1]) == "python-failure") {
+        testing::GTEST_FLAG(filter) = "ConfigModule.PythonInitializationFailure";
+    } else if (argc != 1) {
+        return 1;
+    }
+    return RUN_ALL_TESTS();
 }

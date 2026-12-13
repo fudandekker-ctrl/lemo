@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/exponentially_decaying_reservoir.hpp"
 #include "lemo/rdd/listener_bus.hpp"
 #include "lemo/rdd/listener_timer.hpp"
@@ -297,10 +298,36 @@ void real_listener_consumer() {
         "real ListenerBus callbacks consume actual Timer Context/Histogram/Meter/priority reservoir including failed callback finally");
 }
 }
-int main() {
-    try {
-        weighted_snapshot_contracts();timer_update_contracts();timer_context_contracts();reservoir_contracts();
-        reservoir_reentry_and_failure();concurrent_rescale();real_listener_consumer();
-        std::cout << "Timer/Histogram/weighted reservoir contracts passed\n";return 0;
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
+
+TEST(MetricTimerSampling, WeightedSnapshotContracts) {
+    weighted_snapshot_contracts();
+}
+
+TEST(MetricTimerSampling, TimerUpdateContracts) {
+    timer_update_contracts();
+}
+
+TEST(MetricTimerSampling, TimerContextContracts) {
+    timer_context_contracts();
+}
+
+TEST(MetricTimerSampling, ReservoirContracts) {
+    reservoir_contracts();
+}
+
+TEST(MetricTimerSampling, ReservoirReentryAndFailure) {
+    reservoir_reentry_and_failure();
+}
+
+TEST(MetricTimerSampling, ConcurrentRescale) {
+    concurrent_rescale();
+}
+
+TEST(MetricTimerSampling, RealListenerConsumer) {
+    real_listener_consumer();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -174,16 +175,45 @@ void lateral_pipeline(const DecorrelateInnerQueryServices&s){
  rejects([&]{make<PullupCorrelatedPredicates>(s)->apply(nullptr);},"null pull-up plan rejected");rejects([&]{make<RewriteLateralSubquery>(s.domain)->apply(nullptr);},"null lateral plan rejected");
 }
 }
-int main(){
-    lemo::test::initialize_planner_conf();try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));auto owner=lease.get();
- lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
- auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
- using BackendCaptures=std::tuple<PlanningBorrow<const lemo::NativeSetOperationBackend>>;
- s.domain.bind_comparison=closure<CorrelationComparisonBinder>(BackendCaptures{backend},[](PlanningOwnerAccess &,const BackendCaptures &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
- using EvalCaptures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
- auto evaluator=closure<ConstantEvaluator>(EvalCaptures{qualify_native(lease)},[](PlanningOwnerAccess &,const EvalCaptures &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
- using ZeroEvaluator=decltype(s.eval_aggregate_on_zero_tuples);
- s.eval_aggregate_on_zero_tuples=closure<ZeroEvaluator>(std::tuple{evaluator},[](PlanningOwnerAccess &,const std::tuple<ConstantEvaluator> &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
- expression_families(*owner,s);legacy_and_join_options(s);aggregate_flags(*owner,s);lateral_pipeline(s);
- });std::cout<<"Correlated predicate pull-up and lateral consumer contracts passed\n";return 0;
-}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    duckdb::DuckDB db(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+    auto owner=lease.get();
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
+        using BackendCaptures=std::tuple<PlanningBorrow<const lemo::NativeSetOperationBackend>>;
+        s.domain.bind_comparison=closure<CorrelationComparisonBinder>(BackendCaptures{backend},[](PlanningOwnerAccess &,const BackendCaptures &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
+        using EvalCaptures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+        auto evaluator=closure<ConstantEvaluator>(EvalCaptures{qualify_native(lease)},[](PlanningOwnerAccess &,const EvalCaptures &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
+        using ZeroEvaluator=decltype(s.eval_aggregate_on_zero_tuples);
+        s.eval_aggregate_on_zero_tuples=closure<ZeroEvaluator>(std::tuple{evaluator},[](PlanningOwnerAccess &,const std::tuple<ConstantEvaluator> &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
+        scenario(owner, s);
+    });
+}
+} // namespace
+
+TEST(PullupSubqueries, ExpressionFamilies) {
+    with_fixture([](const auto &owner, auto &s) { expression_families(*owner,s); });
+}
+
+TEST(PullupSubqueries, LegacyAndJoinOptions) {
+    with_fixture([](const auto &, auto &s) { legacy_and_join_options(s); });
+}
+
+TEST(PullupSubqueries, AggregateFlags) {
+    with_fixture([](const auto &owner, auto &s) { aggregate_flags(*owner,s); });
+}
+
+TEST(PullupSubqueries, LateralPipeline) {
+    with_fixture([](const auto &, auto &s) { lateral_pipeline(s); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

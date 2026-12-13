@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -607,8 +608,48 @@ void expression_field_contracts() {
     rejects([&] { ExpressionFieldRewriter too_many(replacement); too_many.require_consumed(); }, "unused");
 }
 } // namespace
-int main() {
+
+TEST(CatalystQueryPlan, BasicContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { basic_contracts(); });
+}
+
+TEST(CatalystQueryPlan, SubqueryContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { subquery_contracts(); });
+}
+
+TEST(CatalystQueryPlan, OutputRewriteContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { output_rewrite_contracts(); });
+}
+
+TEST(CatalystQueryPlan, CanonicalizationContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { canonicalization_contracts(); });
+}
+
+TEST(CatalystQueryPlan, ActualQueryPlanCacheContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { actual_query_plan_cache_contracts(); });
+}
+
+TEST(CatalystQueryPlan, ExpressionFieldContracts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { expression_field_contracts(); });
+}
+
+TEST(CatalystQueryPlan, ActualQueryPlanOwnerConcurrency) {
+    lemo::execution::PlanningHeapHost host;
+    actual_query_plan_owner_concurrency(host);
+}
+
+TEST(CatalystQueryPlan, LazyContracts) {
+    lazy_contracts();
+}
+
+int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){basic_contracts(); subquery_contracts(); output_rewrite_contracts(); canonicalization_contracts(); actual_query_plan_cache_contracts(); expression_field_contracts();});actual_query_plan_owner_concurrency(host);lazy_contracts(); std::cout << "QueryPlan contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

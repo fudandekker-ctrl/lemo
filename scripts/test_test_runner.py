@@ -1245,7 +1245,7 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands)-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition'})
+        self.assertEqual(set(selected['main']), set(commands)-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])
@@ -1609,6 +1609,36 @@ class Contracts(unittest.TestCase):
             self.assertEqual([r['status'] for r in actual], ['skipped', 'failed', 'not-run'])
             path.write_text('<truncated')
             self.assertEqual(runner.junit_results(path, 'main', ['missing'])[0]['status'], 'not-run')
+
+    def test_googletest_failure_is_visible_in_html(self):
+        from html_test_report import render
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            path = output / 'catalyst_eliminate_limits_test.xml'
+            path.write_text(
+                '<testsuites><testsuite>'
+                '<testcase classname="EliminateLimits" name="BoundsAndZero" status="run"/>'
+                '<testcase classname="EliminateLimits" name="Combinations" status="run">'
+                '<failure message="expected bound &lt; 10"/></testcase>'
+                '<testcase classname="EliminateLimits" name="Failures" status="notrun"/>'
+                '</testsuite></testsuites>'
+            )
+            cases = runner.googletest_cases(path)
+            self.assertEqual([case['status'] for case in cases], ['passed', 'failed', 'not-run'])
+            report = {
+                'status': 'failed', 'suite': 'ut', 'commands': [],
+                'selection': {'main': ['catalyst_eliminate_limits', 'legacy']},
+                'layers': {'catalyst_eliminate_limits': 'ut', 'legacy': 'ut'},
+                'results': [{'namespace': 'main', 'name': 'catalyst_eliminate_limits',
+                             'status': 'failed', 'case_results': cases, 'case_log': str(path)}],
+            }
+            html = render(report, output)
+            self.assertIn('EliminateLimits.Combinations · 失败', html)
+            self.assertIn('expected bound &lt; 10', html)
+            self.assertIn('<td>UT</td><td>2</td><td>1</td><td>3</td><td>1</td><td>1</td><td>0</td><td>1</td>', html)
+            path.write_text('<truncated')
+            self.assertEqual(runner.googletest_cases(path), [])
 
 
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ctest') and shutil.which('ninja'), 'CMake/CTest/Ninja required')

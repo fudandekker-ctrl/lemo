@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/limit_push_down.hpp"
 #include "lemo/catalyst/optimizer/constant_folding.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -178,9 +179,36 @@ void native_offset(lemo::NativePlanningConnection lease) {
     rejects([&]{ compiler.evaluate_constant(expression); },"nested generated ANSI overflow propagates from DuckDB");
 }
 }
-int main() {
-    try { duckdb::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){bounds_and_union();joins();aggregate_one();native_offset(lease);});
-        std::cout << "LimitPushDown contracts and native Add passed\n";return 0;
-    } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+
+namespace {
+template<class Scenario>
+void with_fixture(Scenario scenario) {
+    duckdb::DuckDB database(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) {
+        scenario(lease);
+    });
+}
+} // namespace
+
+TEST(LimitPushDown, BoundsAndUnion) {
+    with_fixture([](auto &) { bounds_and_union(); });
+}
+
+TEST(LimitPushDown, Joins) {
+    with_fixture([](auto &) { joins(); });
+}
+
+TEST(LimitPushDown, AggregateOne) {
+    with_fixture([](auto &) { aggregate_one(); });
+}
+
+TEST(LimitPushDown, NativeOffset) {
+    with_fixture([](auto &lease) { native_offset(lease); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

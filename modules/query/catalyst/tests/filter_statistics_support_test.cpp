@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/stats_estimation/column_stats_map.hpp"
 #include "lemo/catalyst/plans/logical/stats_estimation/value_interval.hpp"
 #include <cmath>
@@ -120,4 +121,33 @@ void floating_interval_language_primitives(){
     N infinity(0,std::numeric_limits<double>::infinity());check(V::is_intersected(infinity,infinity),"infinite Double interval language primitive");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){column_map_source_facts();column_map_updates_and_scaling();interval_source_dispatch();native_conversion_contract();floating_interval_language_primitives();});std::cout<<"ColumnStatsMap ValueInterval and native bound conversion passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(CatalystFilterStatisticsSupport, ColumnMapSourceFacts) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { column_map_source_facts(); });
+}
+
+TEST(CatalystFilterStatisticsSupport, ColumnMapUpdatesAndScaling) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { column_map_updates_and_scaling(); });
+}
+
+TEST(CatalystFilterStatisticsSupport, IntervalSourceDispatch) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { interval_source_dispatch(); });
+}
+
+TEST(CatalystFilterStatisticsSupport, NativeConversionContract) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { native_conversion_contract(); });
+}
+
+TEST(CatalystFilterStatisticsSupport, FloatingIntervalLanguagePrimitives) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { floating_interval_language_primitives(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

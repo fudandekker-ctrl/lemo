@@ -24,6 +24,7 @@ macro(lemo_register_storage_tests_part_085)
   target_link_libraries(immutable_file_test PRIVATE lemo_executor lemo_storage)
   target_compile_options(immutable_file_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME immutable_file COMMAND immutable_file_test)
+  lemo_use_googletest(immutable_file_test immutable_file)
   set_tests_properties(immutable_file PROPERTIES TIMEOUT 30)
 endmacro()
 

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -290,4 +291,39 @@ void broadcast() {
     rejects([&] { make<x::BroadcastExchangeExec>(nullptr,input); });
 }
 }
-int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([] { hash_reuse_configuration(); ordinary_and_root(); co_partition_matrix(); single_and_repartition(); broadcast(); }); std::cout << "EnsureRequirements ordinary planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+
+TEST(SparkEnsureRequirements, HashReuseConfiguration) {
+    lemo::test::physical::owner_run([] {
+        hash_reuse_configuration();
+    });
+}
+
+TEST(SparkEnsureRequirements, OrdinaryAndRoot) {
+    lemo::test::physical::owner_run([] {
+        ordinary_and_root();
+    });
+}
+
+TEST(SparkEnsureRequirements, CoPartitionMatrix) {
+    lemo::test::physical::owner_run([] {
+        co_partition_matrix();
+    });
+}
+
+TEST(SparkEnsureRequirements, SingleAndRepartition) {
+    lemo::test::physical::owner_run([] {
+        single_and_repartition();
+    });
+}
+
+TEST(SparkEnsureRequirements, Broadcast) {
+    lemo::test::physical::owner_run([] {
+        broadcast();
+    });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

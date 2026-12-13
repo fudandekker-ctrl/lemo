@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -446,8 +447,32 @@ void catalog_failure_leaf_contracts(){
 }
 
 }
-int main() {
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_manager_states();source_lookup_rules();session_catalog_classification();});failure_and_cache_boundaries(host);catalog_failure_leaf_contracts();
-          std::cout << "Catalog lookup contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+
+TEST(CatalystCatalogLookup, SourceManagerStates) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { source_manager_states(); });
+}
+
+TEST(CatalystCatalogLookup, SourceLookupRules) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { source_lookup_rules(); });
+}
+
+TEST(CatalystCatalogLookup, SessionCatalogClassification) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { session_catalog_classification(); });
+}
+
+TEST(CatalystCatalogLookup, FailureAndCacheBoundaries) {
+    lemo::execution::PlanningHeapHost host;
+    failure_and_cache_boundaries(host);
+}
+
+TEST(CatalystCatalogLookup, CatalogFailureLeafContracts) {
+    catalog_failure_leaf_contracts();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

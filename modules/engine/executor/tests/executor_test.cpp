@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/native_plan.hpp"
@@ -121,7 +122,7 @@ void permanent_stop_during_binding(const std::filesystem::path &root) {
 }
 }
 
-int main() {
+static int run_contract() {
     const auto temp = std::filesystem::temp_directory_path() / ("lemo-executor-" + std::to_string(getpid()));
     try {
         http_cancellation_contracts();
@@ -265,9 +266,22 @@ int main() {
         std::cout << "PASS batches, empty input, errors, callback cleanup, cancellation; DuckDB "
                   << lemo::DuckDBExecutor::version() << '\n';
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
+        ADD_FAILURE() << error.what() << '\n';
         return 1;
     }
     std::filesystem::remove_all(temp);
     return 0;
+    return 0;
+}
+
+TEST(Executor, ComputeCancellationAndBackgroundResourceDrain) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/rdd/rdd_base.hpp"
 #include "lemo/rdd/task_context.hpp"
 #include <iostream>
@@ -91,7 +92,20 @@ void unavailable_roles() {
     check(no_capture.get_call_site() == CallSite{"explicit short", "explicit long"}, "explicit provenance needs no native stack capture");
 }
 }
-int main() {
-    try { properties_and_clone();overrides_and_capture();unavailable_roles();std::cout << "SparkContext property and call-site contracts passed\n";return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
+
+TEST(SparkContextProperties, PropertiesAndClone) {
+    properties_and_clone();
+}
+
+TEST(SparkContextProperties, OverridesAndCapture) {
+    overrides_and_capture();
+}
+
+TEST(SparkContextProperties, UnavailableRoles) {
+    unavailable_roles();
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

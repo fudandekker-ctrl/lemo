@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -242,7 +243,24 @@ void errors_and_batch() {
     check(result == input && !result->analyzed() && !AnalysisHelperContext::in_analyzer(), "real early batch chain preserves unresolved function, does not accept SQL and restores scope");
 }
 }
-int main() { lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){catalog_contract(); cache_and_metadata(); errors_and_batch();}); std::cout << "LookupFunctions contracts passed\n"; return 0; }
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+
+TEST(CatalystLookupFunctions, CatalogContract) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { catalog_contract(); });
+}
+
+TEST(CatalystLookupFunctions, CacheAndMetadata) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { cache_and_metadata(); });
+}
+
+TEST(CatalystLookupFunctions, ErrorsAndBatch) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) { errors_and_batch(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -183,8 +184,28 @@ void lexical_dispatch_and_host_isolation(lemo::execution::PlanningHeapHost &host
 }
 
 } // namespace
-int main() {
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){state_and_errors();lexical_context();});catalog_ownership_and_atomic_create(host);lexical_dispatch_and_host_isolation(host);}
-    catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
-    return 0;
+
+TEST(CatalystVariableManager, StateAndErrors) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { state_and_errors(); });
+}
+
+TEST(CatalystVariableManager, LexicalContext) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { lexical_context(); });
+}
+
+TEST(CatalystVariableManager, CatalogOwnershipAndAtomicCreate) {
+    lemo::execution::PlanningHeapHost host;
+    catalog_ownership_and_atomic_create(host);
+}
+
+TEST(CatalystVariableManager, LexicalDispatchAndHostIsolation) {
+    lemo::execution::PlanningHeapHost host;
+    lexical_dispatch_and_host_isolation(host);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -269,4 +270,27 @@ auto aggregate_node(){
     return grouped;
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){wrapper_contracts();companion_contracts();complete_description_contracts();return aggregate_node();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto grouped=access.borrow(root);check(grouped->max_rows()==20 && grouped->hint() && grouped->clone()->fast_equals(*grouped),"Root retains aggregate children, function buffers and managed hint across frames");});std::cout<<"Aggregate planning contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
+TEST(Aggregate, WrapperContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { wrapper_contracts(); });
+}
+
+TEST(Aggregate, CompanionContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { companion_contracts(); });
+}
+
+TEST(Aggregate, CompleteDescriptionContracts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &) { complete_description_contracts(); });
+}
+
+TEST(Aggregate, AggregateNodeAcrossCollection) {
+    lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return aggregate_node();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto grouped=access.borrow(root);check(grouped->max_rows()==20 && grouped->hint() && grouped->clone()->fast_equals(*grouped),"Root retains aggregate children, function buffers and managed hint across frames");});
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
+}

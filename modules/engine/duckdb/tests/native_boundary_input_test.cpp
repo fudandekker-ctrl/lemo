@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/spark_task/input.hpp"
 #include "lemo/spark_task/aggregate.hpp"
@@ -254,12 +255,26 @@ void mappings() {
     check(bool(bind(connection,{key,key},ordinary,{1,1})),"ordinary partial duplicate Scan mapping regressed");
 }
 } // namespace
-int main() {
+
+static int run_contract() {
     try {
         e::PlanningHeapHost host;
         host.invoke([](e::PlanningOwnerAccess &) {auto thread_root=util::ThreadContext::bind_root();mappings();});
         host.collect();host.close();
         for (bool grouped : {false,true}) for (bool empty : {false,true}) round_trip(grouped,empty);
         std::cout << "Native boundary input full state identity and native round trips passed\n";
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(NativeBoundaryInput, BoundaryInputStateAndNativeRoundTrips) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

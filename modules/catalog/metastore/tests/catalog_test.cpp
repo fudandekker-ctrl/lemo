@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../../../../tests/schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
 #include "lemo/catalog/catalog.hpp"
@@ -65,26 +66,22 @@ static CatalogCommit initial_commit() {
     return {"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
         {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
 }
-int main(int argc, char **argv) {
-    if (argc == 3 && std::string(argv[1]) == "--reopen-catalog") {
-        try {
-            CatalogStore reopened(argv[2]);
-            auto request = initial_commit();
-            request.request_id = "after-restart";
-            request.expected_revision = 2;
-            request.metadata_uri = "s3://warehouse/table/metadata/3.json";
-            request.schema.push_back({99, "description", {TypeKind::Varchar}, true});
-            reopened.commit(request);
-            return 0;
-        } catch (const std::exception &error) {
-            std::cerr << "Fresh catalog process: " << error.what() << '\n';
-            return 1;
-        }
-    }
+namespace {
+std::string catalog_test_program;
+}
+
+TEST(Catalog, ReceiptMigration) {
+    const auto root = fs::temp_directory_path() /
+        ("lemo-catalog-receipt-" + std::to_string(getpid()));
+    fs::create_directories(root);
+    publication_receipt_contract(root / "receipt-migration.sqlite");
+    fs::remove_all(root);
+}
+
+TEST(Catalog, DurableRevisionHistoryAndFreshProcess) {
     const auto root = fs::temp_directory_path() / ("lemo-catalog-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        publication_receipt_contract(root / "receipt-migration.sqlite");
         const auto path = root / "catalog.sqlite";
         CatalogStore store(path);
         CatalogCommit uuid{"uuid-create", "uuid-table", "uuid_values", 0, "s3://warehouse/uuid/1.json",
@@ -159,7 +156,7 @@ int main(int argc, char **argv) {
         conflict([&] { store.commit(changed); });
         // A fresh process reads durable state and advances it, then the parent
         // verifies both the new pointer and the original immutable revision.
-        auto program = fs::absolute(argv[0]).string();
+        auto program = fs::absolute(catalog_test_program).string();
         std::string mode = "--reopen-catalog";
         auto database_path = path.string();
         char *args[] = {program.data(), mode.data(), database_path.data(), nullptr};
@@ -293,10 +290,28 @@ int main(int argc, char **argv) {
         check(reopened.write_state(intent.request_id) == WriteState::Aborted, "reopen lost abort fence");
         conflict([&] { reopened.commit(intent); });
         fs::remove_all(root);
-        std::cout << "PASS durable catalog, identity, pinned history, idempotency, conflicts, concurrency and fresh process\n";
-        return 0;
     } catch (const std::exception &error) {
-        std::cerr << error.what() << " (artifacts: " << root << ")\n";
-        return 1;
+        FAIL() << error.what() << " (artifacts: " << root << ")";
     }
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "--reopen-catalog") {
+        try {
+            CatalogStore reopened(argv[2]);
+            auto request = initial_commit();
+            request.request_id = "after-restart";
+            request.expected_revision = 2;
+            request.metadata_uri = "s3://warehouse/table/metadata/3.json";
+            request.schema.push_back({99, "description", {TypeKind::Varchar}, true});
+            reopened.commit(request);
+            return 0;
+        } catch (const std::exception &error) {
+            std::cerr << "Fresh catalog process: " << error.what() << '\n';
+            return 1;
+        }
+    }
+    catalog_test_program = argv[0];
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

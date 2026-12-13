@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/cli/native_shuffle_map_sizes.hpp"
 #include <iostream>
 using namespace lemo;
@@ -8,7 +9,8 @@ auto manifest(uint32_t task, uint64_t a, uint64_t b) {
     OutputFile second; second.port = 4; second.partition = 1; second.bytes = b;
     result->outputs = {first,second}; return result;
 }
-int main() {
+
+static int run_contract() {
     try {
         Materialization source; source.blocks.producers = {manifest(7,0,30),manifest(42,10,20)};
         auto sizes = NativeShuffleMapSizes::create(source,{42,7},4,2);
@@ -27,5 +29,18 @@ int main() {
         rejected = false;
         try { NativeShuffleMapSizes::create(source,{42},4,2); } catch (const std::invalid_argument &) { rejected = true; }
         check(rejected,"missing dense block is not a compact-empty proof");
-    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
+    return 0;
+}
+
+TEST(NativeShuffleMapSizes, MapStatusAccountingAndStatistics) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

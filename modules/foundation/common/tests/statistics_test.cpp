@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/common/statistics.hpp"
 #include <stdexcept>
 
@@ -6,7 +7,8 @@ void check(bool value) {
     if (!value) throw std::runtime_error("format-independent statistics contract");
 }
 }
-int main() {
+
+static int run_contract() {
     using namespace lemo;
     ColumnStatistics column;
     column.null_count = 1;
@@ -54,4 +56,17 @@ int main() {
     bool overflow = false;
     try { add_statistics(full, file); } catch (const std::runtime_error &) { overflow = true; }
     check(overflow && full.rows == UINT64_MAX);
+    return 0;
+}
+
+TEST(StatisticsContract, ExactStatisticsAggregationAndRejection) {
+    const int status = run_contract();
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

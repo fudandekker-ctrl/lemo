@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -373,12 +374,13 @@ void factory_contract(d::DuckDB &database) {
 }
 
 } // namespace
-int main() {
-    try {
-        d::DuckDB database(nullptr);
-        factory_contract(database);
-        std::cout << "Native read Analyzer settings factory contracts passed\n";
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n'; return 1;
-    }
+
+TEST(NativeAnalyzerSettings, FactoryPreservesSessionSettings) {
+    d::DuckDB database(nullptr);
+    factory_contract(database);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

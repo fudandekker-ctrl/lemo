@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/worker/shuffle_io.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "../src/staging_cleanup.hpp"
@@ -111,26 +112,58 @@ void staging_wait_diagnostics() {
     require(bool(reused),"staging diagnostic leaked quota");
 }
 #include "input_admission_contracts.hpp"
-int main(int argc,char **argv) {
-    using namespace lemo;
-    const auto directory=std::filesystem::temp_directory_path()/("lemo-input-budget-"+std::to_string(getpid()));
-    try {
+namespace {
+class WorkerInputBudget : public testing::Test {
+protected:
+    std::filesystem::path directory;
+
+    void SetUp() override {
+        const auto *test = testing::UnitTest::GetInstance()->current_test_info();
+        directory = std::filesystem::temp_directory_path() /
+            ("lemo-input-budget-" + std::to_string(getpid()) + "-" + test->name());
         std::filesystem::create_directories(directory);
-        if(argc==2 && std::string(argv[1])=="--multi-fetch-cost-only") {
-            multi_fetch_contracts(directory/"multi-cost",false,true);
-            std::filesystem::remove_all(directory);return 0;
-        }
-        if(argc==2 && (std::string(argv[1])=="--busy-contract-only" || std::string(argv[1])=="--io-retry-contract-only")) {
-            shuffle_busy_contracts(directory/"busy-contract",std::string(argv[1])=="--io-retry-contract-only");
-            std::filesystem::remove_all(directory);return 0;
-        }
-        require(argc==1,"unexpected input budget argument");
-        cancellation_event_contracts();
-        staging_wait_diagnostics();
-        test::artifact_lifecycle_contracts(directory/"artifact-lifecycle");
-        multi_fetch_contracts(directory/"multi-contract",true,false);
-        admission_fairness_contracts(directory/"fair-admission");
-        ShuffleReadBudget budget(100, 1);
+    }
+
+    void TearDown() override {
+        std::filesystem::remove_all(directory);
+    }
+};
+} // namespace
+
+
+TEST_F(WorkerInputBudget, CancellationEvents) {
+    using namespace lemo;
+    cancellation_event_contracts();
+}
+
+
+TEST_F(WorkerInputBudget, StagingWaitDiagnostics) {
+    using namespace lemo;
+    staging_wait_diagnostics();
+}
+
+
+TEST_F(WorkerInputBudget, ArtifactLifecycle) {
+    using namespace lemo;
+    test::artifact_lifecycle_contracts(directory / "artifact-lifecycle");
+}
+
+
+TEST_F(WorkerInputBudget, MultiFetch) {
+    using namespace lemo;
+    multi_fetch_contracts(directory / "multi-contract", true, false);
+}
+
+
+TEST_F(WorkerInputBudget, AdmissionFairness) {
+    using namespace lemo;
+    admission_fairness_contracts(directory / "fair-admission");
+}
+
+
+TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
+    using namespace lemo;
+    ShuffleReadBudget budget(100, 1);
         {
             using namespace worker_detail;
             auto store=std::make_shared<ShuffleInputStore>(8,"memory-budget");
@@ -744,9 +777,44 @@ int main(int argc,char **argv) {
     try { budget.reserve_read([]{throw Cancelled();}); } catch (const Cancelled &) { cancelled = true; }
     require(cancelled, "read admission ignored cancellation");
     reading.reset();
-        std::filesystem::remove_all(directory);
-        return 0;
-    } catch(const std::exception &error) {
-        std::cerr<<error.what()<<'\n';std::filesystem::remove_all(directory);return 1;
+}
+
+
+TEST_F(WorkerInputBudget, MultiFetchCost) {
+    using namespace lemo;
+    multi_fetch_contracts(directory / "multi-cost", false, true);
+}
+
+
+TEST_F(WorkerInputBudget, ShuffleBusy) {
+    using namespace lemo;
+    shuffle_busy_contracts(directory / "busy-contract", false);
+}
+
+
+TEST_F(WorkerInputBudget, ShuffleIoRetry) {
+    using namespace lemo;
+    shuffle_busy_contracts(directory / "busy-contract", true);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    if (argc == 2) {
+        const std::string mode = argv[1];
+        if (mode == "--multi-fetch-cost-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.MultiFetchCost";
+        } else if (mode == "--busy-contract-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ShuffleBusy";
+        } else if (mode == "--io-retry-contract-only") {
+            testing::GTEST_FLAG(filter) = "WorkerInputBudget.ShuffleIoRetry";
+        } else {
+            return 1;
+        }
+    } else if (argc != 1) {
+        return 1;
+    } else if (testing::GTEST_FLAG(filter) == "*") {
+        testing::GTEST_FLAG(filter) =
+            "*-WorkerInputBudget.MultiFetchCost:WorkerInputBudget.ShuffleBusy:WorkerInputBudget.ShuffleIoRetry";
     }
+    return RUN_ALL_TESTS();
 }

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -85,7 +86,23 @@ void children() {
     check(calls==2 && join->left()==left && join->right()==right,"child failure prevents parent replacement");
 }
 }
-int main() {
-    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){maps();scopes();children();});std::cout<<"CTE scope contracts passed\n";return 0; }
-    catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
+
+TEST(CatalystCteScope, Maps) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { maps(); });
+}
+
+TEST(CatalystCteScope, Scopes) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { scopes(); });
+}
+
+TEST(CatalystCteScope, Children) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) { children(); });
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }
