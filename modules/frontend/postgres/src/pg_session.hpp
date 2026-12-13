@@ -158,9 +158,12 @@ template<class Client> struct BasicSession {
         }
         if(statement.insert_target){
             auto result=call([&]{return client.write_result(id);});
+            const bool permits_empty_receipt = !statement.overwrite_partitions.empty() ||
+                statement.overwrite_scope || statement.cow_delete ||
+                (!statement.cow_update && statement.rewrite_files.empty());
             require(result.operation==operation && result.table_id==statement.insert_target->snapshot->table_id &&
                     (result.revision>statement.insert_target->snapshot->catalog_revision ||
-                     ((!statement.overwrite_partitions.empty() || statement.overwrite_scope || statement.cow_delete) && result.rows==0 &&
+                     (permits_empty_receipt && result.rows==0 &&
                       result.revision==statement.insert_target->snapshot->catalog_revision &&
                       result.metadata==statement.insert_target->snapshot->metadata_uri)),"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;completion.notify();return;

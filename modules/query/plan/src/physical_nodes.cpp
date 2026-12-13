@@ -476,7 +476,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &b = dynamic_cast<const PartitionLocalNode &>(selected).parameters();
         if (bool(a.sample) != bool(b.sample) || (a.sample &&
             (a.sample->fraction != b.sample->fraction || a.sample->seed != b.sample->seed || a.sample->partitions != b.sample->partitions))) return false;
-        if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order) || a.partitioned_order != b.partitioned_order) return false;
+        if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order) ||
+            a.partitioned_order != b.partitioned_order || a.ordered_filter_outputs != b.ordered_filter_outputs) return false;
         for (size_t i = 0; i < a.steps.size(); ++i)
             if (a.steps[i].kind != b.steps[i].kind || !(a.steps[i].computation == b.steps[i].computation)) return false;
         return true;
@@ -594,7 +595,7 @@ void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &nod
     if (spec.sample) {
         const auto &sample = *spec.sample;
         require(spec.steps.empty() && spec.input_order.empty() && !spec.partitioned_order &&
-            std::isfinite(sample.fraction) && sample.fraction >= 0 && sample.fraction <= 1 && sample.seed >= 0 &&
+            spec.ordered_filter_outputs.empty() && std::isfinite(sample.fraction) && sample.fraction >= 0 && sample.fraction <= 1 && sample.seed >= 0 &&
             sample.partitions <= 10000 && uint64_t(sample.seed) <= uint64_t(INT64_MAX) -
                 (sample.partitions ? sample.partitions - 1 : 0) && node.inputs.size() == 1 &&
             node.inputs[0].domain == ConsumptionDomain::PerPartition &&
@@ -608,15 +609,37 @@ void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &nod
     require(!spec.partitioned_order || !spec.input_order.empty(), "local ordered program has no order");
     require(node.inputs.front().domain == (spec.input_order.empty() || spec.partitioned_order ?
         ConsumptionDomain::PerPartition : ConsumptionDomain::Complete), "local program input domain");
+    const auto &filter_outputs=spec.ordered_filter_outputs;
+    if (!filter_outputs.empty())
+        require(spec.steps.size()==1 && spec.steps[0].kind==LocalStepKind::Filter &&
+            filter_outputs.size()==spec.input_order.size() &&
+            node.outputs.front().columns.size()==node.inputs.front().columns.size(),
+            "ordered Filter mapping requires the actual single Filter and unchanged output width");
     if (!spec.input_order.empty()) {
-        require(spec.steps.size() == 1, "ordered local program requires one unfused step");
-        check_order(spec.input_order, node);
-        for (const auto &key : spec.input_order) {
-            const auto &input = check_ref(key.value, node);
-            const auto &output = node.outputs.front().columns;
-            const auto retained = std::find_if(output.begin(), output.end(),
-                [&](const PhysicalColumn &column) { return column.value == key.value.value; });
-            require(retained != output.end() && same_column(input, *retained),
+        require(spec.steps.size()==1,"ordered local program requires one unfused step");
+        check_order(spec.input_order,node);
+        const auto &output=node.outputs.front().columns;
+        for (size_t i=0;i<spec.input_order.size();++i) {
+            const auto &key=spec.input_order[i];
+            const auto &input=check_ref(key.value,node);
+            if (!filter_outputs.empty()) {
+                const auto ordinal=filter_outputs[i];
+                require(ordinal==key.value.ordinal && ordinal<output.size(),
+                    "ordered Filter key must retain its exact input ordinal");
+                const auto &retained=output[ordinal];
+                const auto &input_columns=node.inputs.front().columns;
+                const bool fresh=std::none_of(input_columns.begin(),input_columns.end(),
+                    [&](const auto &column) { return column.value==retained.value; });
+                require(same_column(input,retained) ||
+                    (input.nullable && !retained.nullable && fresh &&
+                     input.type.EqualsIncludingCollation(retained.type) && input.role==retained.role &&
+                     input.name==retained.name && same_comparison(input.comparison,retained.comparison)),
+                    "ordered Filter key changed its value or comparison contract");
+                continue;
+            }
+            const auto retained=std::find_if(output.begin(),output.end(),
+                [&](const PhysicalColumn &column) { return column.value==key.value.value; });
+            require(retained!=output.end() && same_column(input,*retained),
                 "ordered local program must retain its complete ordering keys");
         }
     }

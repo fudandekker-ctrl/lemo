@@ -12,7 +12,7 @@
 #include <algorithm>
 namespace lemo::native_rdd_execution_detail {
 void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
-        const std::vector<Region> &lineage, ColumnFacts &facts) {
+        const std::vector<Region> &lineage, ColumnFacts &facts, bool private_wide_integer_result) {
     // Only actual qualified Hash keys acquire native comparison metadata.
     // Keeping non-key columns unchanged preserves the existing narrow/Gather
     // domain: comparison(HUGEINT) carries decoded_type, whose physical owner
@@ -142,6 +142,24 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
                 }
             }
         }
+        if (const auto broadcast = e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(region.boundary)) {
+            const auto stream = broadcast->stream()->region()->output();
+            const auto output = broadcast->region()->output();
+            for (const auto &order : broadcast->region()->output_ordering()) {
+                const auto key = e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
+                const auto owns_key = [&](const auto &attributes) {
+                    return std::any_of(attributes.begin(), attributes.end(), [&](const auto &attribute) {
+                        return attribute->expr_id() == key->expr_id() && matching_reference(*key, *attribute);
+                    });
+                };
+                require(key && !native_value_codec_type(key->data_type()) && owns_key(stream) && owns_key(output),
+                    "native ordered Broadcast Join key must identify its qualified streamed output column");
+                const auto fact = order_columns.emplace(key->expr_id(),
+                    OrderFact{key->data_type(), native_physical::comparison(key->data_type())});
+                require(fact.second || fact.first->second.type.EqualsIncludingCollation(key->data_type()),
+                    "native ordered Broadcast Join output conflicts with an existing comparison fact");
+            }
+        }
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary); window_hash_reader(window))
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent()));
         if(const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary))
@@ -184,7 +202,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
                 order->native_binding() && order->binding_matches_input(),"native TopK key lacks actual input binding");
             const auto &binding=*order->native_binding();
             require(binding.input_type.EqualsIncludingCollation(attributes[ordinal]->data_type()) &&
-                binding.prepared_type.EqualsIncludingCollation(binding.input_type) && !native_value_codec_type(binding.input_type),
+                binding.prepared_type.EqualsIncludingCollation(binding.input_type) && supports_direct_order_type(binding.input_type),
                 "native TopK key requires the qualified direct scalar order domain");
             const auto &attribute=attributes[ordinal];
             const auto fact=order_columns.emplace(attribute->expr_id(),OrderFact{attribute->data_type(),native_physical::comparison(attribute->data_type())});
@@ -221,11 +239,32 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
     }
     if(has_aggregate) for(const auto &attribute:root->region()->output()) {
         const auto type=attribute->data_type();
-        require(!type.IsAggregateState() && native_boundary_storage_type(type).EqualsIncludingCollation(type),
-            "native aggregate public result needs an unimplemented Result owner native-value decode");
+        if (private_wide_integer_result && !type.HasAlias() &&
+                (type == duckdb::LogicalType::HUGEINT || type == duckdb::LogicalType::UHUGEINT))
+            continue; // The private action owns and checks the native storage boundary.
+        if (type.IsAggregateState() || !native_boundary_storage_type(type).EqualsIncludingCollation(type)) {
+            const auto message="native aggregate public result needs an unimplemented Result owner native-value decode ("+
+                root->region()->node_name()+", "+type.ToString()+")";
+            require(false,message.c_str());
+        }
         (void)encode_duckdb_type(type); // The result descriptor/stream is direct scalar storage.
     }
     auto &direct_aliases = facts.direct_aliases;
+    auto &wide_union_values = facts.wide_union_values;
+    for (const auto &region : lineage) {
+        const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(region.boundary);
+        if (!united) continue;
+        const auto output=united->region()->output();
+        for (size_t i=0;i<output.size();++i) {
+            if (!output[i]->data_type().EqualsIncludingCollation(duckdb::LogicalType::HUGEINT)) continue;
+            united->validate();
+            wide_union_values.insert(output[i]->expr_id());
+            // Each occurrence contributes the value at the same position.
+            // Share its storage type without sharing its ValueId or routing.
+            for (const auto &parent : united->parents())
+                wide_union_values.insert(parent->region()->output().at(i)->expr_id());
+        }
+    }
     const auto record_aliases=[&](e::PlanningBorrow<const NativeNarrowPlanningRDD> owner) {
         // Window upper P/F carries ordinal expression provenance below, not
         // an ordered-local certificate or globally inferred Alias identity.
@@ -279,6 +318,8 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
         bool changed=false;
         for(const auto &alias:direct_aliases) {
             for(const auto &edge:{std::make_pair(alias.first,alias.second),std::make_pair(alias.second,alias.first)}) {
+                if (wide_union_values.count(edge.first))
+                    changed|=wide_union_values.insert(edge.second).second;
                 if(const auto fact=hash_columns.find(edge.first);fact!=hash_columns.end()) {
                     const auto copy=fact->second;const auto inserted=hash_columns.emplace(edge.second,copy);
                     require(inserted.second || p::same_hash_contract(inserted.first->second,copy),"native Alias has conflicting Hash comparison facts");changed|=inserted.second;

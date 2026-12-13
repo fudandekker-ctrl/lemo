@@ -9,6 +9,7 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "native_rdd_compile_internal.hpp"
 #include "lemo/spark_task/existing_rdd.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/spark_task/metrics.hpp"
@@ -394,6 +395,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
         access.cast<const NativeCartesianPlanningRDD>(parent) ||
         access.cast<const NativeBroadcastJoinPlanningRDD>(parent) || access.cast<const NativeWindowPlanningRDD>(parent) ||
         access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent) ||
+        access.cast<const NativeTakeOrderedPlanningRDD>(parent) ||
         access.cast<const NativeWindowGroupLimitPlanningRDD>(parent) || access.cast<const NativeAggregatePlanningRDD>(parent) ||
         access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent) ||
         access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
@@ -406,6 +408,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     if (const auto window = access.cast<const NativeWindowPlanningRDD>(parent)) window->validate();
     if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
         qualify_native_collection_final_output(*parent);
+    if (const auto topk=access.cast<const NativeTakeOrderedPlanningRDD>(parent))
+        native_rdd_compile_detail::qualify_take_ordered_final_output(*topk);
     auto hash = access.cast<const c::HashPartitioning>(node->output_partitioning());
     auto range = access.cast<const c::RangePartitioning>(node->output_partitioning());
     auto range_binding=range?range_shuffle(node):NativeRangeShuffleBinding::Ptr{};
@@ -586,6 +590,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     require(node && parent && parent->services() == services() && parent->context() == context(),
         "native TakeOrdered requires its actual same-query parent RDD");
+    node=actual_input_regions(node,{parent});
     NativeTakeOrderedBinding::validate_source(*node, *parent);
     if(node->offset() >= node->limit() || parent->get_num_partitions()==0)
         return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),parent);

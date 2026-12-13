@@ -1,10 +1,12 @@
 """Native PG window values scenarios, independent of other scenario sessions."""
 import shlex
 import struct
+import json
 import duckdb
+from pg_native_query_checks import assert_complete_global_window, assert_global_ntile_phases
 from test_pg_custom_scan import packet
 
-def run_window_values(*, assert_composition, client, db, distributed_explain, execute_native, explain_native, literal, native_advanced_check, native_files, query, root, window_source_file, subcase=None):
+def run_window_values(*, assert_composition, client, db, distributed_explain, execute_native, explain_native, literal, native_advanced_check, native_files, query, root, window_source_file, observed_native_plan, subcase=None):
     active_group = None
     matched = False
 
@@ -38,8 +40,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         large_input = two_sources.replace('native_values', 'native_hot')
         stacked_window = ',rank() OVER (ORDER BY amount,branch) AS r'
         for body in (global_window(dynamic, two_sources), global_window(late_invalid, large_input),
-                     global_window(dynamic, two_sources + constant_branch),
-                     global_window(dynamic, two_sources, stacked_window)):
+                     global_window(dynamic, two_sources + constant_branch)):
             _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body + ' LIMIT 1')
             assert any('finite consumption would gather input rows' in error['M'] for error in errors), (body, errors)
         assert query(global_window(late_invalid, large_input) + ' LIMIT 0') == []
@@ -48,8 +49,10 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
 
         # A window ORDER BY establishes window coordinates. The LIMIT without an
         # outer ORDER BY may select any result row, so compare it to the full bag.
+        # The second window's blocking sort consumes all rows of the first.
         for body in (global_window(dynamic, single_source), global_window(dynamic, single_source + constant_branch),
-                     global_window(dynamic, single_source + empty_branch), global_window('2', two_sources)):
+                     global_window(dynamic, single_source + empty_branch), global_window('2', two_sources),
+                     global_window(dynamic, two_sources, stacked_window)):
             actual = query(body + ' LIMIT 1')
             oracle = body
             for table in ('native_values', 'native_empty'):
@@ -57,8 +60,29 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
             expected = [[None if value is None else str(value) for value in row] for row in db.execute(oracle).fetchall()]
             assert len(actual) == 1 and actual[0] in expected, (actual, expected)
         constant = global_window('2', two_sources) + ' LIMIT 1'
-        assert any(' kind 3 ' in line for line in distributed_explain(constant).splitlines()
-                   if line.startswith('exchange ')), constant
+        pending_plan = distributed_explain(constant, pending_range=True)
+        (root / 'constant-ntile-sampled-explain.txt').write_text(pending_plan)
+        constant_wire = root / 'constant-ntile.bound'
+        constant_wire.write_text(query('SELECT lemo_compile(' + literal(constant) + ')')[0][0])
+        constant_options = ['--native-query', constant_wire, '--partitions', '2', '--aqe', 'off']
+        constant_output = execute_native(root / 'constant-ntile-execution', constant_options)
+        constant_plan = observed_native_plan(constant_options, constant_output)
+        (root / 'constant-ntile-observed-plan.txt').write_text(constant_plan)
+        assert_global_ntile_phases(constant_plan, buckets=2)
+        constant_result = next(shlex.split(line.split('=',1)[1])[0] for line in constant_output.splitlines()
+                               if line.startswith('result='))
+        constant_rows = db.execute('SELECT * FROM read_parquet(' + literal(constant_result) + ')').fetchall()
+        constant_oracle = constant.removesuffix(' LIMIT 1').replace(
+            'business.native_values', 'read_parquet(' + literal(native_files['native_values']) + ')')
+        assert len(constant_rows) == 1 and constant_rows[0] in db.execute(constant_oracle).fetchall(), constant_rows
+        repeated_source = single_source + ' UNION ALL ' + single_source
+        repeated_tiles = global_window('3', repeated_source)
+        repeated_oracle = repeated_tiles.replace(
+            'business.native_values', 'read_parquet(' + literal(native_files['native_values']) + ')')
+        expected_tiles = [[None if value is None else str(value) for value in row]
+                          for row in db.execute(repeated_oracle).fetchall()]
+        actual_tiles = query(repeated_tiles)
+        assert sorted(actual_tiles, key=repr) == sorted(expected_tiles, key=repr), (actual_tiles, expected_tiles)
 
     def check_global_window_native_plan():
         single_source = 'SELECT user_id,amount,0 AS branch FROM business.native_values'
@@ -78,15 +102,14 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         wire = root / 'complete-global-window.bound'
         wire.write_text(query('SELECT lemo_compile(' + literal(full_window) + ')')[0][0])
         options = ['--native-query', wire, '--aqe', 'off', '--partitions']
-        explain_native(options + ['1'],
-                       expected_error='complete window would gather input rows into one task')
-        for label, body, buckets in [('global-window-range', full_window, '2'),
+        for label, body, buckets in [('global-window-two-inputs-one-bucket', full_window, '1'),
+                                     ('global-window-two-inputs-two-buckets', full_window, '2'),
                                      ('global-window-single', global_window(dynamic, single_source), '1')]:
             wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
             plan = explain_native(options + [buckets])
             (root / (label + '-plan.txt')).write_text(plan)
-            has_range = any(line.startswith('exchange ') and ' kind 3 ' in line for line in plan.splitlines())
-            assert has_range == (buckets == '2'), (label, plan)
+            assert_complete_global_window(plan, require_gather=body == full_window)
+            assert not any(line.startswith('exchange ') and ' kind 3 ' in line for line in plan.splitlines()), (label, plan)
             output = execute_native(root / label, options + [buckets])
             result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
                           if line.startswith('result='))
@@ -114,7 +137,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         cte_options = options + ['2']
         for body in (closed_split, shared_split):
             wire.write_text(query('SELECT lemo_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
-            explain_native(cte_options, expected_error='finite consumption would gather input rows into one task')
+            explain_native(cte_options, expected_error='finite consumption would gather input rows')
         for label, body in [('closed-window-cte-single', closed_single), ('closed-window-cte-reduced', shared_reduced),
                             ('closed-window-cte-shared-twice', shared_twice)]:
             wire.write_text(query('SELECT lemo_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
@@ -152,23 +175,24 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
             return shared_filter(f'WITH y AS MATERIALIZED ({body}) {branch} UNION ALL {branch}')
 
         nested_finite = nested_filter('CAST(100.0 / (amount - 7) AS INTEGER) > 0')
-        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + nested_finite)
-        assert any('finite filter would gather input rows into one task' in error['M']
-                   for error in errors), (nested_finite, errors)
         union_body = (filter_query.format(hash_input, filter_predicate) + ' UNION ALL ' +
                       filter_query.format(hash_input, filter_predicate))
         finite_union = shared_filter(union_body)
-        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_union)
-        assert any('finite filter would gather input rows into one task' in error['M']
-                   for error in errors), (finite_union, errors)
         extra_join = f' UNION ALL SELECT 2 AS reader,a.user_id,b.amount FROM {hash_input}'
         finite_multi = finite_shared + extra_join
-        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_multi)
-        assert any('finite filter would gather input rows into one task' in error['M']
-                   for error in errors), (finite_multi, errors)
-        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_shared)
-        assert any('finite filter would gather input rows into one task' in error['M']
-                   for error in errors), (finite_shared, errors)
+        finite_cases = [('nested', nested_finite), ('union', finite_union),
+                        ('multiple-readers', finite_multi), ('shared', finite_shared)]
+        finite_outcomes = []
+        for label, body in finite_cases:
+            plan_rows, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body)
+            if plan_rows:
+                plan = json.loads(plan_rows[0][0])[0]['Distributed Plan']
+                (root / f'{label}-finite-filter-plan.txt').write_text(plan)
+            finite_outcomes.append((label, body, errors))
+        (root / 'finite-filter-outcomes.json').write_text(json.dumps(finite_outcomes, indent=2))
+        for label, body, errors in finite_outcomes:
+            assert any('finite filter would gather input rows into one task' in error['M']
+                       for error in errors), (label, body, errors)
         # A complete reader keeps the producer's complete demand.
         distributed_explain(finite_shared.replace(' LIMIT 1', '', 1))
         distributed_explain(finite_multi.replace(' LIMIT 1', '', 1))
@@ -246,8 +270,8 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         decomposed = ('SELECT a.user_id, ROW_NUMBER() '
                       'OVER (ORDER BY a.user_id, b.user_id, a.amount, b.amount) FROM ' + hash_input)
         plan = distributed_explain(decomposed)
-        assert any(' kind 3 ' in line for line in plan.splitlines() if line.startswith('exchange ')), plan
-        (root / 'global-window-full-join-range-plan.txt').write_text(plan)
+        assert_complete_global_window(plan, require_gather=True)
+        (root / 'global-window-full-join-plan.txt').write_text(plan)
         native_advanced_check(decomposed)
         native_advanced_check('SELECT a.user_id, COUNT(*) OVER () FROM ' + hash_input)
 
@@ -265,9 +289,8 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
                       f'LAG(a.amount, 1, -1) {order}, LEAD(a.amount, 1, -1) {order} '
                       'FROM ' + hash_input)
         navigation_plan = distributed_explain(navigation)
-        assert any(' kind 3 ' in line for line in navigation_plan.splitlines()
-                   if line.startswith('exchange ')), navigation_plan
-        (root / 'global-navigation-full-join-range-plan.txt').write_text(navigation_plan)
+        assert_complete_global_window(navigation_plan, require_gather=True)
+        (root / 'global-navigation-full-join-plan.txt').write_text(navigation_plan)
         native_advanced_check(navigation)
 
     def check_bounded_and_cumulative_join_frames():
@@ -280,8 +303,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         bounded = (f'SELECT {fields}, COUNT(a.amount) {bounded_order}, '
                    f'COUNT(b.amount) {bounded_order} FROM ' + hash_input)
         bounded_plan = distributed_explain(bounded)
-        assert any(' kind 3 ' in line for line in bounded_plan.splitlines()
-                   if line.startswith('exchange ')), bounded_plan
+        assert_complete_global_window(bounded_plan, require_gather=True)
         (root / 'global-bounded-full-join-plan.txt').write_text(bounded_plan)
         native_advanced_check(bounded)
 
@@ -289,13 +311,14 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         cumulative = (f'SELECT {fields}, COUNT(a.amount) {cumulative_order}, '
                       f'COUNT(b.amount) {cumulative_order} FROM ' + hash_input)
         cumulative_plan = distributed_explain(cumulative)
-        assert 'required_task_protocol 60' in cumulative_plan, cumulative_plan
+        assert_complete_global_window(cumulative_plan, require_gather=True)
         (root / 'global-cumulative-full-join-plan.txt').write_text(cumulative_plan)
         native_advanced_check(cumulative)
 
     def check_range_overflow_uses_public_order_key():
         query('RESET lemo.query_partitions')
         hash_input = 'business.native_values a FULL JOIN business.native_values b ON a.user_id = b.user_id'
+        fields = 'a.user_id,b.user_id,a.amount,b.amount'
         edge_join = hash_input.replace('business.native_values b', 'business.native_window_range_edge b')
 
         def range_frame(sort_key):
@@ -306,7 +329,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         overflow_range = range_frame('b.amount')
         for label, body in [('safe', safe_range), ('overflow', overflow_range)]:
             plan = distributed_explain(body)
-            assert 'required_task_protocol 60' in plan, plan
+            assert_complete_global_window(plan, require_gather=True)
             (root / f'global-range-frame-{label}-plan.txt').write_text(plan)
 
         overflow_message = 'Overflow in subtraction of INT64 (-9223372036854775808 - 1)'

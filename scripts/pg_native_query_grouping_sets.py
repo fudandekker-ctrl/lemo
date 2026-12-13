@@ -3,9 +3,11 @@ import shlex
 import struct
 import json
 import os
+import re
+from plan_description import input_summaries, stage_sections, task_count
 from test_pg_custom_scan import packet
 
-def run_grouping_sets(*, assert_composition, client, db, execute_native, explain_native, literal, native_advanced_check, query, root, subcase=None):
+def run_grouping_sets(*, assert_composition, client, db, execute_native, explain_native, literal, native_advanced_check, query, root, observed_native_plan, subcase=None):
     def check_grouping_sets_rollup_cube():
         if os.environ.get('LEMO_AUDIT_ORACLE_MUTATIONS') == '1':
             mutations = [
@@ -62,8 +64,10 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             assert_composition(native_grouping_wire)
         return tuple(case_id for case_id, _ in native_grouping_cases)
 
+    grouping_set_occurrences = 1025
+
     def check_shared_scalar_aggregate_boundaries():
-        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * 1025) + ')'
+        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * grouping_set_occurrences) + ')'
 
         def shared_scalar_aggregates(source, sets):
             # The independent scalar sublink keeps the CTE at its lexical owner
@@ -78,12 +82,38 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
         scalar_union = scalar_source + ' UNION ALL ' + scalar_source
         partitions = query('SHOW lemo.query_partitions')[0][0]
         query('RESET lemo.query_partitions')
-        # The residual sets keep one arm from splitting into local states. A
-        # single source partition still meets the complete input requirement.
         body = shared_scalar_aggregates(scalar_union, oversized_sets)
-        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + body)
-        assert any('closed global aggregate would gather input rows into one task'
-                   in error['M'] for error in errors), errors
+        explanation = query('EXPLAIN (FORMAT JSON) ' + body)[0][0]
+        (root / 'multi-shared-scalar-explain.json').write_text(explanation)
+        assert json.loads(explanation)[0]['Planning Path'] == 'native', explanation
+
+        def check_shared_result(label, source):
+            statement = shared_scalar_aggregates(source, oversized_sets)
+            bound = root / (label + '.bound')
+            bound.write_text(query('SELECT lemo_compile(' + literal(statement) + ')')[0][0])
+            options = ['--native-query', bound, '--partitions', '2']
+            output = execute_native(root / label, options)
+            plan = observed_native_plan(options, output)
+            (root / (label + '-observed-plan.txt')).write_text(plan)
+            sections = stage_sections(plan)
+            producers = [match[1] for section in sections if task_count(section) > 1
+                         and sum(int(row['source_records']) for row in input_summaries(section)) >= 2
+                         for match in re.finditer(r'(?m)^exchange (\d+) output_port \d+ kind 4 buckets 2\b', section)]
+            assert len(producers) == 1, plan
+            readers = [section for section in sections if any(row['exchange'] == producers[0] and int(row['shared_reads']) > 0
+                                                             for row in input_summaries(section))]
+            assert len(readers) == 2 and all(task_count(section) >= 2 for section in readers), plan
+            result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+            rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+            # All 1025 grouping set occurrences are empty, so each contributes the same count.
+            reference = ('SELECT CAST(SUM(v) AS BIGINT) + 1, '
+                         f'count(*) FILTER (WHERE v % 2 = 0) * {grouping_set_occurrences} '
+                         'FROM (' + source + ') p UNION ALL SELECT 1::BIGINT, 2::BIGINT')
+            native_advanced_check(reference, actual=[[None if value is None else str(value) for value in row] for row in rows])
+
+        check_shared_result('multi-shared-scalar', scalar_union)
+        empty_source = scalar_source.replace('native_values', 'native_empty')
+        check_shared_result('empty-shared-scalar', empty_source + ' UNION ALL ' + empty_source)
         single_body = shared_scalar_aggregates(scalar_source, oversized_sets)
         single_explain = query('EXPLAIN (FORMAT JSON) ' + single_body)[0][0]
         (root / 'single-shared-scalar-explain.json').write_text(single_explain)
@@ -94,28 +124,51 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
         state_rows = query(state_body)
         native_advanced_check(state_body, actual=state_rows)
         (root / 'state-shared-scalar-explain.json').write_text(state_explain)
-        print('PASS shared CTE scalar aggregates: raw Gather rejection, single input, DuckDB state result '
+        print('PASS shared CTE scalar aggregates: partitioned shared input, empty input, single input, DuckDB state result '
               + json.dumps(state_rows), flush=True)
         query('SET lemo.query_partitions=' + partitions)
 
+    def assert_distributed_grouping(plan, key_count=2):
+        sections = stage_sections(plan)
+        source_stages = [section for section in sections if any(int(row['source_records']) for row in input_summaries(section))]
+        assert sum(int(row['source_records']) for section in source_stages for row in input_summaries(section)) >= 2, plan
+        source_shuffles = [match[1] for section in source_stages if task_count(section) >= 2
+                           for match in re.finditer(r'(?m)^exchange (\d+) output_port \d+ kind 0 buckets (\d+) key_field \d+ keys ([\d,]+)$', section)
+                           if int(match[2]) > 1 and len(match[3].split(',')) == key_count]
+        assert len(source_shuffles) == 1, plan
+        assert all(not re.search(r'(?m)^exchange \d+ output_port \d+ kind 2\b', section) for section in source_stages), plan
+        assert any(task_count(section) >= 2 and any(row['exchange'] == source_shuffles[0] and row['kind'] == '2'
+                                                  for row in input_summaries(section)) for section in sections), plan
+
     def check_oversized_grouping_safe_plan():
-        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * 1025) + ')'
-        single_input = 'SELECT count(*) FROM business.native_values'
-        native_advanced_check(single_input + oversized_sets)
-        multiple_inputs = ('SELECT count(*) FROM (SELECT * FROM business.native_values '
+        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * grouping_set_occurrences) + ')'
+        single_source = 'business.native_values'
+        single_input = 'SELECT count(*) FROM ' + single_source
+        # Spark Expand carries duplicate set positions even when every set is empty.
+        # Use DuckDB to compute the base count and reproduce the SQL multiplicity explicitly.
+        def repeated_count_reference(source):
+            return (f'SELECT c.n FROM (SELECT count(*) AS n FROM {source}) c '
+                    f'CROSS JOIN range({grouping_set_occurrences})')
+
+        native_advanced_check(repeated_count_reference(single_source), actual=query(single_input + oversized_sets))
+        multiple_source = ('(SELECT * FROM business.native_values '
                            'UNION ALL SELECT * FROM business.native_values) s')
-        _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + multiple_inputs + oversized_sets)
-        assert any('GROUPING SETS has no safe distributed plan' in error['M'] for error in errors), errors
+        multiple_statement = 'SELECT count(*) FROM ' + multiple_source + oversized_sets
+
+        multiple_explain = query('EXPLAIN (FORMAT JSON) ' + multiple_statement)[0][0]
+        (root / 'oversized-multiple-inputs-explain.json').write_text(multiple_explain)
+        assert_distributed_grouping(json.loads(multiple_explain)[0]['Distributed Plan'])
+        native_advanced_check(repeated_count_reference(multiple_source), actual=query(multiple_statement))
         grouping_wire = root / 'oversized_grouping.wire'
         rule_off = ['--native-query', grouping_wire, '--partitions', '5',
                     '--native-optimizer-rule', 'distributed-grouping-sets=off']
         grouping_wire.write_text(query('SELECT lemo_compile('+literal(single_input + oversized_sets)+')')[0][0])
         explain_native(rule_off)
-        grouping_wire.write_text(query('SELECT lemo_compile('+literal(multiple_inputs + oversized_sets)+')')[0][0])
-        explain_native(rule_off, expected_error='GROUPING SETS has no safe distributed plan')
+        grouping_wire.write_text(query('SELECT lemo_compile('+literal(multiple_statement)+')')[0][0])
+        assert_distributed_grouping(explain_native(rule_off))
 
     def check_finite_window_upstream_demand():
-        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * 1025) + ')'
+        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * grouping_set_occurrences) + ')'
         union_source = ('(SELECT user_id,amount FROM business.native_values UNION ALL '
                         'SELECT user_id,amount FROM business.native_values) s')
         def finite_window(source):
@@ -124,14 +177,17 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
                     ' LIMIT 11) w' + oversized_sets)
 
         _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + finite_window(union_source))
-        assert any('upstream window would gather input rows' in error['M'] for error in errors), errors
+        assert any(error['C'] == '0A000' and 'finite consumption would gather input rows for runtime NTILE' in error['M']
+                   for error in errors), errors
         query('EXPLAIN (FORMAT JSON) ' + finite_window('business.native_values'))
         reduced_input = ('(SELECT count(*) AS user_id,count(amount) AS amount FROM ' +
                          union_source + ') a')
         query('EXPLAIN (FORMAT JSON) ' + finite_window(reduced_input))
+        native_advanced_check(f'SELECT 1::BIGINT FROM range({grouping_set_occurrences})',
+                              actual=query(finite_window(reduced_input)))
 
     def check_topn_and_grouping_upstream_rules():
-        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * 1025) + ')'
+        oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * grouping_set_occurrences) + ')'
         grouping_wire = root / 'oversized_grouping.wire'
         union_source = ('(SELECT user_id,amount FROM business.native_values UNION ALL '
                         'SELECT user_id,amount FROM business.native_values) s')
@@ -141,12 +197,24 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
         def top_n(source):
             return f'SELECT amount FROM {source} ORDER BY amount NULLS LAST LIMIT 4'
 
-        def check_upstream_result(label, body, options):
+        def check_upstream_result(label, body, options, reference=None):
             output = execute_native(root / label, options)
             result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
                           if line.startswith('result='))
             rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
-            native_advanced_check(body, actual=[[str(value) for value in row] for row in rows])
+            native_advanced_check(reference or body, actual=[[str(value) for value in row] for row in rows])
+
+        def assert_topn_before_gather(plan):
+            sections = stage_sections(plan)
+            source_stages = [section for section in sections if any(int(row['source_records']) for row in input_summaries(section))]
+            assert len(source_stages) == 1 and task_count(source_stages[0]) >= 2, plan
+            source = source_stages[0]
+            assert re.search(r'(?m)^(?:region_topn node \d+|topn) local limit 4 offset 0$', source), plan
+            gathers = re.findall(r'(?m)^exchange (\d+) output_port \d+ kind 2 buckets 1\b', source)
+            assert len(gathers) == 1 and any(
+                re.search(r'(?m)^(?:region_topn node \d+|topn) global limit 4 offset 0$', section) and
+                any(row['kind'] == '4' and row['exchange'] == gathers[0] for row in input_summaries(section))
+                for section in sections), plan
 
         top_n_off = ['--native-optimizer-rule', 'distributed-topn=off']
         upstream_options = ['--native-query', grouping_wire, '--partitions', '2']
@@ -157,16 +225,14 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             options = upstream_options + policy
             body = grouped_counts(top_n(union_source), sets)
             grouping_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-            explain_native(options + top_n_off,
-                           expected_error='upstream operator would gather input rows into one task')
-            explain_native(options)
-            # With the kernel Top-N rewrite off, Sort can concentrate rows
-            # before a Limit candidate sees the already-Single input.
+            # Spark chooses the bounded physical candidate independently of the
+            # DuckDB optimizer flags. Every Gather here must read those candidates.
+            assert_topn_before_gather(explain_native(options + top_n_off))
+            assert_topn_before_gather(explain_native(options))
             one_bucket = ['--native-query', grouping_wire, '--partitions', '1'] + policy
-            explain_native(one_bucket + ['--native-optimizer-rule', 'top-n=off'],
-                           expected_error='upstream operator would gather input rows into one task')
+            assert_topn_before_gather(explain_native(one_bucket + ['--native-optimizer-rule', 'top-n=off']))
             if policy:
-                check_upstream_result('grouping-upstream-topn', body, options)
+                check_upstream_result('grouping-upstream-topn', body, options, reference='SELECT 4::BIGINT FROM range(3)')
 
             gathered_state = grouped_counts('SELECT count(amount) FROM ' + union_source, sets)
             grouping_wire.write_text(query('SELECT lemo_compile(' + literal(gathered_state) + ')')[0][0])
@@ -187,8 +253,15 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             projection = 'SELECT ' + key + ',count(*) FROM '
             grouping = ' GROUP BY GROUPING SETS (' + keyed_sets + ')'
             query('EXPLAIN (FORMAT JSON) ' + projection + 'business.native_values' + grouping)
-            _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) ' + projection + union_source + grouping)
-            assert any('native fallback would gather input rows' in error['M'] for error in errors), errors
+            statement = projection + union_source + grouping
+            explained = query('EXPLAIN (FORMAT JSON) ' + statement)[0][0]
+            (root / ('oversized-keyed-' + key + '-explain.json')).write_text(explained)
+            assert_distributed_grouping(json.loads(explained)[0]['Distributed Plan'], key_count=3)
+            # There are 513 copies of the keyed set and 512 grand totals.
+            reference = (f'SELECT g.k, g.n FROM (SELECT {key} AS k, count(*) AS n FROM {union_source} GROUP BY {key}) g '
+                         f'CROSS JOIN range(513) UNION ALL SELECT NULL::BIGINT, g.n FROM '
+                         f'(SELECT count(*) AS n FROM {union_source}) g CROSS JOIN range(512)')
+            native_advanced_check(reference, actual=query(statement))
 
     def check_native_keyed_fallback():
         grouping_wire = root / 'oversized_grouping.wire'

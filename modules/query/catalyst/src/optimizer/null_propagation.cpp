@@ -27,6 +27,7 @@
 #include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
 #include "lemo/catalyst/expressions/window_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
@@ -130,6 +131,9 @@ LogicalPlan::Ptr NullPropagation::apply(const Ptr &plan) const {
             (bits.contains_pattern(TreePattern::WINDOW_EXPRESSION) && bits.contains_pattern(TreePattern::CAST) && bits.contains_pattern(TreePattern::LITERAL));
     };
     return plan->transform_with_pruning(relevant, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
+        // A Window result slot still requires its bound evaluator. Replacing
+        // COUNT(NULL) by a scalar here would require lifting it to a Project.
+        if (CurrentAccess::get().cast<const Window>(node)) return {};
         return node->map_expressions([&](const Expr &expression) {
             return expression->transform_up_with_before_and_after_rule_on_children(
                 [&](const Expr &current) {

@@ -22,11 +22,12 @@ class WindowExec final : public WindowExecBase {
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
     using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
     using StoredNamed = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
-    using Stored = std::tuple<StoredNamed, StoredExpressions, StoredOrdering, bool>;
+    using Stored = std::tuple<StoredNamed, StoredExpressions, StoredOrdering, bool, bool>;
     struct GCArgs { GCBase base; Stored fields; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<WindowExec>;
-    static Prepared prepare(PlanningOwnerAccess &, NamedList, Expressions, catalyst::SortOrder::Ordering, Ptr, bool = false);
+    static Prepared prepare(PlanningOwnerAccess &, NamedList, Expressions, catalyst::SortOrder::Ordering, Ptr,
+        bool = false, bool = false);
 public:
     WindowExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *visitor) const override { WindowExecBase::Trace(visitor); fields_.Trace(visitor); }
@@ -43,6 +44,10 @@ public:
         return catalyst::FieldRead<StoredOrdering>::read(access, std::get<2>(fields_.get<0>()));
     }
     bool require_all_cluster_keys_for_distribution() const override { return std::get<3>(fields_.get<0>()); }
+    bool uses_global_ntile_phases() const { return std::get<4>(fields_.get<0>()); }
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
+    catalyst::SortOrder::Ordering output_ordering() const override;
+    catalyst::PartitioningPtr output_partitioning() const override;
     std::string node_name() const override { return "Window"; }
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + "," + child()->as_code(); }

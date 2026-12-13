@@ -18,7 +18,18 @@
 #include "lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
 #include "lemo/catalyst/analysis/deduplicate_relations.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
+#include <algorithm>
 namespace lemo::catalyst {
+namespace {
+bool integral_cte_shuffle_output(const LogicalPlan::Ptr &plan) {
+    const auto output = plan->output();
+    return !output.empty() && std::all_of(output.begin(), output.end(), [](const auto &attribute) {
+        const auto type = attribute->data_type().id();
+        return type == duckdb::LogicalTypeId::TINYINT || type == duckdb::LogicalTypeId::SMALLINT ||
+            type == duckdb::LogicalTypeId::INTEGER || type == duckdb::LogicalTypeId::BIGINT;
+    });
+}
+}
 LogicalPlan::Ptr ReplaceCTERefWithRepartition::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ReplaceCTERefWithRepartition plan");
     if (CurrentAccess::get().cast<const Subquery>(plan)) return plan;
@@ -32,11 +43,19 @@ LogicalPlan::Ptr ReplaceCTERefWithRepartition::replace_with_repartition(const Pt
     if (const auto with = CurrentAccess::get().cast<const WithCTE>(plan)) {
         for (const auto &definition : with->cte_defs()) {
             const auto inlined = replace_with_repartition(definition->child(), map);
-            const Ptr replacement = fields_.get<1>()
-                ? [&]() -> Ptr { auto access = CurrentAccess::get(); return NodeFactory<Repartition>::make(access, 1, true, inlined); }()
-                : can_skip_extra_repartition(inlined) || definition->under_subquery()
-                ? inlined : [&] { auto access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(access, LogicalPlan::Expressions{}, inlined,
-                    std::nullopt, std::nullopt, options_value()); }();
+            auto access = CurrentAccess::get();
+            const bool native_materialized = fields_.get<1>();
+            Ptr replacement = inlined;
+            // Native RoundRobin sorts each producer's output before routing.
+            // Qualify only ordinary signed integer Union outputs here.
+            if (native_materialized && !(definition->materialized() && access.cast<const Union>(inlined) &&
+                    options_value().num_shuffle_partitions > 1 && inlined->deterministic() &&
+                    integral_cte_shuffle_output(inlined))) {
+                replacement = NodeFactory<Repartition>::make(access, 1, true, inlined);
+            } else if (!can_skip_extra_repartition(inlined) && (native_materialized || !definition->under_subquery())) {
+                replacement = NodeFactory<RepartitionByExpression>::make(access, LogicalPlan::Expressions{}, inlined,
+                    std::nullopt, std::nullopt, options_value());
+            }
             if (fields_.get<1>()) replacement->set_tag_value(NATIVE_CTE_ID, definition->id());
             map.insert_or_assign(definition->id(), replacement);
         }

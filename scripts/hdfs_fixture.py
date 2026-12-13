@@ -18,6 +18,7 @@ class HdfsFixture:
         self.fail_after_delete = False
         self.fail_status_path = None
         self.failed_status_paths = []
+        self.metadata_parquet_footer_offsets = {}
         self.pause_gc_path = None
         self.gc_read_entered = threading.Event()
         self.gc_read_release = threading.Event()
@@ -75,6 +76,15 @@ class HdfsFixture:
                         'modificationTime': info.st_mtime_ns // 1000000}}).encode())
                 assert query['op'] == ['OPEN']
                 with path.open('rb') as source:
+                    if query.get('user.name') == ['metadata-user'] and '/data/' in logical:
+                        # Keep validation evidence even when later table maintenance removes this file.
+                        size = source.seek(0, 2)
+                        if size >= 12:
+                            source.seek(-8, 2)
+                            trailer = source.read(8)
+                            footer_begin = size - 8 - int.from_bytes(trailer[:4], 'little')
+                            if trailer[4:] == b'PAR1' and footer_begin >= 4:
+                                fixture.metadata_parquet_footer_offsets[logical] = footer_begin
                     source.seek(int(query.get('offset', ['0'])[0]))
                     data = source.read(int(query.get('length', [str(path.stat().st_size)])[0]))
                 self.reply(200, data)

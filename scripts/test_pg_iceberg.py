@@ -810,6 +810,8 @@ def main():
             coordinator_args += ['--member-lease-ms', '2000']
         if overwrite_case:
             coordinator_args += ['--frontend-role', 'overwrite_insert_only']
+        if not hdfs_mode and not sql_only:
+            coordinator_args += ['--frontend-role', 'basic_cow_writer']
         if sql_only:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--managed-namespace', 'created=local.sql_created']
@@ -838,6 +840,9 @@ def main():
                 coordinator_args += ['--master-auto-rewrite-mode', 'embedded']
         elif typed_rewrite_case:
             coordinator_args += ['--auto-rewrite-enabled', 'off']
+        if timestamptz_hash_join_only:
+            # Verify native hash bucket routing before adaptive reducer coalescing.
+            coordinator_args += ['--query-aqe-rule', 'coalesce=off']
         if master_scan_contract:
             # Isolate static pruning from broadcast file pruning in the on/off comparison.
             coordinator_args += ['--join-strategy', 'shuffle']
@@ -2648,15 +2653,29 @@ def main():
         if fixture and read_write_case in (None, 'hdfs_metadata_footer_reads'):
             # TM may read header/footer only, even for tiny files. It must never
             # use ParquetFileReader tail-prefetch to accidentally download row data.
+            with sqlite3.connect(store / 'catalog.db') as db:
+                reaped_files = dict(db.execute(
+                    'SELECT o.path, o.bytes FROM ice_aborted_gc g JOIN ice_objects o '
+                    'ON o.catalog=g.catalog AND o.path=g.path WHERE g.done=1'
+                ))
             metadata_ranges = 0
             for method, path, q in fixture.requests:
                 if method != 'GET' or q.get('op') != ['OPEN'] or q.get('user.name') != ['metadata-user'] or '/data/' not in path:
                     continue
                 if path == loser_path:
                     continue  # The proven losing object was read by digest verification during GC.
-                data = object_path('hdfs://warehouse' + path).read_bytes()
-                footer_begin = len(data) - 8 - int.from_bytes(data[-8:-4], 'little')
+                uri = 'hdfs://warehouse' + path
                 offset, length = int(q['offset'][0]), int(q['length'][0])
+                if offset == 0 and reaped_files.get(uri) == length:
+                    # GC verifies one full digest before deleting an acknowledged object.
+                    del reaped_files[uri]
+                    continue
+                if real_hdfs:
+                    data = object_path(uri).read_bytes()
+                    footer_begin = len(data) - 8 - int.from_bytes(data[-8:-4], 'little')
+                else:
+                    footer_begin = fixture.metadata_parquet_footer_offsets.get(path)
+                    assert footer_begin is not None, ('missing footer evidence', path, offset, length)
                 assert (offset == 0 and length == 4) or offset >= footer_begin, ('TM read payload', path, offset, length)
                 metadata_ranges += 1
             assert metadata_ranges > 0
@@ -2715,13 +2734,18 @@ def main():
         if fixture and read_write_case in (None, 'hdfs_metadata_output_close'):
             # Native OutputFile closes an exclusive stream. A normal Commit must
             # not preflight or reopen the metadata objects it just published.
+            with sqlite3.connect(store / 'catalog.db') as db:
+                unchanged = {operation for operation, in db.execute('SELECT operation FROM ice_unchanged_writes')}
             normal_commits = [c for c in metadata_calls if c['method'] == 'CommitWrite' and not c['replay']]
-            assert normal_commits
+            assert any(call['operation'] not in unchanged for call in normal_commits)
             for call in normal_commits:
                 requests = fixture.requests[call['http_request_begin']:call['http_request_end']]
                 created = {path for verb, path, q in requests if verb == 'PUT' and '/metadata/' in path
                            and q.get('op') == ['CREATE']}
-                assert created
+                if call['operation'] in unchanged:
+                    assert not created, ('unchanged receipt created metadata objects', call, created)
+                    continue
+                assert created, call
                 for path in created:
                     operations = [q['op'][0] for verb, p, q in requests if p == path]
                     if child_env.get('LEMO_METADATA_IO_REUSE_ENABLED') != '0':

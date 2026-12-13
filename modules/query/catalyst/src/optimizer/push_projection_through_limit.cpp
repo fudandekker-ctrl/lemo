@@ -30,7 +30,8 @@ LogicalPlan::Ptr PushProjectionThroughLimit::apply(const Ptr &plan) const {
         const auto global = CurrentAccess::get().cast<const GlobalLimit>(project->child());
         const auto local = CurrentAccess::get().cast<const LocalLimit>(
             global ? global->child() : project->child());
-        if (!local || ![&] { const auto planning_range_0 = project->project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+        if (!local || local->get_tag_value(preserve_evaluation_boundary_tag) ||
+            ![&] { const auto planning_range_0 = project->project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
                 [](const auto &expression) { return expression->deterministic(); }); }()) return {};
         // Existing copies retain expression identities, query options and tags;
         // relation-specific alias ordering proofs are invalidated by the nodes.

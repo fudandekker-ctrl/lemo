@@ -7,12 +7,12 @@ namespace lemo {
 namespace c = catalyst;
 c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const c::Expression::Ptr &key) {
     if (!key || !key->resolved() || key->data_type().HasAlias() || key->type_annotations() ||
-            !native_join_hash_type(key->data_type(), true) || key->data_type()==duckdb::LogicalType::UUID ||
-            key->data_type()==duckdb::LogicalType::TIMESTAMP_TZ)
+            !native_join_hash_type(key->data_type(), true))
         throw std::invalid_argument("native NULL-safe Join default requires a qualified scalar key");
     const auto type=key->data_type();
     auto value=type.id()==duckdb::LogicalTypeId::VARCHAR?duckdb::Value(std::string{}):
         type.id()==duckdb::LogicalTypeId::BLOB?duckdb::Value::BLOB_RAW(std::string{}):
+        type.id()==duckdb::LogicalTypeId::UUID?duckdb::Value::UUID("00000000-0000-0000-0000-000000000000"):
         duckdb::Value::Numeric(type,int64_t(0));
     // The paired IsNull component distinguishes NULL from a real zero/empty
     // value. Keep the native type, including DECIMAL width and scale.
@@ -28,8 +28,7 @@ bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const
     for (const auto &key : keys) {
         if (!key || !access.cast<const c::AttributeReference>(key) || !key->resolved()) return false;
         const auto type = key->data_type();
-        if (!native_join_hash_type(type, true) || type.HasAlias() || key->type_annotations() ||
-                type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ)
+        if (!native_join_hash_type(type, true) || type.HasAlias() || key->type_annotations())
             return false;
         // Match the actual Planner/RDD direct scalar grouping domain. A plain
         // VARCHAR may still require a session-default collation transform.

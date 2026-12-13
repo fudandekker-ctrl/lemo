@@ -21,6 +21,7 @@
 #include "lemo/catalyst/plans/logical/as_of_join.hpp"
 #include "lemo/catalyst/analysis/resolve_with_cte.hpp"
 #include "lemo/catalyst/analysis/resolve_references_in_aggregate.hpp"
+#include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
 #include "lemo/catalyst/analysis/star.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
@@ -384,7 +385,22 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             for (const auto &a : missing.iterator()) if (std::any_of(input_attributes.begin(), input_attributes.end(), [&](const auto &b) { return checks_value().name_comparator(a->name(), b->name()); })) same_name.push_back(a);
             std::map<std::string, std::string> params{{"missingAttributes", joined(missing.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"input", joined(input.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"operator", p->simple_string(25)}};
             if (!same_name.empty()) params.emplace("operation", expressions_sql(same_name));
-            fail("MISSING_ATTRIBUTES." + std::string(same_name.empty() ? "RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT" : "RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"), "XX000", std::move(params), p->origin());
+            lemo::diagnose_compilation("lp.analysis",__FILE__,__LINE__,[&] {
+                const auto ids=[](const auto &attributes) {
+                    std::string result;
+                    size_t count=0;
+                    for (const auto &attribute : attributes) {
+                        if (count==8) { result+=",..."; break; }
+                        if (count++) result+=",";
+                        result+=std::to_string(attribute->expr_id().id);
+                    }
+                    return result;
+                };
+                return lemo::compilation_node_summary(p)+" input_expr_ids=["+ids(input_attributes)+
+                    "] missing_expr_ids=["+ids(missing.iterator())+"]";
+            },[&] {
+                fail("MISSING_ATTRIBUTES." + std::string(same_name.empty() ? "RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT" : "RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"), "XX000", std::move(params), p->origin());
+            });
         } else if (const auto *proj = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_unspecified_window(Expression::Children(proj->project_list().begin(), proj->project_list().end()));
         else if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); a && PlanHelper::special_expressions_in_unsupported_operator(*p).empty()) { const auto aggregates = a->aggregate_expressions(); check_unspecified_window(Expression::Children(aggregates.begin(), aggregates.end())); }
         else if (const auto *j = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && !j->duplicate_resolved()) throw CatalystInternalError("Failure when resolving conflicting references in Join: " + plan->tree_string(), p->origin());

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include <algorithm>
 #include <cctype>
 namespace lemo::catalyst {
 namespace {
@@ -37,6 +38,13 @@ bool RankingWindowFunction::binding_matches_input() const {
 }
 bool RankingWindowFunction::accepts_frame(const SpecifiedWindowFrame &frame) const {
     auto access = execution::CurrentAccess::get();
+    if (kind() == RankingWindowKind::Rank && frame.frame_type() == RowFrame &&
+        frame.native_rows_allow_empty() && frame.exclusion() == WindowFrameExclusion::NoOthers) {
+        const auto controls = frame.value_boundary();
+        return frame.resolved() && std::all_of(controls.begin(), controls.end(), [](const auto &control) {
+            return control->foldable() && control->deterministic() && control->references().empty();
+        });
+    }
     return frame.exclusion() == WindowFrameExclusion::NoOthers && frame.frame_type() == (kind() == RankingWindowKind::CumeDist ? RangeFrame : RowFrame) &&
         access.cast<const UnboundedPreceding>(frame.lower()) && access.cast<const CurrentRow>(frame.upper());
 }

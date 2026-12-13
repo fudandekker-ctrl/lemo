@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include <cmath>
 #include <limits>
 #include "lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp"
@@ -318,9 +319,13 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
             check_expression(*aggregate->filter(),visible,compiler,connection,false,false,false,subqueries,lambda_scope,nonnull_scope);
             require((*aggregate->filter())->data_type().id()==duckdb::LogicalTypeId::BOOLEAN,
                 "native aggregate FILTER must have its actual Boolean type");
-            const auto native = compiler.compile(*aggregate->filter());
-            if (intrinsic_filter) require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
-                "intrinsic aggregate FILTER requires a nonthrowing deterministic public predicate");
+            if (contains_planning_subquery(*aggregate->filter())) {
+                require(!intrinsic_filter, "intrinsic aggregate FILTER requires a lowered public predicate");
+            } else {
+                const auto native = compiler.compile(*aggregate->filter());
+                if (intrinsic_filter) require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
+                    "intrinsic aggregate FILTER requires a nonthrowing deterministic public predicate");
+            }
         }
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
             "native aggregate expression has stale binding/input types");
@@ -600,6 +605,16 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
                 "native Lead/Lag output differs from its input/default contract");
             continue;
         }
+        if(const auto runtime=c::CurrentAccess::get().cast<const c::BoundValueWindow>(expression->window_function())) {
+            require(!candidate && runtime->function_name()!="ntile" && runtime->check_input_data_types().is_success(),
+                "native value Window requires its complete input and typed runtime arguments");
+            for(const auto &argument:runtime->children())check_expression(argument,input,compiler,connection);
+            const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+            require(frame && native_basic_window_frame_supported(*frame,!orders.empty()) &&
+                named->data_type().EqualsIncludingCollation(runtime->data_type()) && named->nullable(),
+                "native runtime value Window frame or output differs from its actual input");
+            continue;
+        }
         if(const auto nth=c::CurrentAccess::get().cast<const c::NthValue>(expression->window_function())) {
             require(nth->binding_matches_input() && !orders.empty(),
                 "native Window NthValue requires its bound offset, input and actual ORDER");
@@ -661,7 +676,11 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
         const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
         if(!unspecified && (!specified || !function->accepts_frame(*specified)))
-            throw std::invalid_argument("native Window ranking requires its default or actual required prefix frame");
+            throw std::invalid_argument("native Window ranking requires its default or actual required prefix frame, or a bound native RANK ROWS frame");
+        if (specified && specified->native_rows_allow_empty()) {
+            for (const auto &control : specified->value_boundary())
+                check_expression(control,input,compiler,connection);
+        }
         if(c::CurrentAccess::get().cast<const c::RankLike>(function) && !function->children().empty()) {
             require(function->children().size()==orders.size(),"native Window internal rank ORDER width differs");
             for(size_t i=0;i<orders.size();++i)

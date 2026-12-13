@@ -160,7 +160,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-subqueries)
     set_tests_properties(pg_native_subqueries_quantified PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_subqueries_values --subcases
-      values_scalar derived_values_scalar materialized_values_scalar values_scalar_exists values_scalar_integer_division values_integer_division values_typed_null values_lazy_case values_lazy_coalesce values_scalar_limit_zero values_scalar_limit_one
+      values_scalar derived_values_scalar materialized_values_scalar values_scalar_exists values_scalar_integer_division values_integer_division values_typed_null values_lazy_case values_lazy_coalesce wide_scalar_aggregate values_scalar_limit_zero values_scalar_limit_one
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-subqueries)
     set_tests_properties(pg_native_subqueries_values PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_subqueries_prepared --subcases
@@ -301,13 +301,13 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query)
     set_tests_properties(pg_native_query PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_ordering_distributed --subcases
-      multi_source_sort_gather_rejected range_sort single_input_sort topn_gather_rejected_when_disabled topn_local_candidates
+      single_bucket_range_sort range_sort single_input_sort topn_global_gather topn_local_candidates
       topn_single_source
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-ordering)
     set_tests_properties(pg_native_query_ordering_distributed PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_ordering_cte --subcases
-      materialized_cte_topn_gather_rejected materialized_cte_sort_gather_rejected cte_topn_local_candidates cte_topn_single_source cte_topn_reduced_source
-      cte_packed_sort cte_range_sort
+      cte_topn_global_gather cte_single_bucket_gather_sort cte_topn_local_candidates cte_topn_single_source cte_topn_reduced_source
+      cte_packed_sort cte_two_target_range_sort
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-ordering)
     set_tests_properties(pg_native_query_ordering_cte PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_ordering_bounds --subcases
@@ -1679,9 +1679,9 @@ macro(lemo_register_integration_tests_part_088)
       cursor_close_all_open cursor_close_all_empty session_cursor_isolation
       cursor_fetch_default_from cursor_fetch_forward_in cursor_fetch_one_in
       cursor_fetch_exhausted cursor_close_and_redeclare
-      cursor_fetch_exact cursor_fetch_oversized cursor_fetch_bigint_max
+      cursor_fetch_exact cursor_fetch_oversized cursor_fetch_int_max
       cursor_move_default cursor_move_next cursor_move_forward cursor_move_explicit_one
-      cursor_move_position cursor_move_exact_remaining cursor_move_oversized cursor_move_bigint_max
+      cursor_move_position cursor_move_exact_remaining cursor_move_oversized cursor_move_int_max
       cursor_move_all cursor_empty_move cursor_empty_fetch_all cursor_empty_fetch_next
       cursor_direction_admission_scroll cursor_direction_admission_hold cursor_direction_admission_fetch_backward cursor_direction_admission_fetch_prior
       cursor_direction_admission_fetch_first cursor_direction_admission_fetch_last cursor_direction_admission_fetch_absolute cursor_direction_admission_fetch_relative

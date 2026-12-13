@@ -149,6 +149,14 @@ void specification_contracts(lemo::CatalystExpressionCompiler &compiler) {
     auto cloned_range = planning_cast<const SpecifiedWindowFrame>(native_frame->clone());
     check(cloned_range && cloned_range->native_range_semantics() && cloned_range->fast_equals(*native_frame),
         "native RANGE policy participates in immutable frame cloning and equality");
+    const auto invalid_preceding = planning_node<SpecifiedWindowFrame>(RangeFrame,
+        number(-1), planning_node<CurrentRow>())->with_native_range_semantics(NativeFrameDirection::Preceding);
+    const auto invalid_following = invalid_preceding->with_native_range_semantics(NativeFrameDirection::Following);
+    const auto cloned_preceding = planning_cast<const SpecifiedWindowFrame>(invalid_preceding->clone());
+    check(cloned_preceding && cloned_preceding->fast_equals(*invalid_preceding) &&
+        !cloned_preceding->fast_equals(*invalid_following) &&
+        cloned_preceding->native_frame_direction(true) == NativeFrameDirection::Preceding,
+        "native RANGE preserves the explicit direction of an invalid signed offset until execution");
     bool rejected_native_rows = false;
     try { planning_node<SpecifiedWindowFrame>(RowFrame,number(1),number(2))->with_native_range_semantics(); }
     catch (const std::invalid_argument &) { rejected_native_rows = true; }

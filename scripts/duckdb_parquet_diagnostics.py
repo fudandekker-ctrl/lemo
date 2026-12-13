@@ -8,7 +8,7 @@ import tarfile
 import os
 import ctypes
 
-from bootstrap_duckdb_cancel import BASE_PATCHES, apply_base_patches
+from bootstrap_duckdb_cancel import BASE_PATCHES, apply_base_patches, static_extension_config
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PATCH = ROOT / 'patches/duckdb/0001-parquet-diagnostics.patch'
@@ -91,10 +91,7 @@ def build(root, library, jobs):
     with tarfile.open(archive) as bundle:
         commit = bundle.pax_headers['comment']
     config = root / 'diagnostic-extensions.cmake'
-    config.write_text('duckdb_extension_load(core_functions)\nduckdb_extension_load(json)\n'
-                      'duckdb_extension_load(parquet)\n'
-                      'duckdb_extension_load(httpfs SOURCE_DIR "' + str((source / '.lemo-httpfs').resolve()) + '")\n'
-                      'duckdb_extension_statically_link(core_functions json parquet httpfs)\n')
+    config.write_text(static_extension_config(source / '.lemo-httpfs'))
     environment = dict(os.environ, CCACHE_BASEDIR=str(root))
     command = ['cmake', '-S', str(source), '-B', str(build_dir), '-G', 'Ninja',
                '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_UNITTESTS=OFF', '-DBUILD_SHELL=OFF',

@@ -27,19 +27,26 @@ bool special(const Expression::Ptr &e) { return dynamic_cast<const SpecialFrameB
 std::string sql_expr(const Expression &e) { return AnyTreeNode::quote_json(e.sql()); }
 }
 SpecifiedWindowFrame::Prepared SpecifiedWindowFrame::prepare(PlanningOwnerAccess &access, FrameType type,
-    Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison, bool native_rows_allow_empty, bool native_range_semantics, WindowFrameExclusion exclusion) {
+    Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison, bool native_rows_allow_empty,
+    bool native_range_semantics, WindowFrameExclusion exclusion, NativeFrameDirection lower_direction,
+    NativeFrameDirection upper_direction) {
     if (static_cast<unsigned>(exclusion) > static_cast<unsigned>(WindowFrameExclusion::Ties))
         throw std::invalid_argument("invalid window frame exclusion");
     if (native_rows_allow_empty && !(type == RowFrame))
         throw std::invalid_argument("native empty-frame semantics requires ROWS");
     if (native_range_semantics && !(type == RangeFrame))
         throw std::invalid_argument("native RANGE semantics requires RANGE");
+    const bool native_bounds = native_range_semantics || native_rows_allow_empty || type == GroupsFrame;
+    if ((lower_direction != NativeFrameDirection::Infer && (!native_bounds || special(lower))) ||
+        (upper_direction != NativeFrameDirection::Infer && (!native_bounds || special(upper))))
+        throw std::invalid_argument("explicit frame direction requires a native value boundary");
     auto origin = capture_origin();
     auto children = BinaryLike<WindowFrame>::prepare_children(access, Children{std::move(lower), std::move(upper)});
     std::optional<StoredComparison> stored;
     if (comparison) stored.emplace(comparison->lower ? access.member(comparison->lower) : cppgc::Member<const Expression>{},
         comparison->upper ? access.member(comparison->upper) : cppgc::Member<const Expression>{}, comparison->greater);
-    return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(type), std::move(stored), native_rows_allow_empty, native_range_semantics, static_cast<int32_t>(exclusion)))}};
+    return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(type), std::move(stored),
+        native_rows_allow_empty, native_range_semantics, static_cast<int32_t>(exclusion), lower_direction, upper_direction))}};
 }
 Expression::Children SpecifiedWindowFrame::value_boundary() const {
     Children result; for (const auto &e : children()) if (!special(e)) result.push_back(e); return result;
@@ -66,7 +73,9 @@ TypeCheckResult SpecifiedWindowFrame::check_input_data_types() const {
     if (special(lower()) || special(upper())) return {};
     // Native RANGE has no same-offset-type or lower<=upper obligation.
     // Its per-bound ORDER arithmetic is authenticated by WindowSpecDefinition.
-    if (native_range_semantics()) return {};
+    if (native_range_semantics() || frame_type() == GroupsFrame ||
+        native_frame_direction(true) != NativeFrameDirection::Infer ||
+        native_frame_direction(false) != NativeFrameDirection::Infer) return {};
     if (!lower()->data_type().EqualsIncludingCollation(upper()->data_type())) return mismatch("SPECIFIED_WINDOW_FRAME_DIFF_TYPES",
         {{"lower", sql_expr(*lower())}, {"upper", sql_expr(*upper())}, {"lowerType", lower()->data_type().ToString()}, {"upperType", upper()->data_type().ToString()}});
     if (!comparison_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND", {}};
@@ -75,21 +84,25 @@ TypeCheckResult SpecifiedWindowFrame::check_input_data_types() const {
 }
 PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_comparison(NativeFrameComparison binding) const {
     auto access = execution::CurrentAccess::get();
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), std::move(binding), native_rows_allow_empty(), native_range_semantics(), exclusion()); });
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), std::move(binding), native_rows_allow_empty(), native_range_semantics(), exclusion(), native_frame_direction(true), native_frame_direction(false)); });
     result->copy_tags_from(*this); return result;
 }
-PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_row_semantics() const {
+PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_row_semantics(
+    NativeFrameDirection lower_direction, NativeFrameDirection upper_direction) const {
     auto access = execution::CurrentAccess::get();
     auto result = CurrentOrigin::with_origin(origin(), [&] {
-        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(), true, native_range_semantics(), exclusion());
+        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(),
+            true, native_range_semantics(), exclusion(), lower_direction, upper_direction);
     });
     result->copy_tags_from(*this);
     return result;
 }
-PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_range_semantics() const {
+PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_range_semantics(
+    NativeFrameDirection lower_direction, NativeFrameDirection upper_direction) const {
     auto access = execution::CurrentAccess::get();
     auto result = CurrentOrigin::with_origin(origin(), [&] {
-        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(), native_rows_allow_empty(), true, exclusion());
+        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(),
+            native_rows_allow_empty(), true, exclusion(), lower_direction, upper_direction);
     });
     result->copy_tags_from(*this);
     return result;
@@ -98,19 +111,31 @@ PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_exclusion(
     auto access = execution::CurrentAccess::get();
     auto result = CurrentOrigin::with_origin(origin(), [&] {
         return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(),
-            native_rows_allow_empty(), native_range_semantics(), exclusion);
+            native_rows_allow_empty(), native_range_semantics(), exclusion,
+            native_frame_direction(true), native_frame_direction(false));
     });
     result->copy_tags_from(*this);
     return result;
 }
 Expression::Ptr SpecifiedWindowFrame::copy_with_children(Children c) const {
-    auto access = execution::CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), c.at(0), c.at(1), native_comparison(), native_rows_allow_empty(), native_range_semantics(), exclusion()); }
+    auto access = execution::CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), c.at(0), c.at(1), native_comparison(), native_rows_allow_empty(), native_range_semantics(), exclusion(), native_frame_direction(true), native_frame_direction(false)); }
 bool SpecifiedWindowFrame::same_parameters(const Expression &p) const {
-    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return exclusion() == other.exclusion() && frame_type() == other.frame_type() && native_rows_allow_empty() == other.native_rows_allow_empty() && native_range_semantics() == other.native_range_semantics() && native_comparison() == other.native_comparison();
+    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return exclusion() == other.exclusion() && frame_type() == other.frame_type() && native_rows_allow_empty() == other.native_rows_allow_empty() && native_range_semantics() == other.native_range_semantics() && native_comparison() == other.native_comparison() &&
+        native_frame_direction(true) == other.native_frame_direction(true) &&
+        native_frame_direction(false) == other.native_frame_direction(false);
 }
-size_t SpecifiedWindowFrame::parameter_hash() const { return (static_cast<size_t>(exclusion()) << 4) ^ std::hash<std::string>{}(frame_type().sql()) ^ (native_rows_allow_empty() ? 4 : 0) ^ (native_range_semantics() ? 8 : 0) ^ (native_comparison() ? (native_comparison()->greater ? 2 : 1) : 0); }
+size_t SpecifiedWindowFrame::parameter_hash() const {
+    return (static_cast<size_t>(exclusion()) << 4) ^ std::hash<std::string>{}(frame_type().sql()) ^
+        (native_rows_allow_empty() ? 4 : 0) ^ (native_range_semantics() ? 8 : 0) ^
+        (native_comparison() ? (native_comparison()->greater ? 2 : 1) : 0) ^
+        (static_cast<size_t>(native_frame_direction(true)) << 8) ^
+        (static_cast<size_t>(native_frame_direction(false)) << 10);
+}
 std::string SpecifiedWindowFrame::sql() const {
-    const auto boundary = [](const Ptr &e) { return special(e) ? e->sql() : e->sql() + " FOLLOWING"; };
+    const auto boundary = [&](const Ptr &e, bool start) {
+        return special(e) ? e->sql() : e->sql() +
+            (native_frame_direction(start) == NativeFrameDirection::Preceding ? " PRECEDING" : " FOLLOWING");
+    };
     std::string suffix;
     switch (exclusion()) {
     case WindowFrameExclusion::NoOthers: break;
@@ -118,7 +143,7 @@ std::string SpecifiedWindowFrame::sql() const {
     case WindowFrameExclusion::Group: suffix = " EXCLUDE GROUP"; break;
     case WindowFrameExclusion::Ties: suffix = " EXCLUDE TIES"; break;
     }
-    return frame_type().sql() + " BETWEEN " + boundary(lower()) + " AND " + boundary(upper()) + suffix;
+    return frame_type().sql() + " BETWEEN " + boundary(lower(), true) + " AND " + boundary(upper(), false) + suffix;
 }
 WindowSpecDefinition::Prepared WindowSpecDefinition::prepare(PlanningOwnerAccess &access, Children partitions,
     SortOrder::Ordering orders, PlanningBorrow<const WindowFrame> frame, std::optional<NativeRangeFrameBinding> binding) {

@@ -111,16 +111,63 @@ void native_materialized_sharing() {
             "both CTE references consume one physical producer even when optional reuse is off");
         check(reused->output().size()==physical->output().size(),"CTE occurrence mapping preserves public output");
     }
+    auto original_physical=make<Planner>()->plan(logical).next();
+    const auto union_source=make<c::Union>(c::LogicalPlan::Children{data,leaf()});
+    const auto union_definition=make<c::CTERelationDef>(union_source,c::CTERelationDef::new_id(),std::nullopt,false,true);
+    const auto union_refs=with(make<c::Union>(c::LogicalPlan::Children{cte_ref(union_definition),fresh_ref(union_definition)}),
+        {union_definition});
+    const auto partitioned=rule->apply(union_refs);
+    const auto partitioned_producer=cast<const c::RepartitionByExpression>(partitioned->children()[0]);
+    check(partitioned_producer && partitioned_producer->num_partitions()==8 && partitioned_producer->shuffle(),
+        "native Union CTE materializes over the requested partitions");
+    const auto partitioned_physical=make<Planner>()->plan(partitioned).next();
+    e::NativeBatchPreparationOptions disabled_reuse; disabled_reuse.exchange_reuse=false;
+    const auto shared_partitioned=e::prepare_native_batch_plan(partitioned_physical,disabled_reuse);
+    const auto producer=cast<const e::exchange::ShuffleExchangeExec>(shared_partitioned->children()[0]);
+    check(producer && cast<const c::RoundRobinPartitioning>(producer->output_partitioning()) &&
+        producer->output_partitioning()->num_partitions()==8, "materialized Union uses an existing RoundRobin Shuffle");
+    const auto reader=cast<const e::ProjectExec>(shared_partitioned->children()[1]);
+    check(reader && reader->exists([&](const auto &node){return node==producer;}),
+        "partitioned CTE references share the same physical producer with optional reuse disabled");
+    const auto double_leaf = [] {
+        return make<c::LocalRelation>(c::LogicalPlan::Attributes{make<c::AttributeReference>("d",duckdb::LogicalType::DOUBLE)});
+    };
+    const auto double_union = make<c::Union>(c::LogicalPlan::Children{double_leaf(),double_leaf()});
+    const auto double_definition = make<c::CTERelationDef>(double_union,c::CTERelationDef::new_id(),std::nullopt,false,true);
+    const auto unsortable = cast<const c::Repartition>(rule->apply(with(cte_ref(double_definition),{double_definition})));
+    check(unsortable && unsortable->num_partitions()==1,
+        "materialized CTE falls back to Gather for unsupported RoundRobin field types");
+    auto original_gather=cast<const e::exchange::ShuffleExchangeExec>(original_physical->children()[0]);
+    auto reuse=make<e::reuse::ReuseExchangeAndSubquery>(false,false,true);
+    auto outer_logical=make<c::Repartition>(1,true,data);
+    outer_logical->set_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID,c::CTERelationDef::new_id());
+    auto first_outer=make<e::exchange::ShuffleExchangeExec>(make<c::SinglePartition>(),original_gather,e::exchange::ShuffleOrigin::REPARTITION_BY_NUM);
+    auto second_outer=make<e::exchange::ShuffleExchangeExec>(make<c::SinglePartition>(),original_gather->clone(),e::exchange::ShuffleOrigin::REPARTITION_BY_NUM);
+    first_outer->set_logical_link(outer_logical);
+    second_outer->set_logical_link(outer_logical);
+    auto nested=make<e::UnionExec>(e::SparkPlan::Children{first_outer,second_outer});
+    auto shared=reuse->apply(nested);
+    auto outer_view=cast<const e::ProjectExec>(shared->children()[1]);
+    check(outer_view && outer_view->child()==shared->children()[0] && shared->output().size()==nested->output().size(),
+        "nested producer shares the outer Gather after adding an inner positional occurrence view");
+    auto filtered=make<e::FilterExec>(c::Literal::false_literal(),original_gather->clone());
+    auto different_outer=make<e::exchange::ShuffleExchangeExec>(make<c::SinglePartition>(),filtered,e::exchange::ShuffleOrigin::REPARTITION_BY_NUM);
+    different_outer->set_logical_link(outer_logical);
+    auto different_nested=make<e::UnionExec>(e::SparkPlan::Children{first_outer,different_outer});
+    bool rejected_nested=false;
+    try { reuse->apply(different_nested); }
+    catch(const std::invalid_argument &error) {
+        rejected_nested=std::string(error.what())=="native CTE definition changed between references";
+    }
+    check(rejected_nested,"a real filter remains part of the nested CTE producer identity");
+
     // A corrupt definition identity must fail the whole preparation, and the
     // next apply starts from an empty per-query producer map.
-    auto original_physical=make<Planner>()->plan(logical).next();
-    auto original_gather=cast<const e::exchange::ShuffleExchangeExec>(original_physical->children()[0]);
     auto changed_logical=make<c::Repartition>(1,true,make<c::OneRowRelation>());
     changed_logical->set_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID,definition->id());
     auto changed=make<e::exchange::ShuffleExchangeExec>(make<c::SinglePartition>(),make<e::RDDScanExec>());
     changed->set_logical_link(changed_logical);
     auto conflict=make<e::UnionExec>(e::SparkPlan::Children{original_gather,changed});
-    auto reuse=make<e::reuse::ReuseExchangeAndSubquery>(false,false,true);
     bool refused=false;
     try { reuse->apply(conflict); } catch(const std::invalid_argument &) {refused=true;}
     check(refused,"one CTE identity cannot silently share conflicting producer plans");

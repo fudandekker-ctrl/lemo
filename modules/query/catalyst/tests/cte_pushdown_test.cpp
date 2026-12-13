@@ -79,12 +79,35 @@ void combined_and_fixed_point(duckdb::Connection &connection) {
     const auto reference=cte_ref(fenced);
     const auto filtered=project(make<Filter>(eq(connection,reference->output()[0],literal(1)),reference),{0});
     const auto protected_plan=as<WithCTE>(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(with(filtered,{fenced})));
-    check(protected_plan->cte_defs()[0]->child()==fenced->child() && protected_plan->cte_defs()[0]->output().size()==3,
-        "PG materialization fence blocks reference predicate/column pushdown");
-    check(protected_plan->plan()==filtered && reference->output().size()==fenced->output().size(),
-        "materialization fence preserves reference width together with the definition");
+    const auto narrowed = protected_plan->cte_defs()[0];
+    check(narrowed->materialized() && as<Project>(narrowed->child())->child() == fenced->child() &&
+          narrowed->output().size() == 1,
+        "materialization fence permits unused column pruning while keeping producer predicates unchanged");
+    const auto consumer_filter = as<Filter>(as<Project>(protected_plan->plan())->child());
+    check(consumer_filter->condition()->semantic_equals(*as<Filter>(as<Project>(filtered)->child())->condition()) &&
+          as<CTERelationRef>(consumer_filter->child())->output().size() == narrowed->output().size(),
+        "consumer retains the filter and reads the narrowed producer layout");
     check(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(protected_plan)->fast_equals(*protected_plan),
         "repeated CTE optimization cannot encounter a pruned reference against a full fenced definition");
+    const auto other_reference = cte_ref(fenced);
+    const auto both = make<Union>(filtered, project(other_reference, {2}));
+    const auto shared = as<WithCTE>(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(with(both, {fenced})));
+    const auto shared_output = shared->cte_defs()[0]->output();
+    check(shared_output.size() == 2 && shared_output[0]->expr_id() == fenced->output()[0]->expr_id() &&
+          shared_output[1]->expr_id() == fenced->output()[2]->expr_id(),
+        "materialized producer retains the union of both readers' columns");
+    const auto consumers = shared->plan()->children();
+    const auto second_read = as<CTERelationRef>(as<Project>(consumers[1])->child());
+    check(second_read->output().size() == 2 && second_read->output()[1]->expr_id() == other_reference->output()[2]->expr_id(),
+        "pruning both references retains the selected reader's expression identity");
+    const auto zero = with(project(reference, {}), {fenced});
+    check(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(zero)->fast_equals(*zero),
+        "empty materialized column demand preserves the row carrier");
+    const auto duplicate = make<CTERelationDef>(project(fenced->child(), {0, 0, 1}), CTERelationDef::new_id(),
+        std::optional<CTERelationDef::OriginalPlanWithPredicates>{}, false, true);
+    const auto duplicate_read = with(project(cte_ref(duplicate), {1}), {duplicate});
+    check(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(duplicate_read)->fast_equals(*duplicate_read),
+        "duplicate producer slots retain their full materialized reference layout");
     const auto temporary=make<CTERelationDef>(fenced->child(),fenced->id(),
         CTERelationDef::OriginalPlanWithPredicates{fenced->child(),{}},false,true);
     const auto cleaned=as<CTERelationDef>(make<CleanUpTempCTEInfo>()->apply(temporary));

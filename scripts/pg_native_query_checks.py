@@ -13,6 +13,17 @@ _FLOAT_REL_TOL = 1e-9
 _FLOAT_ABS_TOL = 1e-10
 
 
+def check_null_trunc_precision(client, sql):
+    tags = []
+    rows, errors, description, _ = client.query(sql, command_tags=tags)
+    assert not rows and description is None and len(errors) == 1 and not tags, (sql, rows, errors, tags)
+    error = errors[0]
+    assert error["C"] == "XX000" and error["M"].startswith("lemo: "), (sql, errors)
+    detail = json.loads(error["M"][len("lemo: "):])
+    assert detail["exception_type"] == "Binder", (sql, errors)
+    assert detail["exception_message"] == """The "precision" argument in function '"trunc"' must not be NULL""", (sql, errors)
+
+
 def assert_native_numeric_bag(observed, reference, column_types):
     """Compare numeric row bags exactly except for explicitly floating columns."""
     types = [str(kind).upper() for kind in column_types]
@@ -116,31 +127,66 @@ def assert_native_explain(physical):
     assert 'LEMO_PLAN 1\n' in physical and ' native_fragment\n' in physical,physical
     assert ' local_plan' not in physical,physical
 
+def assert_complete_global_window(physical, *, require_gather=False):
+    """A Spark global Window consumes one complete partition."""
+    assert_native_explain(physical)
+    stages = [section.splitlines() for section in physical.split('\nstage ')[1:]]
+    windows = [stage for stage in stages if 'task_count 1' in stage and
+               any(line == 'window scope 0' or
+                   (line.startswith('region_window node ') and line.endswith(' scope 0')) for line in stage)]
+    assert windows, physical
+    if require_gather:
+        assert any(any(line.startswith('input_summary ') and ' kind 4 ' in line for line in stage)
+                   for stage in windows), physical
+
+def assert_global_ntile_phases(physical, *, buckets=None):
+    """Trace the shared Local result and the summary handoff in the observed plan."""
+    assert physical.startswith('LEMO_PLAN 1\n'), physical
+    stages = [section.splitlines() for section in physical.split('\nstage ')[1:]]
+    writers = [stage for stage in stages
+               if any(line.startswith('exchange ') and ' kind 3 ' in line for line in stage)]
+    phases = [stage for stage in stages
+              if any(line.startswith(('format 47 ', 'format 48 ')) for line in stage)]
+    assert len(writers) == 1 and len(phases) == 4, physical
+    local, count, prefix, apply = phases
+
+    def reads(stage, kind, producer):
+        source = producer[0].split()[0]
+        return any(line.startswith('input_summary ') and f' kind {kind} ' in line and
+                   f' producer_stage_id {source} ' in line for line in stage)
+
+    assert reads(local, 2, writers[0]) and reads(count, 1, local) and reads(prefix, 4, count), physical
+    assert 'task_count 1' in prefix and reads(apply, 1, local) and reads(apply, 3, prefix), physical
+    if buckets is not None:
+        assert any(line.startswith('exchange ') and f' kind 3 buckets {buckets} ' in line
+                   for line in writers[0]), physical
+        assert all(f'task_count {buckets}' in stage for stage in (local, count, apply)), physical
+
+def assert_composition(wire):
+    envelope=shlex.split(wire)
+    assert len(envelope)==2 and envelope[0]=='LEMO_NATIVE_QUERY',wire[:100]
+    lines=envelope[1].splitlines()
+    assert lines and lines[0]=='LEMO_NATIVE_COMPOSITION' and lines[-1]=='end',lines[:2]
+    relations=[line for line in lines if line.startswith('relation ')]
+    count=int(next(line.split()[1] for line in lines if line.startswith('relations ')))
+    assert count==len(relations) and len({int(shlex.split(line)[1]) for line in relations})==count,relations
+    blocks=[line for line in lines if line.startswith('block ')]
+    tag=next(line.split() for line in lines if line.startswith('blocks '))
+    assert int(tag[1])==len(blocks) and int(tag[2])==len(blocks) and blocks,(tag,blocks)
+    assert len([line for line in lines if line.startswith('inputs ')])==len(blocks),blocks
+    assert len([line for line in lines if line.startswith('projections ')])==len(blocks),blocks
+    return lines
+
 def make_checks(*, query, db, file, native_files, root, explain_native, literal):
     sql='SELECT l.user_id AS "Key",r.amount AS "value" FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<100 AND (r.amount IS NOT NULL OR l.amount IS NULL)'
     expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders',"read_parquet("+literal(file)+")")).fetchall()]
-
-    def assert_composition(wire):
-        envelope=shlex.split(wire)
-        assert len(envelope)==2 and envelope[0]=='LEMO_NATIVE_QUERY',wire[:100]
-        lines=envelope[1].splitlines()
-        assert lines and lines[0]=='LEMO_NATIVE_COMPOSITION' and lines[-1]=='end',lines[:2]
-        relations=[line for line in lines if line.startswith('relation ')]
-        count=int(next(line.split()[1] for line in lines if line.startswith('relations ')))
-        assert count==len(relations) and len({int(shlex.split(line)[1]) for line in relations})==count,relations
-        blocks=[line for line in lines if line.startswith('block ')]
-        tag=next(line.split() for line in lines if line.startswith('blocks '))
-        assert int(tag[1])==len(blocks) and int(tag[2])==len(blocks) and blocks,(tag,blocks)
-        assert len([line for line in lines if line.startswith('inputs ')])==len(blocks),blocks
-        assert len([line for line in lines if line.startswith('projections ')])==len(blocks),blocks
-        return lines
 
     def native_stats():
         return {key:int(value) for key,value in (item.split('=') for item in query('SELECT lemo_execution_stats()')[0][0].split())}
 
     def distributed_explain(body,analyze=False,join_strategy=None,*,pending_range=False):
         if join_strategy is not None:
-            assert not analyze and join_strategy=='shuffle'
+            assert not analyze and join_strategy in ('shuffle', 'broadcast-right')
             bound=root/'native-explicit-strategy.bound'
             bound.write_text(query('SELECT lemo_compile('+literal(body)+')')[0][0])
             command=['--native-query',bound,'--shared-table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]

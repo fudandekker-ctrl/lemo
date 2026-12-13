@@ -185,8 +185,9 @@ def run_aggregate_execution(*, assert_composition, client, db, distributed_expla
                 assert Counter(map(tuple, rows)) == native_expected(sql), (sql, rows)
             physical = distributed_explain(sql)
             if expression.endswith("::BIGINT::TEXT"):
-                # Automatic planning broadcasts the small Join side. The result
-                # region consumes the producer's keyed exchange in parallel.
+                # Explicitly select broadcast to verify a parallel keyed aggregate
+                # stream alongside the replicated build.
+                physical = distributed_explain(sql, join_strategy='broadcast-right')
                 stages = {stage.splitlines()[0].split()[0]: stage for stage in physical.split("\nstage ")[1:]}
                 result_stage = next(line.split()[1] for line in physical.splitlines() if line.startswith("result_stage "))
                 consumers = stages[result_stage].splitlines()

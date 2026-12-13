@@ -64,6 +64,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status seal_write(const CommitContext &, std::string_view selected_files,
                                const std::vector<std::string> &winner_paths = {});
     iceberg::Status mark_committing(const CommitContext &);
+    iceberg::Result<bool> has_registered_write_attempt(const CommitContext &);
     iceberg::Status record_unchanged_write(std::string_view head, std::string_view result);
     iceberg::Status abort_write(const CommitContext &, bool reclaim_objects = false, std::string_view conflict = {},
         std::string_view begin_base = {});

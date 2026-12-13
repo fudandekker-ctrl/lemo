@@ -149,6 +149,8 @@ static std::string describe_plan_impl(const ExecutionPlan &plan,const std::vecto
         if(stage.native_fragment) {
             text.line("format ",stage.native_fragment->format_version," scope ",unsigned(stage.native_fragment->partitioning.scope));
             text.line("required_task_protocol ",display_protocol(stage,definition));
+            if (stage.native_fragment->window && !stage.native_fragment->rank)
+                text.line("window scope ",unsigned(stage.native_fragment->partitioning.scope));
         }
         uint64_t records=0,shared=0,logical=0,outputs=0;uint32_t first=UINT32_MAX,last=0;
         // Aggregate shared descriptors, never expand their map/bucket product.
@@ -207,6 +209,27 @@ static std::string describe_plan_impl(const ExecutionPlan &plan,const std::vecto
         if(stage.native_fragment && stage.native_fragment->topn) {
             const auto &topn=*stage.native_fragment->topn;
             text.line("topn ",topn.role==NativeTopNRole::Local?"local":"global"," limit ",topn.limit," offset ",topn.offset);
+        }
+        if (stage.native_fragment && is_native_region(*stage.native_fragment)) {
+            const auto computation = definition ? definition->task_base(stage.id,0)->computation() : checked_stage_computation(stage,0);
+            size_t shown = 0, windows = 0;
+            for (const auto &node : computation->region()->nodes) {
+                if (node.fragment.window && !node.fragment.rank) {
+                    if (windows<16) text.line("region_window node ",node.identity,
+                        " scope ",unsigned(node.fragment.partitioning.scope));
+                    else if (windows==16) text.line("region_windows_omitted");
+                    ++windows;
+                }
+                if (!node.fragment.topn) continue;
+                if (shown>=16) {
+                    if (shown++==16) text.line("region_topn_omitted");
+                    continue;
+                }
+                ++shown;
+                const auto &topn = *node.fragment.topn;
+                text.line("region_topn node ",node.identity,' ',topn.role==NativeTopNRole::Local?"local":"global",
+                    " limit ",topn.limit," offset ",topn.offset);
+            }
         }
         for(size_t i=0;i<std::min<size_t>(64,stage.shuffle_reads.size());++i) {
             const auto &read=stage.shuffle_reads[i];

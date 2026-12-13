@@ -7,6 +7,7 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
+#include <string_view>
 namespace lemo {
 namespace {namespace d=duckdb;namespace c=catalyst;
 void require(bool condition,const char *message){if(!condition)throw std::invalid_argument(message);}
@@ -35,7 +36,11 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_expand(d::Connection 
         list=d::make_uniq<d::BoundConstantExpression>(d::Value::LIST(d::LogicalType::INTEGER,std::move(markers)));
     }else{
         d::vector<d::unique_ptr<d::Expression>> rows;std::vector<std::string> names;
-        for(size_t i=0;i<output.size();++i)names.push_back("v"+std::to_string(i));
+        // Private STRUCT names repeat in the bound type of every row.
+        // Extraction is ordinal, so short unique names preserve the layout.
+        constexpr std::string_view short_names = "abcdefghijklmnopqrstuvwxyz";
+        for (size_t i = 0; i < output.size(); ++i)
+            names.push_back(i < short_names.size() ? std::string(1, short_names[i]) : "v" + std::to_string(i));
         for(const auto &projection:expand.projections()){
             d::vector<d::unique_ptr<d::Expression>> fields;
             for(size_t i=0;i<projection.size();++i){

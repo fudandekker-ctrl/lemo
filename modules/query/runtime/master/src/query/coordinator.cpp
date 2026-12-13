@@ -1851,7 +1851,9 @@ std::vector<ResultManifest> NetworkCoordinator::execute_table(QueryExecutionDefi
 bool NetworkCoordinator::confirm_table_execution_drained() const {
     if (!impl_->table_mode || !impl_->local_execution_drained) return false;
     using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::seconds(1);
+    // An idle WebHDFS transfer may spend about a second before its next
+    // libcurl cancellation callback. Leave time for the Worker to acknowledge closure.
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
     for (const auto &worker : impl_->task_scheduler->cleanup_workers()) {
         if (worker.incarnation.empty()) return false;
         while (true) {

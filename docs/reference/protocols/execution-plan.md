@@ -164,6 +164,8 @@ Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 
 
 总描述预算最多480 KiB，低于服务原有512 KiB回复守卫；查询上下文描述使用同一构造器的32 KiB预算，不再先生成全文再硬切。构造时按完整记录接纳并预留截断提示空间，超出时明确`description_truncated`及未展示Stage数。每Stage最多展示64组输入、64组输出、64个Exchange/读取组；额外记录计数仍完整统计并标出省略，源码中的这些展示预算不改变运行容量。
 
+融合 Stage 的 `region_topn` 从校验过的默认计算读取子节点的 TopN 角色、上限及偏移。每 Stage 最多展示 16 条并标出省略，继续受总描述预算约束。带界分页测试据此查询局部候选，并以实际结果和 Worker 发布记录核对运行域。
+
 Stage/Exchange摘要优先；随后展示Task样例，全局最多16个、每Stage最多2个，详情总计最多16 KiB、单Task最多2 KiB。每个样例最多8个输入/输出端口、每输入端口4条记录；字段只展示最多256字节编码前缀（另加引号/省略标记），键最多8项，长字段/列表及未展示Task有显式提示。路径与字段使用可打印ASCII及字节转义，避免NUL、换行或被截断的多字节路径破坏PG文本。Task样例不应作为真实并行度；控制台、PG协议/AQE及分布式测试改读`task_count`、`input_summary`和`task_id_envelope`。源Stage由摘要的`source_records`识别，父依赖由`producer_stage_id`识别，不根据尾部样例的相邻位置推断；被截断而缺少计数的控制台Stage显示未知；查询总Task数取头部完整总计，不能累加被省略后的Stage子集，页面明确提示摘要省略。完整结构化计划继续保留在执行图，文本不是执行/恢复协议。
 
 上游固定为Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取`TreeNode.treeString`/`generateTreeString`、`StringUtils.PlanStringConcat`与字段截断helper，以及`TreeNodeSuite`的plan长度/零预算、`StringUtilsSuite`的长度计数/字段省略测试。采用字段和总长度预算、预留省略提示、诊断文本截断不改变执行树的机制；lemo按Stage/Exchange/共享读取域汇总，并以UTF-8传输字节及ASCII转义预算适配现有C ABI，不复制JVM对象或配置默认值。未运行上游测试。

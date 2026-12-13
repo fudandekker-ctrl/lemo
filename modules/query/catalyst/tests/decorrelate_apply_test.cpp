@@ -94,7 +94,9 @@ void aggregate_and_count(duckdb::Connection&connection,const DecorrelateInnerQue
  check(domains(distinct.first)==1,"Distinct uses aggregated decorrelation restriction");
  auto win=make<Window>(Names{},Expression::Children{},SortOrder::Ordering{},make<Filter>(gt(outer_ref(x),a,s),input));
  auto window=as<Window>(DecorrelateInnerQuery::apply(win,out,s).first);
- check(window->partition_spec().size()==1 && window->window_expressions().size()==1,"Window preserves missing key in output and partition");
+ check(window->partition_spec().size()==1 && window->window_expressions().empty() &&
+     window->output().size()==window->child()->output().size(),
+     "Window partitions by the domain key and forwards it once from the child");
  auto invalid_win=make<Window>(Names{make<Alias>(outer_ref(x),"bad")},Expression::Children{},SortOrder::Ordering{},input);
  rejects([&]{DecorrelateInnerQuery::apply(invalid_win,out,s);},"correlation in window expression itself rejected");
 }

@@ -36,7 +36,10 @@
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/range.hpp"
+#include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include "lemo/execution/experimental_methods.hpp"
@@ -60,6 +63,10 @@
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/configuration/config_helpers.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -389,6 +396,7 @@ struct PendingSubqueryInput {
     duckdb::vector<duckdb::LogicalType> types;
     std::vector<uint32_t> output_mapping;
     std::optional<int32_t> maximum;
+    bool scalar_hugeint;
 };
 std::shared_ptr<const NativeLocalRelationData> read_subquery_preparation(
         const DeliveredQueryResult &result,const PendingSubqueryInput &pending,
@@ -402,9 +410,17 @@ std::shared_ptr<const NativeLocalRelationData> read_subquery_preparation(
     std::vector<std::reference_wrapper<duckdb::DataChunk>> views;
     uint64_t count=0;
     if(!result.sealed_empty) {
+        std::optional<NativeBoundaryDecoder> decoder;
+        if (pending.scalar_hugeint) {
+            if (pending.output_mapping != std::vector<uint32_t>{0})
+                throw std::invalid_argument("private HUGEINT scalar result changed its single output slot");
+            decoder.emplace(verify_native_parquet_boundary(reader.connection(),reader.path().string(),
+                {duckdb::LogicalType::HUGEINT},{0}));
+        }
         auto rows=reader.read();
         while(auto batch=rows->Fetch()) {
             check();
+            if (decoder) batch=decoder->decode(*batch);
             auto selected=duckdb::make_uniq<duckdb::DataChunk>();
             selected->Initialize(duckdb::Allocator::Get(*connection.get()->context),pending.types);
             for(size_t i=0;i<pending.output_mapping.size();++i) {
@@ -530,6 +546,58 @@ public:
         const auto single = c::NodeFactory<e::CoalesceExec>::make(access, 1, exchange->child());
         return sort->with_new_children({single});
     }
+    e::SparkPlan::Ptr select_global_ntile(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &plan,
+            int32_t partitions) const {
+        if (partitions<=1 || partitions>4096) return plan;
+        if (::lemo::is_native_projection(plan) || access.cast<const e::FilterExec>(plan) ||
+                access.cast<const e::CollectLimitExec>(plan)) {
+            const auto child=plan->children().front();
+            const auto rewritten=select_global_ntile(access,child,partitions);
+            return rewritten==child?plan:plan->with_new_children({rewritten});
+        }
+        const auto window=access.cast<const e::window::WindowExec>(plan);
+        if (!window || window->uses_global_ntile_phases() || NativeWindowBinding::global_ntile_counts(*window).empty())
+            return plan;
+        const auto ordered=access.cast<const e::SortExec>(window->child());
+        const auto gather=ordered && !ordered->global()?
+            access.cast<const e::exchange::ShuffleExchangeExec>(ordered->child()):nullptr;
+        if (!gather || gather->shuffle_origin()!=e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+                !access.cast<const c::SinglePartition>(gather->output_partitioning()) ||
+                access.cast<const c::SinglePartition>(gather->child()->output_partitioning())) return plan;
+        // Range sampling can evaluate the input before the final execution.
+        // Admit only reproducible fixed scans and their checked row-local/Union chain.
+        size_t input_partitions=0;
+        const auto unsupported=[&](const e::SparkPlan::Ptr &node) {
+            const auto expressions=node->expressions();
+            if (std::any_of(expressions.begin(),expressions.end(),[](const auto &expression) {
+                return !expression || !expression->deterministic() || expression->throwable();
+            })) return true;
+            if (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+                    access.cast<const e::UnionExec>(node)) return false;
+            const auto scan=access.cast<const e::datasources::v2::BatchScanExec>(node);
+            if (!scan || !scan->runtime_filters().empty() || scan->key_grouped_partitioning() ||
+                    !access.cast<const NativeQueryTable>(scan->table())) return true;
+            const auto splits=scan->input_partitions();
+            if (!std::all_of(splits.begin(),splits.end(),[&](const auto &split) {
+                return bool(access.cast<const NativeFixedInputPartition>(split));
+            })) return true;
+            input_partitions=std::min<size_t>(2,input_partitions+splits.size());
+            return false;
+        };
+        if (gather->child()->exists(unsupported) || input_partitions<2) return plan;
+        const auto orders=window->order_spec();
+        for (const auto &order:orders)
+            if (!native_range_type(order->child()->data_type())) return plan;
+        const auto range=c::NodeFactory<c::RangePartitioning>::make(access,orders,partitions);
+        const auto exchange=c::NodeFactory<e::exchange::ShuffleExchangeExec>::make(access,range,gather->child(),
+            e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+        const auto sort=c::NodeFactory<e::SortExec>::make(access,orders,true,exchange);
+        const auto result=c::NodeFactory<e::window::WindowExec>::make(access,window->window_expressions(),
+            window->partition_spec(),orders,sort,window->require_all_cluster_keys_for_distribution(),true);
+        result->copy_tags_from(*window);
+        if (const auto link=window->logical_link()) result->set_logical_link(link);
+        return result;
+    }
     e::SparkPlan::Ptr fixed_sort_plan() const { return e::CurrentAccess::get().local(fixed_sort_plan_); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
             std::optional<PendingSubqueryInput> &subquery_pending,std::vector<NativePreparedExchangeJob> &exchanges,
@@ -581,7 +649,8 @@ public:
             if (auto fixed = fixed_sort_plan()) {
                 plan = fixed;
             } else {
-                auto simplified = single_fixed_partition_sort(access, plan);
+                auto simplified = select_global_ntile(access,single_fixed_partition_sort(access,plan),
+                    conf.num_shuffle_partitions());
                 if (simplified != plan) {
                     fixed_sort_plan_ = access.member(simplified);
                     plan = simplified;
@@ -626,18 +695,78 @@ public:
             }
         }
         plan->bind_rdd_backend(backend());
+        // A shared producer can have both finite and complete readers. Prove
+        // demand over the prepared Plan DAG before inspecting any finite filter.
+        using Demand=std::pair<e::SparkPlan::Ptr,bool>;
+        std::set<std::pair<const e::SparkPlan *,bool>> seen_demand;
+        std::vector<Demand> demands{{plan,false}};
+        for (size_t i=0;i<demands.size();++i) {
+            const auto [node,finite]=demands[i];
+            if (!seen_demand.emplace(&*node,finite).second) continue;
+            const auto limit=access.cast<const e::LimitExec>(node);
+            const auto sort=access.cast<const e::SortExec>(node);
+            const auto top=access.cast<const e::TakeOrderedAndProjectExec>(node);
+            const bool complete=sort || (top && top->limit()>0) ||
+                access.cast<const e::aggregate::HashAggregateExec>(node);
+            for (const auto &child:node->children())
+                demands.emplace_back(child,(limit && limit->limit()>=0) || (finite && !complete));
+        }
         using Sort = e::PlanningBorrow<const e::SortExec>;
+        const auto partitioned_join_input = [&](e::SparkPlan::Ptr input,bool navigation=false) {
+            while (::lemo::is_native_projection(input) || access.cast<const e::FilterExec>(input) ||
+                    access.cast<const e::SortExec>(input) ||
+                    (access.cast<const e::exchange::ShuffleExchangeExec>(input) &&
+                        access.cast<const c::SinglePartition>(input->output_partitioning()))) {
+                if (input->children().size()!=1) return false;
+                input=input->children().front();
+            }
+            if (!(access.cast<const e::joins::ShuffledHashJoinExec>(input) ||
+                    access.cast<const e::joins::SortMergeJoinExec>(input) ||
+                    access.cast<const e::joins::BroadcastHashJoinExec>(input) ||
+                    access.cast<const e::joins::BroadcastNestedLoopJoinExec>(input))) return false;
+            if (navigation) {
+                const auto join=access.cast<const e::joins::BaseJoinExec>(input);
+                if (join && access.cast<const c::LeftOuter>(join->join_type())) {
+                    // Enforcement can repartition the preserved logical left
+                    // side. Use its row-bearing input before that enforcement.
+                    input=join->left();
+                    while (true) {
+                        const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(input);
+                        if (!(::lemo::is_native_projection(input) || access.cast<const e::FilterExec>(input) ||
+                                access.cast<const e::SortExec>(input) || (exchange &&
+                                    exchange->shuffle_origin()==e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS))) break;
+                        if (input->children().size()!=1) return false;
+                        input=input->children().front();
+                    }
+                }
+            }
+            const auto rows=access.cast<const NativeBatchPlanningRDD>(input->execute());
+            return rows && rows->get_num_partitions()>1;
+        };
         const auto prepare_node = [&](const e::SparkPlan::Ptr &node, const Sort &enclosing, bool finite) {
+            if (const auto filter=access.cast<const e::FilterExec>(node);
+                    finite && filter && !seen_demand.count({&*node,false}) && filter->condition()->throwable() &&
+                    partitioned_join_input(filter->child()))
+                throw ClusterQueryError("0A000","finite filter would gather input rows into one task");
             if (const auto window = access.cast<const e::window::WindowExec>(node);
-                    finite && window && window->partition_spec().empty()) {
+                    window && window->partition_spec().empty()) {
                 bool runtime_ntile = false;
+                bool fallible_navigation = false;
                 for (const auto &named : window->window_expressions()) {
                     const auto alias = access.cast<const c::Alias>(named);
                     const auto call = alias ? access.cast<const c::WindowExpression>(alias->child()) : nullptr;
                     const auto tile = call ? access.cast<const c::NTile>(call->window_function()) : nullptr;
                     runtime_ntile |= tile && tile->definition() && tile->definition()->uses_runtime_buckets();
+                    const auto navigation=call?access.cast<const c::BoundValueWindow>(call->window_function()):nullptr;
+                    if (navigation && (navigation->function_name()=="lag" || navigation->function_name()=="lead")) {
+                        const auto arguments=navigation->children();
+                        fallible_navigation |= arguments.size()>1 && arguments[1]->throwable();
+                    }
                 }
-                if (runtime_ntile) {
+                if (fallible_navigation && partitioned_join_input(window->child(),true))
+                    throw ClusterQueryError("0A000",finite ? "finite consumption would gather input rows into one task" :
+                        "complete window would gather input rows into one task");
+                if (finite && runtime_ntile) {
                     auto input = access.cast<const NativeBatchPlanningRDD>(window->child()->execute());
                     while (input) {
                         if (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input))
@@ -661,11 +790,25 @@ public:
                                 if (::lemo::is_native_projection(region) || access.cast<const e::FilterExec>(region) ||
                                         access.cast<const e::SortExec>(region))
                                     producers.push_back(narrow->parent());
-                            } else if (access.cast<const NativeDataSourcePlanningRDD>(producer) ||
-                                    access.cast<const NativeJoinPlanningRDD>(producer) ||
-                                    access.cast<const NativeBroadcastJoinPlanningRDD>(producer) ||
-                                    access.cast<const NativeCartesianPlanningRDD>(producer)) {
-                                raw_partitions += std::min(2, producer->get_num_partitions());
+                            } else {
+                                const auto source = access.cast<const NativeDataSourcePlanningRDD>(producer);
+                                const auto fixed = source ? source->input() : nullptr;
+                                if (fixed) {
+                                    const auto domain = fixed->read_domain();
+                                    const auto &statistics = fixed->definition().file_statistics;
+                                    // A fixed empty input still has an executable scan partition.
+                                    // Count only potentially row-bearing inputs for this Gather guard.
+                                    if (domain.empty || (!domain.ranges.empty() &&
+                                            std::all_of(domain.ranges.begin(), domain.ranges.end(), [&](const auto &range) {
+                                                const auto found = statistics.find(range.location);
+                                                return found != statistics.end() && found->second.rows_known &&
+                                                    found->second.rows == 0;
+                                            }))) continue;
+                                }
+                                if (source || access.cast<const NativeJoinPlanningRDD>(producer) ||
+                                        access.cast<const NativeBroadcastJoinPlanningRDD>(producer) ||
+                                        access.cast<const NativeCartesianPlanningRDD>(producer))
+                                    raw_partitions += std::min(2, producer->get_num_partitions());
                             }
                         }
                         if (raw_partitions > 1)
@@ -724,9 +867,13 @@ public:
                 const auto rdd=access.cast<const NativeBatchPlanningRDD>(child->execute());
                 require_range(bool(rdd),"subquery preparation requires its actual native child RDD");
                 auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,conf);
+                const auto output=subquery->output();
+                const bool scalar_hugeint=subquery->max_num_rows()==2 && output.size()==1 &&
+                    output.front()->data_type().EqualsIncludingCollation(duckdb::LogicalType::HUGEINT);
                 auto lowered = [&] {
                     StartupTrace timing("master", "spark_read.lower_subquery");
-                    return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get(),nullptr,&request);
+                    return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get(),nullptr,&request,
+                        scalar_hugeint ? NativeRDDResultPurpose::BoundedScalarHugeint : NativeRDDResultPurpose::Public);
                 }();
                 lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered,subquery,rdd);
                 if (adaptive) {
@@ -743,7 +890,7 @@ public:
                 std::get<8>(fields_.get<0>())=access.member(subquery);
                 std::get<9>(fields_.get<0>())=access.member(rdd);
                 subquery_pending.emplace(PendingSubqueryInput{std::move(lowered.query),std::move(types),
-                    layout->business_to_storage(),subquery->max_num_rows()});
+                    layout->business_to_storage(),subquery->max_num_rows(),scalar_hugeint});
                 return true;
             }
             const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(node);
@@ -770,7 +917,8 @@ public:
             NativeJobCaptures captures;
             auto lowered = [&] {
                 StartupTrace timing("master", "spark_read.lower_range_preparation");
-                return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids.get(),range_reuse,&request);
+                return lower_native_rdd_execution(sql_rdd, identity, session, {}, access.dispatcher(), &captures,
+                    {}, stage_ids.get(), range_reuse, &request, NativeRDDResultPurpose::RangeSampling);
             }();
             const bool general=!legacy || lowered.query.stages.size()!=1 || !lowered.query.stages.front().native_variants.empty();
             auto compile=parent->services()->open_compile_session();require_range(bool(compile),"Range sample key compile session unavailable");
@@ -780,7 +928,7 @@ public:
             for(size_t i=0;i<orders.size();++i) {
                 const auto ordinal=binding->input_ordinals().at(i);
                 require_range(ordinal && *ordinal<layout->business_to_storage().size(),"Range sampling requires direct actual ordering slots");
-                require_range(!native_value_codec_type(layout->business_attributes().at(*ordinal)->data_type()),
+                require_range(native_range_type(layout->business_attributes().at(*ordinal)->data_type()),
                     "Range sampling requires the qualified direct scalar Sort key domain");
                 keys.push_back({layout->business_to_storage().at(*ordinal),!orders[i]->direction().is_ascending(),orders[i]->null_ordering().is_nulls_first()});
             }
@@ -1434,13 +1582,14 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     policy && policy->enabled && policy->coalesce && policy->groups.size()==1 &&
                     policy->groups.count(result.query.result_stage)==1;
                 const auto preparations = state->session()->native_batch_preparation_options();
-                const bool shared_hash = state->session()->sql_conf()->adaptive_execution_enabled() &&
-                    preparations && preparations->exchange_reuse &&
+                const auto sql_conf = state->session()->sql_conf();
+                const bool hash_result = sql_conf->adaptive_execution_enabled() &&
                     result.query.stages.size() > 2 &&
                     std::all_of(result.query.stages.begin(), result.query.stages.end(), [&](const auto &stage) {
                         return !stage.table_output && (stage.id == result.query.result_stage ? stage.exchanges.empty() :
                             stage.exchanges.size() == 1 && stage.exchanges.front().kind == ExchangeKind::Hash);
-                    }) && [&] {
+                    });
+                const bool shared_hash = hash_result && preparations && preparations->exchange_reuse && [&] {
                         std::map<uint32_t, std::set<std::pair<uint32_t, uint32_t>>> consumers;
                         for (const auto &stage : result.query.stages)
                             for (const auto &task : stage.tasks)
@@ -1450,9 +1599,42 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                                             consumers[port.exchange].size() > 1) return true;
                         return false;
                     }();
+                const bool dual_hash_join = hash_result && state->source_single_hash_aqe() &&
+                    sql_conf->coalesce_shuffle_partitions_enabled() && result.query.stages.size() == 3 && [&] {
+                        const auto sql = access.cast<const e::SQLPlanningRDD>(rdd);
+                        auto input = sql ? access.cast<const NativeBatchPlanningRDD>(sql->sql_rdd()) : nullptr;
+                        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+                            if (!::lemo::is_native_projection(narrow->region()) &&
+                                    !access.cast<const e::FilterExec>(narrow->region())) return false;
+                            input = narrow->parent();
+                        }
+                        const auto join = access.cast<const NativeJoinPlanningRDD>(input);
+                        if (!join || !access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) ||
+                                join->computed_input(false) || join->computed_input(true)) return false;
+                        const auto left = join->left();
+                        const auto right = join->right();
+                        if (!left || !right || left == right || !left->hash_binding() || !right->hash_binding() ||
+                                left->get_num_partitions() <= 1 || left->get_num_partitions() != right->get_num_partitions())
+                            return false;
+                        const auto left_exchange = left->actual_exchange();
+                        const auto right_exchange = right->actual_exchange();
+                        return left_exchange && right_exchange && !left_exchange->advisory_partition_size() &&
+                            !right_exchange->advisory_partition_size() &&
+                            left_exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
+                            right_exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
+                            (!sql_conf->exchange_reuse_enabled() ||
+                                !left_exchange->canonicalized()->fast_equals(*right_exchange->canonicalized()));
+                    }();
+                if (hash_result && result.query.stages.size() == 3) capture_log([&] {
+                    LogRecord record("master", "native_read", "INFO", "source_dual_hash_join_aqe_admission");
+                    record.field("eligible", dual_hash_join).field("shared_hash", shared_hash)
+                        .field("coalesce_enabled", sql_conf->coalesce_shuffle_partitions_enabled())
+                        .field("root", rdd->region()->node_name());
+                    emit_log(std::clog, std::move(record));
+                });
                 if (!table_write) result.query.result_action_factory=state->controller() ?
                     make_native_prepared_result_action(access,state->controller(),state->prepared_services(),state->session(),rdd->region(),result,request) :
-                    state->source_coalesced_aqe() || shared_hash ?
+                    state->source_coalesced_aqe() || shared_hash || dual_hash_join ?
                     state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision) :
                     single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);

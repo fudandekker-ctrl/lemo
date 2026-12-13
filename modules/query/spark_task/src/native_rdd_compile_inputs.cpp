@@ -179,15 +179,15 @@ const NativeUnionPlanningRDD *find_native_union_input(const NativeBatchPlanningR
 
 namespace native_rdd_compile_detail {
 const NativeWindowPlanningRDD *find_native_window_input(const NativeBatchPlanningRDD &root) {
-    // Only pure P/F shares the complete Window cutoff. Sort/Limit owns a
-    // separate typed region and must use its actual immediate computed input.
+    // Only pure P/F shares the complete Window cutoff. Sort, Limit and Expand
+    // compose their own checked region with their actual computed input.
     const NativeBatchPlanningRDD *current=&root;
     std::vector<const NativeNarrowPlanningRDD *> prefix;
     while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(current)) {
         const auto node=narrow->region();
-        if(e::CurrentAccess::get().cast<const e::SortExec>(node) ||
-            e::CurrentAccess::get().cast<const e::BaseLimitExec>(node))return nullptr;
         auto access = e::CurrentAccess::get();
+        if (access.cast<const e::SortExec>(node) || access.cast<const e::BaseLimitExec>(node) ||
+                access.cast<const e::ExpandExec>(node)) return nullptr;
         if (const auto generate = access.cast<const e::GenerateExec>(node)) {
             const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
             if (series && series->project_set()) return nullptr;

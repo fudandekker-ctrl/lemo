@@ -15,7 +15,7 @@ struct NativeRDDGraphCompiler {
     static NativeRDDExecution lower(execution::PlanningRDD::Ptr, physical::PlanIdentity,
         physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher,
         NativeJobCaptures *, const std::vector<NativeRDDPath> &, ObserverBuilder &, NativeJobStageIds *,
-        native_rdd_execution_detail::RangeCompilationReuse *);
+        native_rdd_execution_detail::RangeCompilationReuse *, NativeRDDResultPurpose);
 private:
     static NativeRDDExecution assemble(const execution::PlanningRDD::Ptr &,
         const std::shared_ptr<execution::SQLExecutionRDD> &,

@@ -112,6 +112,9 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
                 reference=reference.replace('business.orders','read_parquet('+literal(file)+')')
                 for name,path in native_files.items():reference=reference.replace('business.'+name,'read_parquet('+literal(path)+')')
                 records.append(native_baseline('EXECUTE '+statement+'('+arguments+')',reference=reference))
+            for arguments in ('NULL,1,0', '1,NULL,0'):
+                result = query('EXECUTE '+statement+'('+arguments+')')
+                assert result == [], (statement, arguments, result)
             (root/(statement+'-boundaries.json')).write_text(json.dumps(records,indent=2)+'\n')
         groups_parameter='SELECT user_id,amount,count(*) OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST GROUPS BETWEEN $1 PRECEDING AND $2 FOLLOWING EXCLUDE TIES) AS n FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT $3'
         query('SET plan_cache_mode=force_generic_plan; PREPARE native_groups(bigint,bigint,bigint) AS '+groups_parameter)

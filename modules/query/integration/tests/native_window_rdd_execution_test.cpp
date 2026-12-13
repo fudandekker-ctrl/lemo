@@ -303,10 +303,113 @@ Built compile(const TableDefinition &fixed,Case scenario,bool owner_call=false) 
         "Window bypassed its original AllTuples/Gather/Sort contract");
     check(actual->output_ordering().size()==(scenario.stronger?2U:orders.size()),
         "Window lost its actual complete inherited child ordering");
+    const auto ordinary_split_discoveries=splits->value;
+    if (scenario.kind==Kind::RowNumber && !scenario.descending && scenario.upper==Upper::None) {
+        const auto order=actual->order_spec();
+        const auto frame=make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>());
+        const auto spec=make<c::WindowSpecDefinition>(c::Expression::Children{},order,frame);
+        const auto tile=[&](const c::Expression::Ptr &argument,bool runtime=false) {
+            const auto call=bind_native_ranking_window(*connection,make<c::NTile>(argument),runtime);
+            return make<c::Alias>(make<c::WindowExpression>(call,spec),"bucket");
+        };
+        const auto first=tile(make<c::Literal>(d::Value::INTEGER(3)));
+        const auto second=tile(make<c::Literal>(d::Value::INTEGER(8)));
+        const auto candidate=make<e::window::WindowExec>(e::window::WindowExec::NamedList{first,second},
+            c::Expression::Children{},order,actual->child(),false,true);
+        check(candidate->uses_global_ntile_phases() &&
+            bool(cast<c::OrderedDistribution>(candidate->required_child_distribution().front())) &&
+            bool(cast<c::UnknownPartitioning>(candidate->output_partitioning())) &&
+            candidate->output_ordering().empty(),
+            "Global NTILE should require ordered partitions and publish no inherited order");
+        const auto copied=cast<e::window::WindowExec>(candidate->with_new_children({sorted->parent()->region()}));
+        check(copied && copied->uses_global_ntile_phases(),"Window copy lost its Global NTILE phase selection");
+        rejects([&]{session->native_rdd_backend()->window(candidate,window->parent());});
+        bool rejected_local_compilation=false;
+        try {
+            (void)compile_native_window(*connection,*candidate,{},d::TableIndex(1));
+        } catch (const std::invalid_argument &error) {
+            rejected_local_compilation=std::string(error.what())==
+                "Global NTILE must compile through its complete GlobalRank phase graph";
+        }
+        check(rejected_local_compilation,"ordinary Window compilation must refuse selected Global NTILE phases");
+        class Sketch final : public rdd::RangePartitionerInput<std::string> {
+        public:
+            explicit Sketch(int32_t parts) : parts_(parts) {}
+            int32_t rdd_id() const override { return 0; }
+            int32_t num_partitions() const override { return parts_; }
+            std::vector<RangePartitionerInput::Sketch> sketch(int32_t) override {
+                std::vector<RangePartitionerInput::Sketch> result;
+                for (int32_t i=0;i<parts_;++i)
+                    result.push_back({i,2,{std::to_string(i)+"a",std::to_string(i)+"b"}});
+                return result;
+            }
+            std::vector<std::string> resample(const std::vector<int32_t> &,double,int64_t) override {
+                throw std::logic_error("small Window fixture should not resample");
+            }
+        private:
+            int32_t parts_;
+        };
+        const auto exchange=make<e::exchange::ShuffleExchangeExec>(make<c::RangePartitioning>(order,2),
+            shuffle->parent()->region(),e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+        const auto global_sort=make<e::SortExec>(order,true,exchange);
+        const auto prepared=cast<e::window::WindowExec>(candidate->with_new_children({global_sort}));
+        const auto backend=cast<NativeSparkPlanRDDBackend>(session->native_rdd_backend());
+        prepared->bind_rdd_backend(backend);
+        const auto splits_before_range=splits->value;
+        const auto raw=cast<NativeBatchPlanningRDD>(exchange->child()->execute());
+        check(bool(raw),"Global NTILE Range fixture lost its actual writer input");
+        Sketch sample(raw->get_num_partitions());
+        backend->install_range_shuffle(make<NativeRangeShuffleBinding>(exchange,global_sort,raw,
+            NativeRangeShuffleFacts(rdd::RangePartitioner<std::string>(2,sample))));
+        const auto distributed=cast<NativeWindowPlanningRDD>(prepared->execute());
+        const auto apply=distributed?distributed->global_ntile_apply():nullptr;
+        check(apply && apply->get_num_partitions()==2 && apply->stream()->get_num_partitions()==2,
+            "Global NTILE did not keep the complete Range bucket domain");
+        const auto prefix=std::dynamic_pointer_cast<NativeWindowRDD>(apply->build().parent());
+        const auto counts=prefix?std::dynamic_pointer_cast<NativeShuffledRDD>(prefix->parent()):nullptr;
+        const auto count=counts?std::dynamic_pointer_cast<NativeWindowRDD>(counts->parent()):nullptr;
+        check(count && prefix->get_num_partitions()==1 && count->parent()==apply->stream() &&
+            distributed->task_inputs().front().owner==cast<NativeNarrowPlanningRDD>(distributed->parent())->parent(),
+            "Global NTILE Count and Apply did not share the complete Local input");
+        check(splits->value==splits_before_range+1,"Global NTILE fixture rediscovered its prepared Range source");
+        const auto lowered=lower_native_rdd_execution(make<e::SQLPlanningRDD>(distributed,*conf),
+            {p::PlanId(1700),0},p::SessionId(1701));
+        std::set<NativeRankRole> phases;
+        size_t range_writers=0;
+        for (const auto &stage:lowered.query.stages) {
+            if (stage.native_fragment && stage.native_fragment->rank) phases.insert(stage.native_fragment->rank->role);
+            for (const auto &edge:stage.exchanges) if (edge.kind==ExchangeKind::Range) ++range_writers;
+        }
+        check(phases.size()==4 && range_writers==1 && lowered.query.native_job,
+            "Global NTILE did not lower all four stages from its actual RDD graph");
+        check(NativeWindowBinding::global_ntile_counts(*candidate)==std::vector<uint32_t>{3,8},
+            "GlobalRank qualification changed the original bound NTILE call order");
+        NativeRankContract phase;
+        phase.data_columns=uint32_t(attributes.size());
+        const c::AttributeSeq input(actual->child()->output());
+        for (const auto &key:order) {
+            const auto attribute=cast<c::AttributeReference>(key->child());
+            phase.keys.push_back({uint32_t(input.index_of(attribute->expr_id())),
+                !key->direction().is_ascending(),key->null_ordering().is_nulls_first()});
+            phase.key_types.push_back(native_physical::comparison(attribute->data_type()).domain);
+        }
+        check(NativeWindowBinding::global_ntile_order_matches(*connection,*candidate,phase),
+            "GlobalRank qualification lost the bound native order");
+        phase.keys.back().nulls_first=!phase.keys.back().nulls_first;
+        check(!NativeWindowBinding::global_ntile_order_matches(*connection,*candidate,phase),
+            "GlobalRank qualification accepted a change in the final key's NULL order");
+        const auto runtime=tile(make<c::Literal>(d::Value::INTEGER(0)),true);
+        for (const auto &other:e::window::WindowExec::NamedList{runtime,actual->window_expressions().front()}) {
+            const auto mixed=make<e::window::WindowExec>(e::window::WindowExec::NamedList{first,other},
+                c::Expression::Children{},order,actual->child());
+            check(NativeWindowBinding::global_ntile_counts(*mixed).empty(),
+                "GlobalRank qualification admitted a runtime control or another window function");
+        }
+    }
     auto source=shuffle->parent();while(const auto narrow=cast<NativeNarrowPlanningRDD>(source))source=narrow->parent();
     const auto fixed_source=cast<NativeDataSourcePlanningRDD>(source);
     const size_t maps=scenario.single?1:3;
-    check(fixed_source && fixed_source->get_num_partitions()==int32_t(maps) && splits->value==1,
+    check(fixed_source && fixed_source->get_num_partitions()==int32_t(maps) && ordinary_split_discoveries==1,
         "Window changed its actual positive source domain or rediscovered input");
     const auto common_layout=native_rdd_output_layout(window);
     const auto common_output=actual->output(),root_output=root->region()->output();

@@ -21,10 +21,11 @@
 namespace lemo::catalyst {
 LogicalPlan::Ptr EliminateAggregateFilter::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("EliminateAggregateFilter: null plan");
-    return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
+    const auto contains_filtered_aggregate = [](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::AGGREGATE_EXPRESSION) &&
             bits.contains_pattern(TreePattern::TRUE_OR_FALSE_LITERAL);
-    }, rule_id(), [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    };
+    const Expression::Rule eliminate_filter = [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         const auto *aggregate = dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!aggregate || !aggregate->filter()) return {};
         const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = (*aggregate->filter()); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
@@ -52,6 +53,12 @@ LogicalPlan::Ptr EliminateAggregateFilter::apply(const Ptr &plan) const {
             (!function->nullable() && value.IsNull()))
             throw UnsupportedOptimizerPath("EliminateAggregateFilter: invalid native empty aggregate result");
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, std::move(value), function->type_annotations()); }();
-    });
+    };
+    return plan->transform_with_pruning(contains_filtered_aggregate, rule_id(),
+        [&](const Ptr &node) -> std::optional<Ptr> {
+            // Keep the bound evaluator so DuckDB can apply the filter per frame.
+            if (CurrentAccess::get().cast<const Window>(node)) return {};
+            return node->transform_expressions_with_pruning(contains_filtered_aggregate, rule_id(), eliminate_filter);
+        });
 }
 } // namespace lemo::catalyst

@@ -42,8 +42,10 @@ e::SparkPlan::Ptr NativeSparkPlanRDDBackend::full_outer_broadcast_plan(e::Planni
     require(join && a.cast<const c::FullOuter>(join->join_type()) && e::exchange::ValidateRequirements::validate_node(*join),
         "Full BNLJ requires its actual prepared broadcast/stream roles");
     const bool build_left=join->build_side()==c::BuildLeft;
-    const auto exchange=a.cast<const e::exchange::BroadcastExchangeExec>(join->children()[build_left?0:1]);
-    require(exchange && a.cast<const c::IdentityBroadcastMode>(exchange->mode()),"Full BNLJ requires its identity broadcast build");
+    const auto build=join->children()[build_left?0:1];
+    const auto exchange=a.cast<const e::exchange::BroadcastExchangeExec>(build);
+    if (!exchange || !a.cast<const c::IdentityBroadcastMode>(exchange->mode()))
+        throw std::invalid_argument("Full BNLJ requires its identity broadcast build; actual build: " + build->node_name());
     auto session=services()->open_compile_session();require(bool(session),"Full BNLJ qualification session unavailable");
     auto &connection=session->connection();
     auto attributes=join->left()->output();const auto right=join->right()->output();attributes.insert(attributes.end(),right.begin(),right.end());

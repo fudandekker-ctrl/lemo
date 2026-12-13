@@ -778,7 +778,9 @@ Worker 重建原生树后重证无副作用/易变的 INNER comparison/Any 或 C
 
 ## Task71：复合 Hash Join 沿用
 
-格式60仅为普通双来源HashJoin，完整有序键序列与格式51相同；join_keys、可选既有state_codec之外不混入其他算子能力。可选output_lineage由原生树重证直接列来源，仅合法保留侧；FULL或不输出直接列时可以为空，但空证明不能供下游沿用。格式51仍禁止lineage且不能消费复合Narrow布局。region/稀疏包装继承最低Task71，旧Worker及降级包装拒绝；无新增字段、阶段或编码层，叶子1MiB、Task16MiB、Remote10不变。
+格式60的普通双来源 HashJoin 使用 Task71。完整有序键序列与格式51相同，原生计算树重证可选 `output_lineage` 的直接列来源。FULL 或无可见直接列时允许空证明，下游只有在证明非空且完整时才可沿用。格式51仍禁止列来源证明且不能消费复合 Narrow 布局。Region 和稀疏包装继承最低 Task71。
+
+格式60的复合键 Broadcast 使用 Task124。至少保留一个流侧直接列的来源，Worker 从实际计算树重证，执行计划继续沿真实 Hash 读取检查下游所需分桶键和桶归属。低于 Task124 的 Worker 或降级包装拒绝此变体。普通 Region 继承所含片段的最低能力。固定 Task101／102 的通用 Range 包装拒绝包裹该能力。沿用既有字段、输出布局和远程传输。
 
 计划校验把每端口完整键序列一起追溯：每步全部字段必须映射到同一已证明来源域，源HashExchange的字段顺序/类型/原桶数精确相同，Narrow的生产Task保持本逻辑桶身份。复合read_group/bucket_groups不作为普通桶，缺失证明、换位、混域和桶号篡改拒绝。按片段建立不可变字段索引，避免每个键重新扫描全部lineage。Filter与直接列投影可复用现有格式21/28/50的多条输出来源记录，输出仍需全元组可见；计算替换、删除键继续补Exchange。重复ValueId但槽位不同的初始复合Shuffle缺少别名等价证明时保守保留Exchange。
 
@@ -989,6 +991,8 @@ format86 是固定单外部来源的 Range sampling，最低 Task96；format87 �
 
 <a id="general-range-actions"></a>
 ### 通用 child 的 Range actions：format90/91、Task101/102
+
+通用 Range 包装 Region 时，外部输入端口按任务绑定。不同任务可在同一个端口编号读取不同 Region 分支的输入。外层逐任务核对输入 Schema、生产者和 Exchange，跨任务的读取类型、数据集身份及覆盖仍由同一批任务的内层 Region 图验证。
 
 format90 为通用键采样、format91 为通用 Range map；最低 Worker 能力分别为 Task101/102。保留已有 sample/map 参数、实际 input_partition、严格递增 bounds、键方向/NULL 顺序及 BLOB 元信息，只将 child 输入扩为原已验证的单输出原生计算或 Region。原子计算保持自己的版本与完整来源 Schema/port；外层不带假 Scan，不准嵌套 Range action，不把多输出 Shuffle sinks 当一份输入。旧 format84–87 仍按原无源/单固定来源合同解码，改 header 不能升级旧载荷。新 sample/map 载荷上界分别 3/5 MiB，沿现有有界文本 hex、protobuf、共享 TaskBase/snapshot/Remote 字段传递，不新建行 serde。
 

@@ -99,6 +99,18 @@ int32_t limit_offset_sum(int32_t offset, int32_t limit) {
         ? static_cast<int32_t>(bits)
         : -static_cast<int32_t>(std::numeric_limits<uint32_t>::max() - bits) - 1;
 }
+std::optional<int32_t> physical_slice_count(const catalyst::Expression &expression) {
+    namespace c = catalyst;
+    if (auto count=c::IntegerLiteral::unapply(expression)) return count;
+    const auto *literal=dynamic_cast<const c::Literal *>(&expression);
+    if (!literal || literal->value().IsNull() || literal->data_type()!=duckdb::LogicalType::BIGINT ||
+            literal->type_annotations()) return {};
+    // PG expression counts stay BIGINT through folding. Only adapt a value
+    // that fits the existing nonnegative physical count contract.
+    const auto count=literal->value().GetValue<int64_t>();
+    if (count<0 || count>std::numeric_limits<int32_t>::max()) return {};
+    return static_cast<int32_t>(count);
+}
 }
 PlanLater::Prepared PlanLater::prepare(PlanningOwnerAccess &access, catalyst::LogicalPlan::Ptr plan) {
     if (!plan) throw std::invalid_argument("PlanLater requires a LogicalPlan");
@@ -245,7 +257,7 @@ std::optional<SpecialLimits::PhysicalPtr> SpecialLimits::plan_take_ordered(const
             const auto &[skip, limit, child] = *combined; return top_k(limit_offset_sum(skip, limit), skip, child);
         }
         if (auto combined = c::Limit::unapply(*global)) {
-            if (auto limit = c::IntegerLiteral::unapply(*combined->first)) return top_k(*limit, 0, combined->second);
+            if (auto limit = physical_slice_count(*combined->first)) return top_k(*limit, 0, combined->second);
         }
     }
     return {};
@@ -269,13 +281,16 @@ SpecialLimits::Candidates SpecialLimits::apply(const catalyst::LogicalPlan::Ptr 
             return {catalyst::NodeFactory<CollectLimitExec>::make(access, limit_offset_sum(skip, limit), plan_later(child), skip)};
         }
         if (auto combined = c::Limit::unapply(*global)) {
-            if (auto limit = c::IntegerLiteral::unapply(*combined->first))
+            if (auto limit = physical_slice_count(*combined->first))
                 return {catalyst::NodeFactory<CollectLimitExec>::make(access, *limit, plan_later(combined->second))};
         }
     }
     if (auto offset = catalyst::CurrentAccess::get().cast<const c::Offset>(root)) {
-        if (auto skip = c::IntegerLiteral::unapply(*offset->offset_expr()))
+        if (auto skip = physical_slice_count(*offset->offset_expr())) {
+            if (*skip==0 && offset->offset_expr()->data_type()==duckdb::LogicalType::BIGINT)
+                return {plan_later(offset->child())};
             return {catalyst::NodeFactory<CollectLimitExec>::make(access, -1, plan_later(offset->child()), *skip)};
+        }
     }
     if (auto tail = catalyst::CurrentAccess::get().cast<const c::Tail>(root)) {
         if (auto limit = c::IntegerLiteral::unapply(*tail->limit_expr()))
@@ -477,16 +492,19 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         }
     }
     if (const auto local = catalyst::CurrentAccess::get().cast<const c::LocalLimit>(plan)) {
-        if (const auto count = c::IntegerLiteral::unapply(*local->limit_expr()))
+        if (const auto count = physical_slice_count(*local->limit_expr()))
             return {catalyst::NodeFactory<LocalLimitExec>::make(access, *count, plan_later(local->child()))};
     }
     if (const auto global = catalyst::CurrentAccess::get().cast<const c::GlobalLimit>(plan)) {
-        if (const auto count = c::IntegerLiteral::unapply(*global->limit_expr()))
+        if (const auto count = physical_slice_count(*global->limit_expr()))
             return {catalyst::NodeFactory<GlobalLimitExec>::make(access, *count, plan_later(global->child()))};
     }
     if (const auto offset = catalyst::CurrentAccess::get().cast<const c::Offset>(plan)) {
-        if (const auto skip = c::IntegerLiteral::unapply(*offset->offset_expr()))
+        if (const auto skip = physical_slice_count(*offset->offset_expr())) {
+            if (*skip==0 && offset->offset_expr()->data_type()==duckdb::LogicalType::BIGINT)
+                return {plan_later(offset->child())};
             return {catalyst::NodeFactory<GlobalLimitExec>::make(access, -1, plan_later(offset->child()), *skip)};
+        }
     }
     if (access.cast<const c::UpdateTable>(plan))
         throw UnsupportedQueryExecutionPath("UPDATE TABLE requires row-level rewrite before physical planning");

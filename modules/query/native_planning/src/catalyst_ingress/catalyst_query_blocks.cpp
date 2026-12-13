@@ -5,10 +5,14 @@
 #include <cstring>
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/catalyst/analysis/resolve_with_cte.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
 #include <duckdb/main/connection.hpp>
+#include <unordered_map>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include <algorithm>
@@ -370,6 +374,9 @@ c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_
         if(query.native_blocks[id-1].recursive)definition.recursive_definition_id_=c::CTERelationDef::new_id();
         definition.outer_.push_back({owner,owner_id,{}});
         auto body=definition.build_block(query,id);
+        // A CTE reference needs the resolved public schema immediately.
+        // GROUPING is still unresolved until the native grouping rewrite.
+        if (!body->resolved()) body=lower_native_grouping_sets(connection_,body);
         const auto cte=c::NodeFactory<c::CTERelationDef>::make(access,body,definition.recursive_definition_id_?*definition.recursive_definition_id_:c::CTERelationDef::new_id(),
             std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{},false,query.native_blocks[id-1].materialized);
         found=owner->materialized_ctes_.emplace(id,cte).first;
@@ -574,6 +581,34 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
 c::LogicalPlan::Ptr Builder::selection_terminal(const NativeQueryBlock &block,
         execution::PlanningBorrow<const c::Project> project) {
     auto access=execution::CurrentAccess::get();
+    const auto maximum = uint64_t(INT64_MAX);
+    uint64_t upper = 0;
+    if (block.has_slice) {
+        require(block.offset <= maximum, "Catalyst ingress terminal OFFSET exceeds BIGINT bounds");
+        if (block.limit) {
+            require(*block.limit <= maximum, "LIMIT + OFFSET exceeds INT64_MAX");
+            if (*block.limit <= maximum - block.offset) {
+                upper = block.offset + *block.limit;
+            } else if (block.with_ties || !block.distinct_on.empty()) {
+                upper = maximum; // Existing rank-based selection already uses BIGINT positions.
+            } else {
+                // Row number and rank cannot exceed the input cardinality.
+                // Use a logical bound here, never an estimate or file statistic.
+                const auto maximum_rows = project->max_rows();
+                const bool pending_grouping_expansion = project->exists([&](const c::LogicalPlan::Ptr &node) {
+                    const auto aggregate = access.cast<const c::Aggregate>(node);
+                    if (!aggregate) return false;
+                    const auto &keys = aggregate->grouping_expressions();
+                    return std::any_of(keys.begin(), keys.end(), [&](const auto &key) {
+                        return bool(access.cast<const c::BaseGroupingSets>(key));
+                    });
+                });
+                require(maximum_rows && *maximum_rows >= 0 && !pending_grouping_expansion,
+                    "LIMIT + OFFSET exceeds INT64_MAX");
+                upper = uint64_t(*maximum_rows);
+            }
+        }
+    }
     const auto input=project->child()->output();
     c::Project::ProjectList early(input.begin(),input.end());
     c::Project::ProjectList final(project->project_list().begin(),project->project_list().end());
@@ -630,6 +665,13 @@ c::LogicalPlan::Ptr Builder::selection_terminal(const NativeQueryBlock &block,
     }
     CatalystExpressionCompiler key_compiler(connection_,c::AttributeSeq(result->output()));
     for(auto &order:orders)order=key_compiler.bind_order(order);
+    if (block.has_slice && block.limit && *block.limit == 0) {
+        // Do not let local-relation folding evaluate expressions outside the empty slice.
+        c::LogicalPlan::Attributes output;
+        output.reserve(final.size());
+        for (const auto &column : final) output.push_back(column->to_attribute());
+        return c::NodeFactory<c::LocalRelation>::make(access, std::move(output), nullptr, result->is_streaming());
+    }
     const auto add_window=[&](bool row_number,const c::Expression::Children &partition)->c::AttributePtr {
         consume_entries(7+orders.size()+partition.size());
         auto window_orders=orders;
@@ -657,23 +699,19 @@ c::LogicalPlan::Ptr Builder::selection_terminal(const NativeQueryBlock &block,
     };
     if(!partitions.empty())filter(c::NodeFactory<c::EqualTo>::make(access,add_window(true,partitions),
         c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1))));
-    if(block.has_slice) {
-        if(block.limit && !*block.limit)result=c::Limit::apply(c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0)),result);
-        else if(block.offset || block.limit) {
-            // Spark Limit's literal domain is int4. PG owns int8 counts;
-            // standard ranking comparisons retain that domain without a
-            // backend-specific LP gate or extending a standard node contract.
-            c::AttributePtr row;
-            if(block.offset || !block.with_ties)row=add_window(true,{});
-            if(block.limit) {
-                const auto upper=block.offset>uint64_t(INT64_MAX)-*block.limit?uint64_t(INT64_MAX):block.offset+*block.limit;
-                const auto position=block.with_ties?add_window(false,{}):row;
-                filter(c::NodeFactory<c::LessThanOrEqual>::make(access,position,
-                    c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(int64_t(upper)))));
-            }
-            if(block.offset)filter(c::NodeFactory<c::GreaterThan>::make(access,row,
-                c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(int64_t(block.offset)))));
+    if(block.has_slice && (block.offset || block.limit)) {
+        // Spark Limit's literal domain is int4. PG owns int8 counts;
+        // standard ranking comparisons retain that domain without a
+        // backend-specific LP gate or extending a standard node contract.
+        c::AttributePtr row;
+        if(block.offset || !block.with_ties)row=add_window(true,{});
+        if(block.limit) {
+            const auto position=block.with_ties?add_window(false,{}):row;
+            filter(c::NodeFactory<c::LessThanOrEqual>::make(access,position,
+                c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(int64_t(upper)))));
         }
+        if(block.offset)filter(c::NodeFactory<c::GreaterThan>::make(access,row,
+            c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(int64_t(block.offset)))));
     }
     if(!orders.empty())result=c::NodeFactory<c::Sort>::make(access,orders,true,result);
     return c::NodeFactory<c::Project>::make(access,std::move(final),result);
@@ -716,22 +754,25 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
         return expression_slice(block,selection_terminal(selection,project));
     }
     c::LogicalPlan::Ptr result=project;
+    c::Project::ProjectList final_fields;
     if (block.distinct) result=c::NodeFactory<c::Distinct>::make(access,result);
     if(block.order.empty() && !block.has_slice)return result;
     const auto integer_max=uint64_t(std::numeric_limits<int32_t>::max());
-    bool wide_slice=false;
-    if(block.has_slice) {
-        const auto maximum=uint64_t(std::numeric_limits<int64_t>::max());
-        require(block.offset<=maximum,"Catalyst ingress terminal OFFSET exceeds BIGINT bounds");
-        if(block.limit)require(*block.limit<=maximum,"Catalyst ingress terminal LIMIT exceeds BIGINT bounds");
-        // Keep the existing int4 plan only when its candidate upper is also
-        // representable. Never add two BIGINT counts merely to build the LP.
-        wide_slice=block.offset>integer_max || (block.limit &&
-            (*block.limit>integer_max || block.offset>integer_max-*block.limit));
+    if (block.has_slice) {
+        const auto maximum = uint64_t(std::numeric_limits<int64_t>::max());
+        require(block.offset <= maximum, "Catalyst ingress terminal OFFSET exceeds BIGINT bounds");
+        if (block.limit && *block.limit > maximum - block.offset) {
+            require(!expression_counts, "LIMIT + OFFSET exceeds INT64_MAX");
+            return selection_terminal(block, project);
+        }
+        // Spark's physical Limit nodes take int4 counts. Reuse the selection
+        // path's BIGINT row positions for counts outside that domain.
+        if (!expression_counts &&
+            (block.offset > integer_max || (block.limit && *block.limit > integer_max - block.offset)))
+            return selection_terminal(block, project);
     }
     const auto slice_literal=[&](uint64_t count) -> c::Expression::Ptr {
-        return c::NodeFactory<c::Literal>::make(access,wide_slice ?
-            d::Value::BIGINT(int64_t(count)) : d::Value::INTEGER(int32_t(count)));
+        return c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(int32_t(count)));
     };
     if(!block.order.empty()) {
         const auto input=project->child()->output();const auto output=project->output();
@@ -749,7 +790,11 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
             // Spark alias resolution, comparison then uses Project output.
             for(size_t i=0;i<project->project_list().size();++i) {
                 const auto alias=access.cast<const c::Alias>(project->project_list()[i]);
-                if(alias && alias->child()->semantic_equals(*expression)) { ordering=output[i];break; }
+                if(alias && (alias->child()->semantic_equals(*expression) ||
+                        (i<block.projections.size() && same_group_descriptor(descriptor,block.projections[i].expression)))) {
+                    ordering=output[i];
+                    break;
+                }
             }
             if(!ordering) {
                 // The already selected expression can be any admitted
@@ -800,10 +845,75 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(actual->child()->output()));
         c::SortOrder::Ordering qualified;
         for(const auto &key:actual->order())qualified.push_back(compiler.bind_order(key));
-        auto bound=c::NodeFactory<c::Sort>::make(access,std::move(qualified),true,actual->child(),actual->hint());
-        result=final_project?final_project->with_new_children({bound}):c::LogicalPlan::Ptr(bound);
-        if (!hidden_keys.empty())
-            result=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList(output.begin(),output.end()),result);
+        auto sort_input=actual->child();
+        if (query_ && block_id_==query_->native_root && !block.distinct && block.limit && !expression_counts) {
+            if (auto keys=access.cast<const c::Project>(sort_input)) {
+                const auto text_cast=[&](const c::Expression::Ptr &expression) {
+                    return expression->exists([&](const c::Expression::Ptr &part) {
+                        const auto cast=access.cast<const c::Cast>(part);
+                        return cast && cast->child()->data_type().id()==d::LogicalTypeId::VARCHAR;
+                    });
+                };
+                // A direct, one-to-one projection of a derived query has no
+                // intervening evaluation or row selection. Inline those
+                // aliases once so the outer limit can protect their payload.
+                const auto scope=access.cast<const c::SubqueryAlias>(keys->child());
+                const auto source=scope?access.cast<const c::Project>(scope->child()):decltype(keys){};
+                if (source) {
+                    const auto inner=source->project_list().to_vector();
+                    const auto outer=keys->project_list().to_vector();
+                    std::unordered_set<c::ExprId,c::ExprIdHash> input_fields;
+                    const bool direct=outer.size()==inner.size() && std::all_of(outer.begin(),outer.end(),[&](const auto &field) {
+                        const auto alias=access.cast<const c::Alias>(field);
+                        const auto attribute=access.cast<const c::AttributeReference>(
+                            alias?alias->child():c::Expression::Ptr(field));
+                        return attribute && input_fields.insert(attribute->expr_id()).second;
+                    });
+                    const bool row_local=std::all_of(inner.begin(),inner.end(),[&](const auto &field) {
+                        return field->deterministic() && !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*field);
+                    });
+                    if (direct && row_local && std::any_of(inner.begin(),inner.end(),text_cast)) {
+                        auto fields=c::CollapseProject::build_cleaned_project_list(outer,inner);
+                        keys=c::NodeFactory<c::Project>::make(access,std::move(fields),source->child(),keys->projection_options());
+                    }
+                }
+                c::AttributeSet order_fields;
+                for (const auto &key:qualified) order_fields=order_fields.united(key->references());
+                c::AttributeSet required;
+                c::Project::ProjectList lower;
+                std::unordered_map<c::ExprId,c::NamedExpressionPtr,c::ExprIdHash> deferred;
+                for (const auto &field:keys->project_list()) {
+                    const auto alias=access.cast<const c::Alias>(field);
+                    if (alias && !order_fields.contains(*field) && alias->deterministic() &&
+                            !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*alias) && text_cast(alias->child())) {
+                        deferred.emplace(field->expr_id(),field);
+                        required=required.united(field->references());
+                    } else {
+                        lower.push_back(field);
+                    }
+                }
+                if (!deferred.empty()) {
+                    c::AttributeSet available;
+                    for (const auto &field:lower) available=available.added(field->to_attribute());
+                    for (const auto &field:keys->child()->output()) {
+                        if (required.contains(*field) && !available.contains(*field)) lower.push_back(field);
+                    }
+                    for (const auto &field:project->project_list()) {
+                        const auto delayed=deferred.find(field->expr_id());
+                        final_fields.push_back(delayed==deferred.end()?c::NamedExpressionPtr(field->to_attribute()):delayed->second);
+                    }
+                    sort_input=c::NodeFactory<c::Project>::make(access,std::move(lower),keys->child(),keys->projection_options());
+                }
+            }
+        }
+        auto bound=c::NodeFactory<c::Sort>::make(access,std::move(qualified),true,sort_input,actual->hint());
+        if (!final_fields.empty()) {
+            result=bound;
+        } else {
+            result=final_project?final_project->with_new_children({bound}):c::LogicalPlan::Ptr(bound);
+            if (!hidden_keys.empty())
+                result=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList(output.begin(),output.end()),result);
+        }
     }
     if(!block.has_slice)return result;
     if(expression_counts)return expression_slice(block,result);
@@ -811,8 +921,14 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
     // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
     // strategy owns upper=limit+offset and its fallback threshold.
     if(block.offset)result=c::NodeFactory<c::Offset>::make(access,slice_literal(block.offset),result);
-    if (block.limit)
-        result=c::Limit::apply(slice_literal(*block.limit),result);
+    if (block.limit) {
+        const auto limit=c::Limit::apply(slice_literal(*block.limit),result);
+        result=limit;
+        if (!final_fields.empty()) {
+            limit->child()->set_tag_value(c::PushProjectionThroughLimit::preserve_evaluation_boundary_tag,std::monostate{});
+            result=c::NodeFactory<c::Project>::make(access,std::move(final_fields),result,project->projection_options());
+        }
+    }
     return result;
 }
 

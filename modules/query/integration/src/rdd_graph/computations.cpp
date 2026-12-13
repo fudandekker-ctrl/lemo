@@ -54,7 +54,7 @@ namespace lemo::native_rdd_execution_detail {
 namespace pc = p::compilation;
 ComputationDescription describe_computations(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
         const InputAnalysis &inputs, p::PlanIdentity identity, p::SessionId session,
-        const std::optional<Schema> &storage_output_schema) {
+        const std::optional<Schema> &storage_output_schema, bool private_wide_integer_result) {
     ComputationDescription descriptions;
     const auto &lineage = inputs.lineage;
     const auto &keyed_sort_inputs = inputs.keyed_sort_inputs;
@@ -71,7 +71,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
     graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-FullOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
-    collect_column_facts(root,lineage,descriptions.column_facts);
+    collect_column_facts(root,lineage,descriptions.column_facts,private_wide_integer_result);
     const auto &order_columns = descriptions.column_facts.order_columns;
     const ColumnSemantics column_semantics(descriptions.column_facts);
     const auto columns=[&](const e::SparkPlan::Attributes &attributes,const InputReferences &references, bool preserve_group_keys = false) {
@@ -153,6 +153,9 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const auto nullable_mark = broadcast_join ?
             e::CurrentAccess::get().cast<const c::NullableMarkJoin>(broadcast_join->join_type()) :
             e::PlanningBorrow<const c::NullableMarkJoin>{};
+        const auto broadcast_exists = broadcast_join ?
+            e::CurrentAccess::get().cast<const c::ExistenceJoin>(broadcast_join->join_type()) :
+            e::PlanningBorrow<const c::ExistenceJoin>{};
         const bool left_single = broadcast_join &&
             bool(e::CurrentAccess::get().cast<const c::LeftSingle>(broadcast_join->join_type()));
         const auto broadcast_hash = e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(broadcast_join);
@@ -179,6 +182,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const auto candidate_reader=candidate_body?candidate->hash_reader():e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary);
         const bool window_body=window && region.root==window;
+        const auto ntile_reader=window_body?window_range_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const auto window_reader=window_body?window_hash_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const bool window_after_cutoff=window && !window_body;
         const auto full_boundary = native_full_outer_input(*region.root);
@@ -395,15 +399,15 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 value_references = pass_through(left, visible);
                 value_references.emplace_back();
             } else value_references=pass_through(layout->business_attributes(),visible);
-        } else if (nullable_mark) {
+        } else if (nullable_mark || broadcast_exists) {
             const auto left = broadcast->logical_input(false)->region()->output();
-            const auto marker = nullable_mark->exists();
+            const auto marker = nullable_mark ? nullable_mark->exists() : broadcast_exists->exists();
             auto expected = left;
             expected.push_back(marker);
             require(broadcast->is_nested_loop() && broadcast->sides().stream_index == 0 &&
-                marker->data_type() == duckdb::LogicalType::BOOLEAN && marker->nullable() &&
+                marker->data_type() == duckdb::LogicalType::BOOLEAN && marker->nullable() == bool(nullable_mark) &&
                 !input_columns.count(marker->expr_id()) && same_attributes(expected, layout->business_attributes()),
-                "native nullable MARK must append its own nullable Boolean to the streamed left input");
+                "native broadcast MARK/ExistenceJoin must append its own Boolean to the streamed left input");
             value_references = pass_through(left, input_columns);
             value_references.emplace_back();
         } else if (full_stage) {
@@ -510,6 +514,130 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             fragment.schema=schema;fragment.source_columns=external.columns;fragment.bindings=input.bindings;
             request.inputs.push_back(std::move(fragment));external_outputs.emplace(producer,external);
         };
+        if (ntile_reader) {
+            require(region.parents.size()==1 && region.steps.empty(),"Global NTILE lost its Range producer cutoff");
+            const auto maps=outputs.at(region.parents[0]);
+            const auto apply=window->global_ntile_apply();
+            const auto prefix=std::dynamic_pointer_cast<NativeWindowRDD>(apply->build().parent());
+            const auto gather=std::dynamic_pointer_cast<NativeShuffledRDD>(prefix->parent());
+            const auto actual=window->window_binding()->actual();
+            const auto tiles=NativeWindowBinding::global_ntile_counts(*actual);
+            const auto keys=ntile_reader->range_binding()->keys();
+            const auto width=uint32_t(maps.schema.size());
+            auto result_columns=description.outputs.front().columns;
+            require(maps.layout->owner()==ntile_reader->parent() && maps.schema==ntile_reader->input_schema() &&
+                width==actual->child()->output().size() && result_columns.size()==width+tiles.size(),
+                "Global NTILE changed the actual Range or result layout");
+            const auto metadata_columns=[&](const Schema &schema) {
+                p::Columns result;
+                for (const auto &field:schema)
+                    result.push_back({p::ValueId(next_value++),field.name,duckdb::LogicalType::BIGINT,
+                        false,p::ValueRole::BoundsMetadata,native_physical::comparison(duckdb::LogicalType::BIGINT)});
+                return result;
+            };
+            const auto phase=[&](p::GlobalRankPhase role,const std::vector<ComputationOutput> &parents,
+                    p::Columns columns,std::vector<pc::ComputationPartition> partitions,
+                    const std::vector<PlanExchange> &phase_exchanges={}) {
+                const p::NodeId id(next_node++);
+                p::NodeDescription node{id,{},{{0,p::DatasetId(next_dataset++),std::move(columns)}},{},{}};
+                p::GlobalRankSpec spec;
+                spec.role=role;spec.data_columns=width;spec.computation={session,p::RegionId(next_region++)};
+                node.regions.push_back(spec.computation);
+                p::FragmentRequest selected;
+                selected.identity=identity;selected.session=session;selected.kind=p::PhysicalNodeKind::GlobalRank;
+                if (role==p::GlobalRankPhase::Count) selected.output_schema=gather->input_schema();
+                else if (role==p::GlobalRankPhase::Prefix) selected.output_schema=apply->build().schema();
+                else if (role==p::GlobalRankPhase::Apply) selected.output_schema=output_schema;
+                else {
+                    selected.output_schema=maps.schema;
+                    for (size_t i=width;i<node.outputs.front().columns.size();++i)
+                        selected.output_schema.push_back({uint32_t(i+1),node.outputs.front().columns[i].name,
+                            {TypeKind::BigInt},false});
+                    validate_storage_schema(selected.output_schema);
+                }
+                for (size_t i=0;i<parents.size();++i) {
+                    const auto &parent=parents[i];
+                    p::InputPort port;
+                    port.port=uint32_t(i);port.producer=parent.ref;port.columns=parent.output.columns;
+                    port.kind=i?p::InputKind::Metadata:p::InputKind::Data;
+                    port.domain=i?p::ConsumptionDomain::ReplicatedBuild:
+                        (role==p::GlobalRankPhase::Prefix?p::ConsumptionDomain::Complete:p::ConsumptionDomain::PerPartition);
+                    for (uint32_t j=0;j<port.columns.size();++j) port.bindings.push_back({j,j,port.columns[j].value});
+                    selected.inputs.push_back({port.port,port.producer,port.columns,parent.schema,{},port.columns,port.bindings});
+                    node.inputs.push_back(std::move(port));
+                }
+                NativeRankContract contract;
+                contract.role=static_cast<NativeRankRole>(role);contract.data_columns=width;
+                if (role==p::GlobalRankPhase::Apply) contract.metadata_port=1;
+                if (role!=p::GlobalRankPhase::Prefix) for (const auto &key:keys) {
+                    const auto &column=node.inputs[0].columns.at(key.column_index);
+                    spec.order.push_back({{parents[0].ref,key.column_index,column.value},key.descending,key.nulls_first,column.comparison});
+                    contract.keys.push_back(key);contract.key_types.push_back(column.comparison.domain);
+                }
+                for (auto tile:tiles) {
+                    spec.functions.push_back({unsigned(NativeRankKind::Ntile),tile});
+                    contract.functions.push_back({NativeRankKind::Ntile,tile});
+                }
+                selected.node=node;selected.rank=std::move(contract);
+                selected.selected_node=std::make_shared<p::GlobalRankNode>(node,std::move(spec));
+                pc::PhysicalComputation computation;
+                computation.id=next_computation++;computation.request=selected;
+                computation.partitions=std::move(partitions);computation.exchanges=phase_exchanges;
+                task_count+=computation.partitions.size();
+                require(task_count<=max_rdd_partition_entries,"Global NTILE task-domain capacity");
+                const auto result=ComputationOutput{{id,0},node.outputs.front(),selected.output_schema,graph.computations.size(),layout};
+                encodings.emplace(id,Encoding{region.root,selected.kind,selected.output_schema,selected.selected_node,{},layout});
+                graph.computations.push_back(std::move(computation));
+                return result;
+            };
+            const auto bucket_count=uint32_t(apply->get_num_partitions());
+            const auto partition=[](uint32_t id) {
+                pc::ComputationPartition part;part.id=id;part.partition_id=id;
+                part.output_ports={{0,OutputLayout::Single,1,0,0}};
+                return part;
+            };
+            auto local_columns=maps.output.columns;
+            const DataType bigint{TypeKind::BigInt};
+            const auto hidden=metadata_columns({{1,"__rank_row",bigint,false},{2,"__rank_value",bigint,false},
+                {3,"__rank_dense",bigint,false},{4,"__rank_peer_end",bigint,false}});
+            local_columns.insert(local_columns.end(),hidden.begin(),hidden.end());
+            std::vector<pc::ComputationPartition> locals,counts,applies;
+            for (uint32_t bucket=0;bucket<bucket_count;++bucket) {
+                auto part=partition(bucket);
+                shuffle_read(ordinal,next_computation,part,0,ntile_reader,region.parents[0],bucket);
+                locals.push_back(std::move(part));
+            }
+            const auto local=phase(p::GlobalRankPhase::Local,{maps},std::move(local_columns),std::move(locals));
+            const auto local_id=graph.computations.at(local.computation).id;
+            for (uint32_t bucket=0;bucket<bucket_count;++bucket) {
+                auto part=partition(bucket);
+                part.inputs={{{},ProducerPartition{local_id,bucket,0,0}}};
+                part.input_ports={{0,{0},PartitionReadKind::Narrow,0}};
+                counts.push_back(part);applies.push_back(std::move(part));
+            }
+            const auto count_exchange=next_exchange++;
+            const auto count=phase(p::GlobalRankPhase::Count,{local},metadata_columns(gather->input_schema()),
+                std::move(counts),{{count_exchange,0,ExchangeKind::Gather,1,0}});
+            job_shuffles.push_back({gather,count_exchange,false,false,{}});
+            auto prefix_task=partition(0);
+            prefix_task.inputs={{{},ProducerPartition{graph.computations.at(count.computation).id,0,0,0}}};
+            prefix_task.inputs.front().shuffle=SharedShuffleRead{0,bucket_count,1};
+            prefix_task.input_ports={{0,{0},PartitionReadKind::Gather,count_exchange}};
+            const auto prefix_exchange=next_exchange++;
+            const auto metadata=phase(p::GlobalRankPhase::Prefix,{count},metadata_columns(apply->build().schema()),
+                {std::move(prefix_task)},{{prefix_exchange,0,ExchangeKind::Broadcast,1,0}});
+            job_broadcasts.push_back({prefix,prefix_exchange});
+            for (auto &part:applies) {
+                part.inputs.push_back({{},ProducerPartition{graph.computations.at(metadata.computation).id,0,0,0}});
+                part.input_ports.push_back({1,{1},PartitionReadKind::Broadcast,prefix_exchange});
+            }
+            const auto result=phase(p::GlobalRankPhase::Apply,{local,metadata},std::move(result_columns),std::move(applies));
+            require(result.schema==output_schema,"Global NTILE result changed its public Window layout");
+            outputs.push_back(result);
+            graph.execution.result_stage=graph.computations.at(result.computation).id;
+            graph.execution.result_port=0;
+            continue;
+        }
         if(grouped_body) {
             grouped->validate();
             require(region.parents.size()==1 && region.steps.empty(),"native Coalesce lost actual parent computation");
@@ -807,16 +935,16 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto expression=alias?e::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):e::PlanningBorrow<const c::WindowExpression>{};
                 const auto frame=expression?e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):e::PlanningBorrow<const c::SpecifiedWindowFrame>{};
                 require(bool(frame),"native Window EP lost its actual common frame");
-                spec.mode=frame->frame_type()==c::RangeFrame?p::WindowFrameMode::Range:p::WindowFrameMode::Rows;
-                const auto frame_bound=[&](const c::Expression::Ptr &value,p::FrameBound &bound) {
+                spec.mode=frame->frame_type()==c::RangeFrame?p::WindowFrameMode::Range:
+                    frame->frame_type()==c::GroupsFrame?p::WindowFrameMode::Groups:p::WindowFrameMode::Rows;
+                const auto frame_bound=[&](const c::Expression::Ptr &value,bool start,p::FrameBound &bound) {
                     auto access=e::CurrentAccess::get();
                     if(access.cast<const c::UnboundedPreceding>(value))bound.kind=p::FrameBoundary::UnboundedPreceding;
                     else if(access.cast<const c::UnboundedFollowing>(value))bound.kind=p::FrameBoundary::UnboundedFollowing;
                     else if(access.cast<const c::CurrentRow>(value))bound.kind=p::FrameBoundary::CurrentRow;
                     else {
-                        const auto offset=native_row_window_offset(value);
-                        const auto preceding=frame->frame_type()==c::RowFrame?
-                            (offset?std::optional<bool>(*offset<0):std::nullopt):native_range_window_preceding(value);
+                        const auto preceding=frame->frame_type()==c::RangeFrame?
+                            native_range_window_preceding(*frame,start):native_frame_count_preceding(*frame,start);
                         require(bool(preceding),"native Window EP lost its frozen frame offset");
                         bound.kind=*preceding?p::FrameBoundary::Preceding:p::FrameBoundary::Following;
                         // The Window region's
@@ -824,7 +952,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                         bound.offset=spec.functions;
                     }
                 };
-                frame_bound(frame->lower(),spec.start);frame_bound(frame->upper(),spec.end);
+                frame_bound(frame->lower(),true,spec.start);frame_bound(frame->upper(),false,spec.end);
                 const auto &attributes=input_layout.business_attributes();const c::AttributeSeq scope(attributes);
                 const auto group_ref=[&](const c::Expression::Ptr &value) {
                     const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(value);
@@ -1031,7 +1159,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
                     p::PartitionedNestedLoopJoinSpec{p::JoinType::Inner,predicate,0,1,true});
             } else if(broadcast_body) {
-                if (nullable_mark || left_single || null_aware_anti) {
+                if (nullable_mark || broadcast_exists || left_single || null_aware_anti) {
                     const p::RegionRef computation{session, p::RegionId(next_region++)};
                     description.regions.push_back(computation);
                     p::ClosedSubquerySpec spec;
@@ -1141,6 +1269,8 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     const auto &input=description.inputs[0];
                     const auto &parent_layout=*outputs.at(region.parents[0]).layout;
                     const auto &attributes=parent_layout.business_attributes();
+                    const auto ordered_filter=e::CurrentAccess::get().cast<const e::FilterExec>(region.root->region());
+                    const bool refined_filter=ordered_filter && !same_attributes(attributes,layout->business_attributes());
                     for(const auto &order:parent->region()->output_ordering()) {
                         const auto reference=e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
                         require(bool(reference),"ordered native local input requires actual attribute keys");
@@ -1148,7 +1278,11 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                         require(found!=attributes.end() && matching_reference(*reference,**found),"ordered native local key differs from its actual parent");
                         const auto ordinal=parent_layout.business_to_storage().at(size_t(found-attributes.begin()));
                         const auto &column=input.columns.at(ordinal);
-                        if(std::none_of(description.outputs[0].columns.begin(),description.outputs[0].columns.end(),[&](const auto &out){return out.value==column.value;}))break;
+                        if (refined_filter) {
+                            const auto target=std::find(local_mapping->begin(),local_mapping->end(),uint32_t(found-attributes.begin()));
+                            require(target!=local_mapping->end(),"ordered Filter lost its actual ordering slot");
+                            spec.ordered_filter_outputs.push_back(layout->business_to_storage().at(size_t(target-local_mapping->begin())));
+                        } else if(std::none_of(description.outputs[0].columns.begin(),description.outputs[0].columns.end(),[&](const auto &out){return out.value==column.value;}))break;
                         const auto fact=order_columns.find(reference->expr_id());
                         if (fact == order_columns.end())
                             throw std::invalid_argument("ordered native local input has no actual Sort comparison fact for " +
@@ -1420,14 +1554,15 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             graph.computations.push_back(std::move(output));
         }
         const bool sort_aggregate = aggregate_body && aggregate->phase_binding()->is_sort_aggregate();
-        const bool ordered_nested_loop = broadcast_body &&
-            (request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin ||
+        const bool ordered_broadcast = broadcast_body &&
+            (request.kind == p::PhysicalNodeKind::BroadcastJoin ||
+                request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin ||
                 (left_single && (broadcast->is_nested_loop() || broadcast->has_computed_keys()))) &&
             !broadcast->region()->output_ordering().empty();
         const bool ordered_shj = join_body &&
             e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region()) &&
             (join->computed_input(false) || join->computed_input(true)) && !join->region()->output_ordering().empty();
-        if (sort_aggregate || ordered_nested_loop || ordered_shj) {
+        if (sort_aggregate || ordered_broadcast || ordered_shj) {
             encodings.at(node_id).ordered_body = sort_aggregate ? OrderedBodyEncoding::AggregateCore :
                 OrderedBodyEncoding::JoinCore;
             const auto ordering = sort_aggregate ? aggregate->phase_binding()->output_ordering() :

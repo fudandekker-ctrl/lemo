@@ -83,5 +83,6 @@ char *lemo_pg_adapt_plan(PlannedStmt *plan, ParamListInfo params);
 void *lemo_pg_adapt_owned_plan(PlannedStmt *plan, ParamListInfo params);
 void lemo_pg_register_runtime(void);
 void lemo_pg_prepare_native_query(ParseState *pstate,Query *query);
+void lemo_pg_capture_function_permissions(Query *query,bool rewritten);
 void *lemo_pg_describe_native(const LemoPgQuery *query);
 #endif

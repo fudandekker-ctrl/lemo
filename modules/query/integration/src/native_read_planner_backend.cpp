@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "native_read_planner_backend.hpp"
 #include "lemo/execution/spark_planner_backend.hpp"
+#include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -44,6 +45,8 @@ public:
     bool broadcast_hash_key_supported(const c::Expression::Ptr &expression) const override {
         auto access = e::CurrentAccess::get();
         if (!expression || !expression->resolved() || !expression->deterministic()) return false;
+        if (has_extended_hash_type(expression->data_type()) &&
+                access.cast<const c::Coalesce>(expression)) return hash_key_supported(expression);
         // Qualify the computation without moving it out of DuckDB's Join.
         // Hash/equality eligibility concerns its scalar VALUE, not whether
         // evaluating the original checked expression can raise an error.
@@ -60,6 +63,7 @@ public:
         auto connection = fields_.get<0>().get().get();
         if (!expression || !expression->resolved() || !expression->deterministic()) return false;
         const auto attribute = access.cast<const c::AttributeReference>(expression);
+        bool null_safe_value_key = false;
         if (!attribute) {
             // The mandatory key-slot adapter materializes the original NULL-safe
             // components and qualified non-throwing computed keys before
@@ -67,16 +71,15 @@ public:
             const auto coalesce = access.cast<const c::Coalesce>(expression);
             const auto is_null = access.cast<const c::IsNull>(expression);
             const auto args = expression->children();
-            const bool value_key = coalesce && args.size() == 2 &&
+            null_safe_value_key = coalesce && args.size() == 2 &&
                 access.cast<const c::AttributeReference>(args[0]) && access.cast<const c::Literal>(args[1]) &&
                 !args[1]->nullable();
             const bool null_key = is_null && access.cast<const c::AttributeReference>(is_null->child());
-            if (!value_key && !null_key && expression->throwable()) return false;
+            if (!null_safe_value_key && !null_key && !e::native_join_key_can_be_materialized(expression)) return false;
             (void)CatalystExpressionCompiler(*connection, c::AttributeSeq(expression->references().to_seq())).compile(expression);
         }
         return hash_value_supported(expression, false,
-            attribute && (expression->data_type().id() == duckdb::LogicalTypeId::UUID ||
-                          expression->data_type().id() == duckdb::LogicalTypeId::TIMESTAMP_TZ));
+            (attribute || null_safe_value_key) && has_extended_hash_type(expression->data_type()));
     }
     bool hash_value_supported(const c::Expression::Ptr &expression, bool prepared_key = false, bool allow_extended_type = false) const {
         auto access = e::CurrentAccess::get();
@@ -87,8 +90,7 @@ public:
         // The existing native type eligibility intersected with the currently
         // installed scalar Shuffle domain; no new type policy is introduced.
         if (!native_join_hash_type(type, true) || type.HasAlias() ||
-            ((type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ) &&
-             !allow_extended_type) ||
+            (has_extended_hash_type(type) && !allow_extended_type) ||
             (annotations && (!annotations->fields().empty() || !annotations->children().empty() || annotations->contains_null())))
             return false;
         // The authenticated grouping callable supplies the comparison key.
@@ -118,7 +120,8 @@ public:
     }
     c::Expression::Ptr normalize_key(const c::Expression::Ptr &key) const override {
         const auto connection=fields_.get<0>().get().get();
-        if (!hash_value_supported(key,native_prepared_group_key(*connection,key,{})))
+        const bool extended_key = key && key->resolved() && has_extended_hash_type(key->data_type());
+        if (!hash_value_supported(key,native_prepared_group_key(*connection,key,{}),extended_key))
             throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
         return key;
     }
@@ -142,7 +145,8 @@ public:
         bool derived = false;
         for (auto &group : request.grouping_expressions) {
             if (access.cast<const c::AttributeReference>(group)) continue;
-            if (!hash_value_supported(group,native_prepared_group_key(*connection,group,request.child)))
+            if (!hash_value_supported(group,native_prepared_group_key(*connection,group,request.child),
+                    has_extended_hash_type(group->data_type())))
                 throw e::UnsupportedQueryExecutionPath("native aggregate derived key has no qualified Hash semantics");
             for (const auto &column : input)
                 if (column->expr_id() == group->expr_id())
@@ -164,7 +168,8 @@ public:
                 key_attributes.push_back(key);keys=keys.added(key);
             }
             for (const auto &key : key_attributes)
-                if (!hash_value_supported(key,native_prepared_group_key(*connection,key,request.child)))
+                if (!hash_value_supported(key,native_prepared_group_key(*connection,key,request.child),
+                        has_extended_hash_type(key->data_type())))
                     throw e::UnsupportedQueryExecutionPath("native key-only phase requires qualified native grouping attributes");
             bool exact=request.result_expressions.size()==request.grouping_expressions.size();
             if (exact) for (size_t i=0;i<request.grouping_expressions.size();++i) {
@@ -241,6 +246,9 @@ public:
     }
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); SparkPlannerBackend::Trace(visitor); }
 private:
+    static bool has_extended_hash_type(const duckdb::LogicalType &type) {
+        return type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ;
+    }
     friend struct c::NodeFactory<NativeReadPlannerBackend>;
     using GCArgs = std::tuple<c::QualifiedNative<NativeReadConnectionAttachment>, cppgc::Member<const c::HintErrorHandler>, bool>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,

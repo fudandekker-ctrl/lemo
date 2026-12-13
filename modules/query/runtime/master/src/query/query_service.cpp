@@ -1874,9 +1874,17 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 // No Query mutex held across the native transaction RPC. Once
                 // publication begins, cancel/lease/shutdown cannot claim rollback.
                 auto result=writing->publish(selected,execution->query_id());
+                const bool empty_managed_append = writing->table_attempt && !q->cow_update &&
+                    q->rewrite_files.empty() &&
+                    std::all_of(selected.begin(), selected.end(), [](const auto &manifest) {
+                        return !manifest.outputs.empty() &&
+                            std::all_of(manifest.outputs.begin(), manifest.outputs.end(),
+                                [](const auto &file) { return file.rows == 0; });
+                    });
                 require(result.operation==q->operation && result.table_id==q->insert_target->snapshot->table_id &&
                         (result.revision>q->insert_target->snapshot->catalog_revision ||
-                         ((!q->overwrite_partitions.empty() || q->overwrite_scope || q->cow_delete) && result.rows==0 &&
+                         ((!q->overwrite_partitions.empty() || q->overwrite_scope || q->cow_delete ||
+                           empty_managed_append) && result.rows==0 &&
                           result.revision==q->insert_target->snapshot->catalog_revision &&
                           result.metadata==q->insert_target->snapshot->metadata_uri)),"write confirmation mismatch");
                 encode_write_result(result);

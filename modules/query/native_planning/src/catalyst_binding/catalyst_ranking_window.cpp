@@ -1,5 +1,6 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/catalog/catalog.hpp>
@@ -222,6 +223,8 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_ranking_window_expression
         result->PartitionsMutable().push_back(std::move(key.key));
     }
     for (const auto &order : spec->order_spec()) result->OrderByMutable().push_back(compiler.compile_order(*order));
+    if (function->kind() == c::RankingWindowKind::Rank && frame->native_rows_allow_empty())
+        apply_native_basic_window_frame(connection, *result, *frame);
     return result;
 }
 } // namespace lemo

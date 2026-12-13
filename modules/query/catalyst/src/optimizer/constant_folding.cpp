@@ -23,6 +23,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
 #include <limits>
 
 namespace lemo::catalyst {
@@ -53,6 +54,11 @@ Expression::Ptr ConstantFolding::try_fold(const Expression::Ptr &expression, boo
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, *value, expression->type_annotations()); }();
 }
 Expression::Ptr ConstantFolding::constant_folding(const Expression::Ptr &expression, bool conditional) const {
+    const auto frame=CurrentAccess::get().cast<const SpecifiedWindowFrame>(expression);
+    if (frame && (frame->native_range_semantics() || frame->native_rows_allow_empty()) &&
+        (frame->native_frame_direction(true)!=NativeFrameDirection::Infer ||
+         frame->native_frame_direction(false)!=NativeFrameDirection::Infer))
+        return expression; // Explicit native controls initialize in their Window.
     // Preserve the source case order. A nonfoldable conditional marks *all*
     // children conditional, including its predicate, and is not retried here.
     if (dynamic_cast<const ConditionalExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !expression->foldable()) {

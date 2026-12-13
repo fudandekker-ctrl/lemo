@@ -3,6 +3,7 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 import hashlib
+import json
 from math import isclose
 import struct
 ROOT = Path(__file__).resolve().parents[1]
@@ -248,6 +249,16 @@ def check_basic_window_values(query, failed, client):
 
 
 def check_basic_window_aggregates(query, client):
+    local_sql = "SELECT SUM(7) OVER () AS result"
+    rows, errors, description, _ = client.query(local_sql)
+    assert not errors and rows == [["7"]] and description, (local_sql, rows, errors)
+    field = description.index(b"\0", 2)
+    assert struct.unpack_from("!I", description, field + 7)[0] == 20, (local_sql, description)
+
+    # VALUES admits an otherwise source-free query to the native business path.
+    source = " FROM (VALUES (1)) AS input(dummy)"
+    native_plan = json.loads(query("EXPLAIN (FORMAT JSON) " + local_sql + source)[0][0])[0]
+    assert native_plan["Planning Path"] == "native" and native_plan["Fallback"].startswith("disabled"), native_plan
     for aggregate, expected, oid in (
         ("COUNT(*)", "1", 20), ("COUNT(NULL::INTEGER)", "0", 20),
         ("SUM(7)", "7", 1700), ("AVG(7)", "7", 701), ("MIN(7)", "7", 23), ("MAX(7)", "7", 23),
@@ -265,7 +276,7 @@ def check_basic_window_aggregates(query, client):
         ("COUNT(*) FILTER (WHERE NULL::BOOLEAN)", "0", 20),
     ):
         for predicate, wanted in (("", [[expected]]), (" WHERE FALSE", [])):
-            sql = f"SELECT {aggregate} OVER () AS result{predicate}"
+            sql = f"SELECT {aggregate} OVER () AS result{source}{predicate}"
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
             assert not errors and rows == wanted, (sql, rows, errors)
@@ -273,7 +284,10 @@ def check_basic_window_aggregates(query, client):
             assert description and struct.unpack_from("!H", description)[0] == 1, (sql, description)
             end = description.index(b"\0", 2)
             assert description[2:end] == b"result", (sql, description)
-            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+            actual_oid = struct.unpack_from("!I", description, end + 7)[0]
+            if actual_oid != oid:
+                plan, plan_errors, _, _ = client.query("EXPLAIN (FORMAT JSON) " + sql)
+                raise AssertionError((sql, actual_oid, oid, plan, plan_errors))
 
     cases = [
         ("COUNT(*)", 3),
@@ -600,9 +614,11 @@ def check_basic_bound_window_frames(query, client):
             if null_expected is not None:
                 negative_sql = "EXECUTE basic_frame(-1)"
                 tags = []
-                rows, errors, description, _ = client.query(negative_sql, command_tags=tags)
-                assert len(errors) == 1 and "frame offset must be nonnegative" in errors[0]["M"], errors
-                assert rows == [] and description is None and tags == [], (rows, description, tags)
+                rows, errors, _, _ = client.query(negative_sql, command_tags=tags)
+                assert len(errors) == 1 and errors[0]["C"] == "XX000" and (
+                    "Invalid GROUPS PRECEDING value" in errors[0]["M"]
+                ), errors
+                assert rows == [] and tags == [], (rows, tags)
                 assert query("EXECUTE basic_frame(0)") == zero
         finally:
             query("DEALLOCATE basic_frame")

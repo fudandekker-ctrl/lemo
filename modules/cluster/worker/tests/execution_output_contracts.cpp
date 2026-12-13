@@ -201,6 +201,61 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         const auto expected="SELECT *,COUNT(*) OVER(PARTITION BY \"key\") count FROM read_parquet("+sql_string(input_path.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"RANGE same-bound peer/NaN/infinity/rounding/chunk mismatch");
     }
+    {
+        const Schema fields{{1, "id", {TypeKind::BigInt}, false}, {2, "k", {TypeKind::BigInt}, true}};
+        const auto source=directory/"null-range-promotion-input.parquet";
+        const auto output=directory/"null-range-promotion-output.parquet";
+        executor.query("COPY (SELECT * FROM (VALUES (1::BIGINT,9007199254740992::BIGINT),"
+            "(2,9007199254740993),(3,9007199254740994),(4,NULL),(5,NULL)) t(id,k)) TO "+
+            sql_string(source.string())+" (FORMAT PARQUET)");
+        const TableDefinition fixed({source},fields);
+        auto query=test::scan_query_fixture("null_range_promotion",fixed);
+        NativeQueryWindow window;
+        window.function="count_star"; window.type={}; window.frame_unit=NativeWindowFrameUnit::Range;
+        window.order={{test::query_column(query,1,"k"),false,true}};
+        window.start=NativeWindowBoundary::Preceding; window.end=NativeWindowBoundary::Following;
+        window.start_expression=std::make_shared<const BoundExpression>(
+            BoundExpression{ExpressionKind::Null,{TypeKind::Double},true});
+        window.end_expression=window.start_expression;
+        auto &block=query.native_blocks.front();
+        block.windows={window};
+        block.projections.push_back({"peer_count",native_window_reference({},1,false)});
+        auto output_schema=fields;
+        output_schema.push_back({3,"peer_count",{},false});
+        write_native_query_fixture(query,"null_range_promotion",fixed,source,output_schema,output);
+        const auto actual="SELECT id,peer_count FROM read_parquet("+sql_string(output.string())+")";
+        const std::string expected="VALUES (1::BIGINT,2::BIGINT),(2,2),(3,1),(4,2),(5,2)";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+
+            ") EXCEPT ALL "+actual+")").rows==0,"NULL RANGE lost promoted peers or source cardinality");
+    }
+    {
+        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"k",{TypeKind::TimestampTz},true}};
+        const auto source=directory/"timezone-range-input.parquet";
+        const auto output=directory/"timezone-range-output.parquet";
+        executor.query("COPY (SELECT * FROM (VALUES (1,TIMESTAMPTZ '2024-03-09 12:00:00-05'),"
+            "(2,TIMESTAMPTZ '2024-03-10 12:30:00-04'),(3,NULL),(4,NULL),"
+            "(5,TIMESTAMPTZ '2024-11-02 12:00:00-04'),(6,TIMESTAMPTZ '2024-11-03 11:30:00-05')) t(id,k)) TO "+
+            sql_string(source.string())+" (FORMAT PARQUET)");
+        const TableDefinition fixed({source},fields);
+        auto query=test::scan_query_fixture("timezone_range",fixed);
+        NativeQueryWindow window;
+        window.function="count_star"; window.type={}; window.frame_unit=NativeWindowFrameUnit::Range;
+        window.order={{test::query_column(query,1,"k"),false,true}};
+        window.start=NativeWindowBoundary::Preceding; window.end=NativeWindowBoundary::CurrentRow;
+        window.start_calendar=CalendarOffset{};
+        window.start_calendar->days=1;
+        auto &block=query.native_blocks.front();
+        block.windows={window};
+        block.projections.push_back({"peer_count",native_window_reference({},1,false)});
+        auto output_schema=fields;
+        output_schema.push_back({3,"peer_count",{},false});
+        write_native_query_fixture(query,"timezone_range",fixed,source,output_schema,output,"America/New_York");
+        const auto actual="SELECT id,peer_count FROM read_parquet("+sql_string(output.string())+")";
+        // Spring: 23.5 elapsed hours is outside the frame. Fall: 24.5 hours is inside.
+        const std::string expected="VALUES (1,1::BIGINT),(2,1),(3,2),(4,2),(5,1),(6,2)";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+
+            ") EXCEPT ALL "+actual+")").rows==0,"TIMESTAMPTZ RANGE lost the frozen time zone or NULL peers");
+    }
     // Explicit compatibility checks are evaluated on OFFSET's skipped rows.
     // A native projection/limit swap must not silently discard their errors.
 

@@ -25,6 +25,7 @@ namespace lemo::catalyst {
 class WindowFunction : public cppgc::GarbageCollectedMixin {
 public:
     virtual ~WindowFunction() = default;
+    virtual bool keeps_arguments_in_frame() const { return false; }
     virtual PlanningBorrow<const WindowFrame> frame() const {
         auto access = execution::CurrentAccess::get();
         return NodeFactory<UnspecifiedFrame>::make(access);

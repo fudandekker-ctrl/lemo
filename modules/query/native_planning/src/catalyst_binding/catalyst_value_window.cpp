@@ -1,6 +1,8 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
@@ -96,6 +98,11 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { c::OptimizeWindowFunctionsBackend::Trace(visitor); fields_.Trace(visitor); }
     bool supports_window_group_limit(const c::Window &window, const c::Expression::Ptr &rank) const override {
         auto access=c::CurrentAccess::get();
+        for (const auto &named:window.window_expressions()) {
+            const auto alias=access.cast<const c::Alias>(named);
+            const auto value=alias?access.cast<const c::WindowExpression>(alias->child()):c::PlanningBorrow<const c::WindowExpression>{};
+            if (value && access.cast<const c::BoundValueWindow>(value->window_function())) return false;
+        }
         const auto function=access.cast<const c::RankingWindowFunction>(rank);
         if(!function || !function->binding_matches_input())
             throw std::invalid_argument("native WindowGroupLimit qualification requires its bound ranking function");
@@ -182,6 +189,44 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_lead_lag_kernel(d::Connec
     }
     for(const auto &order:expression.window_spec()->order_spec())result->OrderByMutable().push_back(compiler.compile_order(*order));
     apply_native_basic_window_frame(connection,*result,*frame);return result;
+}
+d::unique_ptr<d::BoundWindowExpression> compile_native_runtime_value_window(
+        d::Connection &connection, const c::WindowExpression &expression, const c::AttributeSeq &input) {
+    auto access=c::CurrentAccess::get();
+    const auto function=access.cast<const c::BoundValueWindow>(expression.window_function());
+    const auto spec=expression.window_spec();
+    const auto frame=access.cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
+    if (!function || function->function_name()=="ntile" || !function->children_resolved() ||
+        !function->check_input_data_types().is_success() || !spec->resolved() || !frame ||
+        !native_basic_window_frame_supported(*frame,!spec->order_spec().empty()))
+        throw std::invalid_argument("native runtime value Window requires resolved arguments and its actual frame");
+
+    const auto kind=function->function_name()=="lead"?c::NativeValueWindowKind::Lead:
+        function->function_name()=="lag"?c::NativeValueWindowKind::Lag:c::NativeValueWindowKind::NthValue;
+    auto result=bind_template(connection,function->data_type(),1,false,kind);
+    CatalystExpressionCompiler compiler(connection,input);
+    const auto arguments=function->children();
+    auto &native_arguments=result->GetChildrenMutable();
+    native_arguments[0]=compiler.compile(arguments[0]);
+    if (arguments.size()>1)
+        native_arguments[1]=d::BoundCastExpression::AddCastToType(
+            *connection.context,compiler.compile(arguments[1]),native_arguments[1]->GetReturnType());
+    if (arguments.size()>2) {
+        auto fallback=compiler.compile(arguments[2]);
+        if (!fallback->GetReturnType().EqualsIncludingCollation(function->data_type()))
+            throw std::invalid_argument("native runtime value Window default type changed");
+        native_arguments[2]=std::move(fallback);
+    }
+    if (kind==c::NativeValueWindowKind::NthValue) validate_native_nth_value_window(*result);
+    else validate_native_lead_lag_window(*result);
+
+    for (const auto &partition:spec->partition_spec()) {
+        auto key=prepare_native_grouping_key(connection,compiler.compile(partition));
+        result->PartitionsMutable().push_back(std::move(key.key));
+    }
+    for (const auto &order:spec->order_spec()) result->OrderByMutable().push_back(compiler.compile_order(*order));
+    apply_native_basic_window_frame(connection,*result,*frame);
+    return result;
 }
 execution::PlanningBorrow<const c::NthValue> bind_native_nth_value(d::Connection&connection,const execution::PlanningBorrow<const c::NthValue>&nth){
     auto access = execution::CurrentAccess::get();

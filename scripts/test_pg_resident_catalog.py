@@ -185,8 +185,10 @@ def main():
 
         if case in (None, 'compiled_source_identity'):
             wire=query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.lake')")[0][0]
-            composition=shlex.split(wire)[2]
-            assert wire.startswith('LEMO_NATIVE_QUERY ') and composition.startswith('LEMO_NATIVE_COMPOSITION '),wire
+            envelope = shlex.split(wire)
+            assert len(envelope) == 2 and envelope[0] == 'LEMO_NATIVE_QUERY', wire
+            composition = envelope[1]
+            assert composition.splitlines()[0] == 'LEMO_NATIVE_COMPOSITION', wire
             assert 'field 2 "amount"' in composition and 'field 3 "key"' in composition and 'field 4 "label"' in composition and first_uri in composition
             (root/'compiled-fixed.bound').write_text(wire)
 
@@ -332,10 +334,13 @@ def main():
                 assert not errors and rows == [] and description is None, (sql, rows, errors, description)
                 assert tags == ['DROP FOREIGN TABLE'], (sql, tags)
                 assert query("SELECT to_regclass('business.lake')") == [[None]], sql
-            for sql in ('SELECT title FROM business.lake', 'DROP FOREIGN TABLE business.lake'):
+            for sql, sqlstate in (
+                ('SELECT title FROM business.lake', '42P01'),
+                ('DROP FOREIGN TABLE business.lake', '42704'),
+            ):
                 tags = []
                 rows, errors, description, _ = client.query(sql, command_tags=tags)
-                assert [error['C'] for error in errors] == ['42P01'], (sql, errors)
+                assert [error['C'] for error in errors] == [sqlstate], (sql, errors)
                 assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
             binding_sql = "SELECT pg_catalog.lemo_source_ddl('business','lake','lake')"
             binding_ddl = query(binding_sql)[0][0]

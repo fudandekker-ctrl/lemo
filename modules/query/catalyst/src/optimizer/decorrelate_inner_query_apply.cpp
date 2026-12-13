@@ -122,19 +122,48 @@ Result Recursion::limit_or_offset(const Plan &original,Expr limit,Expr offset,Pl
         }
         return result;
     }
-    SortOrder::Ordering orders;for(const auto &o:order){auto next=CurrentAccess::get().cast<const SortOrder>(replace_outer(o,result.mapping));if(!next)throw std::logic_error("lost SortOrder");orders.push_back(next);}
+    auto access = CurrentAccess::get();
+    Exprs nullable_output;
+    for (const auto &attribute : result.plan->output()) {
+        if (attribute->nullable()) nullable_output.push_back(attribute);
+    }
+    const auto widened = AttributeSet::from_expressions(nullable_output);
+    SortOrder::Ordering orders;
+    for (const auto &sort_order : order) {
+        // The COUNT correction can widen a slot without changing its ExprId.
+        auto rewritten = replace_outer(sort_order, result.mapping)->transform_down(
+            [&](const Expr &part) -> std::optional<Expr> {
+                const auto attribute = access.cast<const AttributeReference>(part);
+                if (attribute && !attribute->nullable() && widened.contains(*attribute))
+                    return attribute->with_nullability(true);
+                return {};
+            });
+        auto bound_order = access.cast<const SortOrder>(rewritten);
+        if (!bound_order) throw std::logic_error("lost SortOrder");
+        orders.push_back(bound_order);
+    }
     if(!services_.row_number)throw std::invalid_argument("correlated Limit/Offset requires native row_number service");
     auto window_expression=services_.row_number(partitions,orders);
     if(!window_expression)throw std::invalid_argument("native row_number service returned null");
     const auto spec=window_expression->window_spec();
     const auto frame=CurrentAccess::get().cast<const SpecifiedWindowFrame>(spec->frame_specification());
     const auto same=[](const auto &left,const auto &right){return left.size()==right.size()&&std::equal(left.begin(),left.end(),right.begin(),[](const auto&a,const auto&b){return a->fast_equals(*b);});};
+    const auto actual_orders=spec->order_spec().to_vector();
+    const bool domain_order=orders.empty() && actual_orders.size()==1 &&
+        actual_orders[0]->is_ascending() && actual_orders[0]->null_ordering().is_nulls_first() &&
+        actual_orders[0]->same_order_expressions().empty() &&
+        actual_orders[0]->child()->fast_equals(*partitions.front());
+    const bool same_orders=domain_order || (actual_orders.size()==orders.size() &&
+        std::equal(actual_orders.begin(),actual_orders.end(),orders.begin(),[&](const auto &actual,const auto &requested) {
+            return actual->direction()==requested->direction() && actual->null_ordering()==requested->null_ordering() &&
+                same(actual->children(),requested->children());
+        }));
     if(!dynamic_cast<const WindowFunction*>([&] { const auto planning_checked_borrow = window_expression->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || !window_expression->data_type().IsIntegral() || window_expression->nullable() ||
-        !same(spec->partition_spec().to_vector(),partitions) || !same(spec->order_spec().to_vector(),orders) || !frame || !(frame->frame_type()==RowFrame) ||
+        !same(spec->partition_spec().to_vector(),partitions) || !same_orders || !frame || !(frame->frame_type()==RowFrame) ||
         !dynamic_cast<const UnboundedPreceding*>([&] { const auto planning_checked_borrow = frame->lower(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || !dynamic_cast<const CurrentRow*>([&] { const auto planning_checked_borrow = frame->upper(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         throw std::invalid_argument("row_number service changed required partition/order/frame contract");
     auto rn=[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, window_expression,"rn"); }();
-    auto window=[&] { auto access = CurrentAccess::get(); return NodeFactory<Window>::make(access, Names{rn},partitions,orders,result.plan); }();
+    auto window=[&] { auto access = CurrentAccess::get(); return NodeFactory<Window>::make(access, Names{rn},partitions,actual_orders,result.plan); }();
     Expr predicate;
     if(offset_only)predicate=bind([&] { auto access = CurrentAccess::get(); return NodeFactory<GreaterThan>::make(access, rn->to_attribute(),offset); }());
     else if(IntegerLiteral::unapply(*offset)==std::optional<int32_t>(0))predicate=bind([&] { auto access = CurrentAccess::get(); return NodeFactory<LessThanOrEqual>::make(access, rn->to_attribute(),limit); }());
@@ -173,16 +202,31 @@ Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregate
     if(const auto filter=CurrentAccess::get().cast<const Filter>(plan)){
         auto parts=partition(PredicateHelper::split_conjunctive_predicates(filter->condition()),[](const Expr&e){return SubExprUtils::contains_outer(*e);});
         const auto equivalence=under_set?Map{}:equivalents(parts.first);
+        const auto rebuild_filter=[](const Exprs &predicates,const Plan &child)->Plan {
+            const auto condition=conjunction(predicates);
+            if(!condition)return child;
+            auto access=CurrentAccess::get();
+            Exprs nullable;
+            for(const auto &attribute:child->output())if(attribute->nullable())nullable.push_back(attribute);
+            const auto widened=AttributeSet::from_expressions(nullable);
+            auto corrected=(*condition)->transform_down([&](const Expr &part)->std::optional<Expr> {
+                const auto attribute=access.cast<const AttributeReference>(part);
+                if(attribute && !attribute->nullable() && widened.contains(*attribute))
+                    return attribute->with_nullability(true);
+                return {};
+            });
+            return NodeFactory<Filter>::make(access,corrected,child);
+        };
         if(aggregated||under_set){
             auto eligible=under_set?std::make_pair(Exprs{},parts.first):partition(parts.first,DecorrelateInnerQuery::can_pull_up_over_agg);
             auto result=run(filter->child(),parent.united(collect_outer(eligible.second)).difference(keys(equivalence)),aggregated,under_set);
             result.mapping=result.mapping.concat(equivalence);
             const auto predicates=concat(replace_all(eligible.second,result.mapping),parts.second);
-            if(const auto condition=conjunction(predicates))result.plan=[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, *condition,result.plan); }();
+            result.plan=rebuild_filter(predicates,result.plan);
             result.conditions=concat(result.conditions,eligible.first);return result;
         }
         auto result=run(filter->child(),parent.difference(keys(equivalence)),aggregated,under_set);result.mapping=result.mapping.concat(equivalence);
-        if(const auto condition=conjunction(parts.second))result.plan=[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, *condition,result.plan); }();
+        result.plan=rebuild_filter(parts.second,result.plan);
         result.conditions=concat(result.conditions,parts.first);return result;
     }
     if(const auto project=CurrentAccess::get().cast<const Project>(plan)){
@@ -229,7 +273,29 @@ Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregate
         Names expressions;for(const auto &e:window->window_expressions()){auto next=CurrentAccess::get().cast<const NamedExpression>(replace_outer(e,result.mapping));if(!next)throw std::logic_error("lost window named expression");expressions.push_back(next);}
         auto partitions=replace_all(window->partition_spec(),result.mapping);SortOrder::Ordering orders;
         for(const auto &e:window->order_spec())orders.push_back(CurrentAccess::get().cast<const SortOrder>(replace_outer(e,result.mapping)));
-        const auto extra=missing(expressions,result.conditions).to_seq();expressions.insert(expressions.end(),extra.begin(),extra.end());partitions.insert(partitions.end(),extra.begin(),extra.end());
+        const auto extra=missing(expressions,result.conditions).to_seq();
+        const auto available=result.plan->output_set();
+        for(const auto &key:extra) {
+            if(!available.contains(*key))throw std::logic_error("decorrelated Window lost its domain key");
+            if(std::none_of(partitions.begin(),partitions.end(),[&](const auto &partition) {
+                    return partition->semantic_equals(*key);
+                }))partitions.push_back(key);
+        }
+        // Window already forwards its entire child output. Adding domain keys to
+        // the named window results would expose the same ExprId twice.
+        auto access=CurrentAccess::get();
+        for(auto &named:expressions) {
+            auto updated=named->transform([&](const Expr &part)->std::optional<Expr> {
+                const auto call=access.cast<const WindowExpression>(part);
+                if(!call)return {};
+                const auto spec=call->window_spec();
+                auto actual=NodeFactory<WindowSpecDefinition>::make(access,partitions,orders,
+                    spec->frame_specification(),spec->native_binding());
+                return call->with_new_children({call->window_function(),actual});
+            });
+            named=access.cast<const NamedExpression>(updated);
+            if(!named)throw std::logic_error("decorrelated Window lost a named result");
+        }
         result.plan=[&] { auto access = CurrentAccess::get(); return NodeFactory<Window>::make(access, expressions,partitions,orders,result.plan,window->hint()); }();return result;
     }
     if(const auto aggregate=CurrentAccess::get().cast<const Aggregate>(plan)){

@@ -460,15 +460,20 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto frame=spec?plan_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
                 const auto nth=expression?plan_cast<const c::NthValue>(expression->window_function()):nullptr;
                 const auto navigation=expression?plan_cast<const c::LeadLag>(expression->window_function()):nullptr;
+                const auto runtime=expression?plan_cast<const c::WindowFunction>(expression->window_function()):nullptr;
+                const bool owned_runtime_operands=runtime && runtime->keeps_arguments_in_frame() &&
+                    expression->window_function()->check_input_data_types().is_success();
                 const auto aggregate=expression?plan_cast<const c::AggregateExpression>(expression->window_function()):nullptr;
                 const auto native=aggregate?plan_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
                 const bool prefix=frame && plan_cast<const c::CurrentRow>(frame->upper()) && !window_node->order_spec().empty();
-                const bool supported=frame && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame);
+                const bool supported=frame && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame ||
+                    frame->frame_type()==c::GroupsFrame);
                 if(!expression || !expression->resolved() || !frame || !supported ||
                     spec->partition_spec().size()!=window_node->partition_spec().size() ||
                     spec->order_spec().size()!=window_node->order_spec().size() ||
                     !((function && function->binding_matches_input() && !window_node->order_spec().empty() && function->accepts_frame(*frame)) ||
                       (nth && nth->binding_matches_input() && !window_node->order_spec().empty()) ||
+                      (owned_runtime_operands && !candidate) ||
                       (navigation && navigation->binding_matches_input() && !window_node->order_spec().empty() && navigation->accepts_frame(*frame)) ||
                       (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                         !aggregate->is_distinct() && (!aggregate->filter() ||
@@ -547,10 +552,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         if (const auto join=plan_cast<const joins::BroadcastNestedLoopJoinExec>(node)) {
             const joins::NativeBroadcastJoinSides sides(join->build_side());
-            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
+            const auto build_node = join->children()[sides.build_index];
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(build_node);
             if((sides.supports(join->join_type()) || plan_cast<const c::FullOuter>(join->join_type())) && build) {
                 visit_pair(join->children()[sides.stream_index], build->child());return;
             }
+            throw UnsupportedQueryExecutionPath("native RDD physical operator is not qualified: BroadcastNestedLoopJoin (" +
+                join->join_type()->to_string() + ", build " + (sides.build_index == 0 ? "left" : "right") +
+                ", child " + build_node->node_name() + ")");
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
             const joins::NativeBroadcastJoinSides sides(join->build_side());
@@ -620,7 +629,9 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             // Empty bounds use the existing authenticated NativeEmpty branch;
             // only nonempty work proceeds to Candidate/Final phase binding.
             const bool empty_result=topk->limit()>=0 && topk->offset()>=topk->limit();
-            if((empty_result || (!topk->output().empty() && !topk->child()->output().empty())) && topk->children().size()==1 &&
+            // COUNT(*) can prune the payload after ordering. Native TopK
+            // still consumes its sort keys and exports the private row carrier.
+            if((empty_result || !topk->child()->output().empty()) && topk->children().size()==1 &&
                 !topk->sort_order().empty() && topk->limit()>=0 && topk->offset()>=0) {
                 visit(topk->child());return;
             }

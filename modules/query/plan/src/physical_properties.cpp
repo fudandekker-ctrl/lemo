@@ -274,7 +274,17 @@ public:
                 c.output.partitioning = std::move(layout);
                 retain_hash(node,child(node,c),c.output,true);
             } else establish_single(c);
-            if (c.children) c.output.ordering.keys = output_order(node, order);
+            if (c.children) {
+                if (spec.ordered_filter_outputs.empty()) c.output.ordering.keys=output_order(node,order);
+                else {
+                    const auto &output=node.outputs().front();
+                    c.output.ordering.keys=order;
+                    for (size_t i=0;i<spec.ordered_filter_outputs.size();++i) {
+                        const auto ordinal=spec.ordered_filter_outputs[i];
+                        c.output.ordering.keys[i].value={{node.id(),output.port},ordinal,output.columns.at(ordinal).value};
+                    }
+                }
+            }
         } else {
             c.requirements = {any(node.inputs().front().port)};
             if (c.children) {

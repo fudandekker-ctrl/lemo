@@ -247,7 +247,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
             alias_insert = (
                 "INSERT INTO created.basic_column_types AS target "
                 "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
-                "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1"
+                "CAST(-12.34 AS NUMERIC(12,2)) FROM business.input WHERE user_id=1"
             )
             # Retain the PG-owned rewritten target in the failure artifact so a
             # shared admission message can be traced to its actual input shape.
@@ -352,7 +352,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
             uuid = UUID('00112233-4455-6677-8899-aabbccddeeff')
             insert = 'INSERT INTO created.additional_column_types SELECT '
-            query(insert + "32767::SMALLINT::INTEGER, 1.25::REAL, -2.5::DOUBLE PRECISION, '\\x00ff'::BYTEA, "
+            query(insert + "32767::SMALLINT::INTEGER, 1.25::REAL, CAST(-2.5 AS DOUBLE PRECISION), '\\x00ff'::BYTEA, "
                   "TIME '12:34:56.000001', TIMESTAMP '2024-02-29 12:34:56.123456', "
                   f"TIMESTAMPTZ '2024-02-29 18:04:56.123456+05:30', '{uuid}'::UUID "
                   'FROM business.input WHERE user_id=1')

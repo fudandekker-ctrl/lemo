@@ -100,7 +100,9 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
 
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
-        require(stream.GetPosition() <= max_payload, "native fragment payload limit");
+        if (stream.GetPosition() > max_payload)
+            throw std::invalid_argument("native fragment payload limit (plan bytes " +
+                std::to_string(stream.GetPosition()) + ", limit " + std::to_string(max_payload) + ")");
         Payload payload;
         payload.environment=environment;
         for(auto &source:native_fragment_sources(*plan.root))payload.sources.push_back({std::move(source)});
@@ -374,6 +376,7 @@ NativeFragment serialize_native_collection_fragment(d::Connection &connection, N
     require(bool(plan.root), "parallel collection requires its actual native root");
     const auto &input = native_collection_partition_scan(*plan.root, partitions,input_pipeline,input_limits,input_topk,input_sort);
     auto result = serialize_fragment(connection, plan, {}, false, &input);
+    require(!result.state_codec, "parallel collection requires direct native storage");
     result.collection_partitions = partitions;result.input_pipeline=input_pipeline;result.input_limits=input_limits;result.input_topk=input_topk;result.input_sort=input_sort;
     result.partitioning = NativePartitionContract{NativePartitionScope::RowLocal, {}};
     return result;
@@ -534,8 +537,10 @@ NativeFragment serialize_native_composite_join_fragment(d::Connection &connectio
         result.partitioning->keys.size()>2,"composite Join key tuple proof missing");
     result.composite_join_keys=true;result.join_keys=true;
     if(inherited_domain) {
-        require(!broadcast,"composite Hash reuse requires an ordinary Hash Join");
-        result.output_lineage=retained_lineage(*plan.root,{},true);
+        const std::optional<uint32_t> stream_port = broadcast ? std::optional<uint32_t>(broadcast->probe_port) : std::nullopt;
+        result.output_lineage=retained_lineage(*plan.root,stream_port,true);
+        require(!broadcast || !result.output_lineage.empty(),
+            "composite Broadcast reuse requires visible stream-side lineage");
         result.preserved_join_lineage=true;result.composite_join_reuse=true;
     }
     return result;
@@ -631,9 +636,25 @@ NativeFragment serialize_native_map_fragment(d::Connection &connection, NativeLo
 
 NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles, bool retain_hash_lineage) {
     auto result=serialize_native_fragment(connection,plan);
-    require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && (!result.state_codec || retain_hash_lineage),"native Broadcast requires clean ordinary Join graph");
+    bool hugeint_payload=false;
+    if (result.state_codec && !retain_hash_lineage) {
+        bool has_hugeint=false;
+        const auto supported=[&](const d::LogicalType &type) {
+            const bool hugeint=type.EqualsIncludingCollation(d::LogicalType::HUGEINT);
+            has_hugeint|=hugeint;
+            return !native_value_codec_type(type) || hugeint;
+        };
+        const auto sources=native_fragment_sources(*plan.root);
+        const bool source_types=std::all_of(sources.begin(),sources.end(),[&](const auto &source) {
+            return std::all_of(source.types.begin(),source.types.end(),supported);
+        });
+        hugeint_payload=source_types && std::all_of(result.types.begin(),result.types.end(),supported) && has_hugeint;
+    }
+    require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations &&
+        !result.window && !result.composition && (!result.state_codec || retain_hash_lineage || hugeint_payload),
+        "native Broadcast requires clean ordinary Join graph");
     result.partitioning=broadcast_contract(*plan.root,roles);result.join_keys=true;
-    if (retain_hash_lineage) {
+    if (retain_hash_lineage || hugeint_payload) {
         result.output_lineage=retained_lineage(*plan.root,roles.probe_port,true);
         result.preserved_join_lineage=result.output_lineage!=retained_lineage(*plan.root,roles.probe_port);
         require(!result.output_lineage.empty(),"Broadcast Hash lineage requires direct preserved output");

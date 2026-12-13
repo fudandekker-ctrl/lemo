@@ -2,6 +2,7 @@
 from collections import Counter
 from decimal import Decimal
 import duckdb
+from plan_description import input_summaries, stage_sections, task_count
 
 def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, query, subcase=None):
     cases = (
@@ -25,7 +26,7 @@ def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, que
         assert actual == reference, (exists, actual, reference)
     print('PASS ordered EXISTS with duplicate, NULL and empty inputs', flush=True)
 
-def run_scopes(*, assert_composition, client, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query, subcase=None):
+def run_scopes(*, assert_composition, client, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query, inspected_native_plan, root, subcase=None):
     def check_correlated_count_subquery():
         correlated_count = (
             'SELECT a.user_id, (SELECT count(*) FROM business.native_values b '
@@ -94,14 +95,15 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
             assert wire.startswith('LEMO_NATIVE_QUERY ') and 'recursive 1' in lines,(body,wire)
             assert any(line.startswith('input_loop ') and line!='input_loop 0' for line in lines),(body,wire)
         for body in [
-            'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION SELECT n FROM x) SELECT a.n,b.n FROM x a JOIN x b ON a.n=b.n',
-            'WITH RECURSIVE seed(n) AS (SELECT 1::BIGINT), x(n) AS (SELECT n FROM seed UNION ALL SELECT n+1 FROM x WHERE n<3) SELECT n FROM x']:
+            'WITH RECURSIVE x(n) AS (SELECT user_id FROM business.native_values WHERE user_id=1 UNION SELECT n FROM x) SELECT a.n,b.n FROM x a JOIN x b ON a.n=b.n',
+            'WITH RECURSIVE seed(n) AS (SELECT user_id FROM business.native_values WHERE user_id=1), x(n) AS (SELECT n FROM seed UNION ALL SELECT n+1 FROM x WHERE n<3) SELECT n FROM x']:
             wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
             assert wire.startswith('LEMO_NATIVE_QUERY ') and 'recursive 1' in assert_composition(wire),(body,wire)
         for body in [
-            'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) SEARCH DEPTH FIRST BY n SET ordering SELECT n FROM x',
-            'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) CYCLE n SET cycle USING path SELECT n FROM x']:
-            failed('SELECT lemo_compile('+literal(body)+')','0A000')
+            'WITH RECURSIVE '+recursive_definition+' SEARCH DEPTH FIRST BY n SET ordering SELECT n FROM x',
+            'WITH RECURSIVE '+recursive_definition+' CYCLE n SET cycle USING path SELECT n FROM x']:
+            rows, errors, _, _ = client.query('SELECT lemo_compile('+literal(body)+')')
+            assert not rows and errors and errors[0]['C']=='0A000' and 'recursive SEARCH/CYCLE requires owned metadata' in errors[0]['M'], (body, rows, errors)
 
     def check_composition_and_ordering():
         composition_cases=[
@@ -144,7 +146,26 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
         for body in composition_ordered:
             actual=query(body)
             assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
-            assert 'planning_path native' in distributed_explain(body)
+            if body.startswith('SELECT u.x FROM (('):
+                distributed_explain(body,pending_range=True)
+                bound=root/'ordered-topk-union.bound'
+                bound.write_text(query('SELECT lemo_compile('+literal(body)+')')[0][0])
+                physical=inspected_native_plan(bound,['--native-query',bound,'--partitions','5'])
+                assert physical.startswith('LEMO_PLAN 1\n') and ' native_fragment\n' in physical,physical
+                routes = {
+                    line.split()[1]
+                    for line in physical.splitlines()
+                    if line.startswith('exchange ') and ' kind 3 buckets 5 ' in line
+                }
+                assert routes and any(
+                    task_count(stage) == 5 and any(
+                        item['kind'] == '2' and item['exchange'] in routes for item in input_summaries(stage)
+                    )
+                    for stage in stage_sections(physical)
+                ), physical
+                (root/'ordered-topk-union-observed-plan.txt').write_text(physical)
+            else:
+                distributed_explain(body)
 
     def check_distributed_sets_and_union():
         distributed_sets=[
