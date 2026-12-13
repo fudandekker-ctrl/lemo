@@ -11,8 +11,11 @@
 namespace lemo::test::worker_contracts {
 namespace {
 void check(bool ok,const char *message) {if(!ok)throw std::runtime_error(message);}
-template<class Action> void rejects(Action action) {
-    try {action();}catch(const std::exception &) {return;}
+template<class Error,class Action> void rejects(Action action,const char *expected) {
+    try {action();}
+    catch(const Error &error) {
+        check(std::string(error.what())==expected,"result store rejected for an unexpected reason");return;
+    }
     throw std::runtime_error("result store accepted invalid transition");
 }
 struct Source final : worker_detail::ResultSource {
@@ -63,14 +66,14 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
         source->log_context=std::make_shared<LogContext>();++pins;source->pinned=true;
         return source;
     };
-    rejects([&] {store.hold(manifest,0,std::string(64,'0'),1000,acquire);});
+    rejects<NetworkError>([&] {store.hold(manifest,0,std::string(64,'0'),1000,acquire);},"retained result fingerprint differs");
     check(pins==0,"fingerprint failure leaked source pin");
-    rejects([&] {
+    rejects<NetworkError>([&] {
         store.hold(manifest,0,fingerprint.sha256,1000,
             [&](const ResultManifest &value,uint32_t index) {
                 auto source=acquire(value,index);static_cast<Source &>(*source).still_current=false;return source;
             });
-    });
+    },"result attempt retired during retention");
     check(pins==0 && fs::is_empty(root/"results"),"retired source published a result or leaked its pin");
     const auto key=store.hold(manifest,0,fingerprint.sha256,1000,acquire);
     check(pins==0 && fs::exists(root/"results"/(key+".parquet")),"hold did not transfer file ownership");
@@ -79,20 +82,20 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
     check(store.hold(manifest,0,fingerprint.sha256,1000,acquire)==key && acquisitions==before,
         "duplicate hold depended on retired ordinary output");
     auto conflict=manifest;++conflict.outputs[0].rows;
-    rejects([&] {store.hold(conflict,0,fingerprint.sha256,1000,acquire);});
+    rejects<std::runtime_error>([&] {store.hold(conflict,0,fingerprint.sha256,1000,acquire);},"network protocol: result lease identity conflict");
     ResultDescriptor descriptor{key,{{1,"value",{TypeKind::BigInt},false}},{10,1024}};
     auto cursor=store.reader(key,"reader",descriptor,"canonical",0);
     check(cursor && store.reader(key,"reader",descriptor,"canonical",0)==cursor && opened==1,
         "reader retry did not preserve cursor");
-    rejects([&] {store.reader(key,"other",descriptor,"canonical",0);});
-    rejects([&] {store.reader(key,"reader",descriptor,"changed",0);});
+    rejects<std::runtime_error>([&] {store.reader(key,"other",descriptor,"canonical",0);},"network protocol: result cursor identity conflict");
+    rejects<std::runtime_error>([&] {store.reader(key,"reader",descriptor,"changed",0);},"network protocol: result cursor identity conflict");
     store.close_reader(key,"reader");
     check(closed==1,"reader close did not drain outside state locking");
-    rejects([&] {store.reader(key,"reader",descriptor,"canonical",0);});
+    rejects<std::runtime_error>([&] {store.reader(key,"reader",descriptor,"canonical",0);},"network protocol: result cursor already closed or sequence gap");
     store.renew_query(manifest.identity.query_id,1000);
     auto read=transport.acquire_local_artifact(key,fingerprint.bytes);
     check(read.has_value() && !store.release(key),"active artifact reader did not defer deletion");
-    rejects([&] {store.renew(key,1000);});
+    rejects<NetworkError>([&] {store.renew(key,1000);},"result lease expired or unavailable");
     check(fs::exists(read->file),"release removed an actively read payload");
     const auto retained_file = read->file;
     read.reset();
@@ -124,7 +127,7 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
     {std::ofstream child(retained/"busy");child<<"busy";}
     check(!store.release(segment) && !store.release_query("segmentstore") && diagnostics==1,
         "failed deletion lost its owner or repeated its diagnostic");
-    rejects([&] {store.hold(manifest,0,fingerprint.sha256,1000,segmented);});
+    rejects<NetworkError>([&] {store.hold(manifest,0,fingerprint.sha256,1000,segmented);},"result lease expired or retiring");
     fs::remove(retained/"busy");
     {std::unique_lock<std::mutex> lock(state);store.reap_locked(lock);}
     check(!fs::exists(retained) && diagnostics==2,"maintenance did not finish retained deletion");
@@ -162,9 +165,9 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
         source->cancel_after=cancel_after;
         ++pins;source->pinned=true;return source;
     };
-    rejects([&] {store.hold(receipt_manifest,0,std::string(64,'0'),1000,receipt_source);});
+    rejects<NetworkError>([&] {store.hold(receipt_manifest,0,std::string(64,'0'),1000,receipt_source);},"retained result fingerprint differs");
     wrong_layout=true;
-    rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
+    rejects<NetworkError>([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);},"network protocol: retained result receipt layout differs");
     wrong_layout=false;
     checks=0;
     const auto receipt_key=store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);
@@ -175,7 +178,7 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
     // Verification must remain cancellable inside the transport hash loop,
     // even without a metadata change, and release its reader when interrupted.
     cancel_after=4;checks=0;
-    rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
+    rejects<NetworkError>([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);},"query cancelled");
     check(checks==cancel_after && pins==0 && fs::is_empty(root/"results"),
         "file receipt verification ignored cancellation or leaked publication");
     cancel_after=0;
@@ -189,7 +192,7 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
     const auto modified=fs::last_write_time(large);
     {std::fstream output(large,std::ios::in|std::ios::out|std::ios::binary);output.put('y');}
     fs::last_write_time(large,modified);
-    rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
+    rejects<NetworkError>([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);},"network protocol: immutable local artifact changed after publication");
     check(pins==0 && fs::is_empty(root/"results"),"changed receipt published a result or leaked source pin");
     check(transport.erase_artifacts(object),"receipt retention leaked transport read lease");
 
@@ -281,13 +284,14 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
     {std::unique_lock<std::mutex> guard(state);remote.reap_locked(guard);}
     check(uploaded && deletes==1 && remote_cursor->closed() && !fs::is_empty(root/"remote"),
         "failed remote deletion lost ownership or left its reader active");
-    rejects([&] {remote.renew(remote_key,1000);});
+    rejects<NetworkError>([&] {remote.renew(remote_key,1000);},"result lease expired or unavailable");
     allow_delete=true;
     {std::unique_lock<std::mutex> guard(state);remote.reap_locked(guard);}
     check(!uploaded && fs::is_empty(root/"remote") && remote.release(remote_key),"remote reaper did not finish deletion");
 
     std::mutex gate_mutex;std::condition_variable gate;
     bool entered=false,proceed=false;
+    unsigned unexpected_deletes=0;
     worker_detail::ResultStore cancelling(root/"remote",state,cleanup,stopping,transport,
         {},[](const std::string &,const std::string &,const std::string &,const LogContext &) {},
         {[](const std::string &value) {return "s3://results/"+value;},
@@ -295,17 +299,29 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
              std::unique_lock<std::mutex> guard(gate_mutex);entered=true;gate.notify_all();
              gate.wait(guard,[&] {return proceed;});
              check(stop.load(),"release did not cancel remote publication");throw Cancelled();
-         },[](const std::string &,const FileFingerprint &,bool) -> bool {
+         },[&unexpected_deletes](const std::string &,const FileFingerprint &,bool) -> bool {
+             ++unexpected_deletes;
              throw std::runtime_error("a request never dispatched must not attempt remote cleanup");
          }});
     manifest.identity.query_id="cancelremotestore";
     const auto cancel_key=remote_task_key(manifest.identity)+"-result-0-held";
-    auto pending=std::async(std::launch::async,[&] {rejects([&] {cancelling.hold(manifest,0,fingerprint.sha256,1000,acquire);});});
+    std::future<void> pending;
+    struct ResumeUpload {
+        std::mutex &mutex;std::condition_variable &gate;bool &proceed;
+        ~ResumeUpload() {
+            {std::lock_guard<std::mutex> lock(mutex);proceed=true;}
+            gate.notify_all();
+        }
+    } resume_upload{gate_mutex,gate,proceed};
+    pending=std::async(std::launch::async,[&] {
+        rejects<Cancelled>([&] {cancelling.hold(manifest,0,fingerprint.sha256,1000,acquire);},"query cancelled");
+    });
     {std::unique_lock<std::mutex> guard(gate_mutex);check(gate.wait_for(guard,std::chrono::seconds(3),[&] {return entered;}),"upload did not start");}
     check(!cancelling.release(cancel_key),"publication released before exiting");
-    rejects([&] {cancelling.hold(manifest,0,fingerprint.sha256,1000,acquire);});
+    rejects<NetworkError>([&] {cancelling.hold(manifest,0,fingerprint.sha256,1000,acquire);},"result lease expired or retiring");
     {std::lock_guard<std::mutex> guard(gate_mutex);proceed=true;}gate.notify_all();pending.get();
     {std::unique_lock<std::mutex> guard(state);cancelling.reap_locked(guard);}
-    check(pins==0 && fs::is_empty(root/"remote"),"cancelled remote upload leaked source hold or staging");
+    check(pins==0 && unexpected_deletes==0 && fs::is_empty(root/"remote"),
+        "cancelled undispatched upload leaked resources or attempted remote deletion");
 }
 } // namespace lemo::test::worker_contracts

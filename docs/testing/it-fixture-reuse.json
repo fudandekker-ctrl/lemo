@@ -9009,7 +9009,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
@@ -9868,7 +9868,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
@@ -9905,7 +9905,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
@@ -9942,7 +9942,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
@@ -9957,7 +9957,7 @@
           "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
         },
         "scenarios": [
           {
@@ -10125,7 +10125,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
@@ -10140,7 +10140,7 @@
           "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
         },
         "scenarios": [
           {
@@ -10248,13 +10248,13 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "partial",
-        "baseline": "8a351b62aece1bacd49c1bc700128133668396f3",
+        "state": "static_reviewed",
+        "baseline": "2529cdd98fd1b51f410f6c857514aa9625a878b9",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
           "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
@@ -10263,7 +10263,7 @@
           "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
         },
         "scenarios": [
           {
@@ -10271,9 +10271,96 @@
             "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/release_only",
             "conclusion": "已补强：读者持有保护、文件删除、不可重新获取、具体租约错误及cursor未打开；独立静态复审完成；未运行。",
             "implementation": "ca9b54912"
+          },
+          {
+            "id": "result-segments-and-deletion",
+            "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/result-segments-and-deletion",
+            "conclusion": "连续段与离散段仅保留逻辑字节；删除失败持有责任、诊断去重、reaper重试删除。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "baseline": "2529cdd98fd1b51f410f6c857514aa9625a878b9",
+              "source_sha256": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "af3aa31c6ba6559af9e6e13e00271d4347ee389a066c37f212a918960288e90d",
+              "reviewer": "review_three_it"
+            }
+          },
+          {
+            "id": "result-receipt-integrity",
+            "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/result-receipt-integrity",
+            "conclusion": "带回执及无回执内容校验、layout拒绝、hash中途取消、恢复mtime的等长篡改及reader释放。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "baseline": "2529cdd98fd1b51f410f6c857514aa9625a878b9",
+              "source_sha256": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "af3aa31c6ba6559af9e6e13e00271d4347ee389a066c37f212a918960288e90d",
+              "reviewer": "review_three_it"
+            },
+            "findings": [
+              {
+                "id": "IT-RESULT-REJECTION-NATURE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "location": "modules/cluster/worker/tests/result_store_contracts.cpp::rejects",
+                "trigger": "旧helper接受任意std::exception，hash取消/身份/布局错误及远端取消可被其他错误误满足。",
+                "fix": "helper要求具名异常类型和完整原因；hash取消按既有NetworkError封装，远端取消必须Cancelled；未派发删除加显式零计数。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "result-durable-archive-recovery",
+            "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/result-durable-archive-recovery",
+            "conclusion": "HDFS回调替身配合真实durable metadata写入/恢复，pending confirmed回执持有和删除重试、重复archive不撤销活跃reader。不是实际HDFS互操作。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "baseline": "2529cdd98fd1b51f410f6c857514aa9625a878b9",
+              "source_sha256": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "af3aa31c6ba6559af9e6e13e00271d4347ee389a066c37f212a918960288e90d",
+              "reviewer": "review_three_it"
+            }
+          },
+          {
+            "id": "result-remote-publication",
+            "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/result-remote-publication",
+            "conclusion": "远端Storage回调替身、重复hold不重复上传、释放不内联远端IO、reaper失败保留所有权及重试删除；游标factory受控。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "baseline": "2529cdd98fd1b51f410f6c857514aa9625a878b9",
+              "source_sha256": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "af3aa31c6ba6559af9e6e13e00271d4347ee389a066c37f212a918960288e90d",
+              "reviewer": "review_three_it"
+            }
+          },
+          {
+            "id": "result-remote-cancellation",
+            "location": "modules/cluster/worker/tests/result_store_contracts.cpp::result_store_contract/result-remote-cancellation",
+            "conclusion": "真实ResultStore并发hold/release和阻塞Storage回调，未派发取消不调用删除，gate异常退出恢复、source pin和staging清理。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "baseline": "2529cdd98fd1b51f410f6c857514aa9625a878b9",
+              "source_sha256": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "af3aa31c6ba6559af9e6e13e00271d4347ee389a066c37f212a918960288e90d",
+              "reviewer": "review_three_it"
+            },
+            "findings": [
+              {
+                "id": "IT-RESULT-UPLOAD-UNWIND",
+                "kind": "fixture_failure_cleanup",
+                "state": "implemented_static_reviewed",
+                "location": "modules/cluster/worker/tests/result_store_contracts.cpp::ResumeUpload",
+                "trigger": "上传callback阻塞gate，等待/释放断言失败会先析构future，proceed未设置造成自持gate等待。",
+                "fix": "future预声明、ResumeUpload后声明，异常展开先开gate再等待future，原正常路径仍需release设置stop。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
           }
         ],
-        "remaining": "分段、持久上传、归档及并发等后续流程未完成语义核对。",
+        "remaining": "完整结果存储合同、注册及准备/收尾已静态核对，记录的拒绝判错和上传gate收尾缺口均已修复并独立静态复审；Storage/CursorFactory替身不证明真实S3/HDFS或完整结果解码，运行验证未执行。",
         "source_change_assessment": "本轮仅修改input/shuffle函数；此入口已记录的Writer/ResultStore专用分支不调用这些函数，原已审范围保留。"
       }
     },
@@ -10338,7 +10425,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
@@ -10353,7 +10440,7 @@
           "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
         },
         "scenarios": [
           {
@@ -10901,7 +10988,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5",
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
         "modules/cluster/worker/tests/execution_fixture.hpp": "8ab29dda9ed593c9bb77212ad473fe303316f1737b0be6bddde4c620b99aa5ad"
       },
       "dependencies": [
@@ -10918,7 +11005,7 @@
           "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
         },
         "scenarios": [
           {
@@ -10962,7 +11049,7 @@
         "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5",
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
         "modules/cluster/worker/tests/execution_fixture.hpp": "8ab29dda9ed593c9bb77212ad473fe303316f1737b0be6bddde4c620b99aa5ad"
       },
       "dependencies": [
@@ -10979,7 +11066,7 @@
           "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "8f5c35fcb7e09e8128ed39a2c6ed55df3715a75b1c98f6df1b60c4f51eae6fd2",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "c5eb5c53c2a9bbfe193d6da8cff9abc5613ad524cce0ee61649f92e458bd94f5"
+          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
         },
         "scenarios": [
           {
@@ -11632,16 +11719,16 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "继续worker_result_store的分段、持久上传、归档及并发剩余场景",
-      "随后worker_output_contract与native_fragment_network剩余场景，再按模块推进pending入口"
+      "继续worker_output_contract与native_fragment_network剩余场景",
+      "再按模块推进pending入口；有修复授权时补齐确认问题，源码变化时复核原已审范围"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
     "pending": 355,
-    "partial": 3,
-    "static_reviewed": 5,
-    "distinct_reviewed_scenarios": 10
+    "partial": 2,
+    "static_reviewed": 6,
+    "distinct_reviewed_scenarios": 15
   }
 }

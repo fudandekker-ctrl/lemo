@@ -178,6 +178,8 @@ IT 夹具复用的逐项决策由[全量台账](it-fixture-reuse.json)维护，�
 <a id="it-correctness-review"></a>
 ### IT 逐项符合性核对
 
+结果存储 IT 使用真实 ResultStore、transport 和本地 durable metadata 验交接；远端 Storage/CursorFactory 替身不代表实际 S3/HDFS 互操作或完整结果解码。拒绝/取消断言核对对应异常及原因；阻塞上传夹具在异常退出时先恢复 gate，再等待 future，未派发的取消同时检查零远端删除。
+
 `worker_input_binding` 的范围/整文件混合读取使用固定完整行袋比较值、NULL 和重复次数；多文件 Schema/序号冲突核对 native Prepare 阶段及具体拒绝原因，缺失文件核对 I/O 类型、目标路径和零部分交付。`worker_shuffle_contract` 的异步关闭场景核对 query-closed 对应的 RPC 状态与原因，并确认 Worker 仍可服务，不能用任意异常替代围栏证据。源码断言与实际运行结果分别记录。共享加载夹具在启动异步任务前建立退出守卫，异常收尾先归还阻塞加载者的 read permit，再等待 future，且被捕获状态活到任务退出；正常路径仍保留阻塞 permit 验证取消/退役与输入身份映射。缺失 Exchange 摘要、缺少完整 Broadcast 描述和旧 incarnation 分别核对其拒绝性质及有效 Worker/回执状态。
 
 全量入口与已看场景沿用[现有 IT 台账](it-fixture-reuse.json)，不另建审计 backlog。`review_state` 等原字段只表示夹具复用决策；`correctness_review` 单独记录按[IT 验收标准](#it-acceptance-standard)进行的源码符合性核对：`pending` 未看、`partial` 只看部分内部场景、`static_reviewed` 约定入口静态核对完成、`needs_recheck` 源码变化后待复核。发现问题、修复完成、独立审查和运行验证分别记录；已看不代表无问题，静态完成不代表运行通过。
