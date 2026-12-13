@@ -527,7 +527,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
           data=std::move(verified->files);
         }
         auto commit_context = ctx;
-        if (w.row_delta) {
+        const bool append = !w.overwrite && !w.is_partition_overwrite() && !w.row_delta &&
+            !w.cow_delete && !w.cow_update && w.rewrite_files.empty();
+        const bool empty_task_append = append &&
+            std::all_of(data.begin(), data.end(), [](const auto &file) { return !file->record_count; }) &&
+            take(s->has_registered_write_attempt(ctx));
+        if (w.row_delta || empty_task_append) {
             for (const auto &file : data)
                 if (!file->record_count) commit_context.unused_write_files.push_back(file->file_path);
             std::erase_if(data, [](const auto &file) { return !file->record_count; });
@@ -665,7 +670,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 return result;
             }
         }
-        if (w.row_delta && data.empty()) {
+        if ((w.row_delta || empty_task_append) && data.empty()) {
             const std::string head(table->metadata_file_location());
             auto result = describe(w.table, head, "", s, table);
             std::ostringstream encoded;

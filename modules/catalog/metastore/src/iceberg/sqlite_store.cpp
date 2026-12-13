@@ -20,7 +20,10 @@ struct Statement {
     }
     ~Statement() { sqlite3_finalize(stmt); }
     void bind(int i, std::string_view s) {
-        int status = sqlite3_bind_text(stmt, i, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
+        // A default string_view has a null data pointer; this API binds text,
+        // so every empty view must remain empty TEXT rather than SQL NULL.
+        const char *data = s.empty() ? "" : s.data();
+        int status = sqlite3_bind_text(stmt, i, data, static_cast<int>(s.size()), SQLITE_TRANSIENT);
         if (status != SQLITE_OK)
             throw SqlError(db, status);
     }
@@ -458,6 +461,16 @@ Status SqliteStore::finish_write() {
         return error(e);
     }
 }
+iceberg::Result<bool> SqliteStore::has_registered_write_attempt(const CommitContext &ctx) {
+    try {
+        Statement tracked(db_, "SELECT 1 FROM ice_write_attempts WHERE catalog=? AND operation=? LIMIT 1");
+        tracked.bind(1, catalog_);
+        tracked.bind(2, ctx.operation_id);
+        return tracked.next();
+    } catch (const SqlError &e) {
+        return error(e);
+    }
+}
 Status SqliteStore::record_unchanged_write(std::string_view head, std::string_view result) {
     auto status = RunInTransaction([&]() -> Status {
         if (!context_) return ValidationFailed("explicit commit context required");
@@ -466,7 +479,7 @@ Status SqliteStore::record_unchanged_write(std::string_view head, std::string_vi
         ICEBERG_ASSIGN_OR_RAISE(auto identity, table_identity(ctx.ns, ctx.table));
         ICEBERG_ASSIGN_OR_RAISE(auto current, GetTableMetadataLocation(ctx.ns, ctx.table));
         if (identity != ctx.table_id || !current || *current != head)
-            return CommitFailed("partition overwrite head changed during no-op confirmation");
+            return CommitFailed("table head changed during no-op confirmation");
         try {
             Statement receipt(db_, "INSERT INTO ice_unchanged_writes VALUES(?,?,?,?,?,?,?)");
             receipt.bind(1, catalog_);

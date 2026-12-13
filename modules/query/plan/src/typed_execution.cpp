@@ -899,9 +899,14 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             const bool complete_gather = (format == 68 || format == 70 || format == 74 || format == 78) && complete &&
                 stage.id != plan.result_stage && stage.exchanges.size() == 1 &&
                 stage.exchanges[0].kind == ExchangeKind::Gather && stage.exchanges[0].buckets == 1;
-            const bool complete_hash = format == 68 && complete && stage.id != plan.result_stage &&
+            const bool complete_hash = (format == 68 || format == 70) && complete && stage.id != plan.result_stage &&
                 stage.exchanges.size() == 1 && stage.exchanges[0].kind == ExchangeKind::Hash;
-            if (!(stage.native_variants.empty() && (stage.exchanges.empty() || complete_gather || complete_hash) &&
+            // A prepared Broadcast uses its producer as the preparation's result.
+            const bool complete_broadcast = (format == 68 || format == 70) && complete && stage.exchanges.size() == 1 &&
+                stage.exchanges[0].kind == ExchangeKind::Broadcast && stage.exchanges[0].buckets == 1 &&
+                (stage.id != plan.result_stage || stage.exchanges[0].port == plan.result_port);
+            if (!(stage.native_variants.empty() &&
+                (stage.exchanges.empty() || complete_gather || complete_hash || complete_broadcast) &&
                 !stage.table_output &&
                 (complete ||
                  ((stage.definition.partition_domain_slice && stage.tasks.size()==1) || selected_domains.count(stage.id))))) {
@@ -1160,6 +1165,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         // Window and aggregate groups G are co-located by any actual Hash
         // route R contained in G. Keep Join's native_tuple_layout exact.
         // Missing lineage for an extra grouping key is not a route witness.
+        std::string group_proof_failure;
         std::function<std::optional<NativeLayout>(const TaskView &,uint32_t,const std::vector<uint32_t> &,unsigned)> native_group_layout;
         native_group_layout=[&](const TaskView &task,uint32_t port_id,const std::vector<uint32_t> &groups,unsigned depth)
                 ->std::optional<NativeLayout> {
@@ -1220,7 +1226,17 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(!actual || *actual==*proof,"Window grouping lineage mixed bucket ownership");
                     actual=proof;
                 }
-                if(!actual)return {};
+                if(!actual) {
+                    if(group_proof_failure.empty()) {
+                        std::ostringstream detail;
+                        detail<<"producer stage "<<ref->stage_id<<" format "<<fragment.format_version<<" scope "
+                            <<int(fragment.partitioning.scope)<<" output keys";
+                        for(auto group:groups)detail<<' '<<group;
+                        detail<<" with "<<fragment.output_lineage.size()<<" lineage entries";
+                        group_proof_failure=detail.str();
+                    }
+                    return {};
+                }
                 require(preserves_bucket(parent,*actual),"Window producer changed its actual Hash bucket");
                 require(!result || *result==*actual,"Window Narrow read mixed bucket ownership");
                 result=actual;
@@ -1370,7 +1386,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         join_format==51 || join_format==60 || ordered_join ||
                         port->kind!=PartitionReadKind::Narrow,"composite Hash Join requires explicit Shuffle input");
                     if(contract.scope==NativePartitionScope::HashWindow || contract.scope==NativePartitionScope::HashAggregate) {
+                        group_proof_failure.clear();
                         const auto actual=native_group_layout(task,key.port,expected,0);
+                        if(!actual && contract.scope==NativePartitionScope::HashWindow && !group_proof_failure.empty())
+                            throw std::invalid_argument("typed execution plan: Hash Window has no complete co-located grouping/bucket proof (" +
+                                group_proof_failure + ")");
                         require(actual && (preserves_bucket(task,*actual) ||
                             (contract.scope==NativePartitionScope::HashAggregate &&
                              preserves_declared_group(stage,task,*port,*actual))) && (!layout || *layout==*actual),
@@ -1514,6 +1534,45 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             for(const auto &input:task.inputs)require(!input.range,"GlobalRank phases must read complete selected materializations");
         }
         if(rank.role==NativeRankRole::Local) {
+            require(!stage.tasks.empty(),"GlobalRank Local requires an evaluated partition domain");
+            const auto first_read=range_read(stage.tasks.front(),rank.data_port);
+            if (first_read.kind==PartitionReadKind::Shuffle) {
+                // Local computes its own per-bucket order. The writer and exact bucket
+                // reads prove the order between partitions without a Range Sort task.
+                const auto parent=range_parent(stage.tasks.front(),first_read);
+                const auto &writer=*stages.at(parent.first);
+                require(!rank.keys.empty() &&
+                    std::all_of(rank.functions.begin(),rank.functions.end(),[](const auto &call) {
+                        return call.kind==NativeRankKind::Ntile;
+                    }) && writer.native_fragment && is_native_range_map(*writer.native_fragment),
+                    "GlobalRank Local Shuffle requires fixed Range routing for constant NTILE");
+                const auto &map=*checked_stage_computation(writer,0)->range_map();
+                require(map.keys==rank.keys && map.buckets==stage.tasks.size() &&
+                    writer.exchanges.size()==1 && writer.exchanges.front().kind==ExchangeKind::Range &&
+                    writer.exchanges.front().buckets==map.buckets &&
+                    writer.exchanges.front().port==parent.second,
+                    "GlobalRank Local fixed Range order or bucket domain differs");
+                for (size_t bucket=0;bucket<stage.tasks.size();++bucket) {
+                    const auto &task=stage.tasks[bucket];
+                    require(task.id==bucket && task.input_ports.size()==1,
+                        "GlobalRank Local changed the fixed Range partition sequence");
+                    const auto read=range_read(task,rank.data_port);
+                    require(read.kind==PartitionReadKind::Shuffle && read.exchange==writer.exchanges.front().id &&
+                        range_parent(task,read)==parent,"GlobalRank Local mixes fixed Range writers");
+                    if (shared_complete(task,read,bucket,bucket+1)) continue;
+                    std::set<Block> blocks;
+                    for (auto index:read.inputs) {
+                        const auto &input=task.inputs.at(index);
+                        const auto &ref=*input.producer;
+                        require(!input.shuffle && ref.partition==bucket &&
+                            blocks.emplace(ref.task_id,ref.port,ref.partition).second,
+                            "GlobalRank Local reads a wrong or duplicate fixed Range bucket");
+                    }
+                    require(emitted(parent.first,parent.second).matches(blocks,bucket),
+                        "GlobalRank Local has an incomplete fixed Range bucket");
+                }
+                continue;
+            }
             std::set<Block> actual;std::optional<std::pair<uint32_t,uint32_t>> parent;
             for(const auto &task:stage.tasks) {
                 require(task.input_ports.size()==1,"GlobalRank Local arity");const auto &read=range_read(task,rank.data_port);
@@ -1679,7 +1738,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         // Per logical input port: shuffled buckets belong to exactly one task;
         // each assigned bucket includes all producers. Broadcast repeats all.
-        using ReadKey=std::pair<bool,uint32_t>;
+        using ReadKey = std::tuple<bool, uint32_t, std::optional<uint32_t>>;
         std::map<ReadKey,std::set<Block>> read_blocks;
         std::map<ReadKey,bool> shared_modes;
         std::map<ReadKey,SharedShuffleCoverage> shared_coverage;
@@ -1699,18 +1758,27 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         std::map<std::tuple<uint32_t,uint32_t,uint32_t>,std::set<Block>> concatenated_blocks;
         for (const auto &task : stage.tasks) for (const auto &port : task.input_ports) {
             require(!port.read_group || port.kind!=PartitionReadKind::Source,"source cannot alias dependency reads");
-            const auto logical_port=std::make_pair(bool(port.read_group),port.read_group.value_or(port.port));
             require(port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Narrow || port.kind == PartitionReadKind::Shuffle ||
                 port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather || port.kind == PartitionReadKind::PartitionPairs || port.kind==PartitionReadKind::MapRange, "unknown read kind");
             // A missing branch of a partition-local native Union is a typed
             // empty Source, not a dependency. It cannot choose the read kind
             // of the real parent partitions at the same logical port.
-            const bool empty_union_branch=stage.native_fragment && !port.read_group && port.kind==PartitionReadKind::Source &&
-                (is_native_region(plan_native_fragment(stage,task)) ||
-                 plan_native_fragment(stage,task).partitioning.scope==NativePartitionScope::UnionLocal) &&
-                !port.inputs.empty() && std::all_of(port.inputs.begin(),port.inputs.end(),[&](auto index) {
+            const bool empty_source = !port.read_group && port.kind == PartitionReadKind::Source &&
+                !port.inputs.empty() && std::all_of(port.inputs.begin(), port.inputs.end(), [&](auto index) {
                     return index<task.inputs.size() && task.inputs[index].empty;
                 });
+            const auto &fragment = plan_native_fragment(stage, task);
+            const bool empty_union_branch = stage.native_fragment && empty_source &&
+                (is_native_region(fragment) || fragment.partitioning.scope == NativePartitionScope::UnionLocal);
+            // External port numbers in a general Range wrapper belong to
+            // each Task. The child Region proof owns cross-Task bindings.
+            const bool wrapped_region = is_native_range_general(fragment) && [&] {
+                    const auto &action = stage.definition.computations.at(task.native_variant);
+                    return action->children().size() == 1 &&
+                        is_native_region(action->children().front()->fragment());
+                }();
+            const ReadKey logical_port{bool(port.read_group), port.read_group.value_or(port.port),
+                wrapped_region ? std::optional<uint32_t>(task.id) : std::nullopt};
             const bool concatenated = concatenated_ports.count(port.port);
             if (concatenated) {
                 const auto *original = stage.find_task(task.id);
@@ -1723,8 +1791,15 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     port.kind == PartitionReadKind::Narrow && !port.exchange && !port.read_group,
                     "region concatenation requires an internal narrow input");
             } else if(!empty_union_branch) {
-                auto read_kind=read_kinds.emplace(logical_port,port.kind);
-                require(read_kind.second || read_kind.first->second==port.kind,"inconsistent input read kind");
+                auto read_kind = read_kinds.emplace(logical_port, port.kind);
+                if (!read_kind.second && read_kind.first->second != port.kind)
+                    throw std::invalid_argument("typed execution plan: inconsistent input read kind (stage " +
+                        std::to_string(stage.id) + ", task " + std::to_string(task.id) + ", port " +
+                        std::to_string(port.port) + ", group " +
+                        (port.read_group ? std::to_string(*port.read_group) : "none") +
+                        ", prior kind " + std::to_string(static_cast<int>(read_kind.first->second)) +
+                        ", actual kind " + std::to_string(static_cast<int>(port.kind)) +
+                        ", exchange " + std::to_string(port.exchange) + ")");
             }
             const Schema *input_schema = nullptr;
 
@@ -1890,15 +1965,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 }
             }
             const auto check_gather_owner = [&](const char *missing_consumer, const char *multiple_consumers) {
-                const auto &fragment = plan_native_fragment(stage,task);
-                if (shared_port && !stage.definition.region && is_native_range_general(*stage.native_fragment) &&
-                    is_native_range_general(fragment)) {
-                    const auto computation = checked_stage_computation(stage,task.native_variant);
-                    // The outer port is a per-Task slot, not an occurrence
-                    // identity. The mandatory child Region proof checks its
-                    // Gather ownership in the original computation's domain.
-                    if (is_native_region(computation->children().front()->fragment())) return;
-                }
+                if (wrapped_region) return;
                 const bool row_group = fragment.partitioning.scope == NativePartitionScope::RowLocal && port.read_group;
                 require(stage.tasks.size() == 1 || row_group || complete_partition_reads(stage,task),missing_consumer);
                 const auto owner = gather_owners.emplace(logical_port,task.id);
@@ -1929,7 +1996,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 "incomplete internal concatenation coverage");
         }
         if(stage.native_fragment && stage.native_fragment->partition_pairs)validate_partition_pairs(plan,stage,shared_domains,selected_domains.count(stage.id)!=0);
-        for (const auto &kind : read_kinds) if ((stage.native_fragment && kind.second == PartitionReadKind::Narrow) || kind.second == PartitionReadKind::Shuffle || kind.second==PartitionReadKind::MapRange) {
+        for (const auto &kind : read_kinds) if (!std::get<2>(kind.first) &&
+                ((stage.native_fragment && kind.second == PartitionReadKind::Narrow) ||
+                 kind.second == PartitionReadKind::Shuffle || kind.second == PartitionReadKind::MapRange)) {
             const auto parent = parent_ports.at(kind.first);
             if (shared_modes[kind.first]) {
                 const auto &coverage = shared_coverage.at(kind.first);

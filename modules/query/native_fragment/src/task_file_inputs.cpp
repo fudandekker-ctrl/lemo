@@ -477,3 +477,11 @@ std::shared_ptr<NativeLogicalPlan> mixed_private_file_plan(d::Connection &connec
     return file_plan(connection, definition, native, std::move(decoded));
 }
 } // namespace lemo::native_task_detail
+
+namespace lemo {
+NativeBoundaryDecoder verify_native_parquet_boundary(duckdb::Connection &connection, const std::string &path,
+        const std::vector<duckdb::LogicalType> &types, const std::vector<uint64_t> &columns) {
+    const auto metadata = native_task_detail::read_boundary_metadata(connection, {path}, *connection.context);
+    return NativeBoundaryDecoder(types, columns, {metadata.at(path)});
+}
+} // namespace lemo

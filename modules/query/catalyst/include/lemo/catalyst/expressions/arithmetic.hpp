@@ -251,10 +251,12 @@ public:
     BinaryArithmeticKind kind() const override { return BinaryArithmeticKind::Divide; }
     bool fail_on_error() const override { return eval_mode() == EvalMode::Ansi; }
     NativeInputType input_type() const override {
-        return NativeInputType::one_of({NativeInputType::exact(duckdb::LogicalType::DOUBLE), NativeInputType::decimal()});
+        return NativeInputType::one_of({NativeInputType::exact(duckdb::LogicalType::FLOAT), NativeInputType::exact(duckdb::LogicalType::DOUBLE), NativeInputType::decimal()});
     }
     bool binding_matches_input() const override {
-        return BinaryArithmetic::binding_matches_input() && function()->result_type().native_type == duckdb::LogicalType::DOUBLE &&
+        return BinaryArithmetic::binding_matches_input() && (function()->result_type().native_type == duckdb::LogicalType::DOUBLE ||
+            (function()->result_type().native_type == duckdb::LogicalType::FLOAT &&
+             children()[0]->data_type() == duckdb::LogicalType::FLOAT && children()[1]->data_type() == duckdb::LogicalType::FLOAT)) &&
             !function()->result_type().annotations;
     }
     std::string symbol() const override { return "/"; }

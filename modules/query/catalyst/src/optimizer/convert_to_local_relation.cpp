@@ -46,7 +46,9 @@ LogicalPlan::Ptr ConvertToLocalRelation::apply(const Ptr &plan) const {
                 // this legal Project over the original supported source.
                 if (!materialize_nonempty_zero_column_relations() && project->output().empty() &&
                         local->data() && local->data()->row_count() > 0) return {};
-                return converted(project->output(), evaluator()->project(*project, *local), local->is_streaming(),
+                auto data=evaluator()->try_project(*project,*local);
+                if(!data)return {};
+                return converted(project->output(), std::move(data), local->is_streaming(),
                     local->get_stream(), materialize_nonempty_zero_column_relations());
             }
         }

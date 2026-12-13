@@ -23,16 +23,18 @@ void validate_adaptive_shuffle_read_policy(const ExecutionPlan &plan,
             require(stage.shuffle_reads.empty(), "Stage has an undeclared adaptive read domain");
             continue;
         }
-        if (source != policy.source_groups.end())
-            require(generic == policy.groups.end() && stage.id != plan.result_stage &&
-                stage.exchanges.size() == 1 && stage.exchanges.front().kind == ExchangeKind::Hash,
-                "invalid source-only intermediate read domain");
+        const bool source_only = source != policy.source_groups.end();
+        const bool source_join = source_only && stage.id == plan.result_stage && !stage.table_output && stage.exchanges.empty();
+        if (source_only)
+            require(generic == policy.groups.end() && (source_join || (stage.id != plan.result_stage &&
+                stage.exchanges.size() == 1 && stage.exchanges.front().kind == ExchangeKind::Hash)),
+                "invalid source-only read domain");
         require(!permitted->empty() && found.insert(stage.id).second && *permitted == stage.shuffle_reads,
             "Stage read domain differs from compile permissions");
         // Original-definition validation already checked the computation and
         // complete inputs. Here verify the frozen read contract's coordinates.
         for (const auto &read : *permitted) {
-            require(read.id > 0 && read.revision == 0 && read.inputs.size() == 1 &&
+            require(read.id > 0 && read.revision == 0 && read.inputs.size() == (source_join ? 2u : 1u) &&
                 read.buckets > 1 && read.tasks.size() == read.buckets &&
                 read.boundaries.size() == read.tasks.size() + 1,
                 "unsupported original adaptive read domain");

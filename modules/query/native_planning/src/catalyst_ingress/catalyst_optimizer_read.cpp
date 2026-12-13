@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include "lemo/catalyst/plans/logical/command.hpp"
 #include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
@@ -167,12 +168,24 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     bool found = false;
     for (const auto &candidate : visible) if (candidate->expr_id() == attribute.expr_id()) {
         found = true;
-        require(candidate->data_type().EqualsIncludingCollation(attribute.data_type()) &&
-            c::same_type_annotations(candidate->type_annotations(), attribute.type_annotations()) &&
-            (!candidate->nullable() || attribute.nullable()),
-            "native optimizer attribute type/nullability differs from its input identity");
+        if(!candidate->data_type().EqualsIncludingCollation(attribute.data_type()) ||
+                !c::same_type_annotations(candidate->type_annotations(), attribute.type_annotations()) ||
+                (candidate->nullable() && !attribute.nullable()))
+            throw std::invalid_argument("native optimizer attribute type/nullability differs from its input identity #" +
+                std::to_string(attribute.expr_id().id) + " (" + attribute.data_type().ToString() +
+                (attribute.nullable() ? " NULL" : " NOT NULL") + " vs input " + candidate->data_type().ToString() +
+                (candidate->nullable() ? " NULL)" : " NOT NULL)"));
     }
-    require(found, "native optimizer attribute escapes its input scope");
+    if (!found) {
+        lemo::diagnose_compilation("lp.optimizer.attribute", __FILE__, __LINE__, [&] {
+            std::string detail = "missing #" + std::to_string(attribute.expr_id().id) + " visible [";
+            for (size_t i = 0; i < std::min<size_t>(visible.size(), 16); ++i) {
+                if (i != 0) detail += ",";
+                detail += std::to_string(visible[i]->expr_id().id);
+            }
+            return detail + (visible.size() > 16 ? ",...]" : "]");
+        }, [] { require(false, "native optimizer attribute escapes its input scope"); });
+    }
 }
 struct SubqueryReadScope {
     c::OptimizerReadPhase phase;
@@ -330,9 +343,13 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
             check_expression(*aggregate->filter(),visible,compiler,connection,false,false,false,subqueries,lambda_scope,nonnull_scope);
             require((*aggregate->filter())->data_type().id()==duckdb::LogicalTypeId::BOOLEAN,
                 "native aggregate FILTER must have its actual Boolean type");
-            const auto native = compiler.compile(*aggregate->filter());
-            if (intrinsic_filter) require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
-                "intrinsic aggregate FILTER requires a nonthrowing deterministic public predicate");
+            if (contains_planning_subquery(*aggregate->filter())) {
+                require(!intrinsic_filter, "intrinsic aggregate FILTER requires a lowered public predicate");
+            } else {
+                const auto native = compiler.compile(*aggregate->filter());
+                if (intrinsic_filter) require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
+                    "intrinsic aggregate FILTER requires a nonthrowing deterministic public predicate");
+            }
         }
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
             "native aggregate expression has stale binding/input types");
@@ -601,12 +618,18 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
     }
     const auto input=node.child()->output();
     std::unordered_set<c::ExprId,c::ExprIdHash> identities;
-    for(const auto &attribute:input)
-        if(!attribute || !exact<c::AttributeReference>(*attribute) || !identities.insert(attribute->expr_id()).second)
-            unsupported("native read Window requires unique actual input/result ExprIds");
-    for(const auto &named:node.window_expressions())
-        if(!named || !identities.insert(named->expr_id()).second)
-            unsupported("native read Window requires unique actual input/result ExprIds");
+    for(const auto &attribute:input) {
+        if(!attribute || !exact<c::AttributeReference>(*attribute))
+            unsupported("native read Window requires actual input AttributeReferences");
+        if(!identities.insert(attribute->expr_id()).second)
+            unsupported(("native read Window repeats input ExprId #" +
+                std::to_string(attribute->expr_id().id) + " from " + node.child()->node_name()).c_str());
+    }
+    for(const auto &named:node.window_expressions()) {
+        if(!named) unsupported("native read Window requires an actual result expression");
+        if(!identities.insert(named->expr_id()).second)
+            unsupported(("native read Window repeats result ExprId #" + std::to_string(named->expr_id().id)).c_str());
+    }
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
     for(const auto &partition:node.partition_spec()) {
         if(!c::CurrentAccess::get().cast<const c::AttributeReference>(partition_input(partition)) ||
@@ -632,10 +655,12 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
         const auto navigation=c::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
         const auto nth=c::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
+        const auto runtime=c::CurrentAccess::get().cast<const c::BoundValueWindow>(expression->window_function());
         const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):c::PlanningBorrow<const c::NativeAggregateFunction>{};
         if((!function || !function->binding_matches_input()) && (!native || !native->binding_matches_input()) &&
-                (!nth || !nth->binding_matches_input()) && (!navigation || !navigation->binding_matches_input()))
+                (!nth || !nth->binding_matches_input()) && (!navigation || !navigation->binding_matches_input()) &&
+                (!runtime || runtime->function_name()=="ntile" || !runtime->check_input_data_types().is_success()))
             unsupported("native read Window requires an actual bound native function definition");
         if(candidate && function)matching_candidate |= function->kind()==c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->kind() &&
             function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition());
@@ -643,6 +668,10 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         if(native)for(auto argument:native->children())check_expression(argument,input,compiler,connection);
         if(nth)for(auto argument:nth->children())check_expression(argument,input,compiler,connection);
         if(navigation)for(auto argument:navigation->children())check_expression(argument,input,compiler,connection);
+        if(runtime) {
+            require(!candidate,"WindowGroupLimit cannot truncate a runtime value Window");
+            for(auto argument:runtime->children())check_expression(argument,input,compiler,connection);
+        }
         if(candidate) {
             require(!function || !c::CurrentAccess::get().cast<const c::SizeBasedWindowFunction>(function),
                 "WindowGroupLimit cannot truncate a partition-size ranking function");
@@ -663,6 +692,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             // SparkPlan::wait_for_subqueries supply their completed values.
             c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):navigation?c::Expression::Ptr(navigation):c::Expression::Ptr(native);
             if (function && function->definition()->uses_runtime_buckets()) value_function = function;
+            if (runtime) value_function = runtime;
             require(bool(value_function),"native Window subquery operand requires its bound function owner");
             const auto original=value_function->children();
             c::Expression::Children arguments(original.begin(),original.end());
@@ -795,7 +825,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 } else {
                     require(domain->condition() && (*domain->condition())->data_type()==duckdb::LogicalType::BOOLEAN,
                         "native read LeftOuter DomainJoin requires a BOOLEAN condition");
-                    check_expression(*domain->condition(),visible,compiler,connection);
+                    check_expression(*domain->condition(),visible,compiler,connection,false,false,false,&subqueries);
                 }
             });
             return; // Domain attributes are produced here, not child references.

@@ -85,6 +85,27 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 ## 选择范围与模式
 
+`--suite ut|it|e2e` 按行为边界选择测试，`--suite check` 选择静态、编译/链接、文档和来源一致性等工程检查。`tooling` 是责任域；`--suite tooling` 保留历史工程入口范围，可跨多个行为层级及 check，不能与三个行为层级相加计算覆盖。`--suite all` 包含上述入口，远端与专项的显式选择限制保持。分类规则见[测试架构](README.md#按边界分层)。
+
+所有 Python 辅助入口和 check 均由受管 pytest 执行并写入 case 报告。纯 API fixture 仍由原编译器和链接器验证，pytest 只执行已构建的原二进制，不给 fixture 增加框架链接依赖。必须保持解释器身份的入口由 pytest 调用原受管 Python 工作流，按整个工作流报告。仅文档或模块边界检查会准备 pytest 环境，不因此准备引擎依赖；API 编译合同仍准备其原有构建依赖。
+
+普通 runner 执行按 UT → IT → E2E → check 顺序推进。每层包含本次选择的 main、metadata 和辅助入口，全部结束后才进入下一层；空层跳过。`--suite all` 不再混合调度不同层级，同层 CTest 仍使用原 `--jobs`、资源槽位、串行声明及超时，准备和构建继续按完整选择统一完成。普通测试失败会记录并继续后续层，取消或执行异常停止推进。报告记录各阶段状态和耗时，各构建目录的 JUnit XML 按层分别保存，避免后续阶段覆盖前面的证据。
+
+Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝/零行写入白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
+
+<a id="aqe-it-shared-fixture"></a>
+### IT 共享夹具
+
+同一准入组至少选择两项，且每项原 `PROCESSORS` 已占满本次 `--jobs` 预算时，runner 才启用 run-local 共享夹具。资源有剩余时保留原并行路径，避免共享批次串行化或阻塞其他测试。准入表统一维护在 `tests/support/it_shared_cases.def`，C++ 夹具和 Python 适配共同消费；当前包括 AQE Source Driver/Extended Source Chains、Gather Join、Gather Sort、Aggregate、Aggregate Window、Sample/Generate、普通 Range、RDD Source、AQE 私有执行及 Range Preparation 共十个资源组。完整核查状态归[IT 台账](it-fixture-reuse.json)。
+
+共享组在独立 CTest 批次执行，原入口名称、GoogleTest 场景结果、`PROCESSORS`、`RUN_SERIAL` 和每入口 300 秒超时保留。单项选择、不同数据组以及 `LEMO_IT_SHARED_ENVIRONMENTS=0` 使用原独立进程路径；直接调用 CTest 不启用复用。多个共享组依次交给同一宿主实现，各组分别创建环境，不跨组保留服务。
+
+`scripts/shared_test_environment.py` 管进程组、私有 socketpair 控制通道、状态和启动/关闭计时；`scripts/it_shared_environment.py` 管 IT 准入及 CTest 桥接；`tests/support/shared_worker_fixture.hpp` 管 C++ 可选双 Worker、只读输入指纹、诊断与场景清理。沿用 E2E 的 JSON 场景/关闭信封及 `environment.json`、`seconds_by_phase` 格式，继承 FD 的 `LEMO_E2E_SHARED_FD` 为兼容保留。共享准备有独立的 300 秒总上限，`preparing` 消息不重置预算；随后每场景继续受原 CTest 超时约束。启动时间单独记录，不能只比较场景耗时宣称整体提速。
+
+RDD Source 与 AQE 私有执行组使用同一宿主的数据模式，不额外启动共享 Worker。RDD Source 直接读取共享固定文件；AQE 将固定输入复制到每场景私有目录，再保留原 Worker、file-backed 配置及恢复/取消生命周期。Range Preparation 只共用默认 Worker，各自输入、oracle 和规划 runtime 独立。
+
+每场景保留独立查询、规划 owner 和输出目录；前后检查 Worker 未完成工作与固定输入指纹，排空异步诊断后检查场景日志及 stderr 中的清理未知状态，成功再回收场景目录。失败或清理未知时停止该环境接纳后续场景，并停止后续组的共享复用；失败现场和环境报告保留。HTML 中每项链接同一环境证据及自身阶段耗时。恢复、取消、生命周期和缓存初始状态场景逐项核查后决定，不因具备 Worker 就强制共享。当前仅静态接入，用户要求不编译、不测试，不表示运行验收或已证明提速。
+
 ### 增量验证使用现有入口
 
 本地聚焦验证先预览，再由同一 runner 复用当前 checkout 的依赖和构建目录：
@@ -177,7 +198,7 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 ## 固定 DuckDB / httpfs 取消适配
 
-原生依赖使用 DuckDB v2.0.0 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`），以及 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 归档（SHA256 `59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16`）。准备入口应用 `patches/duckdb`、`patches/httpfs`，构建带静态 httpfs 的 DuckDB。首次准备需要 C++ 编译器、Ninja、OpenSSL 开发文件和较长编译时间；`--build-jobs` 控制并发，仍使用 Release 构建该内核依赖。
+原生依赖使用 DuckDB v2.0.0 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`），以及 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 归档（SHA256 `59ba72ff83edabde5a2d05d9731ac01623d13fe95d3e809c84428a711fb42a16`）。准备入口应用 `patches/duckdb`、`patches/httpfs`，静态链接 httpfs 和 DuckDB 源归档自带的 ICU。Worker 使用同一 DuckDB 制品执行带时区的日历运算。首次准备需要 C++ 编译器、Ninja、OpenSSL 开发文件和较长编译时间。`--build-jobs` 控制并发，内核依赖使用 Release 构建。
 
 DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../patches/duckdb/0003-async-write-submission-order.patch)。顺序补丁让受管写入按照取出顺序进入底层队列，避免顺序写入的 Shuffle 输出在同一批次内等待排在后面的数据。受管表 TEXT 分区的精确 Parquet 统计使用[按列统计补丁](../../patches/duckdb/0004-exact-string-partition-statistics.patch)。该内部选项复用 DuckDB 原有字符串统计和 Parquet footer，配置在未序列化的原生表写入回调。httpfs 仍应用原有请求取消补丁。
 
@@ -220,18 +241,18 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | `pg_resident` | 公共 DECIMAL 往返/错误、绑定一致性、固定 Q96/Q19、统计/优化器及 DISTINCT ON、Join USING 代表检查 | `test_pg_resident.py` |
 | `pg_resident_windows` | 排名、整窗/累计窗、帧与 NULL/空输入、固定 Q49/Q51/Q63/Q12 | `pg_resident_windows.py` |
 | `pg_resident_relations` | 集合 DISTINCT/ALL、Outer Join、派生表/CTE、嵌套排序和 UNION 行袋 | `pg_resident_relations.py` |
-| `pg_resident_values` | 标量与聚合值、类型转换、错误、参数重绑定、跨关系值语义及固定 Q71 | `pg_resident_values.py` |
+| `pg_resident_values` 与 `pg_resident_value_*` | 标量；比较与算术；条件表达式；文本；数值、聚合和时间；参数重绑定、跨关系值语义及固定 Q71。每组独立启动夹具，沿用 300 秒上限 | `pg_resident_values.py` |
 | `pg_resident_aqe` | live Portal 下的聚合/Join coalesce、物化快照、安装顺序、最终行袋及拒绝旧 resume 入口 | `pg_resident_aqe.py` |
 | `pg_resident_protocol` | PG 协议与故障生命周期 | `pg_resident_lifecycle.py` |
 
-四个语义入口分别使用 `--case resident-windows` / `resident-relations` / `resident-values` / `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 活动检查归 `pg_resident`：正式 Transport.Stats 核对 executions/bytes_sent 为正，成功 Attempt 另从自有 Worker 日志按 endpoint/incarnation 核对；传输计数不冒称完成数或专属 Shuffle 消费字节，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
+语义入口使用 `--case resident-windows`、`resident-relations`、`resident-values` 和 `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 活动检查归 `pg_resident`：正式 Transport.Stats 核对 executions/bytes_sent 为正，成功 Attempt 另从自有 Worker 日志按 endpoint/incarnation 核对；传输计数不冒称完成数或专属 Shuffle 消费字节，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
 
 `pg_native_query` 大包也按行为拆为十八个独立 E2E 入口；每项仍经相同 PG/master/双 Worker fixture、五分区请求配置和原 180 秒期限（实际计划布局以 Explain 为准）。`pg_native_query_checks.py` 仅维护公共 codec/Explain 与 pinned DuckDB oracle 比较，场景通过显式参数接收所需 helper，不共享其他测试的连接、Prepared Statement 或权限状态。
 
 | 入口 | case / 源码 | 唯一场景责任 |
 |---|---|---|
 | `pg_native_query` | `native-query` / `pg_native_query_core.py` | 基础查询、编译/Explain/Analyze/CLI 一致性、单源扫描/聚合、缓存与关系/函数 ACL |
-| `pg_native_query_ordering` | `native-query-ordering` / `pg_native_query_ordering.py` | 排序/Top-N/LIMIT/OFFSET、NULL/空域、聚合/Join 排序消费者、CLI Explain、参数与负值错误。共享 CTE 对照原始行后备拒绝、局部候选、Range、真实单分区及归约输入 |
+| `pg_native_query_ordering` | `native-query-ordering` / `pg_native_query_ordering.py` | 排序/Top-N/LIMIT/OFFSET、NULL/空域、聚合/Join 排序消费者、CLI Explain、参数与负值错误。共享 CTE 对照单桶 Gather、双桶共享 Shuffle 接 Range、局部候选、真实单分区及归约输入 |
 | `pg_native_query_protocol` | `native-query-protocol` / `pg_native_query_protocol.py` | 原生查询 Portal 分批/回滚、真实 Join 已派发后取消、错误码和后续会话可用性 |
 | `pg_native_query_scalars` | `native-query-scalars` / `pg_native_query_scalars.py` | 公共标量计算、NULL/三值逻辑、整数除法、表达式参数重绑定及溢出后恢复 |
 | `pg_native_query_parameters` | `native-query-parameters` / `pg_native_query_parameters.py` | 混合标量表达式的 generic/custom 参数、非法输入、文本/二进制/NULL 绑定、Describe/Portal |

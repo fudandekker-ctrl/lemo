@@ -13,6 +13,7 @@ struct ColumnFacts;
 using ColumnScope=std::unordered_map<c::ExprId,p::PhysicalColumn,c::ExprIdHash>;
 using InputReferences=std::vector<std::optional<p::PhysicalColumn>>;
 uint32_t sort_key_ordinal(const NativeSortBinding &, size_t, const e::SparkPlan::Attributes &);
+bool supports_direct_order_type(const duckdb::LogicalType &);
 bool matching_reference(const c::Attribute &, const c::Attribute &);
 InputReferences passthrough_references(const e::SparkPlan::Attributes &, const ColumnScope &);
 InputReferences projected_references(const std::vector<c::NamedExpressionPtr> &,

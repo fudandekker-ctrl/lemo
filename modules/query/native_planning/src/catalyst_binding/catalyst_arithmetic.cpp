@@ -340,9 +340,11 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
                 throw std::invalid_argument("native TRY arithmetic requires prepared numeric inputs");
     }
     if (expression->kind() == c::BinaryArithmeticKind::Divide) {
+        const auto width = expression->children()[0]->data_type();
         for (const auto &child : expression->children())
-            if (child->data_type() != d::LogicalType::DOUBLE || child->type_annotations())
-                throw std::invalid_argument("native Divide requires qualified unannotated DOUBLE inputs");
+            if ((width != d::LogicalType::FLOAT && width != d::LogicalType::DOUBLE) ||
+                    child->data_type() != width || child->type_annotations())
+                throw std::invalid_argument("native Divide requires matching unannotated floating-point inputs");
     }
     if (expression->kind() == c::BinaryArithmeticKind::IntegralDivide) {
         // Decimal and the two Spark interval families require separate native
@@ -373,8 +375,8 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
         probe_snapshots.push_back(snapshot_native_expression(connection, *probes.back()));
     }
     auto native = bind_binary_template(connection, expression->kind(), std::move(probes));
-    if (expression->kind() == c::BinaryArithmeticKind::Divide && native->GetReturnType() != d::LogicalType::DOUBLE)
-        throw std::invalid_argument("native Divide result differs from DOUBLE contract");
+    if (expression->kind() == c::BinaryArithmeticKind::Divide && native->GetReturnType() != expression->children()[0]->data_type())
+        throw std::invalid_argument("native Divide result differs from its input width");
     if (expression->kind() == c::BinaryArithmeticKind::IntegralDivide && native->GetReturnType() != d::LogicalType::BIGINT)
         throw std::invalid_argument("native IntegralDivide result differs from BIGINT contract");
     const auto &function = binary_function(*native);

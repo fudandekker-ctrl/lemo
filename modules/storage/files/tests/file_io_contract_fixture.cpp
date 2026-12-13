@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/storage/file_io.hpp"
 #include <fstream>
 #include <cstdlib>
@@ -13,7 +14,7 @@ static_assert(!Complete<lemo::DuckDBExecutor>::value && !Complete<lemo::DuckDBFi
     "file contracts cannot import native scan implementations");
 static_assert(!ConfiguresEngine<lemo::FileIO>::value && !ConfiguresEngine<lemo::LocalFileIO>::value,
     "metadata-only file IO cannot require engine setup");
-int main() {
+static int run_contract_scenario() {
     namespace fs = std::filesystem;
     auto pattern = (fs::temp_directory_path() / "lemo-file-contract-XXXXXX").string();
     if (!mkdtemp(pattern.data())) return 1;
@@ -46,4 +47,13 @@ int main() {
     rejected = false;
     try { files.read_metadata(file.string()); } catch (const lemo::IcebergManifestScanLimit &) { rejected = true; }
     return rejected ? 0 : 6;
+}
+
+TEST(ModuleContracts, file_io_contracts) {
+    ASSERT_EQ(run_contract_scenario(), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

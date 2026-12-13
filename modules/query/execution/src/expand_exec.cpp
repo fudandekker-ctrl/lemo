@@ -63,18 +63,39 @@ SparkPlan::Ptr ExpandExec::copy_with_expressions(Expressions expressions) const 
     return catalyst::NodeFactory<ExpandExec>::make(access, projections,output,child());
 }
 bool ExpandExec::same_parameters(const SparkPlan &plan) const {
-    const auto &other=static_cast<const ExpandExec &>(plan);if(projections().size()!=other.projections().size() || output().size()!=other.output().size())return false;
-    for(size_t i=0;i<projections().size();++i)if(projections()[i].size()!=other.projections()[i].size())return false;
-    const auto left=expression_arguments(),right=other.expression_arguments();
-    for(size_t i=0;i<left.size();++i)if(!left[i]->fast_equals(*right[i]))return false;return true;
+    const auto &other = static_cast<const ExpandExec &>(plan);
+    if (fields_.get<0>().size() != other.fields_.get<0>().size() ||
+            fields_.get<1>().size() != other.fields_.get<1>().size())
+        return false;
+    const auto rows = projections(), other_rows = other.projections();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].size() != other_rows[i].size()) return false;
+        for (size_t j = 0; j < rows[i].size(); ++j)
+            if (!rows[i][j]->fast_equals(*other_rows[i][j])) return false;
+    }
+    const auto attributes = output(), other_attributes = other.output();
+    for (size_t i = 0; i < attributes.size(); ++i)
+        if (!attributes[i]->fast_equals(*other_attributes[i])) return false;
+    return true;
 }
 size_t ExpandExec::parameter_hash() const {
     size_t hash=output().size();for(const auto &projection:projections())hash=hash*31+projection.size();
     for(const auto &expression:expression_arguments())hash=hash*31+expression->hash_code();return hash;
 }
 std::string ExpandExec::arg_string(int32_t fields) const {
-    std::string result;for(size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),projections().size());++i){if(i)result+=", ";result+='[';
-        for(size_t j=0;j<std::min(lemo::catalyst::diagnostic_field_count(fields),projections()[i].size());++j){if(j)result+=", ";result+=projections()[i][j]->simple_string(fields);}result+=']';}return result;
+    const auto rows = projections();
+    const auto limit = lemo::catalyst::diagnostic_field_count(fields);
+    std::string result;
+    for (size_t i = 0; i < std::min(limit, rows.size()); ++i) {
+        if (i != 0) result += ", ";
+        result += '[';
+        for (size_t j = 0; j < std::min(limit, rows[i].size()); ++j) {
+            if (j != 0) result += ", ";
+            result += rows[i][j]->simple_string(fields);
+        }
+        result += ']';
+    }
+    return result;
 }
 PlanningRDD::Ptr ExpandExec::do_execute() const {
     auto access = catalyst::CurrentAccess::get();

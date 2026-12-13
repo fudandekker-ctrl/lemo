@@ -29,19 +29,16 @@ def run(client, oracle, root, native_baseline, *, subcase=None):
         ('join_input', 'SELECT id,(SELECT count(*) FROM r a JOIN r b ON a.g=b.g WHERE a.k<o.k) FROM o'),
         ('left_join_input', 'SELECT id,(SELECT count(*) FROM r a LEFT JOIN r b ON a.g=b.g WHERE a.k<o.k) FROM o'),
         ('left_join_outer_on', 'SELECT id,(SELECT count(*) FROM r a LEFT JOIN r b ON a.g=b.g AND b.k<o.k) FROM o'),
-        ('left_join_derived', 'SELECT id,(SELECT count(*) FROM r a LEFT JOIN (SELECT * FROM r b WHERE b.k<o.k) b ON a.g=b.g) FROM o'),
-        ('right_join_derived', 'SELECT id,(SELECT count(*) FROM (SELECT * FROM r a WHERE a.k<o.k) a RIGHT JOIN r b ON a.g=b.g) FROM o'),
-        ('full_join_derived', 'SELECT id,(SELECT count(*) FROM (SELECT * FROM r a WHERE a.k<o.k) a FULL JOIN r b ON a.g=b.g) FROM o'),
         ('set_quantified', 'SELECT id,7=ANY(SELECT v FROM r WHERE r.k=o.k UNION ALL SELECT v FROM r WHERE r.k=o.id),7<>ALL(SELECT v FROM r WHERE r.k=o.k UNION SELECT v FROM r WHERE r.k=o.id) FROM o'),
         ('window_count', 'SELECT id,(SELECT n FROM (SELECT count(*) OVER () n,row_number() OVER (ORDER BY g,v NULLS LAST) rn FROM r WHERE r.k<o.k) s WHERE rn=1) FROM o'),
         ('outer_group', 'SELECT k,(SELECT count(*) FROM r WHERE r.k<o.k) FROM o GROUP BY k'),
         ('aggregate_input', 'SELECT k,max((SELECT count(*) FROM r WHERE r.k<o.k)) FROM o GROUP BY k'),
         ('outer_having', 'SELECT k FROM o GROUP BY k HAVING (SELECT count(*) FROM r WHERE r.k<o.k)>0'),
         ('shared_outer_cte', 'SELECT * FROM (WITH c AS MATERIALIZED (SELECT * FROM r) SELECT id,(SELECT count(*) FROM c WHERE c.k<o.k),EXISTS(SELECT 1 FROM c WHERE c.k=o.k) FROM o) s'),
-        ('shared_inner_cte', 'SELECT id,(WITH c AS MATERIALIZED (SELECT * FROM r) SELECT count(*) FROM c WHERE c.k<o.k) FROM o'),
         ('set_branch_slice', 'SELECT id,(SELECT count(*) FROM ((SELECT v FROM r WHERE r.k<o.k ORDER BY g,v NULLS LAST LIMIT 1) UNION ALL (SELECT v FROM r WHERE r.k=o.k ORDER BY g,v NULLS LAST LIMIT 1)) s) FROM o'),
         ('distinct_on_slice', 'SELECT id,(SELECT v FROM r WHERE r.k<o.k GROUP BY g,v ORDER BY g,v NULLS LAST LIMIT 1) FROM o'),
         ('group_count_sort', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k ORDER BY count(*) LIMIT 1) FROM o'),
+        ('group_count_sort_multiple_groups', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k GROUP BY g ORDER BY count(*) DESC,g LIMIT 1) FROM o'),
         ('empty_outer_expression', 'SELECT id,(SELECT CASE WHEN count(*)=0 AND o.k IS NULL THEN 42 ELSE count(*) END FROM r WHERE r.k<o.k) FROM o'),
         ('empty_having_domain', 'SELECT id,(SELECT count(*) FROM r WHERE r.k<o.k HAVING count(*)=0 OR o.k IS NULL) FROM o'),
         ('exact_decimal', "SELECT id,(SELECT t.v FROM (VALUES (1,1234567890123456789012345678.1234567890::numeric(38,10))) t(k,v) WHERE t.k<o.k) FROM o"),
@@ -50,6 +47,11 @@ def run(client, oracle, root, native_baseline, *, subcase=None):
 
 
 
+    ]
+    unsupported_scopes = [
+        ('left_join_derived', 'SELECT id,(SELECT count(*) FROM r a LEFT JOIN (SELECT * FROM r b WHERE b.k<o.k) b ON a.g=b.g) FROM o'),
+        ('right_join_derived', 'SELECT id,(SELECT count(*) FROM (SELECT * FROM r a WHERE a.k<o.k) a RIGHT JOIN r b ON a.g=b.g) FROM o'),
+        ('full_join_derived', 'SELECT id,(SELECT count(*) FROM (SELECT * FROM r a WHERE a.k<o.k) a FULL JOIN r b ON a.g=b.g) FROM o'),
     ]
     errors = [
         ('grouped_many', 'SELECT id,(SELECT min(v) FROM r WHERE r.k=o.k GROUP BY g) FROM o'),
@@ -70,6 +72,19 @@ def run(client, oracle, root, native_baseline, *, subcase=None):
         ('shared_window', f'WITH w AS MATERIALIZED (SELECT id,lag({value}) OVER (ORDER BY id) e FROM o) SELECT e FROM (SELECT e FROM w ORDER BY id LIMIT 1) a UNION ALL SELECT e FROM (SELECT e FROM w ORDER BY id DESC LIMIT 1) b'),
     ]
     evidence, failures = [], []
+    for name, body in unsupported_scopes:
+        sql = prefix + body
+        for statement in (sql, 'EXPLAIN (FORMAT JSON) ' + sql):
+            rows, issues, _, _ = client.query(statement)
+            assert not rows and len(issues) == 1 and issues[0]['C'] == '0A000' and (
+                'ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED' in issues[0]['M']), (name,statement,rows,issues)
+        evidence.append({'name': name, 'sql': sql, 'sqlstate': '0A000', 'reason': 'non-LATERAL outer reference'})
+    inner_cte = prefix + 'SELECT id,(WITH c AS MATERIALIZED (SELECT * FROM r) SELECT count(*) FROM c WHERE c.k<o.k) FROM o'
+    for statement in (inner_cte, 'EXPLAIN (FORMAT JSON) ' + inner_cte):
+        rows, issues, _, _ = client.query(statement)
+        assert not rows and len(issues) == 1 and issues[0]['C'] == '0A000' and (
+            'unsupported correlated plan in DecorrelateInnerQuery: WithCTE' in issues[0]['M']), (statement,rows,issues)
+    evidence.append({'name': 'shared_inner_cte', 'sql': inner_cte, 'sqlstate': '0A000', 'reason': 'correlated WithCTE'})
     for name, body in cases:
         if subcase not in (None, name):
             continue

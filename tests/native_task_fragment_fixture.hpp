@@ -35,7 +35,8 @@ inline NativeQuery ordered_dependency_query_fixture(NativeQuery query) {
 // Fixed Task fixtures own their input/output domain. Bind the query with the
 // production compiler and encode its complete native tree; do not select a
 // distributed strategy, construct a Stage graph, or translate LocalPlan nodes.
-inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const TableCatalog &tables) {
+inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const TableCatalog &tables,
+    const std::string &time_zone = {}) {
     validate_native_query(query);
     duckdb::DBConfig config;
     config.SetOptionByName(duckdb::Identifier("enable_external_access"),duckdb::Value::BOOLEAN(false));
@@ -44,6 +45,10 @@ inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const Ta
     apply_native_optimizer_options(config,{});
     duckdb::DuckDB database(nullptr,&config);
     duckdb::Connection connection(database);
+    if (!time_zone.empty()) {
+        const auto result = connection.Query("SET TimeZone = " + duckdb::Value(time_zone).ToSQLString());
+        if (result->HasError()) throw std::invalid_argument(result->GetError());
+    }
     native_query_detail::register_public_sum_result(connection);
     const auto available = native_query_detail::bind_sources(connection,query,tables);
     auto statement = duckdb::make_uniq<duckdb::SelectStatement>();

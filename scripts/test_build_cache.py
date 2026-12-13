@@ -279,7 +279,7 @@ class Contracts(unittest.TestCase):
                 path.write_text('fixed artifact')
             (source / f'v{bootstrap.VERSION}-source.tar.gz').write_bytes(archive_bytes)
             (source / 'cancel-build.json').write_text(json.dumps({
-                'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
+                'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True, 'icu_static': True,
                 'machine': adapter.platform.machine(), 'toolchain': {'compiler': 'fixed'}}))
             write_receipt(root, source, adapter.SOURCES, adapter.outputs(library))
         from unittest.mock import Mock
@@ -558,7 +558,7 @@ class Contracts(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('fixed artifact')
             (install / 'cancel-build.json').write_text(json.dumps({
-                'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
+                'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True, 'icu_static': True,
                 'machine': adapter.platform.machine(),
                 'toolchain': adapter.toolchain_identity(root)}))
             write_receipt(root, install, adapter.SOURCES, adapter.outputs('libduckdb.so'))

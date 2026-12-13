@@ -11,12 +11,14 @@
 #include "lemo/protocol/worker_wire.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include "archive_retry.hpp"
+#include "client_rpc.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include <mutex>
 #include <map>
 
 namespace lemo {
 using namespace transport_detail;
+using worker_detail::WorkerClientRpc;
 // Per-query Backend-owned advisory indexes. Closures retain this owner only
 // until admitted calls drain; it never owns Registry/Task state or worker slots.
 struct TaskDefinitionState {
@@ -141,15 +143,12 @@ namespace {
 template<class Response, class Request, class Method>
 Response call_worker(const Endpoint &endpoint, int timeout, const Request &request, Method method,
     RpcClass kind = RpcClass::Control,const CancellationContext &cancelled = {}) {
-    Response response;
-    try {unary(endpoint, timeout, [&](auto channel, auto &context) {
-        auto stub=wire::Worker::NewStub(channel);
-        return ((*stub).*method)(&context,request,&response);
-    }, kind,cancelled);}catch(const RpcStatusError &error){
+    try {return WorkerClientRpc::call<Response,wire::Worker::Stub>(endpoint,timeout,request,method,kind,cancelled);}
+    catch (const RpcStatusError &error) {
         if(error.status.error_code()==grpc::StatusCode::NOT_FOUND || error.status.error_code()==grpc::StatusCode::FAILED_PRECONDITION)throw NetworkError(error.what());
         throw;
     }
-    return response;
+
 }
 template<class Request,class Start,class Decode>
 std::future<std::string> result_lease_async(const Endpoint &endpoint,int timeout,Request request,
@@ -166,7 +165,7 @@ std::future<std::string> result_lease_async(const Endpoint &endpoint,int timeout
         } catch(...) {reply->set_exception(std::current_exception());}
         if(completed)completed();
     };
-    try {invoke_rpc_async<wire::Ack,wire::Worker::Stub>(endpoint,timeout,std::move(request),std::move(start),finish,kind,cancelled);}
+    try {WorkerClientRpc::async<wire::Ack,wire::Worker::Stub>(endpoint,timeout,std::move(request),std::move(start),finish,kind,cancelled);}
     catch(...) {finish({},std::current_exception());}
     return future;
 }
@@ -193,10 +192,8 @@ ShuffleMetadataPage NetworkClient::shuffle_metadata(const ShuffleMetadataRequest
     wire::ShuffleMetadataRequest call;
     call.set_query(request.query); *call.mutable_read() = protobuf::to_wire(request.read);
     call.set_offset(request.offset); call.set_count(request.count);
-    wire::ShuffleMetadataPage reply;
-    unary(endpoint_,timeout_ms_,[&](auto channel,auto &context) {
-        return wire::Cluster::NewStub(channel)->ShuffleMetadata(&context,call,&reply);
-    });
+    auto reply=WorkerClientRpc::call<wire::ShuffleMetadataPage,wire::Cluster::Stub>(
+        endpoint_,timeout_ms_,call,&wire::Cluster::Stub::ShuffleMetadata);
     if (check_cancelled) check_cancelled();
     const auto maps = uint64_t(request.read.map_end-request.read.map_begin);
     const auto total = maps*(request.read.bucket_end-request.read.bucket_begin);
@@ -420,12 +417,11 @@ std::shared_ptr<const wire::ArchivedResultRecord> NetworkClient::archive_result(
         const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(until-std::chrono::steady_clock::now()).count();
         if(remaining<=0)throw WorkerBusy("result archive admission deadline expired");
         try {
-            wire::ArchiveResultReply reply;
             // Local admission waits for a real permit release. Only an actual
             // remote RESOURCE_EXHAUSTED response reaches the Busy retry branch.
-            unary(endpoint_,static_cast<int>(remaining),[&](auto channel,auto &context) {
-                return wire::Worker::NewStub(channel)->ArchiveResult(&context,request,&reply);
-            },RpcClass::Control,cancelled,true);
+            auto reply=WorkerClientRpc::call<wire::ArchiveResultReply,wire::Worker::Stub>(
+                endpoint_,static_cast<int>(remaining),request,&wire::Worker::Stub::ArchiveResult,
+                RpcClass::Control,cancelled,true);
             turn.success();return std::make_shared<const wire::ArchivedResultRecord>(reply.record());
         } catch(const WorkerBusy &) {
             turn.busy();if(attempt+1==worker_detail::ArchiveRetryRegistry::attempts)throw;
@@ -605,7 +601,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     }
     void check_native_capability(const std::string &incarnation, TaskSpec spec) {
         try {
-            invoke_rpc_async<wire::WorkerInventory, wire::Worker::Stub>(endpoint, timeout,
+            WorkerClientRpc::async<wire::WorkerInventory, wire::Worker::Stub>(endpoint, timeout,
                 session_request<wire::WorkerSession>(incarnation),
                 [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                     stub.async()->Inventory(context, request, response, std::move(done));
@@ -649,7 +645,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
             if(remaining<=0){lease.reset();finish(submission_unknown?2:1);return;}
             const int budget=static_cast<int>(std::min<int64_t>(timeout,remaining));
             if(use_definition) {
-                invoke_rpc_async<wire::DefinitionTaskResponse,wire::Worker::Stub>(endpoint,budget,std::move(definition_request),
+                WorkerClientRpc::async<wire::DefinitionTaskResponse,wire::Worker::Stub>(endpoint,budget,std::move(definition_request),
                     [](auto &stub,auto *context,auto *request,auto *response,auto done) {
                         stub.async()->SubmitDefinitionTask(context,request,response,std::move(done));
                     },[self=shared_from_this(),lease](wire::DefinitionTaskResponse response,std::exception_ptr error) mutable {
@@ -665,7 +661,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                         }catch(...){self->finish(0,std::current_exception());}
                     });return;
             }
-            invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, budget, std::move(request),
+            WorkerClientRpc::async<wire::Ack, wire::Worker::Stub>(endpoint, budget, std::move(request),
                 [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                     stub.async()->SubmitTask(context, request, response, std::move(done));
                 }, [self = shared_from_this(), lease](wire::Ack ack, std::exception_ptr error) mutable {
@@ -683,7 +679,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
 void start_status(const Endpoint &endpoint, int timeout, wire::TaskRequest request,
     std::shared_ptr<WorkerReply<RemoteStatus>> reply) {
     try {
-        invoke_rpc_async<wire::RemoteStatus, wire::Worker::Stub>(endpoint, timeout, std::move(request),
+        WorkerClientRpc::async<wire::RemoteStatus, wire::Worker::Stub>(endpoint, timeout, std::move(request),
             [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                 stub.async()->TaskStatus(context, request, response, std::move(done));
             }, [reply](wire::RemoteStatus response, std::exception_ptr error) {
@@ -753,7 +749,7 @@ std::future<RemoteStatus> NetworkClient::retire_async(const std::string &incarna
     auto result = reply->promise.get_future();
     auto request = task_request(incarnation, id);
     try {
-        invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint_, timeout_ms_, request,
+        WorkerClientRpc::async<wire::Ack, wire::Worker::Stub>(endpoint_, timeout_ms_, request,
             [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                 stub.async()->CancelTask(context, request, response, std::move(done));
             }, [reply, request, endpoint = endpoint_, timeout = timeout_ms_, fetch_status](wire::Ack ack, std::exception_ptr error) {

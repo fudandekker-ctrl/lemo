@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalog/metadata_model.hpp"
 #include <sstream>
 #include <type_traits>
@@ -5,7 +6,7 @@ namespace lemo { class MetadataClient; }
 template<class T, class = void> struct Complete : std::false_type {};
 template<class T> struct Complete<T, std::void_t<decltype(sizeof(T))>> : std::true_type {};
 static_assert(!Complete<lemo::MetadataClient>::value, "Metadata values must not expose the RPC client");
-int main() {
+static int run_contract_scenario() {
     using Command = lemo::IcebergRowWriteCommand;
     using Mode = lemo::IcebergRowWriteMode;
     using Isolation = lemo::IcebergRowWriteIsolation;
@@ -52,4 +53,13 @@ int main() {
     lemo::metadata_table(encoded, table);
     const auto restored = lemo::metadata_table(encoded);
     return restored.catalog != "local" || restored.ns != "sales" || restored.name != "orders";
+}
+
+TEST(ModuleContracts, metadata_model) {
+    ASSERT_EQ(run_contract_scenario(), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

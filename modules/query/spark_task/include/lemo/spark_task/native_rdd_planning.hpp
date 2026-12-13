@@ -304,6 +304,7 @@ public:
     Ptr parent() const;
     NativeWindowBinding::Ptr window_binding() const;
     std::shared_ptr<NativeWindowRDD> typed_core() const;
+    std::shared_ptr<NativeBroadcastJoinRDD> global_ntile_apply() const;
     void validate() const;
     std::vector<NativeRDDTaskInput> task_inputs() const override;
     Ptr boundary_rdd() const override { return parent()->boundary_rdd(); }

@@ -2,6 +2,7 @@
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
 
+namespace duckdb { class Connection; }
 namespace lemo {
 // Private Shuffle storage views of native columns; no per-value serde.
 bool native_value_codec_type(const duckdb::LogicalType &type);
@@ -37,6 +38,8 @@ private:
     std::vector<duckdb::LogicalType> types_,storage_types_;
     bool verified_ = false;
 };
+NativeBoundaryDecoder verify_native_parquet_boundary(duckdb::Connection &, const std::string &path,
+    const std::vector<duckdb::LogicalType> &types, const std::vector<uint64_t> &columns);
 std::string native_value_type_identity(const duckdb::LogicalType &type);
 // Full serialized type identity; display names omit aggregate function/type parameters.
 std::string native_state_type_identity(const duckdb::LogicalType &type);

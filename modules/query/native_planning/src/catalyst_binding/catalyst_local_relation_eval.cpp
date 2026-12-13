@@ -3,6 +3,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/common/error_data.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
 namespace lemo {
@@ -34,24 +35,39 @@ execution::PlanningBorrow<const c::LocalRelationData> snapshot(NativePlanningCon
 }
 }
 execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluator::project(const c::Project &project, const c::LocalRelation &local) const {
+    return evaluate_project(project,local,false);
+}
+execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluator::try_project(
+        const c::Project &project, const c::LocalRelation &local) const {
+    return evaluate_project(project,local,true);
+}
+execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluator::evaluate_project(
+        const c::Project &project, const c::LocalRelation &local, bool speculative) const {
     auto owner = connection().get();
     CatalystExpressionCompiler compiler(*owner, c::AttributeSeq(local.output()));
     d::vector<d::unique_ptr<d::Expression>> expressions;
     for (const auto &e : project.project_list()) expressions.push_back(compiler.compile(e));
+    if(speculative && std::any_of(expressions.begin(),expressions.end(),[](const auto &expression) {
+        return expression->IsVolatile() || !expression->IsConsistent();
+    })) return {};
     const auto output_types = types(project.output());
     Chunks output;
-    owner->context->RunFunctionInTransaction([&] {
-        d::ExpressionExecutor executor(*owner->context, expressions);
-        scan(local, [&](const d::DataChunk &source) {
-            auto input = owned_chunk(*owner, source);
-            d::DataChunk result; result.Initialize(*owner->context, output_types);
-            if (expressions.empty()) result.SetChildCardinality(input->size());
-            else executor.Execute(*input, result);
-            // Borrowed scan buffers and expression results cannot outlive this
-            // callback. Native Copy owns the snapshot before the next scan.
-            output.push_back(owned_chunk(*owner, result));
+    try {
+        owner->context->RunFunctionInTransaction([&] {
+            d::ExpressionExecutor executor(*owner->context, expressions);
+            scan(local, [&](const d::DataChunk &source) {
+                auto input = owned_chunk(*owner, source);
+                d::DataChunk result; result.Initialize(*owner->context, output_types);
+                if (expressions.empty()) result.SetChildCardinality(input->size());
+                else executor.Execute(*input, result);
+                // The output snapshot owns its buffers before the next scan.
+                output.push_back(owned_chunk(*owner, result));
+            });
         });
-    });
+    } catch (const d::Exception &error) {
+        if(!speculative || !d::Exception::IsExecutionError(d::ErrorData(error).Type()))throw;
+        return {};
+    }
     return snapshot(connection(), output_types, output);
 }
 execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluator::filter(const c::Filter &filter, const c::LocalRelation &local) const {

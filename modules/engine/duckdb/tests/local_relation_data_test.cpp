@@ -153,6 +153,53 @@ TEST(DuckdbLocalRelationData, ControlledNativeOwner) {
     controlled_native_owner();
 }
 
+TEST(DuckdbLocalRelationData, SlicesClipPrefixesAndIteratorsOwnReturnedBatches) {
+    d::DuckDB database(nullptr);
+    auto connection = std::make_shared<d::Connection>(database);
+    auto source = snapshot(connection, "SELECT i::BIGINT k, CASE WHEN i%7=0 THEN NULL ELSE repeat('z',1024) END s FROM range(5001) t(i) ORDER BY i");
+    auto sliced = source->slice(2040, 2060);
+    EXPECT_TRUE(sliced->shares_backing(*source));
+    EXPECT_EQ(sliced->row_count(), 2060u);
+    auto nested = sliced->slice(10, 3);
+    uint64_t position = 2050;
+    nested->for_each_chunk([&](const d::DataChunk &batch) {
+        for (d::idx_t row = 0; row < batch.size(); ++row)
+            EXPECT_EQ(batch.GetValue(0,row).GetValue<int64_t>(), int64_t(position++));
+    });
+    EXPECT_EQ(position, 2053u);
+    uint64_t visited = 0;
+    sliced->for_each_chunk([&](const d::DataChunk &batch) { visited += batch.size(); }, 5);
+    EXPECT_EQ(visited, 5u);
+    sliced->for_each_chunk([&](const d::DataChunk &) { ADD_FAILURE() << "zero prefix must not invoke consumer"; }, 0);
+    EXPECT_THROW(source->slice(5002, 0), std::out_of_range);
+    EXPECT_THROW(source->slice(5000, UINT64_MAX), std::out_of_range);
+    EXPECT_THROW(source->for_each_chunk({}), std::invalid_argument);
+    auto cursor = sliced->to_iterator();
+    ASSERT_TRUE(cursor->has_next());
+    EXPECT_TRUE(cursor->has_next());
+    auto retained = cursor->next();
+    ASSERT_TRUE(retained);
+    int64_t next = 2040;
+    for (d::idx_t row=0; row<retained->size(); ++row)
+        EXPECT_EQ(retained->GetValue(0,row).GetValue<int64_t>(), next++);
+    while (cursor->has_next()) {
+        auto batch = cursor->next();
+        for (d::idx_t row=0; row<batch->size(); ++row)
+            EXPECT_EQ(batch->GetValue(0,row).GetValue<int64_t>(), next++);
+    }
+    EXPECT_EQ(next, 4100);
+    EXPECT_THROW(cursor->next(), std::out_of_range);
+    EXPECT_FALSE(cursor->has_next());
+    auto closed = source->to_iterator();
+    ASSERT_TRUE(closed->has_next());
+    closed->close(); closed->close();
+    EXPECT_FALSE(closed->has_next());
+    EXPECT_THROW(closed->next(), std::out_of_range);
+    source.reset(); sliced.reset(); nested.reset(); cursor.reset(); closed.reset(); connection.reset();
+    EXPECT_EQ(retained->GetValue(0,0).GetValue<int64_t>(), 2040);
+    EXPECT_EQ(retained->GetValue(1,0).GetValue<std::string>(), std::string(1024,'z'));
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();

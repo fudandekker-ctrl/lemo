@@ -25,6 +25,10 @@ from catalog_fault_proxy import CommitFaultProxy
 from test_pg_custom_scan import Client, packet
 from test_pg_resident_catalog import Proxy
 from test_worker_resources import rpc
+from pg_internal_read_cases import (run_grouped_source_reads, run_read_only_explain,
+    run_unsupported_write_syntax, run_explicit_transaction_rejection,
+    run_probe_and_describe, run_constraint_and_trigger_rejection)
+from resident_shared_cases import SHARED_INTERNAL_CASES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,7 +109,10 @@ def main():
     p.add_argument('module', type=Path)
     p.add_argument('--native-planning', action='store_true')
     p.add_argument('--case', choices=WRITE_CASES)
+    p.add_argument('--shared-read-cases',action='store_true',help=argparse.SUPPRESS)
     a = p.parse_args()
+    if a.shared_read_cases and a.case is not None:
+        p.error('Shared Internal fixture requires per-case read requests')
     if a.case == 'native_read_result_types' and not a.native_planning:
         p.error('native_read_result_types requires --native-planning')
     assert os.environ.get('LEMO_PRIVATE_PG_DEBUG') != '1'
@@ -114,7 +121,11 @@ def main():
     sockets = Path(tempfile.mkdtemp(prefix='lemo-t02-', dir='/tmp'))
     frontend, warehouse = root / 'frontend', root / 'warehouse'
     print('artifacts=' + str(root), flush=True)
+    from e2e_shared_environment import FixtureTimings, announce_fixture_root, serve_shared_cases, catalog_fixture_snapshot
+    timings=FixtureTimings(root) if a.shared_read_cases else None
+    if a.shared_read_cases:announce_fixture_root(root)
     children, logs = [], []
+    shared_workers=[]
     client = None
     master_proxy = None
     pg_started = False
@@ -142,7 +153,11 @@ def main():
             assert process.poll() is None, Path(log.name).read_text()
             for line in Path(log.name).read_text().splitlines():
                 if line.startswith(label + '='):
-                    return process, line.split()[0].split('=', 1)[1]
+                    address=line.split()[0].split('=',1)[1]
+                    if a.shared_read_cases and label=='worker':
+                        incarnation=next(word.split('=',1)[1] for word in line.split() if word.startswith('incarnation='))
+                        shared_workers.append((address,incarnation))
+                    return process,address
             time.sleep(.02)
         raise RuntimeError('startup deadline ' + str(log.name))
 
@@ -293,62 +308,80 @@ def main():
             show_write_operation = 'SHOW lemo.session_last_write_operation'
 
             expected = Counter()
+            if a.shared_read_cases:
+                client.close()
+                def drained():
+                    empty_registry()
+                    assert len(shared_workers)==2 and all(p.poll() is None for p in children), 'Internal shared service unavailable'
+                    assert native_proxy.dropped, 'Commit fault is armed'
+                    with master_proxy.lock:
+                        assert not master_proxy.errors and not any(master_proxy.drops.values()) and master_proxy.callback is None
+                    deadline=time.monotonic()+10
+                    while True:
+                        capacities=[list(map(int,rpc(address,7,json.dumps(incarnation)).split())) for address,incarnation in shared_workers]
+                        if all(running==queued==0 for _,running,queued in capacities):return
+                        assert time.monotonic()<deadline,capacities
+                        time.sleep(.02)
+                drained()
+                baseline=catalog_fixture_snapshot(root/'catalog.sqlite',warehouse)
+                from resident_fixture_state import snapshot as pg_snapshot
+                observer=connect_client()
+                try:pg_baseline=pg_snapshot(observer)
+                finally:observer.close()
+                def execute_read(case):
+                    nonlocal client
+                    peer=None;passed=False;phases={};phase='case_preparation';began=time.monotonic()
+                    def mark(next_phase):
+                        nonlocal phase,began
+                        now=time.monotonic();phases[phase]=phases.get(phase,0.0)+now-began;phase,began=next_phase,now
+                    try:
+                        drained()
+                        assert catalog_fixture_snapshot(root/'catalog.sqlite',warehouse)==baseline, 'Internal fixture changed'
+                        peer=connect_client();client=peer
+                        query('SET lemo.query_result_batch_rows=1')
+                        assert pg_snapshot(peer)==pg_baseline, 'Internal PG state changed'
+                        mark('case_execution')
+                        if case=='write_probe_and_describe':
+                            case_root=root/'shared-cases'/case;case_root.mkdir(parents=True,exist_ok=False)
+                            run_probe_and_describe(root=case_root, ROOT=ROOT, run=run, deps=deps, query=query, head=head,
+                                failed=failed, insert=insert, empty_registry=empty_registry, client=peer, show_write_operation=show_write_operation)
+                        elif case=='constraint_and_trigger_rejection':
+                            run_constraint_and_trigger_rejection(case=case, head=head, query=query, failed=failed, insert=insert, revision=None)
+                        elif case=='grouped_source_reads':run_grouped_source_reads(query=query,source=source,source_second=source_second)
+                        elif case=='explain_is_read_only':run_read_only_explain(query=query,show_write_operation=show_write_operation,head=head,insert=insert,empty_registry=empty_registry,failed=failed)
+                        elif case=='unsupported_write_syntax':run_unsupported_write_syntax(case=case,head=head,failed=failed,insert=insert,oracle=oracle,expected=Counter(),client=peer)
+                        elif case=='explicit_transaction_rejection':run_explicit_transaction_rejection(case=case,head=head,query=query,failed=failed,insert=insert,revision=None)
+                        elif case=='native_read_result_types':
+                            assert a.native_planning
+                            check_native_read_types()
+                        stats=query('SELECT pg_catalog.lemo_execution_stats()')[0][0]
+                        assert 'executor_entries=0' in stats and 'custom_scan_plans=0' in stats,stats
+                        assert not master_proxy.errors,master_proxy.errors
+                        mark('case_cleanup')
+                        assert pg_snapshot(peer)==pg_baseline, 'Case changed Internal PG state'
+                        peer.close();peer=None
+                        drained()
+                        assert catalog_fixture_snapshot(root/'catalog.sqlite',warehouse)==baseline, 'Read/rejection changed Catalog or warehouse'
+                        passed=True
+                        return phases
+                    finally:
+                        mark('finished')
+                        if peer is not None:peer.close()
+                        directory=root/'shared-cases';directory.mkdir(exist_ok=True)
+                        (directory/(case+'.json')).write_text(json.dumps({'case':case,'passed':passed,'seconds_by_phase':phases},indent=2)+'\n')
+                timings.switch('shared_environment')
+                serve_shared_cases(root,execute_read,SHARED_INTERNAL_CASES)
+                return
 
             if a.case in (None, 'grouped_source_reads'):
-                assert Counter(map(tuple, query('SELECT user_id,SUM(amount) FROM business.input GROUP BY user_id'))) == Counter([
-                    ('1', '10'), ('2', None), (None, '30')])
-                grouped_join = ('SELECT l.user_id,COUNT(*) FROM business.input l '
-                                'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id')
-                with duckdb.connect() as reference:
-                    reference.execute('CREATE SCHEMA business')
-                    paths = [str(source), str(source_second)]
-                    reference.execute('CREATE TABLE business.input AS SELECT * FROM read_parquet(?)', [paths])
-                    reference.execute('CREATE VIEW business.other AS SELECT * FROM business.input')
-                    expected_join = Counter((str(key), str(count)) for key, count in
-                                            reference.execute(grouped_join).fetchall())
-                actual_join = Counter(map(tuple, query(grouped_join)))
-                assert actual_join == expected_join, (grouped_join, actual_join, expected_join)
+                run_grouped_source_reads(query=query, source=source, source_second=source_second)
 
             if a.case in (None, 'explain_is_read_only'):
-                assert query(show_write_operation) == [['']]
-                # EXPLAIN plans the current INSERT input without publishing a write.
-                before_explain = head()
-                explain = json.loads(query('EXPLAIN (FORMAT JSON) ' + insert)[0][0])[0]
-                assert explain['Planning Path'] == 'native', explain
-                assert explain['Planning Scope'] == 'INSERT source query', explain
-                assert 'planning_path native' in explain['Distributed Plan'] and 'stage ' in explain['Distributed Plan'], explain
-                assert head() == before_explain
-                empty_registry()
-                failed('EXPLAIN ANALYZE ' + insert, '0A000')
-                assert head() == before_explain
+                run_read_only_explain(query=query, show_write_operation=show_write_operation, head=head, insert=insert, empty_registry=empty_registry, failed=failed)
 
             if a.case in (None, 'write_probe_and_describe'):
-                probe = root / 'portal-probe'
-                probe.mkdir()
-                shutil.copy2(ROOT / 'modules/frontend/postgres/tests/pg_portal_probe.c', probe / 'lemo_portal_probe.c')
-                (probe / 'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
-                run(['make', '-C', probe, 'PG_CONFIG=' + str(deps / 'install/bin/pg_config')])
-                quote = lambda value: "'" + str(value).replace("'", "''") + "'"
-                query('CREATE FUNCTION pg_catalog.lemo_insert_probe(text,boolean) RETURNS boolean AS ' +
-                      quote(probe / 'lemo_portal_probe') + ",'lemo_portal_probe' LANGUAGE C STRICT")
-                assert query('SELECT pg_catalog.lemo_insert_probe(' + quote(insert) + ',false)') == [['t']]
-                query('DROP FUNCTION pg_catalog.lemo_insert_probe(text,boolean)')
-                assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
-                revision = head()
-                query('EXPLAIN ' + insert)
-                assert head() == revision
-                failed('EXPLAIN ANALYZE ' + insert, '0A000')
-                # Bind/Describe a write Portal, then close it: no Task or transaction.
-                client.socket.sendall(packet(b'P', b'pending\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
-                                      packet(b'B', b'pending_portal\0pending\0' + struct.pack('!HHH', 0, 0, 0)) +
-                                      packet(b'D', b'Ppending_portal\0') + packet(b'S'))
-                rows, errors, description, _ = client.read_until(b'Z')
-                assert not errors and not rows and description is None, errors
-                assert head() == revision
-                empty_registry()
-                client.socket.sendall(packet(b'C', b'Ppending_portal\0') + packet(b'S'))
-                client.read_until(b'Z')
-                assert query(show_write_operation) == [['']]
+                run_probe_and_describe(root=root, ROOT=ROOT, run=run, deps=deps, query=query, head=head,
+                    failed=failed, insert=insert, empty_registry=empty_registry, client=client, show_write_operation=show_write_operation)
 
             if a.case in (None, 'publish_and_readback'):
                 if a.case:
@@ -502,53 +535,14 @@ def main():
                 assert oracle() == expected
 
             if a.case in (None, 'unsupported_write_syntax'):
-                revision = head()
-                failed(insert + '; SELECT 1', '25006')
-                assert head() == revision
-                for clause in ('OVERRIDING SYSTEM VALUE', 'OVERRIDING USER VALUE'):
-                    sql = insert.replace(' SELECT ', f' {clause} SELECT ', 1)
-                    failed(sql, '0A000')
-                    assert head() == revision and oracle() == expected, sql
-                for clause in (
-                    'RETURNING *',
-                    'WHERE FALSE RETURNING *',
-                    'RETURNING user_id',
-                    'RETURNING amount + 1 AS next_amount',
-                    'ON CONFLICT DO NOTHING',
-                    'ON CONFLICT (user_id) DO NOTHING',
-                    'ON CONFLICT (user_id) DO UPDATE SET amount = EXCLUDED.amount',
-                ):
-                    sql = f'{insert} {clause}'
-                    rows, errors, description, _ = client.query(sql)
-                    assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-                    assert not rows and description is None and client.tags == [], (sql, rows, client.tags)
-                    assert head() == revision and oracle() == expected, sql
-                for sql in ['INSERT INTO business.orders VALUES (1,2)',
-                            'UPDATE business.orders SET amount=1', 'DELETE FROM business.orders',
-                            'INSERT INTO business.input SELECT user_id,amount FROM business.orders']:
-                    failed(sql, '0A000')
-                    assert head() == revision
+                revision = run_unsupported_write_syntax(case=a.case, head=head, failed=failed, insert=insert, oracle=oracle, expected=expected, client=client)
 
             if a.case in (None, 'constraint_and_trigger_rejection'):
-                if a.case:
-                    revision = head()
-                query('ALTER FOREIGN TABLE business.orders ADD CONSTRAINT positive_amount CHECK (amount>0)')
-                failed(insert, '0A000')
-                query('ALTER FOREIGN TABLE business.orders DROP CONSTRAINT positive_amount')
-                query("CREATE FUNCTION public.reject_native_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'must never run'; END $$")
-                query('CREATE TRIGGER native_guard BEFORE INSERT ON business.orders FOR EACH ROW EXECUTE FUNCTION public.reject_native_trigger()')
-                failed(insert, '0A000')
-                query('DROP TRIGGER native_guard ON business.orders; DROP FUNCTION public.reject_native_trigger()')
-                assert head() == revision
+                run_constraint_and_trigger_rejection(case=a.case, head=head, query=query, failed=failed,
+                    insert=insert, revision=(None if a.case else revision))
 
             if a.case in (None, 'explicit_transaction_rejection'):
-                if a.case:
-                    revision = head()
-                for begin in ['BEGIN', 'BEGIN READ ONLY']:
-                    query(begin)
-                    failed(insert, '25006')
-                    query('ROLLBACK')
-                    assert head() == revision
+                run_explicit_transaction_rejection(case=a.case, head=head, query=query, failed=failed, insert=insert, revision=(None if a.case else revision))
 
             if a.case in (None, 'writer_and_reader_permissions'):
                 query('CREATE ROLE native_writer; CREATE ROLE native_reader')
@@ -720,22 +714,30 @@ def main():
             print('PASS resident PG write scenario', a.case or 'complete workflow', root)
     finally:
         body_ok = sys.exc_info()[0] is None
-        if client:
-            try:
-                client.close()
-            except OSError:
-                pass
-        if pg_started:
-            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
-        if master_proxy:
-            master_proxy.close()
-        for process in children:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=10)
-        for log in logs:
-            log.close()
-        cleanup_frontend(root, frontend, succeeded=body_ok)
+        cleanup_ok=False
+        try:
+            if timings:timings.switch('environment_cleanup')
+            if client:
+                try:
+                    client.close()
+                except OSError:
+                    pass
+            if pg_started:
+                run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
+            if master_proxy:
+                master_proxy.close()
+            for process in children:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+            for log in logs:
+                log.close()
+            cleanup_frontend(root, frontend, succeeded=body_ok)
+            cleanup_ok=True
+        finally:
+            if a.shared_read_cases:
+                (root/'environment-cleanup.json').write_text(json.dumps({'cleanup_confirmed':cleanup_ok,'body_passed':body_ok})+'\n')
+            if timings:timings.finish('passed' if body_ok and cleanup_ok else 'failed')
 
 
 if __name__ == '__main__':

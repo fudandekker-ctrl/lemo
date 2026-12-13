@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include <iostream>
 #include <cstdlib>
@@ -67,7 +68,7 @@ static int run_case(int argc, char **argv, const std::filesystem::path &root) {
 }
 
 
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     std::filesystem::path root;
     try {
         auto pattern = (std::filesystem::temp_directory_path() / "lemo-write-intent-XXXXXX").string();
@@ -86,4 +87,31 @@ int main(int argc, char **argv) {
         if (!root.empty()) std::cerr << "Catalog fixture retained: " << root << '\n';
         return 1;
     }
+
+}
+
+TEST(CatalogWriteIntentTest, abort_restart) {
+    char program[] = "catalog_write_intent_test";
+    char scenario[] = "abort-restart";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(CatalogWriteIntentTest, payload_conflict) {
+    char program[] = "catalog_write_intent_test";
+    char scenario[] = "payload-conflict";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(CatalogWriteIntentTest, reservation_rollback) {
+    char program[] = "catalog_write_intent_test";
+    char scenario[] = "reservation-rollback";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

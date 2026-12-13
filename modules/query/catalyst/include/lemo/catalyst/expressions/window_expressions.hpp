@@ -35,11 +35,11 @@ struct WindowSpecReference final : WindowSpec {
 };
 class FrameType final {
 public:
-    enum class Kind { Rows, Range };
+    enum class Kind { Rows, Range, Groups };
     explicit constexpr FrameType(Kind kind) : kind_(kind) {}
     bool operator==(FrameType other) const { return kind_ == other.kind_; }
-    NativeInputType input_type() const { return kind_ == Kind::Rows ? NativeInputType::exact(duckdb::LogicalType::BIGINT) : NativeInputType::numeric_or_interval(); }
-    std::string sql() const { return kind_ == Kind::Rows ? "ROWS" : "RANGE"; }
+    NativeInputType input_type() const { return kind_ == Kind::Range ? NativeInputType::numeric_or_interval() : NativeInputType::exact(duckdb::LogicalType::BIGINT); }
+    std::string sql() const { return kind_ == Kind::Rows ? "ROWS" : kind_ == Kind::Range ? "RANGE" : "GROUPS"; }
 private:
     Kind kind_;
 };
@@ -47,6 +47,7 @@ private:
 enum class WindowFrameExclusion { NoOthers, CurrentRow, Group, Ties };
 inline constexpr FrameType RowFrame{FrameType::Kind::Rows};
 inline constexpr FrameType RangeFrame{FrameType::Kind::Range};
+inline constexpr FrameType GroupsFrame{FrameType::Kind::Groups};
 class SpecialFrameBoundary : public UnevaluableExpression<LeafExpression> {
 public:
     duckdb::LogicalType data_type() const final { return duckdb::LogicalType::SQLNULL; }
@@ -144,6 +145,7 @@ struct NativeFrameComparison {
             lower->fast_equals(*other.lower) && upper->fast_equals(*other.upper);
     }
 };
+enum class NativeFrameDirection { Infer, Preceding, Following };
 template<> struct NativeQualification<FrameType> {
     static FrameType prepare(FrameType value) { return value; }
     static void validate(const FrameType &) {}
@@ -152,11 +154,16 @@ class SpecifiedWindowFrame final : public BinaryLike<WindowFrame> {
 public:
 private:
     using StoredComparison = std::tuple<cppgc::Member<const Expression>, cppgc::Member<const Expression>, bool>;
-    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>, bool, bool, int32_t>;
+    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>, bool, bool, int32_t,
+        NativeFrameDirection, NativeFrameDirection>;
     struct GCArgs { PreparedOrigin origin; BinaryLike<WindowFrame>::PreparedChildren children; Fields fields; };
     struct Prepared { GCArgs args; };
     friend struct NodeFactory<SpecifiedWindowFrame>;
-    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {}, bool native_rows_allow_empty = false, bool native_range_semantics = false, WindowFrameExclusion exclusion = WindowFrameExclusion::NoOthers);
+    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {},
+        bool native_rows_allow_empty = false, bool native_range_semantics = false,
+        WindowFrameExclusion exclusion = WindowFrameExclusion::NoOthers,
+        NativeFrameDirection lower_direction = NativeFrameDirection::Infer,
+        NativeFrameDirection upper_direction = NativeFrameDirection::Infer);
 public:
     SpecifiedWindowFrame(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
@@ -176,11 +183,16 @@ public:
     // Spark's default rejects reversed numeric bounds. Native SQL ROWS
     // treats them as an empty frame; the PG adapter selects this explicitly.
     bool native_rows_allow_empty() const { return fields_.get<2>(); }
-    PlanningBorrow<const SpecifiedWindowFrame> with_native_row_semantics() const;
+    PlanningBorrow<const SpecifiedWindowFrame> with_native_row_semantics(
+        NativeFrameDirection lower_direction = NativeFrameDirection::Infer,
+        NativeFrameDirection upper_direction = NativeFrameDirection::Infer) const;
     // DuckDB binds each RANGE offset independently and permits empty frames.
     // Keep this explicit so the default Spark coercion/checks remain intact.
     bool native_range_semantics() const { return fields_.get<3>(); }
-    PlanningBorrow<const SpecifiedWindowFrame> with_native_range_semantics() const;
+    NativeFrameDirection native_frame_direction(bool start) const { return start ? fields_.get<5>() : fields_.get<6>(); }
+    PlanningBorrow<const SpecifiedWindowFrame> with_native_range_semantics(
+        NativeFrameDirection lower_direction = NativeFrameDirection::Infer,
+        NativeFrameDirection upper_direction = NativeFrameDirection::Infer) const;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "SpecifiedWindowFrame"; }
     std::string sql() const override;

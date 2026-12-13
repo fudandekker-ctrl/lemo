@@ -26,6 +26,7 @@ private:
     friend struct NodeFactory<PushProjectionThroughLimit>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughLimit"}; }
 public:
+    inline static const TreeNodeTag<std::monostate> preserve_evaluation_boundary_tag{"preserve_evaluation_boundary"};
     PushProjectionThroughLimit(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &plan) const override;

@@ -655,7 +655,7 @@ Sample接入单列COUNT(DISTINCT)的首个Hash LocalKeys复用上述实际phase/
 <a id="native-local-table-rdd"></a>
 ## 按 Spark 自然分片的本地集合 RDD
 
-真实 LocalTableScanExec 经 typed backend 创建 NativeLocalTableRDD。非空集合的真实分片数为 `P=min(N,leafNodeDefaultParallelism)`，第 i 片为 `[floor(i*N/P),floor((i+1)*N/P))`；空集合仍为零分片。P 来自 query-owned Planner settings，不从 Worker 数或 Shuffle 桶数推导。PP 保持 Spark 的 UnknownPartitioning，不用已知 RDD 分片数改写分布保证。
+真实 LocalTableScanExec 经 typed backend 创建 NativeLocalTableRDD。直接值非空集合的真实分片数为 `P=min(N,leafNodeDefaultParallelism)`，第 i 片为 `[floor(i*N/P),floor((i+1)*N/P))`；空集合仍为零分片。P 的并行度上限由查询的 Planner settings 提供。需要既有原生值 codec 的非空集合保留在单分片，通过普通原生片段传递完整类型与载荷；并行集合格式继续要求直接值。PP 保持 Spark 的 UnknownPartitioning。
 
 非空零列 LocalTableScan 源仍拒绝。正常 ColumnPruning 可以产生 `Project({})→LocalRelation`，其行袋由现有原生行域承接；生产 native optimizer 把 `ConvertToLocalRelation` 的冻结结果物化资格 `materialize_nonempty_zero_column_relations` 设为 false，保留该 Project 及原有非零列集合，不把它折成不可执行的非空零列源。空数据零列结果及普通非零列结果仍可折叠。规则本身默认 true，保留固定 Spark `Optimizer.scala:2258–2275` 的完整 LocalRelation 转换语义；这是明确的结果类型资格适配，不是 Expand 特判或关闭整个转换规则。另有四组默认未排除该规则的 LocalRelation→零列 Expand→公开列投影/COUNTSTAR，以及关闭可选准备的同域断言，见 [Expand 合同](#native-expand-rdd)，尚未运行。
 
@@ -1329,11 +1329,13 @@ MetadataReadPlanningJobs 继续按已固定 snapshot/table/revision/schema 为�
 **未编译、运行测试、新增/修改测试或独立 review。** 当前源码接线不能认证真实 PG/Join/聚合/多 Worker 的全局顺序、TopK关闭回退、重采样/NULL/空/零分区、旧 Worker 拒绝或取消恢复。复杂隐藏键、类型/函数资格、Range AQE 的重规划准备等仍归各自 owner；子图剪裁后实际 producer/capture 或全域证明不成立的组合仍明确拒绝，不声称任意 Union/Coalesce/多输出形状已覆盖。旧 Range 测试中固定来源门禁/单 stage 前提的拒绝断言未在本包更新，历史报告不覆盖本能力。
 
 <a id="native-range-writer-finalization"></a>
-#### Range writer 的完整 Region 收尾（源码已写入，未运行）
+#### Range writer 的完整 Region 收尾
 
 通用输入包的实际后继检查发现：在叶子 encoder 内包 Range map 后，原物理编译器仍会把相连窄计算融合成 Region，导致 writer action 成为 Region 内的节点；原 Region V4 不接这种封装，且 action 的正确输入应是完整 child 输出。现由 `PhysicalComputation.range_map` 保存 actual Range binding 导出的冻结 writer 参数，CLI 不再改叶子编码。原 region selection、窄依赖/Task occurrence、port 重映射和 local computation 编码先完成；`compile_execution_regions` 再给最终完整 checked Region/变体包原 `make_native_range_map`。input_partitions、单一实际 Range Exchange/端口、buckets、输出键 field ID 和实际父分区序列同时核对；外层 input_partition 使用父 RDD 索引，内部 recipe 的原分区身份仍冻结在 child 内。
 
 这些参数只在现有物理编译记录中流转，完成封装即移除，不进入另一个计划或运行状态权威。旧独立/单固定来源仍选择原格式，完整 Region 等通用输入选择 Task102；不改变已选键、边界、方向、NULL、输入/output layout 或 Worker 本地计算。多输出 assembly 不把单输出 Range writer 吞进另一信封；不能维持原实际 Stage/捕获数量的图仍拒绝，不为绕过限制增设物化、复制一次求值或强制 Gather。普通单输出链保原窄融合，预计 Shuffle/Broadcast/结果 Stage 数门禁保留。
+
+带上游计算输入的 Range writer 按已绑定的端口类型选择通用格式。即使子片段只包含单端口局部表达式，只要 Map 读取已计算输出，封装仍保存该生产者及分区绑定。PG 物化 `VALUES` 含标量子查询后排序的用例覆盖这一形状。
 
 零父分区时，child 编译与主 writer 均保零 Task。空窄区域保存真实根计算的 checked 输出声明，不因缺少逐 Task 的 Region composition 而留下未初始化模板，也不制造输入行或占位 Task；该零域没有运行内部计算。实际零 map 的 Range 只开放空 bounds/一个 reducer 的冻结声明；map 输入数量、键及输出 Schema 继续认证，后续 reducer 沿既有空 Shuffle 读取。非零分区零行与零分区保持不同，不根据行数统计省 Task。
 

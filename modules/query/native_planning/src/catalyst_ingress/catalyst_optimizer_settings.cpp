@@ -68,6 +68,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     c::OptimizerSettings result;
     result.rule_executor = c::planning_rule_executor_settings_from_sql_conf(access, conf_lease);
     c::OptimizerServices::Arguments native;
+    native.partition_expression_options.num_shuffle_partitions = query_conf->num_shuffle_partitions();
     native.constant_evaluator = decltype(native.constant_evaluator)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
         const auto connection = std::get<0>(stored).get().get();
@@ -355,6 +356,11 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
                 c::SortOrder::Ordering orders) -> c::PlanningBorrow<const c::WindowExpression> {
             auto &connection=*std::get<0>(stored).get().get();
             CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+            // A correlation key is constant inside its partition, so it does
+            // not choose a particular row for an otherwise unordered slice.
+            if(orders.empty() && !partitions.empty())
+                orders.push_back(c::NodeFactory<c::SortOrder>::make(owner,partitions.front(),
+                    c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
             for(auto &order:orders)order=compiler.bind_order(order);
             auto function=bind_native_ranking_window(connection,c::NodeFactory<c::RowNumber>::make(owner));
             auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(owner,c::RowFrame,

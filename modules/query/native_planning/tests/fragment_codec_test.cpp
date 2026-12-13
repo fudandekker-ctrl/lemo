@@ -5,6 +5,7 @@
 #include "lemo/native_planning/full_outer_join.hpp"
 #include <duckdb/planner/operator/logical_window.hpp>
 #include "lemo/native_planning/offset.hpp"
+#include "lemo/native_planning/rank.hpp"
 #include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/optimizer.hpp"
@@ -752,6 +753,24 @@ void composite_join_contracts() {
             const auto roles=kind==2?NativeBroadcastJoin{1,2}:NativeBroadcastJoin{2,1};
             const auto broadcast=serialize_native_composite_join_fragment(owner,graph,roles);
             require(run(broadcast)==expected,"composite Broadcast Join changed bag");
+            const auto with_lineage=serialize_native_composite_join_fragment(owner,graph,roles,true);
+            require(run(with_lineage)==expected,"composite Broadcast lineage changed the Join bag");
+            auto schema=native_intermediate_schema(graph.types);
+            for(size_t i=0;i<schema.size();++i)schema[i].name=with_lineage.names[i];
+            auto wire=decode_native_task_fragment(encode_native_task_fragment(
+                native_task_fragment(with_lineage,{left,right},schema)));
+            require(wire.format_version==60 && native_task_protocol(wire)==composite_broadcast_lineage_protocol &&
+                !wire.output_lineage.empty(),"composite Broadcast stream proof lost its version");
+            (void)restore_native_task_plan(receiver,wire);
+            fails([&]{(void)make_native_range_sample(wire,{},true);},"composite Broadcast lineage capability");
+            fails([&]{(void)make_native_range_map(wire,{},true);},"composite Broadcast lineage capability");
+            auto forged=wire;
+            forged.output_lineage.front().source.port=roles.build_port;
+            fails([&]{validate_native_task_fragment(forged);},"broadcast lineage must retain the probe side");
+            forged=wire;
+            auto &source=forged.output_lineage.front().source;
+            source.field=source.field==1?3:1;
+            fails([&]{(void)restore_native_task_plan(receiver,forged);},"native output lineage differs");
         }
         const auto inherited=serialize_native_composite_join_fragment(owner,graph,{},true);
         require(run(inherited)==expected,"inherited composite Join changed bag");
@@ -968,6 +987,129 @@ void seeded_generator_contracts() {
         fails([&]{(void)serialize_native_seeded_generator_fragment(owner,plan);},"cannot reset global ordinality");
     }
 }
+void global_ntile_phase_contracts() {
+    using namespace lemo;
+    const auto directory=std::filesystem::temp_directory_path()/("lemo-ntile-phase-"+std::to_string(getpid()));
+    require(std::filesystem::create_directory(directory),"GlobalRank fixture directory already exists");
+    const auto integers=[](uint32_t port,const std::vector<std::string> &names) {
+        NativeTaskSource source{port,"rank-"+std::to_string(port),{}};
+        for (size_t i=0;i<names.size();++i)
+            source.schema.push_back({uint32_t(i+1),names[i],{TypeKind::BigInt},false});
+        return source;
+    };
+    const auto values=[](const Rows &rows,size_t width) {
+        if (rows.empty()) {
+            std::string sql="SELECT ";
+            for (size_t i=0;i<width;++i) sql+=(i?",":"")+std::string("0::BIGINT");
+            return sql+" WHERE false";
+        }
+        std::string sql="VALUES ";
+        for (size_t r=0;r<rows.size();++r) {
+            sql+=r?",(":"(";
+            require(rows[r].size()==width,"GlobalRank fixture row width");
+            for (size_t i=0;i<width;++i) {
+                if (i) sql+=',';
+                sql+=(rows[r][i]=="<NULL>"?"NULL":rows[r][i])+std::string("::BIGINT");
+            }
+            sql+=')';
+        }
+        return sql;
+    };
+    auto data=integers(1,{"k","v"});
+    data.schema.front().nullable=true;
+    auto local=integers(1,{"k","v","local_row","local_rank","local_dense","peer_end"});
+    local.schema.front().nullable=true;
+    const auto counts=integers(1,{"pid","rows","groups"});
+    const auto prefix=integers(2,{"pid","before_rows","before_groups","total"});
+    const std::vector<Rows> mixed={{{"<NULL>","9"},{"1","8"},{"1","7"}},{},{{"1","6"},{"2","5"}}};
+    const std::vector<Rows> empty(3);
+    const std::vector<std::pair<unsigned,const std::vector<Rows> *>> cases={{2,&mixed},{8,&mixed},{2,&empty}};
+    for (const auto &[tiles,bucket_rows] : cases) {
+        const auto &buckets=*bucket_rows;
+        const auto phase=[&](NativeRankRole role,uint32_t partition,const std::vector<NativeTaskSource> &sources,
+                const std::vector<Rows> &rows) {
+            d::DuckDB database(nullptr),remote(nullptr);
+            d::Connection owner(database),receiver(remote);
+            NativeRankContract contract;
+            contract.role=role;
+            contract.data_columns=2;
+            contract.data_port=1;
+            contract.functions={{NativeRankKind::Ntile,uint64_t(tiles)}};
+            if (role!=NativeRankRole::Prefix) {
+                contract.keys={{0,false,true},{1,true,false}};
+                contract.key_types={"duckdb-v2.0.0:BIGINT","duckdb-v2.0.0:BIGINT"};
+            }
+            if (role==NativeRankRole::Apply) contract.metadata_port=2;
+            std::vector<NativeFragmentSource> definitions;
+            std::vector<NativeFileInput> inputs;
+            for (size_t i=0;i<sources.size();++i) {
+                definitions.push_back(native_source_definition(sources[i]));
+                register_native_fragment_source(owner,definitions.back());
+                std::string sql="SELECT * FROM ("+values(rows.at(i),sources[i].schema.size())+") AS input_rows(";
+                for (size_t field=0;field<sources[i].schema.size();++field) {
+                    if (field) sql+=',';
+                    sql+=sources[i].schema[field].name;
+                }
+                NativeFileInput input;
+                input.port=sources[i].port;
+                input.empty=rows[i].empty();
+                if (!input.empty) {
+                    const auto path=(directory/(std::to_string(i)+".parquet")).string();
+                    execute(receiver,"COPY ("+sql+")) TO "+sql_string(path)+" (FORMAT PARQUET)");
+                    input.locations.push_back(path);
+                }
+                inputs.push_back(std::move(input));
+            }
+            auto plan=native_rank_plan(owner,contract,definitions);
+            const auto fragment=serialize_native_rank_fragment(owner,plan,contract);
+            auto schema=native_intermediate_schema(plan.types);
+            for (size_t i=0;i<schema.size();++i) {
+                schema[i].name=plan.names[i].GetIdentifierName();
+                schema[i].nullable=i==0 && (role==NativeRankRole::Local || role==NativeRankRole::Apply);
+            }
+            auto task=native_task_fragment(fragment,sources,schema);
+            const auto wire=decode_native_task_fragment(encode_native_task_fragment(task));
+            require(wire.rank && *wire.rank==contract &&
+                (native_task_protocol(wire)==58 || native_task_protocol(wire)==59),
+                "GlobalRank phase lost its bound keys or worker capability");
+            auto restored=restore_native_task(receiver,wire,inputs);
+            bind_native_task_partition(*restored,partition);
+            return collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored))));
+        };
+        std::vector<Rows> evaluated;
+        Rows summaries,input,actual;
+        for (size_t i=0;i<buckets.size();++i) {
+            input.insert(input.end(),buckets[i].begin(),buckets[i].end());
+            evaluated.push_back(phase(NativeRankRole::Local,i,{data},{buckets[i]}));
+            const auto summary=phase(NativeRankRole::Count,i,{local},{evaluated.back()});
+            require(summary.size()==1 && summary.front()[0]==std::to_string(i) &&
+                summary.front()[1]==std::to_string(buckets[i].size()),"GlobalRank Count lost an empty or nonempty bucket");
+            summaries.push_back(summary.front());
+        }
+        auto offsets=phase(NativeRankRole::Prefix,0,{counts},{summaries});
+        std::sort(offsets.begin(),offsets.end());
+        require(offsets.size()==buckets.size(),"GlobalRank Prefix lost a Range bucket");
+        size_t preceding=0;
+        for (size_t i=0;i<buckets.size();++i) {
+            require(offsets[i][0]==std::to_string(i) && offsets[i][1]==std::to_string(preceding) &&
+                offsets[i][3]==std::to_string(input.size()),"GlobalRank Prefix has inconsistent row counts");
+            preceding+=buckets[i].size();
+        }
+        for (size_t i=0;i<evaluated.size();++i) {
+            const auto rows=phase(NativeRankRole::Apply,i,{local,prefix},{evaluated[i],offsets});
+            actual.insert(actual.end(),rows.begin(),rows.end());
+        }
+        d::DuckDB oracle;
+        d::Connection connection(oracle);
+        auto expected=collect(*connection.Query("SELECT k,v,ntile("+std::to_string(tiles)+
+            ") OVER (ORDER BY k NULLS FIRST,v DESC NULLS LAST) FROM ("+values(input,2)+") t(k,v)"));
+        std::sort(actual.begin(),actual.end());
+        std::sort(expected.begin(),expected.end());
+        require(actual==expected,"GlobalRank NTILE differs from native full-window numbering");
+    }
+    std::filesystem::remove_all(directory);
+}
+
 void offset_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
@@ -2247,6 +2389,7 @@ int main(int argc, char **argv) {
             {"codec_topn_contracts", codec_topn_contracts},
             {"seeded_generator_contracts", seeded_generator_contracts},
             {"offset_contracts", offset_contracts},
+            {"global_ntile_phase_contracts", global_ntile_phase_contracts},
             {"local_pipeline_contracts", local_pipeline_contracts},
             {"full_outer_stage_contracts", full_outer_stage_contracts},
             {"partial_group_contracts", partial_group_contracts},

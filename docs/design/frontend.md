@@ -12,6 +12,8 @@
 
 adapter 从 analyze/rewrite 后的 Query 导出 NativeQuery，SourceBinding 独立描述来源与写入目标。PG 的 PlannedStmt 是权限、Describe、缓存和 Portal 的外壳，不是后端业务计算计划；PG 与 frontend 不链接 DuckDB。公共传输描述只包含 owned 值，不包含 PG 指针、OID 内存结构、DuckDB 对象或运行句柄。
 
+只读视图查询先保留原始函数权限，再等 PostgreSQL 展开视图后判定业务归属。改写后的权限节点由 PG 检查，默认以视图所有者身份核对基表权限，`security_invoker` 则核对调用者权限。规划器同时补收集改写展开的函数权限，Portal 在重新绑定时按原有合同复验。只有改写后指向已映射业务来源的视图进入原生执行。[PostgreSQL 17 视图权限](https://www.postgresql.org/docs/17/sql-createview.html#SQL-CREATEVIEW-NOTES)
+
 master 将受检描述交给生产 C++ Spark 规划链，按[物理计划设计](physical-plan.md)形成分布式方案。DuckDB 负责 Task 内原生计算。前端不按 SQL 形状指定 Stage 数量、Join 算法、聚合分解或 Exchange 复用，物理策略由后端在完整输入域和类型证明下选择。
 
 #### 作用域、字段与关系边界

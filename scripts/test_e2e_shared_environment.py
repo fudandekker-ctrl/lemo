@@ -1,0 +1,701 @@
+"""Fixture ownership and isolation contracts; no PG, engine or external services."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import e2e_shared_environment as shared
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def command(case, *, hdfs=False):
+    return [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo', '/deps',
+            '/module', '/metadata', '--sql-ddl-only', *(['--hdfs'] if hdfs else []), '--case', case]
+
+
+class SharedSelection(unittest.TestCase):
+    def test_only_reviewed_non_mutating_cases_share(self):
+        self.assertIsNotNone(shared.shared_command(command('create_reject_default')))
+        for case in ('create_managed_table_lifecycle', 'create_crash_before_publication'):
+            with self.subTest(case=case):
+                self.assertIsNone(shared.shared_command(command(case)))
+        real = command('create_reject_default')
+        real[-2:-2] = ['--real-hdfs', '--webhdfs-read']
+        self.assertIsNotNone(shared.shared_command(real))
+        self.assertIsNotNone(shared.shared_command(command('create_reject_transaction')))
+        self.assertIsNotNone(shared.shared_command(command('add_column_reject_default')))
+        with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
+            self.assertIsNone(shared.shared_command(command('create_reject_default')))
+
+    def test_basic_iceberg_groups_preserve_seed_and_topology_boundaries(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo',
+                '/deps', '/module', '/metadata']
+        identities = []
+        for flags in ([], ['--hdfs'], ['--real-hdfs', '--webhdfs-read']):
+            seeded = []
+            for case in ('out_of_range_pruning', 'matching_key_read', 'read_write_transaction_rejection',
+                         'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
+                identity, selected = shared.shared_command([*base, *flags, '--case', case])
+                self.assertEqual(selected, case)
+                self.assertEqual(identity, tuple([*base, *flags, '--shared-family', 'basic:seeded']))
+                seeded.append(identity)
+            self.assertEqual(len(set(seeded)), 1)
+            empty, _ = shared.shared_command([*base, *flags, '--case', 'insert_explain_admission'])
+            self.assertNotEqual(empty, seeded[0])
+            identities.append(seeded[0])
+        self.assertEqual(len(set(identities)), 3)
+        for case in ('initial_append_and_snapshot', 'prepared_empty_append',
+                     'read_restart_gc', 'read_close_journal_restart'):
+            self.assertIsNone(shared.shared_command([*base, '--case', case]))
+        for flags in (['--sql-ddl-only'], ['--master-scan', '/extension'], ['--hdfs', '--hdfs'],
+                      ['--webhdfs-read'], ['--rewrite-files']):
+            self.assertIsNone(shared.shared_command([*base, *flags, '--case', 'matching_key_read']))
+        with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
+            self.assertIsNone(shared.shared_command([*base, '--case', 'matching_key_read']))
+
+    def test_legacy_iceberg_read_keeps_its_own_seed_and_extension_identity(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo',
+                '/deps', '/module', '/metadata']
+        local = [*base, '--master-scan', '/extension']
+        real = [*base, '--real-hdfs', '--master-scan', '/extension']
+        identities = []
+        for command in (local, real):
+            identity, case = shared.shared_command([*command, '--case', 'legacy_master_read_fallback'])
+            self.assertEqual(identity, tuple([*command, '--shared-family', 'legacy-read']))
+            self.assertEqual(case, 'legacy_master_read_fallback')
+            identities.append(identity)
+            self.assertIsNone(shared.shared_command([*command, '--case', 'pinned_snapshot_and_expiration']))
+        self.assertNotEqual(*identities)
+        other, _ = shared.shared_command([*base, '--master-scan', '/other-extension',
+                                          '--case', 'legacy_master_read_fallback'])
+        self.assertNotEqual(other, identities[0])
+        self.assertIsNone(shared.shared_command([*base, '--case', 'legacy_master_read_fallback']))
+        self.assertIsNone(shared.shared_command([*local, '--sql-ddl-only', '--case', 'legacy_master_read_fallback']))
+
+    def test_local_ddl_admission_has_exact_seed_and_topology_boundaries(self):
+        from iceberg_shared_cases import SHARED_LOCAL_DDL_GROUPS
+        self.assertEqual(len(SHARED_LOCAL_DDL_GROUPS), 16)
+        for case, group in SHARED_LOCAL_DDL_GROUPS.items():
+            for flags in ([], ['--hdfs'], ['--real-hdfs', '--webhdfs-read']):
+                cmd=command(case)
+                cmd[-2:-2]=flags
+                identity, selected=shared.shared_command(cmd)
+                self.assertEqual(identity, tuple([*cmd[:-2], '--shared-family', group]))
+                self.assertEqual(selected, case)
+            missing=command(case);missing.remove('--sql-ddl-only')
+            self.assertIsNone(shared.shared_command(missing))
+        for case in ('drop_abort_before_publication','add_column_owner_search_path','create_published_restart_recovery'):
+            self.assertIsNone(shared.shared_command(command(case)))
+
+    def test_pg_snapshot_observes_owned_ddl_residue(self):
+        from resident_fixture_state import snapshot
+        for table in ('pg_event_trigger','pg_foreign_data_wrapper','pg_foreign_server','pg_constraint','pg_trigger'):
+            def state(value):
+                peer=Mock()
+                peer.query.side_effect=lambda sql: ([[value]] if 'FROM '+table+' ' in sql else [], [], None, None)
+                return snapshot(peer)
+            self.assertNotEqual(state('clean'),state('residue'),table)
+
+    def test_native_selection_keeps_mutating_and_fault_families_independent(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module']
+        good = [*base, '--case', 'native-query-types', '--subcase', 'bound_integer']
+        identity, case = shared.shared_command(good)
+        self.assertEqual(identity, tuple(good[:-2]))
+        self.assertEqual(case, 'bound_integer')
+        self.assertIsNone(shared.shared_command([*base, '--case', 'native-query-types']))
+        self.assertIsNone(shared.shared_command([*good, '--timing']))
+        self.assertIsNone(shared.shared_command([*good[:-1], '../other']))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'native-query-protocol', '--subcase', 'cancel_hot_join_and_recover_connection']))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'native-query-joins', '--subcase', 'prepared_outer_join_and_permissions']))
+        for family, case in (
+            ('native-query-set-operations', 'ordered_except_all'),
+            ('native-query-windows', 'typed_frame_rows'),
+            ('native-query-counts', 'typed_count_description'),
+            ('native-query-join-trees', 'prepared_join_tree_true_slice'),
+            ('native-query-protocol', 'portal_suspension_and_resume'),
+            ('native-query-ordering', 'range_sort'),
+            ('native-query-aggregates', 'global_count_state_plans'),
+            ('native-query-grouping-sets', 'grouping_protocol_description'),
+            ('native-query-window-values', 'window_values_portal_description'),
+            ('native-query', 'cached_join_plan'),
+            ('conditional-decimal-avg', 'd5_2_simple_case'),
+            ('quantified-subquery', 'in_filter'),
+            ('window-frames', 'asc_unbounded_prefix_no_others'),
+            ('native-generators', 'series_ordinality_integer_default_step'),
+            ('lag-lead', 'items_id_lag_implicit_offset'),
+            ('expression-exists', 'coalesced_labels_and_range'),
+            ('lazy-offset', 'lag_row_dependent_offset'),
+            ('window-values', 'items_id'),
+            ('fractional-ranking', 'singleton'),
+            ('nested-slice-distinct', 'hashagg_on_force_custom_plan_duplicates'),
+            ('derived-slice-demand', 'force_custom_plan_depth_1_case'),
+            ('cte-slice-demand', 'force_custom_plan_case'),
+            ('slice-combination-audit', 'inline'),
+            ('constant-slice', 'membership_add_subtract'),
+            ('parameter-slice', 'exact_numeric38_slice'),
+            ('global-aggregate-slice', 'limit_one_scalar_count_min'),
+        ):
+            self.assertIsNotNone(shared.shared_command([*base, '--case', family, '--subcase', case]))
+        for family, case in (
+            ('native-query-counts', 'cached_multi_count_permissions'),
+            ('native-query-windows', 'prepared_window_read_permissions'),
+            ('native-query-join-trees', 'prepared_join_tree_and_permissions'),
+            ('native-query-range', 'prepared_range_permissions'),
+            ('native-query', 'bind_time_function_revocation'),
+            ('native-query', 'bind_function_revocation_generic_business'),
+            ('native-query-scopes', 'relation_alias_binding'),
+            ('native-query-aggregates', 'cached_statistical_function_permissions'),
+            ('native-query-grouping-sets', 'cached_grouping_permission_revocation'),
+            ('native-query-window-values', 'prepared_window_function_permissions'),
+            ('native-generators', 'prepared_series_permission_revocation'),
+            ('native-generators', 'prepared_series_permission_revocation_execute'),
+            ('native-generators', 'prepared_series_permission_revocation_limit_zero'),
+            ('lag-lead', 'cached_function_permission_revocation'),
+            ('expression-exists', 'zero_limit_still_checks_column_permissions'),
+            ('parameter-slice', 'cached_column_revoke'),
+        ):
+            self.assertIsNone(shared.shared_command([*base, '--case', family, '--subcase', case]))
+        create, _ = shared.shared_command(command('create_reject_default'))
+        alter, _ = shared.shared_command(command('add_column_reject_default'))
+        self.assertNotEqual(create, alter)
+
+    def test_additional_read_cases_require_exact_reviewed_ids(self):
+        from resident_shared_cases import SHARED_RESIDENT_READ_CASES, can_share_native_case
+        for family, cases in SHARED_RESIDENT_READ_CASES.items():
+            with self.subTest(family=family):
+                self.assertTrue(can_share_native_case(family, next(iter(cases))))
+                self.assertFalse(can_share_native_case(family, 'unreviewed_future_case'))
+        for family, case in (
+            ('resident-lifecycle', 'portal_schema_decimal_round'),
+            ('resident-lifecycle', 'cursor_fetch_exact'),
+            ('native-lifecycle', 'integer_text_binary_null'),
+            ('native-values', 'prepared_numeric_reuse'),
+            ('correlated-slice', 'membership_limit_and_offset'),
+            ('extension-assessment', 'prepared_sample'),
+        ):
+            self.assertTrue(can_share_native_case(family, case))
+        for family, case in (
+            ('resident-lifecycle', 'master_loss'),
+            ('resident-lifecycle', 'scram_password_authentication'),
+            ('native-lifecycle', 'backend_death_releases_portal_and_reconnects'),
+            ('native-subqueries', 'nested_column_permission_revocation'),
+            ('native-relations', 'merged_key_permission_revocation'),
+            ('native-with-ties', 'hidden_order_column_permissions'),
+            ('correlated-slice', 'zero_limit_function_acl'),
+            ('correlated-slice', 'zero_limit_column_acl'),
+            ('extension-assessment', 'generator_cached_acl_lateral_integer'),
+            ('resident-decimal-bindings', 'wrong_precision_restore'),
+        ):
+            self.assertFalse(can_share_native_case(family, case))
+
+    def test_read_family_cases_reuse_only_their_own_fixture(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module']
+        first = [*base, '--case', 'quantified-subquery', '--subcase', 'in_filter']
+        second = [*base, '--case', 'quantified-subquery', '--subcase', 'not_in_filter']
+        other = [*base, '--case', 'window-frames', '--subcase', 'empty_input']
+        with patch.object(shared, 'SharedEnvironment') as factory:
+            environment = factory.return_value
+            environment.closed = False
+            environment.run.return_value = {'seconds_by_phase': {'case_execution': 1}}
+            pool = shared.SharedEnvironmentPool()
+            pool.run_if_supported(first)
+            pool.finish_case(second)
+            pool.run_if_supported(second)
+            self.assertEqual(factory.call_count, 1)
+            environment.close.assert_not_called()
+            pool.finish_case(other)
+            environment.close.assert_called_once()
+            self.assertEqual(pool.environments, {})
+
+    def test_new_entries_preserve_modes_and_exclude_mutations(self):
+        base=[sys.executable,str(ROOT/'scripts/test_pg_internal.py'),'/bin/lemo','/deps','/module']
+        self.assertIsNotNone(shared.shared_command([*base,'--case','grouped_source_reads']))
+        self.assertIsNone(shared.shared_command([*base,'--case','native_read_result_types']))
+        self.assertIsNotNone(shared.shared_command([*base,'--native-planning','--case','native_read_result_types']))
+        self.assertIsNone(shared.shared_command([*base,'--case','publish_and_readback']))
+        console=[sys.executable,str(ROOT/'scripts/test_console_resident.py'),'--binary','/bin/lemo',
+                 '--metadata','/metadata','--pg-deps','/deps','--pg-module','/module']
+        self.assertIsNotNone(shared.shared_command([*console,'--case','compile_only_preview']))
+        self.assertIsNone(shared.shared_command([*console,'--case','result_expiration']))
+        resident=[sys.executable,str(ROOT/'scripts/test_pg_resident.py'),'/bin/lemo','/deps','/module']
+        self.assertIsNotNone(shared.shared_command([*resident,'--case','resident-lifecycle','--subcase','prepared_session_isolation']))
+        self.assertIsNone(shared.shared_command([*resident,'--case','resident-lifecycle','--subcase','master_loss']))
+        self.assertIsNotNone(shared.shared_command([*resident,'--case','integer-types','--subcase','tinyint_sort_ascending_nulls_first']))
+        self.assertIsNone(shared.shared_command([*resident,'--case','integer-types','--subcase','tinyint_foreign_mapping_rejection_and_restore']))
+
+    def test_catalog_selection_preserves_seed_and_full_configuration(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_resident_catalog.py'),
+                '/bin/lemo', '/deps', '/module', '/extensions']
+        for case in ('row_description', 'projection_aliases', 'bound_column_reads', 'compiled_source_identity'):
+            self.assertEqual(shared.shared_command([*base, '--case', case]), (tuple([*base, '--shared-seed', 'original']), case))
+        for case in ('prepared_snapshot_advance', 'prepared_schema_change_fence', 'drop_and_rebind_mapping'):
+            self.assertIsNone(shared.shared_command([*base, '--case', case]))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'row_description', '--extra']))
+        from resident_shared_cases import SHARED_CATALOG_SEEDS
+        for case, seed in SHARED_CATALOG_SEEDS.items():
+            identity, selected = shared.shared_command([*base, '--case', case])
+            self.assertEqual(selected, case)
+            self.assertEqual(identity, tuple([*base, '--shared-seed', seed]))
+        self.assertNotEqual(shared.shared_command([*base, '--case', 'lost_submit_reply'])[0],
+                            shared.shared_command([*base, '--case', 'invalid_text_datum'])[0])
+        different = [*base]; different[-1] = '/other-extensions'
+        self.assertNotEqual(shared.shared_command([*base, '--case', 'row_description'])[0],
+                            shared.shared_command([*different, '--case', 'row_description'])[0])
+
+    def test_pool_reuses_only_matching_owned_environment_and_replaces_discarded_one(self):
+        def environment(identity):
+            return SimpleNamespace(closed=False, cleanup_confirmed=True, root='/owned', directory=Path('/evidence'),
+                run=Mock(return_value={'seconds_by_phase': {'case_execution': 1}}), close=Mock())
+        with patch.object(shared, 'SharedEnvironment', side_effect=environment) as factory:
+            pool = shared.SharedEnvironmentPool()
+            pool.run_if_supported(command('create_reject_default'))
+            pool.run_if_supported(command('create_reject_collation'))
+            self.assertEqual(factory.call_count, 1)
+            identity, _ = shared.shared_command(command('create_reject_default'))
+            first = pool.environments[identity]
+            pool.run_if_supported(command('create_reject_default', hdfs=True))
+            self.assertEqual(factory.call_count, 2)
+            first.close.assert_called_once()
+            pool.run_if_supported(command('create_reject_default'))
+            self.assertEqual(factory.call_count, 3)
+            old = pool.environments[identity]
+            old.closed = True
+            pool.run_if_supported(command('create_reject_default'))
+            self.assertEqual(factory.call_count, 4)
+            self.assertIsNot(pool.environments[identity], old)
+            last = pool.environments[identity]
+            self.assertFalse(pool.run_if_supported(command('create_crash_before_publication')))
+            last.close.assert_called_once()
+            self.assertEqual(pool.environments, {})
+
+    def test_last_collected_use_closes_the_group(self):
+        env = SimpleNamespace(close=Mock())
+        pool = shared.SharedEnvironmentPool()
+        identity, _ = shared.shared_command(command('create_reject_default'))
+        pool.environments[identity] = env
+        pool.finish_case(command('create_reject_collation'))
+        env.close.assert_not_called()
+        pool.finish_case(None)
+        env.close.assert_called_once()
+        self.assertEqual(pool.environments, {})
+
+    def test_shared_case_start_and_close_use_one_deadline(self):
+        import e2e_workflow_cases as workflows
+        first = SimpleNamespace()
+        next_command = command('create_reject_collation')
+        second = SimpleNamespace(callspec=SimpleNamespace(params={'e2e_command': next_command}))
+        request = SimpleNamespace(node=first, session=SimpleNamespace(items=[first, second]))
+        events = []
+        def run(*args, **kwargs):
+            events.append('startup_and_case')
+            return {'seconds_by_phase': {'case_execution': 1}}
+        pool = SimpleNamespace(run_if_supported=run,
+                               finish_case=lambda next_case: events.append(('close_or_keep', next_case)))
+        with patch.dict(os.environ, LEMO_E2E_CASE_TIMEOUT='9'), \
+             patch.object(workflows.signal, 'signal'), \
+             patch.object(workflows.signal, 'setitimer', side_effect=lambda _, value: events.append(('timer', value))):
+            workflows.test_workflow(command('create_reject_default'), pool, Mock(), request)
+        self.assertEqual(events, [('timer', 9.0), 'startup_and_case',
+                                  ('close_or_keep', next_command), ('timer', 0)])
+
+    def test_unconfirmed_cleanup_blocks_replacement(self):
+        pool = shared.SharedEnvironmentPool()
+        identity, _ = shared.shared_command(command('create_reject_default'))
+        pool.environments[identity] = SimpleNamespace(closed=True, cleanup_confirmed=False)
+        with patch.object(shared, 'SharedEnvironment') as factory, \
+             self.assertRaisesRegex(RuntimeError, 'not confirmed cleanup'):
+            pool.run_if_supported(command('create_reject_default'))
+        factory.assert_not_called()
+
+
+
+WORKER = '''import json,os,socket,sys
+with socket.socket(fileno=int(os.environ['LEMO_E2E_SHARED_FD'])) as peer, peer.makefile('rb') as stream:
+ def reply(value): peer.sendall((json.dumps(value)+'\\n').encode())
+ print('ordinary stdout is not a protocol channel',flush=True)
+ reply({'status':'ready','root':'fake-owned-root'})
+ for line in stream:
+  request=json.loads(line)
+  if request=={'shutdown':True}: break
+  case=request['case']
+  reply({'case':case,'status':'failed' if case=='fail' else 'passed',
+         'seconds_by_phase':{'case_execution':0.25}})
+'''
+
+
+class SharedProcess(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.worker = self.root / 'worker.py'
+        self.worker.write_text(WORKER)
+        environment = patch.dict(os.environ, LEMO_PYTEST_REPORT_DIR=str(self.root), LEMO_E2E_CASE_TIMEOUT='10')
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_child_protocol_is_separate_from_stdout_and_closes_owned_process(self):
+        env = shared.SharedEnvironment([sys.executable, str(self.worker)])
+        self.addCleanup(env.abort)
+        self.assertEqual(env.run('first')['case'], 'first')
+        self.assertEqual(env.run('second')['case'], 'second')
+        env.close()
+        self.assertTrue(env.closed)
+        self.assertEqual(env.process.returncode, 0)
+        self.assertIn('ordinary stdout', (env.directory / 'worker.log').read_text())
+        record = json.loads((env.directory / 'environment.json').read_text())
+        self.assertEqual(record['status'], 'closed')
+        self.assertEqual([case['case'] for case in record['cases']], ['first', 'second'])
+
+    def test_failed_response_discards_environment_instead_of_reusing_it(self):
+        env = shared.SharedEnvironment([sys.executable, str(self.worker)])
+        self.addCleanup(env.abort)
+        with self.assertRaisesRegex(AssertionError, 'Shared case failed'):
+            env.run('fail')
+        self.assertTrue(env.closed)
+        self.assertIsNotNone(env.process.poll())
+        self.assertEqual(json.loads((env.directory / 'environment.json').read_text())['status'], 'cleanup-unconfirmed')
+
+
+class CasePolicyServices(unittest.TestCase):
+    def test_release_then_drain_then_stop_only_case_services(self):
+        events = []
+        base = Mock()
+        policy = Mock()
+        policy.poll.return_value = None
+        policy.terminate.side_effect = lambda: events.append('terminate')
+        policy.wait.side_effect = lambda **kwargs: events.append('wait')
+        base_log, policy_log = Mock(), Mock()
+        children, logs, workers = [base, policy], [base_log, policy_log], ['base', 'policy']
+        queries, policies = [('policy', 'owned-query')], {'config': 'policy'}
+        shared.retire_case_services(children=children, logs=logs, workers=workers, marks=(1, 1, 1),
+            queries=queries, policies=policies,
+            release=lambda address, identity: events.append(('release', address, identity)),
+            drain=lambda: events.append(('drain', len(children))))
+        self.assertEqual(events, [('release', 'policy', 'owned-query'), ('drain', 2),
+                                  'terminate', 'wait', ('drain', 1)])
+        base.terminate.assert_not_called()
+        base_log.close.assert_not_called()
+        policy_log.close.assert_called_once()
+        self.assertEqual((children, logs, workers), ([base], [base_log], ['base']))
+        self.assertEqual((queries, policies), ([], {}))
+
+    def test_unknown_release_retains_ownership_for_full_fixture_teardown(self):
+        child, log, drain = Mock(), Mock(), Mock()
+        queries, policies = [('policy', 'unknown')], {'config': 'policy'}
+        children, logs, workers = [child], [log], ['policy']
+        with self.assertRaisesRegex(RuntimeError, 'unknown release'):
+            shared.retire_case_services(children=children, logs=logs, workers=workers, marks=(0, 0, 0),
+                queries=queries, policies=policies, release=Mock(side_effect=RuntimeError('unknown release')),
+                drain=drain)
+        child.terminate.assert_not_called()
+        drain.assert_not_called()
+        self.assertEqual((queries, policies), ([('policy', 'unknown')], {'config': 'policy'}))
+        self.assertEqual((children, logs, workers), ([child], [log], ['policy']))
+
+
+class DurableRejectionBaseline(unittest.TestCase):
+    def test_detects_receipts_and_warehouse_mutation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);warehouse=root/'warehouse';warehouse.mkdir();db=root/'catalog.sqlite'
+            with sqlite3.connect(db) as connection:
+                connection.execute('CREATE TABLE write_intents (id,state)')
+            baseline=shared.catalog_fixture_snapshot(db,warehouse)
+            self.assertEqual(shared.catalog_fixture_snapshot(db,warehouse),baseline)
+            with sqlite3.connect(db) as connection:
+                connection.execute("INSERT INTO write_intents VALUES ('unexpected','prepared')")
+            self.assertNotEqual(shared.catalog_fixture_snapshot(db,warehouse),baseline)
+            with sqlite3.connect(db) as connection:connection.execute('DELETE FROM write_intents')
+            (warehouse/'unexpected.parquet').write_bytes(b'unexpected')
+            self.assertNotEqual(shared.catalog_fixture_snapshot(db,warehouse),baseline)
+
+    def test_spark_fixture_reuses_then_closes_and_blocks_unknown_cleanup(self):
+        from spark_sql_shared_writer import SharedSparkWriter
+        runner=Mock()
+        def resources(info):
+            info['cleanup_confirmed']=False
+            try:yield runner
+            finally:info['cleanup_confirmed']=True
+        owner=SharedSparkWriter(resources)
+        with patch.object(owner,'drained'),patch.object(owner,'snapshot',return_value='baseline'):
+            self.assertIs(owner.acquire(),runner)
+            self.assertIs(owner.acquire(),runner)
+            owner.close()
+            self.assertIsNone(owner.generator)
+        def unknown(info):
+            info['cleanup_confirmed']=False
+            yield runner
+        owner=SharedSparkWriter(unknown)
+        with patch.object(owner,'drained'),patch.object(owner,'snapshot',return_value='baseline'):
+            owner.acquire()
+            with self.assertRaisesRegex(RuntimeError,'unconfirmed'):owner.close()
+            with self.assertRaisesRegex(RuntimeError,'intervention'):owner.acquire()
+
+    def test_successful_spark_write_fence_preserves_other_cases_and_history(self):
+        from spark_sql_write_state import validate_write_transition
+        import copy
+        names=('orders','required_orders','event_times','money')
+        tables=[('t'+str(i),'shared_cte_write__'+name,1) for i,name in enumerate(names)]
+        tables.append(('foreign','shared_other__orders',1))
+        schema=('tables','snapshots','columns','commits','write_intents','write_files',
+                'reference_sets','write_references','snapshot_reference_sets','snapshot_references',
+                'reference_groups','reference_group_members','write_reference_groups',
+                'snapshot_reference_groups','catalog_settings','orphan_fences','published_files')
+        old={name:[] for name in schema};old['tables']=tables
+        before=(list(old.items()), [('operations/seed/metadata','fixed')])
+        new=copy.deepcopy(old);new['tables'][0]=('t0','shared_cte_write__orders',2)
+        new['commits']=[('op','t0',2)];new['write_intents']=[('op','payload','committed')]
+        new['write_files']=[('/warehouse/operations/op/data.parquet','op')]
+        new['published_files']=[('/warehouse/operations/op/data.parquet',5,'digest')]
+        files=[*before[1],('operations/op/data.parquet','new')]
+        validate_write_transition(before,(list(new.items()),files),'cte_write')
+        for table,row in (
+            ('commits',('alien','foreign',2)),
+            ('write_intents',('unknown','payload','prepared')),
+            ('write_references',('op','/foreign/file')),
+            ('reference_group_members',('/foreign/group','/foreign/file')),
+            ('catalog_settings',('unexpected',1)),
+        ):
+            bad=copy.deepcopy(new);bad[table].append(row)
+            with self.subTest(table=table),self.assertRaises(AssertionError):
+                validate_write_transition(before,(list(bad.items()),files),'cte_write')
+        with self.assertRaisesRegex(AssertionError,'warehouse'):
+            validate_write_transition(before,(list(new.items()),[('operations/seed/metadata','corrupt')]),'cte_write')
+        with self.assertRaisesRegex(AssertionError,'escaped'):
+            validate_write_transition(before,(list(new.items()),[*files,('operations/alien/unknown','bad')]),'cte_write')
+
+    def test_call_failure_is_recorded_before_yield_fixture_teardown(self):
+        from run_e2e_pytest import Results
+        item=SimpleNamespace()
+        hook=Results(None,'entry',[]).pytest_runtest_makereport(item,None)
+        next(hook)
+        report=SimpleNamespace(when='call',failed=True,skipped=False)
+        with self.assertRaises(StopIteration):hook.send(SimpleNamespace(get_result=lambda:report))
+        self.assertTrue(item._lemo_case_failed)
+
+
+class SharedBaseline(unittest.TestCase):
+    def test_unexpected_catalog_mutation_rejects_reuse_and_closes_case_session(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with sqlite3.connect(root / 'catalog.db') as db:
+                db.execute('CREATE TABLE ice_tables (catalog,ns,name)')
+                db.execute('CREATE TABLE ice_operations (catalog,operation)')
+            clients = []
+            def new_client():
+                client = SimpleNamespace(query=Mock(return_value=([], [], None, None)), close=Mock())
+                clients.append(client)
+                return client
+            def mutate(*args):
+                with sqlite3.connect(root / 'catalog.db') as db:
+                    db.execute("INSERT INTO ice_tables VALUES ('local','sql_created','unexpected')")
+            def serve(_, execute, allowed):
+                execute('create_reject_default')
+            replacement = SimpleNamespace(check_create_rejections=mutate, check_conditional_create_rejection=Mock())
+            with patch.dict(sys.modules, metadata_create_sql_cases=replacement), \
+                 patch.object(shared, 'serve_shared_cases', side_effect=serve), \
+                 self.assertRaisesRegex(AssertionError, 'changed persistent fixture state'):
+                shared.rejection_session(root, root, new_client, Mock(), Mock())
+            for client in clients:
+                client.close.assert_called_once()
+            result = json.loads((root / 'shared-cases/create_reject_default.json').read_text())
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(set(result['seconds_by_phase']),
+                             {'case_preparation', 'case_execution', 'case_cleanup'})
+
+
+class TimingRecords(unittest.TestCase):
+    def test_phase_intervals_do_not_overlap(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(shared.time, 'monotonic', side_effect=[0, 2, 2, 5, 5, 5]):
+            timing = shared.FixtureTimings(temporary)
+            timing.switch('case_execution')
+            timing.finish('passed')
+            record = json.loads((Path(temporary) / 'timing.json').read_text())
+            self.assertEqual(record['total_seconds'], 5)
+            self.assertEqual(record['phases'], [
+                {'phase': 'data_preparation', 'seconds': 2}, {'phase': 'case_execution', 'seconds': 3}])
+
+
+class SeededIcebergSelection(unittest.TestCase):
+    def test_seed_groups_preserve_topology_and_reject_unreviewed_modes(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_iceberg.py'), '/bin/lemo', '/deps', '/module', '/metadata']
+        def select(case, *flags):
+            return shared.shared_command([*base, *flags, '--case', case])
+        first = select('typed_pruning_timestamps__second', '--master-scan', '/extensions')
+        second = select('typed_pruning_blobs__second', '--master-scan', '/extensions')
+        self.assertEqual(first[0], second[0])
+        remote = select('typed_pruning_blobs__second', '--master-scan', '/extensions', '--real-hdfs')
+        self.assertNotEqual(first[0], remote[0])
+        self.assertIsNone(select('typed_pruning_blobs__second', '--master-scan', '--hdfs'))
+        self.assertIsNone(select('typed_pruning_blobs__second', '--master-scan', '/extensions', '--sql-ddl-only'))
+        self.assertIsNone(select('uuids_join_keys', '--master-scan', '/extensions'))
+        self.assertIsNotNone(select('uuids_join_keys', '--partition-key-operations', '--master-scan', '/extensions'))
+        self.assertIsNotNone(select('cow_identifier_no_match_update_quoted'))
+        self.assertIsNone(select('cow_identifier_no_match_update_quoted', '--hdfs'))
+        self.assertIsNone(select('cow_update_integer_key'))
+        self.assertIsNone(select('cow_permissions'))
+
+
+class SeededIcebergState(unittest.TestCase):
+    @staticmethod
+    def baseline():
+        return {'ice_tables': [('local', 'default', 'orders', 'table-id', 'head', '')],
+                'ice_commits': [('local', 'seed', 'seed-payload', 'table-id', 'default', 'orders', 'head')],
+                'ice_operations': [], 'ice_unchanged_writes': [], 'ice_commit_results': [],
+                'ice_deleted_rows': [], 'ice_reads': [], 'ice_read_transactions': [], 'ice_read_identity': [],
+                'ice_objects': [], 'ice_write_attempts': [], 'ice_partition_attempt_sets': []}
+
+    def test_terminal_reads_are_allowed_but_live_pins_and_head_changes_are_not(self):
+        from copy import deepcopy
+        from iceberg_read_environment import validate_catalog_transition
+        before = self.baseline()
+        after = deepcopy(before)
+        after['ice_reads'] = [('local', 'pin', 'default', 'orders', 'head', 1)]
+        after['ice_read_transactions'] = [('local', 'read', 'default', 'orders', 'pin', 'committed')]
+        after['ice_read_identity'] = [('local', 'read', 'table-id', 'head', 1)]
+        validate_catalog_transition(before, after)
+        after['ice_reads'][0] = (*after['ice_reads'][0][:-1], 0)
+        with self.assertRaisesRegex(AssertionError, 'Unreleased'):
+            validate_catalog_transition(before, after)
+        after = deepcopy(before)
+        after['ice_tables'][0] = ('local', 'default', 'orders', 'table-id', 'new-head', 'head')
+        with self.assertRaises(AssertionError):
+            validate_catalog_transition(before, after)
+
+    def test_noop_receipts_require_matching_terminal_identity_and_no_publication(self):
+        from copy import deepcopy
+        from iceberg_read_environment import validate_catalog_transition
+        before = self.baseline()
+        after = deepcopy(before)
+        after['ice_operations'] = [('local', 'noop', 'payload', 'table-id', 'default', 'orders', 'committed', '0')]
+        after['ice_unchanged_writes'] = [('local', 'noop', 'payload', 'table-id', 'default', 'orders', 'head')]
+        after['ice_commit_results'] = [('local', 'noop', 'fixed-result')]
+        after['ice_deleted_rows'] = [('local', 'noop', '0')]
+        validate_catalog_transition(before, after, allow_noop=True)
+        with self.assertRaises(AssertionError):
+            validate_catalog_transition(before, after)
+        bad = deepcopy(after)
+        bad['ice_commits'].append(('local', 'noop', 'payload', 'table-id', 'default', 'orders', 'new-head'))
+        with self.assertRaises(AssertionError):
+            validate_catalog_transition(before, bad, allow_noop=True)
+        bad = deepcopy(after)
+        bad['ice_unchanged_writes'][0] = ('local', 'noop', 'other-payload', 'table-id', 'default', 'orders', 'head')
+        with self.assertRaises(AssertionError):
+            validate_catalog_transition(before, bad, allow_noop=True)
+        bad = deepcopy(after)
+        bad['ice_deleted_rows'][0] = ('local', 'noop', '1')
+        with self.assertRaises(AssertionError):
+            validate_catalog_transition(before, bad, allow_noop=True)
+
+    def test_case_failure_closes_the_current_connection_and_records_failure(self):
+        import iceberg_read_environment as fixture
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            preparation, baseline, current = Mock(), Mock(), Mock()
+            factory = Mock(side_effect=[preparation, baseline, current])
+            execute = Mock(side_effect=RuntimeError('case failed'))
+            def serve(root, run, allowed):
+                run('selected_case')
+            with patch.object(fixture, 'serve_shared_cases', side_effect=serve), \
+                 patch.object(fixture, 'pg_objects', return_value=[]), \
+                 patch.object(fixture, 'catalog_state', side_effect=lambda store: self.baseline()), \
+                 patch.object(fixture, 'object_digests', return_value={}):
+                with self.assertRaisesRegex(RuntimeError, 'case failed'):
+                    fixture.shared_read_cases(root, root, factory, Mock(), execute, Mock(), Mock(), Mock(), {'selected_case'})
+            current.close.assert_called_once()
+            record = json.loads((root / 'shared-cases/selected_case/timing.json').read_text())
+            self.assertEqual(record['status'], 'failed')
+
+    def test_terminal_transaction_and_identity_history_is_immutable_but_released_pin_can_be_collected(self):
+        from copy import deepcopy
+        from iceberg_read_environment import validate_catalog_transition
+        before = self.baseline()
+        before['ice_reads'] = [('local', 'pin', 'default', 'orders', 'head', 1)]
+        before['ice_read_transactions'] = [('local', 'read', 'default', 'orders', 'pin', 'committed')]
+        before['ice_read_identity'] = [('local', 'read', 'table-id', 'head', 1)]
+        after = deepcopy(before)
+        after['ice_reads'] = []
+        validate_catalog_transition(before, after)
+        for name in ('ice_read_transactions', 'ice_read_identity'):
+            bad = deepcopy(after)
+            bad[name] = []
+            with self.assertRaisesRegex(AssertionError, 'Existing read history changed'):
+                validate_catalog_transition(before, bad)
+        after['ice_read_transactions'][0] = ('local', 'read', 'default', 'orders', 'pin', 'aborted')
+        with self.assertRaisesRegex(AssertionError, 'Existing read history changed'):
+            validate_catalog_transition(before, after)
+
+    def test_failed_terminate_still_closes_socket_once(self):
+        from iceberg_read_environment import close_connection
+        peer = Mock()
+        peer.close.side_effect = OSError('backend disconnected')
+        with self.assertRaisesRegex(OSError, 'backend disconnected'):
+            close_connection(peer)
+        peer.close.assert_called_once()
+        peer.socket.close.assert_called_once()
+
+    def test_noop_empty_attempt_inventory_does_not_allow_physical_output(self):
+        from copy import deepcopy
+        from iceberg_read_environment import validate_catalog_transition
+        before = self.baseline()
+        after = deepcopy(before)
+        after['ice_operations'] = [('local', 'noop', 'payload', 'table-id', 'default', 'orders', 'committed', '0')]
+        after['ice_unchanged_writes'] = [('local', 'noop', 'payload', 'table-id', 'default', 'orders', 'head')]
+        after['ice_commit_results'] = [('local', 'noop', 'fixed-result')]
+        after['ice_objects'] = [('local', 'namespace', 'noop', -1, None, None)]
+        after['ice_write_attempts'] = [('local', 'namespace', 'noop', 'worker', 0, 0)]
+        after['ice_partition_attempt_sets'] = [('local', 'noop', 'namespace', 0)]
+        validate_catalog_transition(before, after, allow_noop=True)
+        after['ice_partition_attempt_sets'][0] = ('local', 'noop', 'namespace', 1)
+        with self.assertRaisesRegex(AssertionError, 'contains output files'):
+            validate_catalog_transition(before, after, allow_noop=True)
+
+    def test_object_digest_does_not_open_reserved_namespaces(self):
+        from iceberg_read_environment import object_digests
+        state = self.baseline()
+        state['ice_objects'] = [('local', 'reserved', 'seed', -1, None, None),
+                                ('local', 'physical', 'seed', 5, 'a' * 64, None)]
+        path = Mock()
+        path.return_value.read_bytes.return_value = b'fixed'
+        digests = object_digests(state, path)
+        self.assertEqual(set(digests), {'head', 'physical'})
+
+
+class ResidentSpecializedSelection(unittest.TestCase):
+    def test_guc_and_chain_oracle_use_separate_fixed_environment_identities(self):
+        base = [sys.executable, str(ROOT / 'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module']
+        guc = shared.shared_command([*base, '--subcase', 'guc_savepoint_rollback'])
+        self.assertIn('--shared-session-gucs', guc[0])
+        first = shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'aborted_transaction_chain_commit'])
+        second = shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'aborted_transaction_chain_end'])
+        ordinary = shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'view_create_and_duplicate'])
+        self.assertEqual(first[0], second[0])
+        self.assertIn('--shared-chain-oracle', first[0])
+        self.assertNotEqual(first[0], ordinary[0])
+        self.assertIsNone(shared.shared_command([*base, '--subcase', 'two_worker_query_acceptance']))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'native_node_roundtrip']))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', 'generator_cached_acl_lateral_integer']))
+        self.assertIsNotNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', 'sample_custom_handler']))
+        self.assertIsNotNone(shared.shared_command([*base, '--case', 'network-frontend-boundaries', '--subcase', 'prepared_search_path']))
+
+    def test_pg_state_acl_order_does_not_hide_a_changed_grant(self):
+        from resident_fixture_state import snapshot
+        def peer_with(acl):
+            peer = Mock()
+            def query(sql):
+                rows = [['object', json.dumps(acl)]] if 'array_to_json' in sql else [['stable']]
+                return rows, [], None, None
+            peer.query.side_effect = query
+            return peer
+        first = snapshot(peer_with(['owner=X/owner', '=X/owner']))
+        restored = snapshot(peer_with(['=X/owner', 'owner=X/owner']))
+        changed = snapshot(peer_with(['owner=X/owner']))
+        self.assertEqual(first, restored)
+        self.assertNotEqual(first, changed)

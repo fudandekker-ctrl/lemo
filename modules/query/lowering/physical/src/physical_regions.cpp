@@ -503,9 +503,14 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             require(stage.partitions[i].id == i, "Range writer changed the actual parent Partition sequence");
             stage.partitions[i].partition_id = uint32_t(i);
         }
+        const bool computed_input = std::any_of(stage.partitions.begin(), stage.partitions.end(), [](const auto &partition) {
+            return std::any_of(partition.input_ports.begin(), partition.input_ports.end(), [](const auto &port) {
+                return port.kind != PartitionReadKind::Source;
+            });
+        });
         for (size_t i = 0; i < stage.checked_computations.size(); ++i) {
             const auto &input = stage.checked_computations[i]->fragment();
-            const bool general = is_native_region(input) || is_native_tail(input) ||
+            const bool general = computed_input || is_native_region(input) || is_native_tail(input) ||
                 input.sources.size() > 1 || input.range || input.offset || input.rank || input.topn ||
                 (!input.sources.empty() && input.partitioning.scope != NativePartitionScope::RowLocal);
             auto routed = make_task_computation_base(make_native_range_map(input, map, general));

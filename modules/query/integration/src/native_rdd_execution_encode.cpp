@@ -10,6 +10,8 @@
 #include "lemo/catalyst/plans/join_types.hpp"
 #include <functional>
 #include "lemo/native_planning/hash_contract.hpp"
+#include "lemo/native_planning/rank.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 #include <set>
@@ -45,6 +47,56 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
         p::PlanIdentity identity, p::SessionId session, RangeCompilationReuse *range_reuse) {
     require(selected.identity==identity && selected.session==session && selected.kind==encoding.kind &&
         selected.selected_node==encoding.selected_node,"native encoder changed selected compilation");
+    if (selected.rank) {
+        require(encoding.kind==p::PhysicalNodeKind::GlobalRank && encoding.root &&
+            !selected.public_result && selected.output_schema==encoding.schema &&
+            selected.inputs.size()==encoding.selected_node->inputs().size(),
+            "GlobalRank encoder requires its selected internal phase");
+        auto compile_session=encoding.root->planning_services()->open_compile_session();
+        require(bool(compile_session),"GlobalRank phase compile session unavailable");
+        auto &connection=compile_session->connection();
+        auto rank=*selected.rank;
+        const auto window=e::CurrentAccess::get().cast<const e::window::WindowExec>(encoding.root->region());
+        require(bool(window),"GlobalRank phase lost its originating Window");
+        const auto counts=NativeWindowBinding::global_ntile_counts(*window);
+        require(!counts.empty() && counts.size()==rank.functions.size(),
+            "GlobalRank phase requires its original constant NTILE calls");
+        for (size_t i=0;i<counts.size();++i)
+            require(rank.functions[i].kind==NativeRankKind::Ntile && rank.functions[i].tiles==counts[i],
+                "GlobalRank phase changed its bound NTILE argument");
+        require(NativeWindowBinding::global_ntile_order_matches(connection,*window,rank),
+            "GlobalRank phase changed its original Window order");
+        std::vector<NativeTaskSource> sources;
+        std::vector<NativeFragmentSource> definitions;
+        std::vector<p::FragmentPortBinding> ports;
+        for (size_t i=0;i<selected.inputs.size();++i) {
+            const auto &input=selected.inputs[i];
+            const auto &anchor=encoding.selected_node->inputs()[i];
+            require(input.port==anchor.port && input.producer==anchor.producer &&
+                same_columns(input.columns,anchor.columns) && same_columns(input.source_columns,input.columns) &&
+                input.schema.size()==input.columns.size() && input.bindings.size()==input.columns.size(),
+                "GlobalRank phase requires its complete selected input slots");
+            for (size_t j=0;j<input.bindings.size();++j)
+                require(input.bindings[j].source_ordinal==j && input.bindings[j].target_ordinal==j &&
+                    input.bindings[j].value==input.columns[j].value,"GlobalRank phase input remapped its slots");
+            const auto port=uint32_t(i+1);
+            ports.push_back({input.port,port});
+            sources.push_back({port,"__native_global_rank_"+std::to_string(port),input.schema});
+            definitions.push_back(native_source_definition(sources.back()));
+            register_native_fragment_source(connection,definitions.back());
+        }
+        require(!ports.empty() && rank.data_port==ports[0].physical_port &&
+            (rank.role==NativeRankRole::Apply ? ports.size()==2 && rank.metadata_port==ports[1].physical_port :
+                ports.size()==1),"GlobalRank phase input roles differ");
+        rank.data_port=ports[0].native_port;
+        if (rank.role==NativeRankRole::Apply) rank.metadata_port=ports[1].native_port;
+        auto plan=native_rank_plan(connection,rank,definitions);
+        require(plan.names.size()==selected.output_schema.size(),"GlobalRank phase output width differs");
+        for (size_t i=0;i<plan.names.size();++i) plan.names[i]=duckdb::Identifier(selected.output_schema[i].name);
+        auto fragment=serialize_native_rank_fragment(connection,plan,rank);
+        auto checked=finalize_native_task_fragment(fragment,std::move(sources),selected.output_schema);
+        return {checked->fragment(),std::move(ports),std::move(checked)};
+    }
     const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(encoding.root);
     auto expected_layout=encoding.layout;
     NativeRDDCompiledRegion compiled;

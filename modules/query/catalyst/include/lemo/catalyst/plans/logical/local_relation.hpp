@@ -88,6 +88,12 @@ protected:
 public:
     virtual ~LocalRelationEvaluator() = default;
     virtual PlanningBorrow<const LocalRelationData> project(const Project &, const LocalRelation &) const = 0;
+    // A speculative rewrite can decline materialization and keep the original plan.
+    virtual PlanningBorrow<const LocalRelationData> try_project(const Project &node, const LocalRelation &input) const {
+        auto data=project(node,input);
+        if(!data)throw std::logic_error("native LocalRelation evaluator returned no data snapshot");
+        return data;
+    }
     virtual PlanningBorrow<const LocalRelationData> filter(const Filter &, const LocalRelation &) const = 0;
     virtual PlanningBorrow<const LocalRelationData> limit(const LocalRelation &, int32_t) const = 0;
 };

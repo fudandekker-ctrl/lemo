@@ -33,7 +33,8 @@ bool nullable_collection_relaxation(const Cast &cast) {
 }
 LogicalPlan::Ptr SimplifyCasts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null SimplifyCasts plan");
-    return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::CAST); }, rule_id(),
+    const auto has_cast = [](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::CAST); };
+    const Expression::Rule simplify =
         [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
             if (const auto *cast = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                 if (!cast->binding_matches_input()) return {};
@@ -60,6 +61,16 @@ LogicalPlan::Ptr SimplifyCasts::apply(const Ptr &plan) const {
                 if (const auto *cast = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = check->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
                     if (widening(*cast)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, cast->child()); }();
             return {};
+        };
+    return plan->transform_with_pruning(has_cast, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
+        return node->map_expressions([&](const Expression::Ptr &original) {
+            auto updated = original->transform_down_with_pruning(has_cast, rule_id(), simplify);
+            // Native bindings can retain the original cast operand as part
+            // of their type proof. Keep that expression if simplification
+            // invalidates a binding in an enclosing operation.
+            if (updated != original && original->resolved() && !updated->resolved()) return original;
+            return updated;
         });
+    });
 }
 } // namespace lemo::catalyst

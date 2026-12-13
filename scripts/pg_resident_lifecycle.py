@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import struct
+import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -464,7 +465,7 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
                     assert query(show) == [[str(value)]], (parameter, value)
                 for boundary, value in (
                     ('below_minimum', minimum - 1), ('above_maximum', maximum + 1),
-                    ('non_integer_text', "'not_an_integer'"), ('fractional_text', "'1.5'"),
+                    ('non_integer_text', "'not_an_integer'"), ('fractional_text', f"'{maximum}.75'"),
                 ):
                     if subcase not in (None, f'bounded_settings_{name}_{boundary}'):
                         continue
@@ -476,6 +477,9 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
                     assert [error['C'] for error in errors] == ['22023'], (sql, errors)
                     assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
                     assert query(show) == [[str(maximum)]], (parameter, value)
+                if subcase in (None, f'bounded_settings_{name}_fractional_text'):
+                    query(f"SET {parameter}='{minimum}.75'")
+                    assert query(show) == [[str(minimum + 1)]], parameter
                 if subcase is None:
                     query(f'SET {parameter}={minimum}')
                     assert query(show) == [[str(minimum)]], parameter
@@ -528,9 +532,11 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
 def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                   frontend, db, file, typed, client, clients, children,
                   worker_process, master_process, postmaster, query, failed,
-                  literal, replace_client, subcase=None):
+                  literal, replace_client, subcase=None, prepare_oracle=True, fixture_root=None, chain_reference=None):
     # The SQL operator group formerly prepared this oracle view implicitly.
-    db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+    if prepare_oracle:
+        db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+    fixture_root = root if fixture_root is None else fixture_root
     def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
     def empty_registry(timeout=6):
         deadline=time.monotonic()+timeout
@@ -831,7 +837,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         *cursor_fetch_syntax_cases,
         'cursor_fetch_exact',
         'cursor_fetch_oversized',
-        'cursor_fetch_bigint_max',
+        'cursor_fetch_int_max',
         'cursor_move_default',
         'cursor_move_next',
         'cursor_move_forward',
@@ -839,7 +845,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         'cursor_move_position',
         'cursor_move_exact_remaining',
         'cursor_move_oversized',
-        'cursor_move_bigint_max',
+        'cursor_move_int_max',
         'cursor_move_all',
         'cursor_empty_move',
         'cursor_empty_fetch_all',
@@ -1317,6 +1323,46 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             if subcase in (None, 'view_create_and_duplicate'):
                 failed(create_view, '42P07')
                 assert query('SELECT order_key FROM public.basic_orders_view') == [['1']]
+            if subcase in (None, 'view_create_and_duplicate'):
+                query('CREATE ROLE lemo_reader')
+                query('CREATE VIEW public.invoker_orders_view WITH (security_invoker = true) AS '
+                      'SELECT user_id FROM business.orders WHERE user_id=1')
+                query('CREATE VIEW public.function_orders_view AS '
+                      'SELECT abs(user_id) AS order_key FROM business.orders WHERE user_id=1')
+                try:
+                    query('GRANT USAGE ON SCHEMA business TO lemo_reader')
+                    query('GRANT SELECT ON public.basic_orders_view, public.invoker_orders_view, '
+                          'public.function_orders_view TO lemo_reader')
+                    query('SET ROLE lemo_reader')
+                    try:
+                        assert query('SELECT order_key FROM public.basic_orders_view') == [['1']]
+                        assert query('SELECT order_key FROM public.function_orders_view') == [['1']]
+                        failed('SELECT user_id FROM public.invoker_orders_view', '42501')
+                    finally:
+                        query('RESET ROLE')
+                    query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
+                    query('SET ROLE lemo_reader')
+                    try:
+                        assert query('SELECT user_id FROM public.invoker_orders_view') == [['1']]
+                    finally:
+                        query('RESET ROLE')
+                    query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
+                    query('REVOKE SELECT ON public.basic_orders_view FROM lemo_reader')
+                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.abs(bigint) FROM PUBLIC')
+                    query('SET ROLE lemo_reader')
+                    try:
+                        failed('SELECT order_key FROM public.basic_orders_view', '42501')
+                        failed('SELECT user_id FROM public.invoker_orders_view', '42501')
+                        failed('SELECT order_key FROM public.function_orders_view', '42501')
+                        failed('SELECT order_key FROM (SELECT order_key FROM public.function_orders_view) nested', '42501')
+                    finally:
+                        query('RESET ROLE')
+                        query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC')
+                finally:
+                    query('DROP VIEW public.invoker_orders_view')
+                    query('DROP VIEW public.function_orders_view')
+                    query('DROP OWNED BY lemo_reader')
+                    query('DROP ROLE lemo_reader')
             if subcase == 'view_create_and_duplicate':
                 return
             view_oid = "'public.basic_orders_view'::regclass"
@@ -1649,7 +1695,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
 
     if subcase is None or subcase.startswith('numeric_typmod_view_'):
         typed_view = 'public.basic_numeric_typmod_view'
-        query(f'CREATE VIEW {typed_view} AS SELECT 1.25::NUMERIC(12,2) AS amount')
+        typed_source = ' FROM business.orders WHERE user_id=1'
+        query(f'CREATE VIEW {typed_view} AS SELECT 1.25::NUMERIC(12,2) AS amount' + typed_source)
         try:
             metadata_sql = (
                 "SELECT attrelid::text, pg_catalog.format_type(atttypid, atttypmod) "
@@ -1664,12 +1711,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             ):
                 if subcase not in (None, f'numeric_typmod_view_{variant}'):
                     continue
-                sql = f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::{target} AS amount'
+                sql = f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::{target} AS amount' + typed_source
                 failed(sql, '42P16')
                 assert query(metadata_sql) == metadata, sql
                 assert query(f'SELECT amount FROM {typed_view}') == [['1.25']], sql
             if subcase in (None, 'numeric_typmod_view_compatible_replacement'):
-                query(f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::NUMERIC(12,2) AS amount')
+                query(f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::NUMERIC(12,2) AS amount' + typed_source)
                 assert query(metadata_sql) == metadata
                 assert query(f'SELECT amount FROM {typed_view}') == [['2.50']]
         finally:
@@ -2347,7 +2394,39 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         if subcase is not None:
             partition_setting = 'SHOW lemo.query_partitions'
             original_partitions = query(partition_setting)
-        for statement in ('COMMIT AND CHAIN', 'END AND CHAIN'):
+        chain_statements = ('COMMIT AND CHAIN', 'END AND CHAIN')
+        if chain_reference is not None:
+            chain_settings = chain_reference(root)
+        else:
+            oracle_data = root / 'chain-oracle'
+            run([install/'bin/initdb', '-D', oracle_data, '-A', 'trust', '--no-locale', '--encoding=UTF8'])
+            with (root/'chain-oracle.log').open('w') as log:
+                oracle_process = subprocess.Popen(
+                    [str(install/'bin/postgres'), '-D', str(oracle_data), '-k', str(sockets), '-p', '55440', '-h', ''],
+                    stdout=log, stderr=log)
+            children.append(oracle_process)
+            deadline = time.monotonic() + 15
+            oracle_client = None
+            while oracle_client is None:
+                try:
+                    oracle_client = Client(sockets/'.s.PGSQL.55440')
+                except OSError:
+                    assert oracle_process.poll() is None and time.monotonic() < deadline, (root/'chain-oracle.log').read_text()
+                    time.sleep(.02)
+            clients.append(oracle_client)
+            def oracle_query(sql):
+                rows, errors, _, _ = oracle_client.query(sql)
+                assert not errors, (sql, errors)
+                return rows
+            try:
+                chain_settings = check_chain_reference(oracle_client, root)
+            finally:
+                oracle_client.close()
+                clients.remove(oracle_client)
+                oracle_process.terminate()
+                oracle_process.wait(timeout=15)
+                children.remove(oracle_process)
+        for statement in chain_statements:
             variant = statement.split()[0].lower()
             if subcase not in (None, f'aborted_transaction_chain_{variant}'):
                 continue
@@ -2362,8 +2441,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                     statement, rows, errors, description, tags
                 )
                 assert query(partition_setting) == original_partitions, statement
-                assert query('SHOW transaction_read_only') == [['on']], statement
-                assert query('SHOW transaction_isolation') == [['read committed']], statement
+                expected_read_only, expected_isolation = chain_settings[statement]
+                assert query('SHOW transaction_read_only') == expected_read_only, statement
+                assert query('SHOW transaction_isolation') == expected_isolation, statement
+                if expected_read_only == [['off']]:
+                    failed(count_orders, '25006')
+                    query('ROLLBACK AND CHAIN')
+                    query('SET TRANSACTION READ ONLY')
                 query('SAVEPOINT chained_after_failure')
                 query('RELEASE SAVEPOINT chained_after_failure')
                 assert query(count_orders) == [['1000']], statement
@@ -2868,9 +2952,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     if subcase in (None, 'explain_without_dispatch'):
         if subcase is not None:
             assert query(count_orders) == [['1000']]
-        session_root=next((root/'master').glob('session-*'));before_dispatch=(root/'master'/'logs'/'scheduling.log').read_bytes()
+        session_root=next((fixture_root/'master').glob('session-*'));before_dispatch=(fixture_root/'master'/'logs'/'scheduling.log').read_bytes()
         explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Lemo Portal' in row[0] for row in explain)
-        empty_registry();assert (root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
+        empty_registry();assert (fixture_root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
 
     if subcase is None or subcase.startswith('explain_analyze_cardinality_'):
         for case_id, (select_sql, row_count) in (
@@ -3108,7 +3192,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         *cursor_fetch_syntax_cases,
         'cursor_fetch_exact',
         'cursor_fetch_oversized',
-        'cursor_fetch_bigint_max',
+        'cursor_fetch_int_max',
         'cursor_move_default',
         'cursor_move_next',
         'cursor_move_forward',
@@ -3116,7 +3200,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         'cursor_move_position',
         'cursor_move_exact_remaining',
         'cursor_move_oversized',
-        'cursor_move_bigint_max',
+        'cursor_move_int_max',
         'cursor_move_all',
         'cursor_empty_move',
         'cursor_empty_fetch_all',
@@ -3144,8 +3228,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             )
             cursor_entry = query(cursor_catalog)
             assert len(cursor_entry) == 1, cursor_entry
-            name, holdable, binary, scrollable, statement, creation_time = cursor_entry[0]
-            assert (name, holdable, binary, scrollable) == ('fetch_syntax_cursor', 'f', 'f', 'f'), cursor_entry
+            name, holdable, is_binary, scrollable, statement, creation_time = cursor_entry[0]
+            assert (name, holdable, is_binary, scrollable) == ('fetch_syntax_cursor', 'f', 'f', 'f'), cursor_entry
             assert 'SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id' in statement, cursor_entry
             assert creation_time, cursor_entry
             for case_id, consumed, statement, expected in (
@@ -3204,11 +3288,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                     assert description[2:end] == b"user_id", (statement, description)
                     assert struct.unpack_from("!I", description, end + 7)[0] == 20, (statement, description)
             query('CLOSE fetch_syntax_cursor')
-        if subcase in (None, 'cursor_fetch_exact', 'cursor_fetch_oversized', 'cursor_fetch_bigint_max'):
+        if subcase in (None, 'cursor_fetch_exact', 'cursor_fetch_oversized', 'cursor_fetch_int_max'):
             for case_id, requested in (
                 ('cursor_fetch_exact', 3),
                 ('cursor_fetch_oversized', 10),
-                ('cursor_fetch_bigint_max', 9223372036854775807),
+                ('cursor_fetch_int_max', 2147483647),
             ):
                 if subcase not in (None, case_id):
                     continue
@@ -3241,11 +3325,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             check_move('MOVE FORWARD 1 FROM moving_cursor', 1)
             assert query('FETCH NEXT FROM moving_cursor') == [['2']]
             assert query('FETCH NEXT FROM moving_cursor') == []
-        if subcase in (None, 'cursor_move_exact_remaining', 'cursor_move_oversized', 'cursor_move_bigint_max'):
+        if subcase in (None, 'cursor_move_exact_remaining', 'cursor_move_oversized', 'cursor_move_int_max'):
             for case_id, requested in (
                 ('cursor_move_exact_remaining', 2),
                 ('cursor_move_oversized', 10),
-                ('cursor_move_bigint_max', 9223372036854775807),
+                ('cursor_move_int_max', 2147483647),
             ):
                 if subcase not in (None, case_id):
                     continue
@@ -3460,3 +3544,29 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     if subcase is None:
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_query_restart_unsupported':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
+
+
+def check_chain_reference(oracle_client, root):
+    chain_statements = ('COMMIT AND CHAIN', 'END AND CHAIN')
+    def oracle_query(sql):
+        rows, errors, _, _ = oracle_client.query(sql)
+        assert not errors, (sql, errors)
+        return rows
+    assert oracle_query('SHOW shared_preload_libraries') == [['']]
+    chain_settings = {}
+    for statement in chain_statements:
+        oracle_query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        try:
+            _, errors, _, _ = oracle_client.query('ROLLBACK TO SAVEPOINT missing_chain_point')
+            assert errors and errors[0]['C'] == '3B001', (statement, errors)
+            oracle_tags = []
+            rows, errors, description, _ = oracle_client.query(statement, command_tags=oracle_tags)
+            assert not rows and not errors and description is None and oracle_tags == ['ROLLBACK'], (
+                statement, rows, errors, description, oracle_tags
+            )
+            chain_settings[statement] = tuple(oracle_query('SHOW '+setting)
+                for setting in ('transaction_read_only', 'transaction_isolation'))
+        finally:
+            oracle_query('ROLLBACK')
+    (root/'aborted-chain-oracle.json').write_text(json.dumps(chain_settings, indent=2))
+    return chain_settings

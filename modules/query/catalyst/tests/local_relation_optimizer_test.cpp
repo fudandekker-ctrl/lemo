@@ -177,7 +177,8 @@ void conversion(lemo::NativePlanningConnection lease, const PlanningBorrow<const
     auto invalid = make<LocalRelation>(LogicalPlan::Attributes{text}, sql_data(lease, "SELECT * FROM (VALUES ('1'),('bad')) t(text)"));
     auto cast = lemo::CatalystExpressionCompiler(*connection, AttributeSeq({text})).bind_cast(make<Cast>(text, d::LogicalType::INTEGER));
     auto invalid_project = make<Project>(Project::ProjectList{alias(cast)}, invalid);
-    rejects<d::Exception>([&] { rule->apply(invalid_project); }, "native conversion error is not silently hidden as optimization inapplicable");
+    check(rule->apply(invalid_project)==invalid_project,"failed speculative conversion preserves the original Project");
+    rejects<d::Exception>([&] { evaluator->project(*invalid_project,*invalid); }, "strict projection preserves native conversion errors");
     rejects([&] { make<ConvertToLocalRelation>(PlanningBorrow<const LocalRelationEvaluator>{}); }, "missing native evaluator rejected");
     rejects([&] { rule->apply({}); }, "null conversion plan rejected");
     rejects<std::logic_error>([&] { make<ConvertToLocalRelation>(make<NullEvaluator>())->apply(reordered); }, "missing evaluator data cannot silently become empty relation");

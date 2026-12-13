@@ -1,0 +1,280 @@
+#include "gtest_runner.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/result/cursor.hpp"
+#include <set>
+#include <fstream>
+#include <unistd.h>
+
+namespace lemo {
+// Deliberately no listener, RPC, byte transfer or transport verification. These
+// knobs model only publication ACK and reader-drain outcomes at the owner seam.
+class ClusterTransportFixture {
+public:
+    bool drained = true, fail_publish = false;
+    unsigned publications = 0, revocations = 0;
+    std::set<std::string> exposed;
+    std::optional<LocalArtifact> acquire_local_artifact(const std::string &, uint64_t, const std::function<void()> &check) { check(); return {}; }
+    bool erase_artifacts(const std::string &prefix) {
+        ++revocations;
+        if (!drained) return false;
+        for (auto it = exposed.begin(); it != exposed.end();) if (it->rfind(prefix, 0) == 0) it = exposed.erase(it); else ++it;
+        return true;
+    }
+    void publish(const std::string &key, const std::filesystem::path &, std::shared_ptr<const LogContext> = {}) {
+        if (fail_publish) throw NetworkError("publication refused"); ++publications; exposed.insert(key);
+    }
+    void publish_segments(const std::vector<ArtifactPublication> &items) {
+        if (fail_publish) throw NetworkError("publication refused"); ++publications;
+        for (const auto &item : items) exposed.insert(item.key);
+    }
+};
+}
+#define NetworkServer ClusterTransportFixture
+#include "../src/result_store.cpp"
+#include "../src/artifact_lifecycle.cpp"
+#include "../src/disk_cache_control.cpp"
+#undef NetworkServer
+
+namespace {
+namespace fs = std::filesystem;
+using lemo::worker_detail::ResultStore;
+class ResultLifecycle : public testing::Test {
+protected:
+    fs::path root, source;
+    std::mutex state, cleanup;
+    std::atomic<bool> stopping{false};
+    lemo::ClusterTransportFixture transport;
+    std::unique_ptr<ResultStore> store;
+    lemo::ResultManifest manifest;
+    const lemo::FileFingerprint digest{3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
+    unsigned acquisitions = 0, pins = 0, opened = 0, closed = 0;
+    bool valid = true;
+    struct Source : lemo::worker_detail::ResultSource {
+        ResultLifecycle &owner;
+        explicit Source(ResultLifecycle &v) : owner(v) { ++owner.pins; }
+        ~Source() override { --owner.pins; }
+        void check_cancelled() const override { if (!owner.valid) throw lemo::Cancelled(); }
+        bool valid_locked() const override { return owner.valid; }
+    };
+    auto factory() {
+        return [this](const lemo::ResultManifest &, uint32_t) -> std::unique_ptr<lemo::worker_detail::ResultSource> {
+            ++acquisitions; auto pin = std::make_unique<Source>(*this); pin->block = {source, 0, 3, false, digest.sha256};
+            pin->log_context = std::make_shared<const lemo::LogContext>(); return pin;
+        };
+    }
+    void SetUp() override {
+        std::string pattern = (fs::temp_directory_path() / "lemo-cluster-ut-XXXXXX").string();
+        const auto *made = mkdtemp(pattern.data());
+    ASSERT_NE(made, nullptr); root = made;
+        fs::create_directory(root / "results"); source = root / "source"; { std::ofstream out(source); out << "abc"; }
+        manifest = {{"query", 0, 1, 0}, {{0, source, 1, 3, 0}}}; reset();
+    }
+    void reset(ResultStore::Storage storage = {}) {
+        store = std::make_unique<ResultStore>(root / "results", state, cleanup, stopping, transport,
+            [&](const std::string &, const lemo::ResultDescriptor &descriptor, uint64_t, const std::string &) {
+                std::lock_guard<std::mutex> guard(state); ++opened;
+                return std::make_shared<lemo::ResultCursor>(descriptor,
+                    [](uint64_t, const lemo::CancellationContext &) { return std::shared_ptr<const lemo::wire::ResultBatch>{}; },
+                    [&] { std::lock_guard<std::mutex> lock(state); ++closed; });
+            }, [](const auto &, const auto &, const auto &, const auto &) {}, std::move(storage));
+    }
+    void reap() { std::unique_lock<std::mutex> lock(state); store->reap_locked(lock); }
+    std::string hold() { return store->hold(manifest, 0, digest.sha256, 60000, factory()); }
+    void TearDown() override { store.reset(); if (!HasFailure()) fs::remove_all(root); }
+};
+TEST_F(ResultLifecycle, DigestFailureReleasesPinWithoutPublication) {
+    EXPECT_THROW(store->hold(manifest, 0, std::string(64, '0'), 60000, factory()), lemo::NetworkError);
+    EXPECT_EQ(pins, 0u);
+    EXPECT_EQ(transport.publications, 0u);
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+    const auto key = hold();
+    EXPECT_EQ(pins, 0u);
+    EXPECT_EQ(transport.publications, 1u);
+    EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, DuplicateHoldUsesReceiptAfterOrdinarySourceRetires) {
+    const auto key = hold(); fs::remove(source); valid = false;
+    EXPECT_EQ(hold(), key);
+    EXPECT_EQ(acquisitions, 1u);
+    EXPECT_EQ(transport.publications, 1u);
+    auto changed = manifest; changed.outputs[0].rows = 2;
+    EXPECT_THROW(store->hold(changed, 0, digest.sha256, 60000, factory()), std::runtime_error);
+    EXPECT_TRUE(fs::exists(root / "results" / (key + ".parquet")));
+    EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, TransportReaderDrainPrecedesFileDeletion) {
+    const auto key = hold(); transport.drained = false;
+    EXPECT_FALSE(store->release(key));
+    EXPECT_TRUE(fs::exists(root / "results" / (key + ".parquet")));
+    EXPECT_THROW(store->renew(key, 60000), lemo::NetworkError);
+    transport.drained = true;
+    EXPECT_TRUE(store->release(key));
+    EXPECT_TRUE(store->release(key));
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+}
+TEST_F(ResultLifecycle, PublicationFailureLeavesNoSuccessfulLeaseAndCanRetry) {
+    transport.fail_publish = true;
+    EXPECT_THROW(hold(), lemo::NetworkError);
+    EXPECT_EQ(pins, 0u);
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+    EXPECT_TRUE(transport.exposed.empty());
+    transport.fail_publish = false; const auto key = hold();
+    EXPECT_EQ(transport.publications, 1u);
+    EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, CursorIdentityReplayCloseAndNoReopen) {
+    const auto key = hold(); lemo::ResultDescriptor descriptor{key, {{1, "x", {lemo::TypeKind::BigInt}, false}}, {10, 1024}};
+    auto cursor = store->reader(key, "cursor", descriptor, "canonical", 0);
+    ASSERT_TRUE(cursor);
+    EXPECT_EQ(store->reader(key, "cursor", descriptor, "canonical", 0), cursor);
+    EXPECT_EQ(opened, 1u);
+    EXPECT_THROW(store->reader(key, "cursor", descriptor, "other", 0), std::runtime_error);
+    EXPECT_THROW(store->reader(key, "other", descriptor, "canonical", 0), std::runtime_error);
+    store->close_reader(key, "cursor");
+    EXPECT_EQ(closed, 1u);
+    EXPECT_TRUE(cursor->closed());
+    EXPECT_THROW(store->reader(key, "cursor", descriptor, "canonical", 0), std::runtime_error);
+    EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, DispatchedUnknownUploadRetainsCleanupResponsibility) {
+    unsigned uploads = 0, deletions = 0; bool allow_delete = false;
+    reset({[](const auto &key) { return "s3://bucket/" + key; },
+        [&](const auto &, const auto &, const auto &, const auto &, bool &dispatched) { ++uploads; dispatched = true; throw lemo::NetworkError("lost ACK"); },
+        [&](const auto &, const auto &receipt, bool confirmed) {
+            ++deletions;
+    EXPECT_FALSE(confirmed);
+    EXPECT_EQ(receipt.sha256, digest.sha256); return allow_delete;
+        }});
+    EXPECT_THROW(hold(), lemo::NetworkError);
+    EXPECT_EQ(uploads, 1u);
+    EXPECT_EQ(deletions, 0u);
+    EXPECT_FALSE(fs::is_empty(root / "results")); reap();
+    EXPECT_EQ(deletions, 1u);
+    EXPECT_FALSE(fs::is_empty(root / "results"));
+    allow_delete = true; reap();
+    EXPECT_EQ(deletions, 2u);
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+    EXPECT_EQ(pins, 0u);
+}
+TEST_F(ResultLifecycle, UndispatchedUploadDoesNotAttemptRemoteDeletion) {
+    reset({[](const auto &key) { return "s3://bucket/" + key; },
+        [](const auto &, const auto &, const auto &, const auto &, bool &dispatched) { EXPECT_FALSE(dispatched); throw lemo::NetworkError("not sent"); },
+        [](const auto &, const auto &, bool) { ADD_FAILURE() << "unexpected remote delete"; return false; }});
+    EXPECT_THROW(hold(), lemo::NetworkError); reap();
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+    EXPECT_EQ(pins, 0u);
+}
+TEST_F(ResultLifecycle, QueryReleaseIsScopedAndLeaseBoundsRejectBeforePin) {
+    EXPECT_THROW(store->hold(manifest, 0, digest.sha256, 99, factory()), std::runtime_error);
+    EXPECT_THROW(store->hold(manifest, 0, digest.sha256, 3600001, factory()), std::runtime_error);
+    EXPECT_EQ(acquisitions, 0u);
+    const auto first = hold(); manifest.identity.query_id = "other"; const auto second = hold();
+    EXPECT_TRUE(store->release_query("query"));
+    EXPECT_FALSE(fs::exists(root / "results" / (first + ".parquet")));
+    EXPECT_TRUE(fs::exists(root / "results" / (second + ".parquet")));
+    EXPECT_NO_THROW(store->renew(second, 1000));
+    EXPECT_TRUE(store->release(second));
+}
+TEST_F(ResultLifecycle, ArtifactMetadataReaderPinsDeletionUntilRelease) {
+    using lemo::worker_detail::ArtifactLifecycle;
+    fs::create_directories(root / "tasks" / "attempt"); { std::ofstream out(root / "tasks" / "attempt" / "data"); out << "abc"; }
+    unsigned released = 0;
+    ArtifactLifecycle artifacts(root / "tasks", state, transport, [](const auto &, const auto &, const auto &, const auto &) {},
+        [&](const auto &query, auto &lock) { EXPECT_EQ(query, "query");
+    EXPECT_TRUE(lock.owns_lock()); ++released; });
+    auto record = std::make_shared<lemo::worker_detail::AttemptArtifacts>(); std::unique_ptr<ArtifactLifecycle::MetadataRead> reader;
+    { std::unique_lock<std::mutex> lock(state); reader = artifacts.read_metadata_locked(record, "query");
+      lemo::worker_detail::CleanupClaim claim(lock, cleanup);
+    EXPECT_FALSE(artifacts.remove_locked("attempt", record, true, claim, {})); }
+    EXPECT_TRUE(fs::exists(root / "tasks" / "attempt" / "data")); reader.reset();
+    EXPECT_EQ(released, 1u);
+    { std::unique_lock<std::mutex> lock(state); lemo::worker_detail::CleanupClaim claim(lock, cleanup);
+      EXPECT_TRUE(artifacts.remove_locked("attempt", record, true, claim, {}));
+    EXPECT_FALSE(record); }
+    EXPECT_FALSE(fs::exists(root / "tasks" / "attempt"));
+}
+TEST_F(ResultLifecycle, ArtifactPublicationFailureDoesNotInstallManifestOrCachePin) {
+    using lemo::worker_detail::ArtifactLifecycle;
+    ArtifactLifecycle artifacts(root / "tasks", state, transport, [](const auto &, const auto &, const auto &, const auto &) {}, [](const auto &, auto &) {});
+    auto record = std::make_shared<lemo::worker_detail::AttemptArtifacts>();
+    transport.fail_publish = true;
+    { std::lock_guard<std::mutex> lock(state);
+      EXPECT_THROW(artifacts.publish_locked("attempt", record, {}, manifest, {{source, 0, 3, false, digest.sha256}}, std::make_shared<const lemo::LogContext>()), lemo::NetworkError);
+      EXPECT_FALSE(record->result_locked());
+    EXPECT_FALSE(artifacts.pin_cache_source_locked(record, manifest.identity, 0, 0, digest)); }
+    transport.fail_publish = false;
+    std::unique_ptr<ArtifactLifecycle::CacheSource> pin;
+    { std::lock_guard<std::mutex> lock(state);
+      artifacts.publish_locked("attempt", record, {}, manifest, {{source, 0, 3, false, digest.sha256}}, std::make_shared<const lemo::LogContext>());
+      ASSERT_TRUE(record->result_locked());
+    EXPECT_EQ(record->result_locked()->outputs[0].path.string(), "/objects/attempt-port-0-part-0");
+      pin = artifacts.pin_cache_source_locked(record, manifest.identity, 0, 0, digest);
+    ASSERT_TRUE(pin);
+      EXPECT_TRUE(record->has_readers_locked()); }
+    pin.reset();
+    EXPECT_FALSE(record->has_readers_locked());
+}
+TEST_F(ResultLifecycle, CacheControlFencesOldEpochAndRejectedIdsThenReturnsBudget) {
+    using lemo::CacheControlAction; using lemo::worker_detail::DiskCacheControl;
+    DiskCacheControl cache(root / "control", transport, 3);
+    std::optional<std::pair<std::string, uint64_t>> registration = std::make_pair("reg", uint64_t{7});
+    const auto active = [&] { return registration; };
+    const auto no_pin = [] { return std::unique_ptr<lemo::worker_detail::ArtifactLifecycle::CacheSource>{}; };
+    const auto no_expose = [](const lemo::ArtifactPublication &) { ADD_FAILURE() << "unexpected exposure"; return false; };
+    lemo::CacheControlRequest request; request.action = CacheControlAction::Register; request.registration = "reg";
+    request.cache_id = 1; request.partition_count = 1; request.bytes = 3; request.terminal_rejection = true;
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "registered");
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).registration_epoch, 7u);
+    request.cache_id = 2;
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "rejected");
+    request.cache_id = 1; request.action = CacheControlAction::Release; request.registration_epoch = 6;
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "missing");
+    request.registration_epoch = 7;
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "closed");
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "closed");
+    request.action = CacheControlAction::Register; request.cache_id = 2;
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "rejected");
+    request.cache_id = 3;
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "registered");
+    registration = std::make_pair("new", uint64_t{8}); cache.maintain(active);
+    request.registration = "new"; request.cache_id = 1;
+    EXPECT_EQ(cache.apply(request, active, no_pin, no_expose).state, "registered");
+}
+
+TEST_F(ResultLifecycle, DurableArchiveReplayAndDiscardRetainConfirmedRemoteReceipt) {
+    unsigned deletes = 0;
+    reset({[](const auto &key) { return "hdfs://warehouse/results/" + key; },
+        [](const auto &, const auto &, const auto &, const auto &, bool &dispatched) { dispatched = true; },
+        [&](const auto &, const auto &receipt, bool confirmed) { ++deletes;
+    EXPECT_TRUE(confirmed);
+    EXPECT_EQ(receipt.sha256, digest.sha256); return true; }});
+    store->restore_archives(root / "journal", "worker", "hdfs://warehouse/results");
+    const auto key = hold(); const auto expires = lemo::durable_metadata::now_ms() + 60000;
+    const auto first = store->archive(key, expires, false);
+    EXPECT_TRUE(first.confirmed());
+    EXPECT_EQ(first.worker_id(), "worker");
+    EXPECT_EQ(store->archive(key, expires, false).SerializeAsString(), first.SerializeAsString());
+    EXPECT_THROW(store->archive(key, expires + 1, false), std::runtime_error);
+    EXPECT_FALSE(store->release(key));
+    EXPECT_EQ(deletes, 0u);
+    store->archive(key, expires, true); reap();
+    EXPECT_EQ(deletes, 1u);
+    EXPECT_TRUE(fs::is_empty(root / "journal"));
+    EXPECT_TRUE(store->release(key));
+}
+TEST_F(ResultLifecycle, DurablePendingUploadRecoveryDeletesWithOriginalConfirmation) {
+    unsigned deletes = 0;
+    ResultStore::Storage storage{[](const auto &key) { return "hdfs://warehouse/results/" + key; },
+        [](const auto &, const auto &, const auto &, const auto &, bool &dispatched) { dispatched = true; },
+        [&](const auto &, const auto &receipt, bool confirmed) { ++deletes;
+    EXPECT_TRUE(confirmed);
+    EXPECT_EQ(receipt.sha256, digest.sha256); return true; }};
+    reset(storage); store->restore_archives(root / "journal", "worker", "hdfs://warehouse/results"); const auto key = hold();
+    EXPECT_TRUE(fs::exists(root / "journal" / (key + ".pb"))); reset(storage);
+    store->restore_archives(root / "journal", "worker", "hdfs://warehouse/results"); reap();
+    EXPECT_EQ(deletes, 1u);
+    EXPECT_TRUE(fs::is_empty(root / "journal"));
+}
+
+}
+int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

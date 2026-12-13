@@ -278,6 +278,9 @@ struct LocalRegionSpec {
     // Retain every ordering key; partitioned_order consumes each ordered partition.
     SortKeys input_order;
     bool partitioned_order = false;
+    // For a qualified ordered Filter, each input key retains its row slot
+    // even when the output's stronger nullability requires a new ValueId.
+    std::vector<uint32_t> ordered_filter_outputs;
 };
 enum class ExchangeMode { Hash, Broadcast, Gather, Range, RoundRobin };
 struct ExchangeSpec {

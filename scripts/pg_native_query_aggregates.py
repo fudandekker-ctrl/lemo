@@ -3,8 +3,9 @@
 import re
 import shlex
 import struct
+from plan_description import input_summaries, task_count
 
-def run_aggregates(*, assert_composition, client, db, distributed_explain, execute_native, explain_native, literal, native_advanced_check, query, root, subcase=None):
+def run_aggregates(*, assert_composition, client, db, distributed_explain, execute_native, explain_native, literal, native_advanced_check, query, root, observed_native_plan, subcase=None):
     def check_global_count_state_plans():
         def two_partition_values(value):
             scan = f'SELECT {value} AS v FROM business.native_values'
@@ -17,7 +18,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         count_options = ['--native-query', count_bound, '--partitions', '2']
         no_state = ['--state-aggregates', 'off']
         explain_native(count_options + no_state,
-                       expected_error='complete global aggregate would gather input rows into one task')
+                       expected_error='native global Complete aggregate would gather input rows into one task')
         for name, body, policy in [('count-states', multi_count, []),
                                    ('count-single-source', single_count, no_state),
                                    ('count-empty-source', 'SELECT count(*) AS n FROM business.native_empty', no_state)]:
@@ -38,7 +39,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         count_bound.write_text(query('SELECT lemo_compile(' + literal(join_count) + ')')[0][0])
         join_options = ['--native-query', count_bound, '--join-strategy', 'shuffle', '--aqe', 'off']
         explain_native(join_options + ['--partitions', '2'] + no_state,
-                       expected_error='complete global aggregate would gather input rows into one task')
+                       expected_error='native global Complete aggregate would gather input rows into one task')
         for name, policy in [('join-count-states', ['--partitions', '2']),
                              ('join-count-single', ['--partitions', '1'] + no_state)]:
             options = join_options + policy
@@ -72,10 +73,39 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
                     execute_native(root / 'closed-aggregate-cast-overflow', options)
                 except RuntimeError as error:
                     message = str(error)
-                    assert 'remote task error: Conversion Error: Failed to cast decimal value' in message, error
-                    assert 'to type INT64' in message, error
+                    assert 'remote task error: Conversion Error: Type INT128' in message, error
+                    assert 'out of range for the destination type INT64' in message, error
                 else:
                     raise AssertionError('consumed final CAST did not report overflow')
+
+    def check_grouped_gather(name, body, options, unreduced_rows):
+        job = root / name
+        output = execute_native(job, options)
+        plan = observed_native_plan(options, output)
+        (root / (name + '-plan.txt')).write_text(plan)
+        gather_stages = [stage for stage in re.split(r'^stage ', plan, flags=re.MULTILINE)[1:]
+                         if re.search(r'^exchange \d+ output_port \d+ kind 2 buckets 1 ', stage, re.MULTILINE)]
+        assert len(gather_stages) == 1, plan
+        stage = gather_stages[0]
+        inputs = list(input_summaries(stage))
+        assert len(inputs) == 1 and inputs[0]['kind'] == '2' and inputs[0]['source_records'] == '0', plan
+        exchange_id = int(inputs[0]['exchange'])
+        hash_output = re.search(rf'^exchange {exchange_id} output_port \d+ kind 0 buckets (\d+) ',
+                                plan, re.MULTILINE)
+        assert hash_output and int(hash_output[1]) > 1, plan
+        statistics = (job / 'stage-statistics.txt').read_text()
+        stage_id = stage.split()[0]
+        blocks = re.split(r'^stage ', statistics, flags=re.MULTILINE)[1:]
+        row_counts = [int(count) for block in blocks if block.split()[0] == stage_id
+                      for count in re.findall(r'^partition \d+ rows (\d+) ', block, re.MULTILINE)]
+        # The state-producing tasks run on the Hash output. The published
+        # single Gather partition must carry their summaries, not input rows.
+        count = task_count(stage)
+        assert 1 < count < unreduced_rows and sum(row_counts) == count, (count, statistics)
+        result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                      if line.startswith('result='))
+        actual = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+        native_advanced_check(body, actual=[[str(value) for value in row] for row in actual])
 
     def check_closed_grouping_source_safety():
         def two_partition_values(value):
@@ -94,11 +124,9 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         single_source = ' FROM (SELECT amount AS v FROM business.native_values) AS values_by_partition'
         body = count_grouping_sets(multi_source, 1025)
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-        for policy in ([], no_state):
-            explain_native(count_options + policy,
-                           expected_error='closed global aggregate would gather input rows into one task')
-        # The residual 1025-set control exercises Single admission. The wide
-        # SUM checks above cover execution of a single-partition closed aggregate.
+        check_grouped_gather('expanded-1025-grouping-states', body, count_options, 1025)
+        check_grouped_gather('expanded-1025-grouping-state-switch-off', body, count_options + no_state, 1025)
+        # Preserve the single-source control alongside the multipartition cases.
         body = count_grouping_sets(single_source, 1025)
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         (root / 'closed-grouping-single-plan.txt').write_text(explain_native(count_options))
@@ -116,8 +144,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         join_value = 'COALESCE(a.amount, b.amount)'
         body = count_grouping_sets(join_source, 1025, join_value)
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-        explain_native(count_options,
-                       expected_error='closed global aggregate would gather input rows into one task')
+        check_grouped_gather('expanded-1025-grouping-full-join', body, count_options, 1025)
         (root / 'closed-grouping-join-single-plan.txt').write_text(
             explain_native(['--native-query', count_bound, '--partitions', '1']))
 
@@ -137,8 +164,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         broadcast_source = multi_probe + broadcast_build
         body = count_grouping_sets(broadcast_source, 1025, join_value)
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-        explain_native(count_options,
-                       expected_error='closed global aggregate would gather input rows into one task')
+        check_grouped_gather('expanded-1025-grouping-broadcast-join', body, count_options, 1025)
         body = count_grouping_sets(single_probe + broadcast_build, 1025, join_value)
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         (root / 'closed-grouping-broadcast-single-plan.txt').write_text(explain_native(count_options))
@@ -147,8 +173,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         non_equi_source = multi_probe + non_equi_build
         body = count_grouping_sets(non_equi_source, 1025, join_value)
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
-        explain_native(count_options,
-                       expected_error='closed global aggregate would gather input rows into one task')
+        check_grouped_gather('expanded-1025-grouping-non-equi-join', body, count_options, 1025)
         body = count_grouping_sets(single_probe + non_equi_build, 1025, join_value)
         count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         (root / 'closed-grouping-non-equi-single-plan.txt').write_text(explain_native(count_options))
@@ -222,8 +247,11 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
                 print(line)
         bound = root / 'mixed-global-sum.bound'
         bound.write_text(query('SELECT lemo_compile(' + literal(mixed_body) + ')')[0][0])
-        explain_native(['--native-query', bound, '--partitions', '5', '--state-aggregates', 'off'],
-                       expected_error='closed evaluation would execute GROUP BY in a single task')
+        # The one-key DISTINCT preparation still uses its Hash/merge stages
+        # when optional state aggregation for ordinary aggregates is disabled.
+        check_grouped_gather('mixed-global-sum-state-switch-off', mixed_body,
+                             ['--native-query', bound, '--partitions', '5', '--state-aggregates', 'off'],
+                             int(rows[0][0]))
         native_advanced_check(mixed + two_partition_values('amount') + ' WHERE false')
         native_advanced_check(mixed + two_partition_values('NULL::BIGINT'))
 

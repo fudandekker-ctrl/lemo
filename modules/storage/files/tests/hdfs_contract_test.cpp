@@ -1,0 +1,202 @@
+#include "storage_fixture.hpp"
+#include "curl_fixture.hpp"
+#include "../src/hdfs.cpp"
+#include "../src/hdfs_read_backend.cpp"
+#include "../src/hdfs_filesystem.cpp"
+namespace {
+using namespace lemo;
+using namespace lemo::storage_test;
+namespace http=lemo::storage_test::http;
+const std::string uri="hdfs://warehouse/a 'quoted'";
+const std::string status="{\"FileStatus\":{\"type\":\"FILE\",\"length\":3,\"modificationTime\":7,\"fileId\":9}}";
+class HdfsContract : public Directory {
+protected:
+    void SetUp() override {Directory::SetUp();http::reset();environment_.set("LEMO_STORAGE_HDFS_READ_BACKEND","webhdfs");}
+    void TearDown() override {EXPECT_EQ(http::unexpected,0u);
+    EXPECT_TRUE(http::responses.empty());
+    EXPECT_TRUE(http::handles.empty());Directory::TearDown();}
+    static void status_response() {http::responses.push_back({200,status});}
+};
+TEST_F(HdfsContract, StatusAndRangesEncodeExactPathAndAccountSharedCopies) {
+    WebHdfsReader reader("https://namenode:9871","warehouse","user name");
+    status_response();
+    EXPECT_EQ(reader.status_json(uri),status);
+    ASSERT_EQ(http::requests.size(),1u);
+    EXPECT_EQ(http::requests[0].url,"https://namenode:9871/webhdfs/v1/a%20%27quoted%27?op=GETFILESTATUS&user.name=user%20name");
+    EXPECT_EQ(http::requests[0].options.numbers.at(CURLOPT_REDIR_PROTOCOLS),CURLPROTO_HTTPS);
+    auto independent=reader.independent_reader();http::responses.push_back({200,"bc"});
+    EXPECT_EQ(independent.read_range(uri,1,2),"bc");
+    EXPECT_NE(http::requests.back().url.find("&offset=1&length=2"),std::string::npos);
+    EXPECT_EQ(reader.stats().status_requests,1u);
+    EXPECT_EQ(reader.stats().range_requests,1u);
+    EXPECT_EQ(reader.stats().range_bytes,2u);
+    reader.request_stop();
+    EXPECT_THROW(independent.status_json(uri),Cancelled);
+    EXPECT_EQ(reader.stats().failed_requests,1u);
+}
+struct RangeCase {const char *name;uint64_t offset,length;};
+class HdfsRange : public HdfsContract,public testing::WithParamInterface<RangeCase> {};
+TEST_P(HdfsRange, InvalidRangeDoesNotDispatch) {
+    WebHdfsReader reader("http://namenode:9870","warehouse");
+    EXPECT_THROW(reader.read_range(uri,GetParam().offset,GetParam().length),std::invalid_argument);
+    EXPECT_TRUE(http::requests.empty());
+}
+INSTANTIATE_TEST_SUITE_P(RangeLimits,HdfsRange,testing::Values(
+    RangeCase{"Empty",0,0},RangeCase{"Oversized",0,8388609},RangeCase{"OffsetOverflow",UINT64_MAX,1},RangeCase{"EndOverflow",uint64_t(INT64_MAX),1}),
+    [](const testing::TestParamInfo<RangeCase> &value){return value.param.name;});
+struct ReadCase {const char *name;long status;std::string body;CURLcode code;};
+class HdfsReadFailure : public HdfsContract,public testing::WithParamInterface<ReadCase> {};
+TEST_P(HdfsReadFailure, FailedOrShortRangeNeverCountsSuccessfulBytes) {
+    WebHdfsReader reader("http://namenode:9870","warehouse");
+    const auto &value=GetParam();http::responses.push_back({value.status,value.body,{},value.code});
+    EXPECT_THROW(reader.read_range(uri,0,3),std::exception);
+    EXPECT_EQ(reader.stats().range_requests,1u);
+    EXPECT_EQ(reader.stats().failed_requests,1u);
+    EXPECT_EQ(reader.stats().range_bytes,0u);
+}
+INSTANTIATE_TEST_SUITE_P(ReadFailures,HdfsReadFailure,testing::Values(
+    ReadCase{"Short",200,"ab",CURLE_OK},ReadCase{"Long",200,"abcd",CURLE_OK},ReadCase{"Absent",404,"",CURLE_OK},
+    ReadCase{"Forbidden",403,"secret server detail",CURLE_OK},ReadCase{"Transport",0,"",CURLE_COULDNT_CONNECT}),
+    [](const testing::TestParamInfo<ReadCase> &value){return value.param.name;});
+TEST_F(HdfsContract, MissingStatusCanReturnBoundedErrorBodyForCallerValidation) {
+    WebHdfsReader reader("http://namenode:9870","warehouse");
+    http::responses.push_back({404,"missing document"});std::string missing;
+    EXPECT_TRUE(reader.status_json(uri,&missing).empty());
+    EXPECT_EQ(missing,"missing document");
+    http::responses.push_back({404});
+    EXPECT_THROW(reader.status_json(uri),HdfsObjectNotFound);
+}
+TEST_F(HdfsContract, StatusLimitAndHttpErrorsDoNotExposeRemoteBodies) {
+    WebHdfsReader reader("http://namenode:9870","warehouse","private-user");
+    http::responses.push_back({200,std::string(1048577,'x')});
+    EXPECT_THROW(reader.status_json(uri),std::runtime_error);
+    http::responses.push_back({403,"private-body"});
+    try {reader.status_json(uri);FAIL()<<"unexpected success";} catch(const std::runtime_error &error) {
+        EXPECT_EQ(std::string(error.what()),"WebHDFS: unexpected HTTP status 403");
+    }
+}
+TEST_F(HdfsContract, CreateDispatchTracksDataNodeOnlyAndPreservesSource) {
+    const auto source=root_/"source";write(source,"abc");WebHdfsReader reader("http://namenode:9870","warehouse");
+    http::responses.push_back({307,{}, {"Location: http://datanode:9864/target"}});http::responses.push_back({201});
+    bool dispatched=true;reader.create_result(uri,source,nullptr,&dispatched);
+    EXPECT_TRUE(dispatched);
+    ASSERT_EQ(http::requests.size(),2u);
+    EXPECT_EQ(http::requests[0].method,"PUT");
+    EXPECT_TRUE(http::requests[0].upload.empty());
+    EXPECT_NE(http::requests[0].url.find("overwrite=false"),std::string::npos);
+    EXPECT_EQ(http::requests[1].upload,"abc");
+    EXPECT_EQ(read(source),"abc");
+}
+TEST_F(HdfsContract, SecureCreateRejectsDowngradeBeforeDataNodeDispatch) {
+    WebHdfsReader reader("https://namenode:9871","warehouse");
+    http::responses.push_back({307,{}, {"Location: http://datanode:9864/target"}});bool dispatched=true;
+    EXPECT_THROW(reader.create_result(uri,root_/"absent",nullptr,&dispatched),std::invalid_argument);
+    EXPECT_FALSE(dispatched);
+    ASSERT_EQ(http::requests.size(),1u);
+}
+struct DeleteCase {const char *name;std::string body;long confirm;bool valid;};
+class HdfsDelete : public HdfsContract,public testing::WithParamInterface<DeleteCase> {};
+TEST_P(HdfsDelete, FalseDeleteRequiresIndependentAbsenceConfirmation) {
+    WebHdfsReader reader("http://namenode:9870","warehouse");
+    const auto &value=GetParam();http::responses.push_back({200,value.body});
+    if(value.confirm) http::responses.push_back({value.confirm});
+    if(value.valid) EXPECT_NO_THROW(reader.delete_result(uri));
+    else EXPECT_THROW(reader.delete_result(uri),std::invalid_argument);
+    EXPECT_NE(http::requests[0].url.find("recursive=false"),std::string::npos);
+    EXPECT_EQ(http::requests.size(),value.confirm?2u:1u);
+}
+INSTANTIATE_TEST_SUITE_P(DeleteConfirmation,HdfsDelete,testing::Values(
+    DeleteCase{"True","{\"boolean\":true}",0,true},DeleteCase{"FalseAbsent","{\"boolean\":false}",404,true},
+    DeleteCase{"FalseExists","{\"boolean\":false}",200,false},DeleteCase{"InvalidBody","{\"boolean\":null}",0,false}),
+    [](const testing::TestParamInfo<DeleteCase> &value){return value.param.name;});
+struct StatusCase {const char *name;std::string body;};
+class HdfsStatus : public HdfsContract,public testing::WithParamInterface<StatusCase> {};
+TEST_P(HdfsStatus, RejectsUnusableStatusWithoutProducingIdentity) {
+    WebHdfsReader reader("http://namenode:9870","warehouse");http::responses.push_back({200,GetParam().body});
+    EXPECT_THROW(hdfs_detail::stat(reader,uri),std::runtime_error);
+}
+INSTANTIATE_TEST_SUITE_P(StatusValidation,HdfsStatus,testing::Values(
+    StatusCase{"InvalidJson","not json"},StatusCase{"Duplicate","{\"FileStatus\":{},\"FileStatus\":{}}"},
+    StatusCase{"Directory","{\"FileStatus\":{\"type\":\"DIRECTORY\",\"length\":0,\"modificationTime\":0}}"},
+    StatusCase{"Negative","{\"FileStatus\":{\"type\":\"FILE\",\"length\":-1,\"modificationTime\":0}}"},
+    StatusCase{"Fractional","{\"FileStatus\":{\"type\":\"FILE\",\"length\":1.5,\"modificationTime\":0}}"},
+    StatusCase{"Overflow","{\"FileStatus\":{\"type\":\"FILE\",\"length\":18446744073709551615,\"modificationTime\":0}}"}),
+    [](const testing::TestParamInfo<StatusCase> &value){return value.param.name;});
+TEST_F(HdfsContract, MetadataReadVerifiesIdentityBeforeAndAfterExactRange) {
+    HdfsReadSession session("http://namenode:9870","warehouse");
+    status_response();status_response();http::responses.push_back({200,"abc"});status_response();
+    EXPECT_EQ(session.read_metadata(uri),"abc");
+    EXPECT_EQ(session.stats().status_requests,3u);
+    EXPECT_EQ(session.stats().range_bytes,3u);
+}
+TEST_F(HdfsContract, MetadataMutationAfterReadRejectsBorrowedBytes) {
+    HdfsReadSession session("http://namenode:9870","warehouse");
+    status_response();status_response();http::responses.push_back({200,"abc"});
+    http::responses.push_back({200,"{\"FileStatus\":{\"type\":\"FILE\",\"length\":3,\"modificationTime\":8,\"fileId\":9}}"});
+    EXPECT_THROW(session.read_metadata(uri),std::runtime_error);
+}
+TEST_F(HdfsContract, RegisteredLocationsReuseIdentityAndRejectReceiptMismatch) {
+    HdfsReadSession session("http://namenode:9870","warehouse");status_response();
+    const auto location=session.location(uri,3);
+    EXPECT_NE(location,uri);
+    EXPECT_EQ(session.location(uri,3),location);
+    EXPECT_THROW(session.location(uri,4),std::runtime_error);
+    EXPECT_EQ(http::requests.size(),1u);
+    session.request_stop();
+    EXPECT_THROW(session.location(uri),Cancelled);
+}
+TEST_F(HdfsContract, NativeFilesystemBoundsAndCloseAreCheckedBeforeBackendAccess) {
+    lemo::HdfsFileSystem filesystem;
+    class Backend final : public HdfsReadBackend {
+    public:
+        hdfs_detail::Status stat(const std::string &) override {return {3,7,"9"};}
+        void read_range(const std::string &,uint64_t offset,void *buffer,uint64_t count) override {std::memcpy(buffer,"abc"+offset,count);}
+        void request_stop() noexcept override {}
+        HdfsReadStats stats() const noexcept override {return {};}
+    };
+    auto state=std::make_shared<lemo::State>(std::make_unique<Backend>());
+    const std::string capability="hdfs://lemo-scan-test/0.parquet";
+    filesystem.registry->entries.emplace(capability,lemo::Route{state,{uri,{3,7,"9"}}});
+    auto handle=filesystem.OpenFile(capability,duckdb::FileFlags::FILE_FLAGS_READ,nullptr);
+    char bytes[4]{};
+    EXPECT_EQ(filesystem.Read(*handle,bytes,2),2);
+    EXPECT_EQ(std::string(bytes,2),"ab");
+    EXPECT_EQ(filesystem.SeekPosition(*handle),2u);
+    EXPECT_EQ(filesystem.Read(*handle,bytes,2),1);
+    EXPECT_EQ(bytes[0],'c');
+    EXPECT_THROW(filesystem.Read(*handle,bytes,1,3),std::runtime_error);
+    EXPECT_THROW(filesystem.Seek(*handle,4),std::runtime_error);
+    filesystem.Seek(*handle,0);
+    EXPECT_EQ(filesystem.GetLastModifiedTime(*handle).value,7000);
+    handle->Close();handle->Close();
+    EXPECT_THROW(filesystem.GetFileSize(*handle),std::runtime_error);
+    EXPECT_THROW(filesystem.OpenFile(capability,duckdb::FileFlags::FILE_FLAGS_WRITE,nullptr),std::runtime_error);
+}
+TEST_F(HdfsContract, FingerprintUsesKnownDigestAndCancellationDoesNotEraseCapability) {
+    HdfsReadSession session("http://namenode:9870","warehouse");
+    status_response();status_response();http::responses.push_back({200,"abc"});status_response();status_response();
+    unsigned checks=0;const auto receipt=session.fingerprint(uri,3,[&]{++checks;});
+    EXPECT_EQ(receipt.sha256,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    EXPECT_EQ(checks,2u);
+    struct Stop{};
+    EXPECT_THROW(session.fingerprint(uri,3,[]{throw Stop{};}),Stop);
+    EXPECT_NO_THROW(session.location(uri,3));
+}
+TEST_F(HdfsContract, SessionDestructionRevokesCapabilitiesInConfiguredEngine) {
+    DuckDBExecutor executor((root_/"spill").string());std::string location;
+    {
+        HdfsReadSession session("http://namenode:9870","warehouse");
+        status_response();location=session.location(uri,3);session.configure(executor);session.configure(executor);
+    }
+    EXPECT_THROW(executor.query("SELECT * FROM read_blob("+sql_string(location)+")"),std::exception);
+    EXPECT_EQ(http::requests.size(),1u);
+}
+TEST_F(HdfsContract, ReadOutputRejectsChangedSizeBeforeFetchingAnyBytes) {
+    environment_.set("LEMO_STORAGE_HDFS_WEB_ENDPOINT","http://namenode:9870");environment_.set("LEMO_STORAGE_HDFS_AUTHORITY","warehouse");
+    status_response();char bytes[3];
+    EXPECT_THROW(read_hdfs_output(uri,4,0,bytes,3),std::runtime_error);
+    ASSERT_EQ(http::requests.size(),1u);
+    EXPECT_EQ(http::requests[0].method,"GET");
+}
+}
+int main(int argc,char **argv) {lemo::test::initialize_googletest(argc,argv);return RUN_ALL_TESTS();}

@@ -332,6 +332,14 @@ std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_m
     const auto input=rdd.parent()->region()->output(),output=rdd.region()->output();
     const auto ordering=rdd.parent()->region()->output_ordering();
     if(ordering.empty() || output.empty())return {};
+    const bool refines_filter=filter && !same_attributes(input,output);
+    if (refines_filter) {
+        const auto cutoff=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(rdd.parent());
+        if (!cutoff || !cutoff->phase_binding() || cutoff->phase_binding()->scope()!=NativeTakeOrderedScope::Final)
+            return {};
+        qualify_take_ordered_final_output(*cutoff);
+        qualify_native_filter_nullability(*filter,*cutoff);
+    }
     std::vector<std::optional<uint32_t>> mapping(output.size());
     for(size_t i=0;i<output.size();++i) {
         c::Expression::Ptr expression=filter?c::Expression::Ptr(output[i]):c::Expression::Ptr(project->project_list().at(i));
@@ -341,12 +349,13 @@ std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_m
         const int32_t index=c::AttributeSeq(input).index_of(reference->expr_id());
         require(index>=0 && size_t(index)<input.size(),"ordered local direct reference has no actual input occurrence");
         const auto &actual=input[size_t(index)];
-        if(filter && output[i]->nullable()!=actual->nullable())return {};
-        require(same_key_reference(*reference,*actual),"ordered local direct reference differs from its actual input occurrence");
+        const bool tightened=refines_filter && actual->nullable() && !output[i]->nullable();
+        if ((refines_filter && size_t(index)!=i) ||
+            (filter && output[i]->nullable()!=actual->nullable() && !tightened)) return {};
+        const c::AttributePtr bound=tightened?reference->with_nullability(true):c::AttributePtr(reference);
+        require(same_key_reference(*bound,*actual),"ordered local direct reference differs from its actual input occurrence");
         const auto normalized=output[i]->with_name(actual->name())->with_expr_id(actual->expr_id())->with_qualifier(actual->qualifier());
-        // Do not change an existing ValueId's nullable or annotation contract.
-        // Filter refinement and metadata-changing aliases retain the old path.
-        if(!normalized->fast_equals(*actual))return {};
+        if (!(tightened?normalized->with_nullability(true):normalized)->fast_equals(*actual)) return {};
         mapping[i]=uint32_t(index);
     }
     for(const auto &order:ordering) {

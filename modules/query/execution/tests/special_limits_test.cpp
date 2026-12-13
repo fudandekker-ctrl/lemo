@@ -181,13 +181,21 @@ void strategy_shapes() {
     auto tail = cast<e::CollectTailExec>(one(*special, answer(make<c::Tail>(integer(4), relation))));
     check(tail && tail->limit() == 4, "root Tail selects CollectTail"); deferred(tail->child(), relation);
     deferred(one(*special, answer(relation)), relation);
-    const c::Expression::Children invalid{make<c::Literal>(d::Value::BIGINT(5)),
+    const auto folded_count=make<c::Literal>(d::Value::BIGINT(5));
+    const auto folded_topk=cast<e::TakeOrderedAndProjectExec>(one(*special,c::Limit::apply(folded_count,sort)));
+    check(folded_topk && folded_topk->limit()==5,"folded BIGINT Limit selects the exact TopK bound");
+    const auto folded_offset=cast<e::CollectLimitExec>(one(*special,answer(make<c::Offset>(folded_count,relation))));
+    check(folded_offset && folded_offset->offset()==5,"folded BIGINT Offset keeps its exact skip");
+    const auto wide_tail=make<c::Tail>(folded_count,relation);
+    deferred(one(*special,answer(wide_tail)),wide_tail);
+    const c::Expression::Children invalid{make<c::Literal>(d::Value::BIGINT(int64_t{INT32_MAX}+1)),
+        make<c::Literal>(d::Value::BIGINT(-1)), make<c::Literal>(d::Value(d::LogicalType::BIGINT)),
         make<c::Literal>(d::Value::DOUBLE(5)), make<c::Literal>(d::Value::SMALLINT(5)),
         make<c::Literal>(d::Value("5")), make<c::Literal>(d::Value(d::LogicalType::INTEGER)),
         k, make<c::Add>(integer(2), integer(3))};
     for (const auto &value : invalid) {
         for (LP logical : std::vector<LP>{c::Limit::apply(value, sort), make<c::Offset>(value, relation), make<c::Tail>(value, relation)}) {
-            check(special->apply(logical).empty(), "SpecialLimits does not cast or evaluate non-INTEGER/nonliteral counts");
+            check(special->apply(logical).empty(), "SpecialLimits does not evaluate expressions or narrow unsupported counts");
             deferred(one(*special, answer(logical)), logical);
         }
     }

@@ -24,6 +24,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
@@ -342,8 +343,7 @@ SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan, bool at_shuffle
                 access.cast<const c::AttributeReference>(args[0]) && access.cast<const c::Literal>(args[1]) &&
                 !args[1]->nullable()) ||
                 (is_null && access.cast<const c::AttributeReference>(is_null->child())) ||
-                (!access.cast<const c::AttributeReference>(key) && key->resolved() &&
-                    key->deterministic() && !key->throwable());
+                (!access.cast<const c::AttributeReference>(key) && native_join_key_can_be_materialized(key));
         };
         const auto needs_slots = [&](const SparkPlan::Expressions &keys) {
             return std::any_of(keys.begin(), keys.end(), requires_slot);
@@ -682,10 +682,15 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             const auto expression=access.cast<const c::WindowExpression>(alias->child());
             const auto function=expression->window_function();
             const auto aggregate=access.cast<const c::AggregateExpression>(function);
+            // The frame group owns FILTER and its arguments. Hoisting an
+            // argument would run it for rows the predicate rejects.
+            if (aggregate && aggregate->filter()) continue;
             const auto native=aggregate?access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
             const auto nth=access.cast<const c::NthValue>(function);
             const auto navigation=access.cast<const c::LeadLag>(function);
             if(access.cast<const c::RankingWindowFunction>(function))continue;
+            const auto window_function=access.cast<const c::WindowFunction>(function);
+            if (window_function && window_function->keeps_arguments_in_frame()) continue;
             const c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):navigation?c::Expression::Ptr(navigation):c::Expression::Ptr(native);
             if(!value_function)throw UnsupportedNativePreparation("Window frame splitting requires its bound native function family");
             const auto original=value_function->children();
@@ -913,6 +918,17 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
 }
 SparkPlan::Ptr prepare_native_shuffle_join_keys(const SparkPlan::Ptr &plan) {
     return materialize_join_keys(plan, true);
+}
+bool native_join_key_can_be_materialized(const catalyst::Expression::Ptr &key) {
+    if (!key || !key->resolved() || !key->deterministic()) return false;
+    if (!key->throwable()) return true;
+    const auto cast = catalyst::CurrentAccess::get().cast<const catalyst::Cast>(key);
+    // DuckDB conservatively marks decimal casts as throwable. Only this
+    // key projection may use the already bound default, lossless widening.
+    return cast && cast->data_type().id() == duckdb::LogicalTypeId::DECIMAL &&
+        cast->binding_matches_input() && cast->native_binding()->safe_numeric_widening &&
+        cast->native_binding()->consistent && !cast->native_binding()->volatile_expression &&
+        !cast->child()->throwable();
 }
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null native expression-key input");

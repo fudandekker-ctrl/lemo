@@ -33,7 +33,7 @@
 
 故障、性能/容量、物理多机和外部系统互操作是专项维度，不是第四层。故障状态转换可在 UT 验证，运行中输出补算在 IT 验证，客户端观察失败与后续可用性在 E2E 验证。规模测试说明真实或模拟成员、实际计算负载和资源约束；本机多 Worker 不证明物理多机，模拟对象存储不证明真实服务互操作。
 
-UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、进程数或耗时。测试框架、部署脚本、文档检查归工程保障，按其自身边界验证，不计作 SQL 产品行为覆盖。层次之外分别描述所属行为、故障/容量等专项、依赖环境及资源成本；现有标签不能表达的属性先在场景说明中明确，不假称已有自动选择能力。
+UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、进程数或耗时。测试框架、部署脚本等工具的行为测试同样按其自身边界归 UT/IT/E2E，并保留 tooling 责任域，不计作 SQL 产品行为覆盖。静态依赖、编译/链接 API 合同、来源一致性与文档检查归 `check`；它是工程检查类别，不是第四种行为测试层级。混合入口以其主要承诺分类，保留原有附带断言，不据 API 冒烟检查宣称完整运行能力。层次之外分别描述所属行为、专项、依赖环境及资源成本。
 
 单元可以是函数、类或内聚组件。UT 隔离不属于被测单元的协作者；真实 DuckDB、SQLite 或本地文件作为单元实现依赖时，不单凭其存在判为 IT。IT 被验收交接的双方使用生产实现，交接范围之外的依赖可以受控替代。多个生产组件在同一进程组合可以是 IT；启动多个 Worker 但手工提交内部计划仍属于 IT，不能替代正式入口的 E2E。
 
@@ -103,23 +103,87 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 | 步骤 | 作者与评审核对项 |
 |---|---|
-| 选层级 | 说明要保护的契约和调用边界，按[分层原则](#按边界分层)选择 UT、IT 或 E2E。独立的工具与部署检查归工程保障 |
+| 选层级 | 说明要保护的契约和调用边界，按[分层原则](#按边界分层)选择 UT、IT 或 E2E；静态、编译/链接和来源检查归 check。工具行为同样按边界分层，责任域独立声明 |
 | 定入口与 case | 一个入口组织一类相关行为。每个可独立判定的变体拥有稳定 ID，自己建立所需状态并负责清理。依赖同一会话、事务或故障状态的完整流程保留为一个 case。评审检查只运行该 case 时的准备、断言和收尾是否完整 |
-| 写断言 | 从契约、固定预期或独立参考取得 expected，同时核对适用的错误、无副作用和清理边界。新增 C++ UT 与 IT 接入 GoogleTest，新增 E2E 接入 pytest。非 C++ UT 沿用其语言框架，并在注册检查中按入口声明 |
-| 注册 | 在所属模块登记入口、层级、责任域和资源类别。GoogleTest 登记逐 case XML，E2E 使用 pytest 包装器并登记具名 case，或使用原生 pytest 的具名节点。既有非标准框架入口按名称保留迁移例外，新增入口遵循当前规则 |
+| 写断言 | 从契约、固定预期或独立参考取得 expected，同时核对适用的错误、无副作用和清理边界。C++ UT/IT 接入 GoogleTest，Python 行为测试、E2E 和 check 接入 pytest。其他语言工作流由统一框架启动，保留原生断言 |
+| 注册 | 在所属模块登记入口、层级或 check 类别、责任域和资源类别。GoogleTest 登记逐 case XML；pytest 登记具名节点或完整工作流 case。C++ UT/IT 不保留历史框架例外；包装场景必须如实说明报告粒度 |
 | 自检与交付 | 先用正式 runner 的 `--suite all --list` 检查源码注册，再按授权选择受影响的入口和代表性 case。核对 HTML 顶部入口数和 case 数、逐 case 结果及原始证据。若仅获准修改，注明未执行的验证 |
 
 仓库的 `Validate test registration` 检查在 PR 和推送到 `main` 时运行源码注册检查。正式 runner 也检查选中入口的实际 CTest 注册及逐 case 结果。CMake 配置检查层级、责任域和资源声明。GitHub 是否阻止未通过检查的 PR 合入取决于目标分支的保护配置。评审负责判断分层、case 独立性和断言有效性。
 
+### 非 C++ UT 与辅助入口
+
+`console_diagnostics` 由 pytest 收集原有 unittest case；`hudi_adapter_unit` 由 pytest 启动原 Java UT 工作流。所有辅助入口均经 pytest 执行，保留其依赖准备和外层超时；`membership_remote`、`scheduler_remote`、`resident_binding`、`repository_downloads_python` 需要保持原 SDK Python 或验证解释器自身，因此由 pytest 启动原 managed-Python unittest 工作流，各按一个工作流 case 报告。`run_e2e_pytest.py` 是共用的 pytest 执行和报告适配器，文件名不决定层级或 check 类别。C++ UT 的既有场景断言保留在进程内函数，由具名 GoogleTest case 直接调用；CTest 用过滤器保持原入口粒度。
+
+纯编译/链接合同的 fixture 继续独立构建，保留原 `static_assert` 和依赖闭包检查，由 pytest 启动原二进制并记录退出结果，不为报告接入向其链接 GoogleTest。真实 CLI 行为由 pytest 启动原工作流。`--suite check` 选择工程检查；`--suite tooling` 保留历史工程范围，可包含多个行为层级和 check，不作为层级标签。历史 engineering 报告仍可展示。源码接入不代表编译、收集或运行验收。
+
+普通测试执行按 UT → IT → E2E 分阶段串行，check 独立放在最后；同层跨 main、metadata 和辅助入口完成后再推进，层内保留资源约束和并发。具体执行及失败处理见[统一入口](runner.md#选择范围与模式)。工程工具的 UT/IT 仍不计作 SQL 产品行为覆盖。
+
 ### IT 框架与报告
 
-GoogleTest 是新增和迁移 IT 的标准框架。按可独立判定的交接行为注册具名 case，并由 runner 汇总每个 case 的结果。CTest 继续管理测试入口、资源及进程隔离，IT 外层超时统一为 300 秒。依赖既有脚本或独立进程的 IT 可由 GoogleTest 启动整个具名场景，保留原参数、故障注入、网络及外部服务夹具。此类报告按场景计数，场景内的多条断言共用一个结果。经正式 Spark SQL CLI 执行并校验公开行为的场景归 E2E。
+GoogleTest 是新增和迁移 C++ IT 的标准框架；Python IT 使用 pytest。按可独立判定的交接行为注册具名 case，并由 runner 汇总每个 case 的结果。CTest 继续管理测试入口、资源及进程隔离，IT 外层超时统一为 300 秒。依赖既有脚本或独立进程的 IT 可由 GoogleTest 启动整个具名场景，保留原参数、故障注入、网络及外部服务夹具。此类报告按场景计数，场景内的多条断言共用一个结果。经正式 Spark SQL CLI 执行并校验公开行为的场景归 E2E。
+
+IT 共享夹具只复用基础输入、oracle 和 Worker，不共享场景的 planning heap、查询或输出目录。场景之间必须确认计算/排队/退休任务已退出、固定输入未变、查询清理没有未确认交接；失败或清理状态未知时停止复用。原 GoogleTest 具名结果、CTest 资源预算和超时继续保留。当前准入及开关见[runner 的 IT 共享夹具](runner.md#aqe-it-shared-fixture)。
+
+IT 夹具复用的逐项决策由[全量台账](it-fixture-reuse.json)维护，包含普通注册、显式专项和辅助工具 IT。每项保留入口、源文件摘要、核查状态、共享/独立/已有复用/无重复准备的决策及理由。`python3 scripts/it_fixture_inventory.py --refresh` 只读取源码注册并刷新库存，不准备环境或运行测试；未变项目保留结论，源码或已登记共享依赖变化标为需复核，入口消失必须显式处理。无参数只显示台账统计。核查、代码完成、独立静态审查与运行验证分开记录；本轮按用户要求不编译、不执行测试。
 
 ### E2E 框架与报告
 
 E2E 使用 pytest 注册和执行具名用例。可独立执行的输入用稳定 ID 参数化，共享状态的完整业务流程按一个用例记录。现有入口由 pytest 启动其原工作流，因此一个入口可先提供一个工作流级用例结果。CTest 保留原入口、资源约束和外层超时，runner 汇总 GoogleTest 和 pytest 的用例结果到同一个 HTML。
 
 pytest 随本次报告保存 JUnit XML。执行期间保留选集与结果检查点。进程提前结束时，已完成用例保留结果，进行中的用例标记为中断失败，尚未开始的用例计为未执行。准备、断言或清理失败应保留对应阶段和原始日志。
+
+
+#### 共享环境与 case 隔离
+
+Iceberg 普通 SQL DDL 中已逐项核查的 CREATE 与 ADD COLUMN 准入拒绝场景使用本轮 pytest session 拥有的共享环境，准入清单见 [iceberg_shared_cases.py](../../scripts/iceberg_shared_cases.py)，本地、模拟 HDFS 与真实 HDFS 按不同环境配置隔离。事务拒绝场景显式回滚；并发发布、崩溃与恢复场景保持独立，继承和权限只接纳下述明确复位的白名单。共享组沿原 PostgreSQL、Master、Worker 和 Metadata 入口启动，调用原拒绝断言；每个 case 使用新 PG 连接，前后核对 PG 对象、Catalog 表及 operation 基线，并确认读取作用域排空、服务存活和故障开关复位。单独选择一个 case 也会自行准备环境，不依赖其他 case 的执行顺序。
+
+Iceberg 分区静态/类型裁剪、多字段分区布局/拒绝/裁剪、分区键操作，以及 COW 准入、绑定、显式事务拒绝和零行写入的受审 case 也使用同一共享宿主。逐项清单与准备分组见 `SHARED_ICEBERG_READ_GROUPS`；本地/模拟 HDFS/真实 HDFS、扩展路径与完整启动参数仍分别隔离。只有准备过程完全相同的类型组合并组，带额外数据准备的 BIGINT、day instants 等保留各自基线。建表、种子写入和原准备断言只执行一次，执行路径调用原 case 断言；每项新 PG 连接，分别检查 Master 查询、Worker 容量/身份及活动读取租约排空。日志断言仍从真实服务日志的本次偏移读取，逐 case 证据另存独立目录。
+
+普通 Iceberg 读取中的 EXPLAIN 准入、越界裁剪、命中读取与事务内写入拒绝也通过上述宿主执行，独立路径与共享路径调用相同断言。EXPLAIN 保留空表种子，另外三项共用一次真实追加后的固定种子；三种存储拓扑各自隔离。空表组当前每种拓扑只有一项，不据接入共享宿主宣称减少启动次数；已追加种子组可在同一入口内复用；按既有执行顺序遇到独立场景仍关闭宿主，之后需要重新准备，不为复用重排测试。每项使用新连接，事务拒绝显式回滚，越界裁剪仍检查实际扫描文件数；普通真实 HDFS 保留 Metadata 的合法 IO，Master 原生读取组的禁止 Metadata WebHDFS 断言仍只适用于对应配置。真实追加及重启恢复场景保持独立，运行安全性与耗时收益尚待实际验证。
+
+读取执行失败、Begin 回复丢失、End 回复丢失三类场景也复用已追加种子组；沿用原错误／aborted 事务增长／故障消费断言，随后执行相同的完整状态及租约排空检查。故障未消费、历史未终结或清理未知时退出宿主，不接续下一项。旧版 Master 文件列表读取兼容检查使用独立三次追加种子，并保留实际三文件及兼容分支触发断言；本地与真实 HDFS 分开，其组内目前每种拓扑只有一项，不宣称减少启动次数。重启、GC、持有读取并推进快照的场景不准入。新增路径仅完成静态核对，未运行验证。
+
+Iceberg 另有 16 个局部 DDL case（含三种拓扑共 48 执行项）复用固定种子：DROP 拒绝/锁、ADD COLUMN 读者/Portal、CREATE 权限及继承拒绝分别分组。原断言不变，只有种子准备执行一次；继承拒绝保留真实父表。每项关闭连接并排空后检查完整 PG 目录，角色授权按本夹具精确名称 DROP OWNED/DROP ROLE；事件触发器、FDW/server、约束/触发器、角色成员关系也纳入已有 PG 快照，不通过清空 Catalog 记录复位。准备、断言、清理或基线失败均退出宿主；组内单项不宣称减少启动次数。
+
+[Iceberg 读取夹具](../../scripts/iceberg_read_environment.py)核对 PG 对象/映射、Catalog 全表逻辑记录和已登记对象内容摘要。已释放 pin 可以被正常回收；已有终态读取事务及固定表身份对应的读取历史必须保持原记录，新增读取也须终结并指向固定元信息；零行写入仅允许新增相互匹配、已 committed、保持原表头的 unchanged-write/result 回执，DELETE 行数必须为零，已有回执不能被改写。零行执行若登记了空 Attempt，只允许与本次 unchanged-write 对应、文件数为零且未确认物理文件的 namespace/Attempt/inventory 记录；上传记录等其他表不豁免。对象摘要只读取已确认内容的文件及表头，不把负 bytes 的预留 namespace 当成文件。其余持久状态变化、未释放读取、服务异常和故障开关未复位均停止共享；不通过删除 Catalog 历史来伪造复位。零行回执依据现有 `record_unchanged_write` / `finish_write` 合同，未改变产品提交机制。文件摘要检查属于 fixture 成本，不能当作查询纯执行耗时或直接宣称整体提速。
+
+Resident 的核心查询、类型、参数、标量、Join、作用域、排序、集合操作、窗口、RANGE、COUNT、聚合、Grouping Sets、窗口值、ordered EXISTS 及只读 Portal helper 场景通过 [resident_shared_cases.py](../../scripts/resident_shared_cases.py) 准入，共享只读数据及服务，每个 case 使用新 PG 会话、新 DuckDB oracle cursor 与独立证据目录；会话参数、PREPARE 和计数断言不跨 case 继承。case 前后等待 Master 活动查询以及所有共享 Worker 的 running/queued 排空，服务异常或排空超时则退出共享组。CLI 策略重放使用 case 独立目录；原断言及运行计划观察完成后显式释放 CLI 查询，等待基础与策略 Master/Worker 排空，再关闭该 case 的额外策略服务，只保留基础环境。上述家族中的权限/取消检查、来源映射改变及其分组别名明确排除；其他 resident 家族继续独立，不能仅凭 SQL 为 SELECT 就推定可复用；权限、来源目录改变、故障注入、取消和冷启动断言均须另查状态边界。Spark CLI 的既有 session 只读夹具保持原样。
+
+Resident 的条件表达式/DECIMAL 聚合、ANY/ALL 量化子查询、GROUPS/EXCLUDE 窗口帧也复用同一共享会话宿主，原断言集中在 [只读场景 helper](../../scripts/pg_resident_read_cases.py)，独立路径调用同一 helper。三个家族保留原两 Worker 准备与注册等待，每项新会话重设 `search_path=business,pg_catalog,public` 和 `lemo.query_partitions=3`；未套用其他 native helper 的五分区配置。数据和 DuckDB 数据库准备一次，逐 case 新建 oracle cursor，前后排空并保留独立证据目录。
+
+原生序列生成器、LAG/LEAD、延迟 offset/default 求值、FIRST/LAST/NTH_VALUE、PERCENT_RANK/CUME_DIST 与表达式关联子查询的普通 case 也调用上述 helper 和共享宿主，权限变更 case 及其分组别名明确排除。生成器保留原单 Worker、五分区设置；其余这些家族保留两 Worker、三分区及原 search_path。表达式关联子查询复用未加载 lemo 扩展的 PostgreSQL oracle 服务，每项新建 oracle 连接并执行同一临时 `items` 表准备，独立保存 evidence；成功或失败都关闭该连接并恢复闭包引用，PREPARE、会话设置与临时对象不跨 case 继承。嵌套 DISTINCT slice、派生表/CTE slice demand、slice 组合审计、常量/参数 slice 和全局聚合 slice 的准入 case 复用同样的新 oracle 会话准备；审计场景保留原记录语义，不改成全部 SQL 必须成功。参数 slice 的 `cached_column_revoke` 创建角色并修改授权，明确保留独立。
+
+额外的 Resident 普通查询、Describe、参数、Join USING、DISTINCT ON、排名、decimal、来源固定的前端边界、扩展描述符与 PG oracle 子查询也按逐 case 准入表共享。新增 ID 集中在 `SHARED_RESIDENT_READ_CASES`，未列出的别名和未来 case 不自动进入；断言集中在 [额外只读 helper](../../scripts/pg_resident_additional_read_cases.py)，独立路径调用同一段原断言。PG oracle 沿用新参考连接及临时表隔离；原三/五分区设置留在原归属位置，不统一覆盖。读取宿主不会复用修改授权、来源映射、公共对象定义或杀进程的场景。普通 window/relation/value 入口保留环境结束时的 peer Worker drain；case 连接关闭负责会话设置复位。独立完整工作流继续保留 Q96 参考结果及 extension/UDF 的闭包交接；backend 重连显式更新调用方连接引用。
+
+Resident 专项读取也沿同一宿主接入：分布式生成/Limit/Order/TopN/聚合/子查询/集合/全局与分区窗口、优化器和统计选项、AQE Portal、惰性聚合需求、窗口初始化及日历参数场景，保留原开关组合、输入规模和运行计划断言。CLI 策略服务仍按 case 创建、观察后释放；服务日志目录与 case 证据目录明确区分，避免拿到别项的日志或错查空目录。aggregate-demand 的环境停止动作由独立路径回调或共享环境总收尾负责，不在共享 case 内关闭 PG。生成器的已见 Stage 集合按 case 初始化，不依赖别的分支先赋值。
+
+GUC 五项复用原单 Worker 的早期会话夹具，不为了接入宿主继续执行后面的来源绑定。事务链的两个 oracle case 使用独立配置身份，只给这两个 case 准备同一 PG oracle 服务，逐项新参考连接并重做原参考断言；其他生命周期场景不附带该服务。普通局部 view/schema/procedure、扩展 handler 与来源 DDL 复位场景使用原清理断言，前后核对 [PG 目录基线](../../scripts/resident_fixture_state.py)；ACL 通过 PostgreSQL 默认权限及 JSON 元素排序比较语义，角色、对象身份、定义及映射不能跨 case 改变。SQL UDF 每项仍准备并检验原定义，关闭 case 连接后仅删除明确列出的夹具函数/sequence，再核对基线；不重写公共对象、绕过依赖或用 CASCADE 隐藏污染。失败或清理/基线未知时停止共享，未准入的 ACL、取消、进程故障、冷启动及动态 probe 编译场景继续独立。
+
+Resident Catalog 的 13 项具名准入按初始、推进快照、改名、非法文本、超宽行五种种子隔离，新增 9 项调用与独立路径相同的 [RPC/映射/结果断言](../../scripts/pg_catalog_extra_cases.py)。每项新 PG 连接，保留原批次配置和错误、重放、取消断言；关闭后核对 PG 目录、代理故障消费、双 Catalog 逻辑记录、源文件摘要、服务及查询/Worker 排空。映射改名和 source 选项由原 finally 恢复；快照/schema 推进及删除重绑本身继续独立。
+
+基础整数、时间、时间戳、BLOB 与 UUID 的普通类型 case 使用相同只读 helper；来源映射修改和单独注册的协议专项继续独立。Resident 会话组准入原 77 项 `check_session_behavior` 检查，以及逐项列出的 270 项协议、事务、参数、Explain 和 cursor 检查；每项新连接，DuckDB 固定视图只准备一次，逐项新建 cursor。生命周期 helper 区分服务真实目录与 case 证据目录，Explain 无派发检查仍读取真实 Master 日志；对象/授权修改、动态 probe 编译、取消和进程故障继续独立。
+
+Internal 在原生与兼容模式分别共享 6 项只读/拒绝检查，另加原生结果类型检查；新增 probe/Describe 与约束/trigger 拒绝沿用原断言，前后检查完整 PG、Catalog 逻辑记录和 warehouse 文件摘要。probe 的原准备命令及编译行为保留在实际 case 执行内，使用独立 case 目录；本次修改和静态核对未执行该命令。Console 9 项观察/编译/拒绝检查复用服务，外部 PG 执行关闭连接后沿用 Iceberg 终态读取历史校验，固定对象和非读取 Catalog 状态不变；每项开始记录当前已确认读取历史，原八项仍要求自身不新增读取事务。等待读取事务终结、pin 释放及 Master/Worker 排空后检查 manifest 与对象摘要。Web 查询历史、结果保留/下载租约等其余专项继续独立。
+
+Spark INSERT 的 23 项准入拒绝及 8 项成功写入通过 [共享 writer 适配器](../../scripts/spark_sql_shared_writer.py) 使用原 pytest 资源生成器。拒绝与成功为不同环境配置，切换先关闭；只准备本次选中的成功 case。成功项各有独立命名空间、四张目标表及同输入的来源别名，每次 CLI 用正式 `USE` 切换后执行未改写的原 SQL/断言。该 case 的授权来源/写目标只包含本命名空间；重复选择同一成功 case 时重建环境，不沿用已写数据。
+
+成功写入前后仍排空 Master、双 Worker 并核对成员身份；[持久状态检查](../../scripts/spark_sql_write_state.py)保持既有 Catalog 历史和 warehouse 字节不变，只允许当前四张表推进，以及归属它们且已 committed 的新 operation 增加回执、文件和引用记录。跨 case 表头/引用、未决写入、未知表变动和不属于本次 operation 的新文件均停止共享；固定源文件另外核对摘要。记录不删除，其他成功 case 的状态不能被“清空复位”。schema/所有权依据 `modules/catalog/metastore/src/catalog.cpp`，operation 目录依据 `modules/catalog/transaction/src/internal_operations.hpp`；未改变产品提交或恢复机制。共享过程保留原 timeout、两 Worker、故障强度与单项报告；call 失败后关闭当前环境，清理未知阻止替代启动。新增成功路径只完成静态适配，未编译、运行或证明提速。
+
+当前继续独立的边界包括：
+
+| 场景 | 隔离依据 |
+|---|---|
+| Resident 权限变更、取消、未准入生命周期、故障恢复及冷启动检查 | 会改变角色/ACL、服务或查询生命周期，不能只用新连接恢复基线 |
+| 其他尚无受审逐 case 复位入口的 Resident 专项 | 维护跨语句状态；目前不进入共享准入，不把尚未适配等同于永久不能共享 |
+| Iceberg 正向 DDL/DML、未准入继承/权限/锁、并发、快照与故障恢复 | 会改变 PG 对象、Catalog/operation、文件或服务状态；当前共享基线要求这些状态不变 |
+| Internal 写入、resident catalog 的其余场景、external catalog 与未准入 console 专项 | 含提交/快照推进、目录或持久回执、响应丢失、Web 会话/保留策略等状态；没有覆盖这些状态的共享复位合同，继续原独立入口 |
+
+上述新增路径仅完成静态核查，未编译、运行或证明性能收益。这些是当前准入边界，不是“三层之外”的新测试类别，也不改变 UT/IT/E2E 分类。未准入路径保留原准备和断言；后续扩大须核对实际 case，而非仅按入口名称归类。
+
+环境按完整启动命令区分，只在本轮夹具中复用，不接管其他任务或历史运行的服务。根据实际收集的下一项判断最后一次使用，在该 case 的预算内关闭环境；进入独立场景或不同配置前也确认旧环境已关闭，避免额外占用未计账的服务资源。case 失败后退出该环境；只有原夹具确认清理完成才能重新创建，清理未知时阻止后续复用或替代启动，并保留现场。pytest session 结束负责兜底关闭；关闭失败仍作为失败报告。每项保留原 case ID、断言及单一超时预算，启动和执行不能各获得一份完整超时。
+
+`LEMO_E2E_SHARED_ENVIRONMENTS=0` 可显式选择原独立环境路径，用于同制品、同参数的对照。共享路径的启动和关闭记录于 pytest 证据目录内的 `e2e-shared-*/environment.json`，工作进程输出保存为同目录 `worker.log`。Iceberg、共享 resident 和 Catalog 场景目录的 `timing.json` 记录准备、服务启动、PG 初始化与 bootstrap、来源绑定、执行及清理区间；共享 case 的准备、断言和清理分项另存 Iceberg 的 `shared-cases/<case>.json` 或 resident 的 `shared-cases/<case>/timing.json`。报告通过 case properties 链接这些记录。首次 case 的 pytest 墙钟包含环境获取成本，共享组启动时间和逐 case 时间存在包含关系，不直接相加；子脚本阶段计时不含 Python 启动和模块导入。源码接入不等于实际收益已经验证。
 
 ### 断言所有权与夹具原则
 
@@ -145,7 +209,7 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 
 #### 夹具与测试取舍
 
-夹具只准备场景需要的数据和服务，拥有独立目录、端口、进程及清理责任。故障钩子只能控制被验收的故障边界，不另写执行算法或输出选择权威。兼容场景可共享不可变输入或批量摊薄启动，但需保留状态隔离、具名结果、单场景执行及异常清理；权限、连接、快照和恢复场景不因共享夹具失去前提。当前 resident 专项仍独立启动，批量执行是后续实现事项。
+夹具只准备场景需要的数据和服务，拥有独立目录、端口、进程及清理责任。故障钩子只能控制被验收的故障边界，不另写执行算法或输出选择权威。兼容场景可共享不可变输入或批量摊薄启动，但需保留状态隔离、具名结果、单场景执行及异常清理；权限、连接、快照和恢复场景不因共享夹具失去前提。当前准入范围及独立场景边界见[共享环境与 case 隔离](#共享环境与-case-隔离)。
 
 删除测试的依据是产品行为已退役，或有效断言已由相同前提、边界和判错能力的场景承接。相似 SQL、共用 helper、耗时较长或另一层已通过都不是充分依据；不为保留无生产消费者的测试维持第二套实现。性能与资源治理保留真实故障条件和断言，先消除重复准备与计算。
 
@@ -298,7 +362,7 @@ HdfsFileIO 新增 [hdfs_file_io_test.cpp](../../modules/storage/files/tests/hdfs
 
 RpcClient 新增 [client_admission_test.cpp](../../modules/foundation/transport/tests/client_admission_test.cpp)，五个具名 UT 为 `rpc_admission_timeout`、`rpc_admission_cancelled`、`rpc_admission_count`、`rpc_admission_size` 和 `rpc_admission_key`。直接验证构造 timeout、预取消、批量数量、累计字节及 key 校验在网络访问前拒绝，consume/completed 回调均未发生。原 rpc_test.cpp 的空闲超时、流中取消、其他流隔离、暂存清理、分派满队列及异步 RPC 额度为真实传输证据；channel_cache_test.cpp 直接验证跨域 channel 所有权和末所有者释放。NetworkServer 发布和读租约直接 UT 见后文 artifact_registry 两例。新增五例已纳入本次统一验证。
 
-NetworkServer 新增 [artifact_registry_test.cpp](../../modules/foundation/transport/tests/artifact_registry_test.cpp) 的 `artifact_registry_batch_conflict` 与 `artifact_registry_revoke_drain`。直接调用生产发布/本地读租约接口，server 不 start，不创建网络监听。检查批次与既有 key 冲突时新 key 不可见、旧 key 保持且新 key 随后可正常发布；撤销后拒绝新读、已有读租约阻止完成、排空后幂等删除注册且源文件保持 caller 所有权。网络发送者及跨进程回收继续复用 transport_rpc 专项。新增两例已纳入本次统一验证。
+NetworkServer 的 `artifact_registry_batch_conflict` 位于 [artifact_registry_batch_test.cpp](../../modules/foundation/transport/tests/artifact_registry_batch_test.cpp)，使用原生 GoogleTest；`artifact_registry_revoke_drain` 位于 [artifact_registry_test.cpp](../../modules/foundation/transport/tests/artifact_registry_test.cpp)，同样由原生 GoogleTest case 直接执行。直接调用生产发布/本地读租约接口，server 不 start，不创建网络监听。检查批次与既有 key 冲突时新 key 不可见、旧 key 保持且新 key 随后可正常发布；撤销后拒绝新读、已有读租约阻止完成、排空后幂等删除注册且源文件保持 caller 所有权。网络发送者及跨进程回收继续复用 transport_rpc 专项。新增两例已纳入本次统一验证。
 
 InternalTransaction 新增 [transaction_admission_test.cpp](../../modules/catalog/transaction/tests/transaction_admission_test.cpp) 三个具名 UT：`transaction_admission_identity`、`transaction_admission_mode`、`transaction_admission_revision`。分别通过 prepare 和 prepare_for_commit 调用生产前置校验，核对具体错误，并确认 operations 目录为空，非法请求没有产生 journal 或 abandonment 标记。CatalogClient 只作为未调用的具体依赖存在；用例要求在 RPC 前失败。真实提交、部分 seal 与 InternalTransactionCleanup 重试继续归原 IT。新增三例已纳入本次统一验证。
 
@@ -348,6 +412,8 @@ ParameterSpellings 私有头文件提取已获用户确认。类定义原样移�
 <a id="pg-frontend-ut-completion"></a>
 #### PostgreSQL 前端 UT 完善
 
+当前限定直接 UT 证据：2026-12-13 接手时核对历史报告与源码差异，按既有空写合同补充 `pg_session` 的 7 种写模式 × 12 种回执矩阵；包括普通 INSERT、两类分区覆盖、DELETE/UPDATE、整表及固定分区文件重写，并核对空回执身份、刷新后快照和拒绝后清理。当前受管制品的 11 个 C++ 入口共 146 个具名 GoogleTest、9 个 Python UT 全部通过，无跳过；模块边界和文档两项 check 通过。报告：`runs/test-runner/20261213T123158Z-10c07ccf/report.html`。本次不修改生产机制，不运行真实 PG 交接、IT/E2E 或 Spark SQL；下述前次报告保留其历史制品范围。
+
 目标状态：已完成（本轮直接 UT 范围）。用户最新明确本轮只完善直接 UT、必要的最小可测试性提取及目标 UT/覆盖率采集，E2E 放在后续修复；已有 E2E 失败保留记录，本轮不再追查、补测或修复，不将其作为继续扩展范围的理由。目标是完善 `modules/frontend/postgres` 的 UT，以行为契约与断言充分性判断完成；前一批 ABI/Python 补测仅是已有基础，不构成模块完成。覆盖率只用于定位待核查路径，不设覆盖率百分比完成门槛。范围包括两个 C++ ABI 实现、四个 PG backend C 实现，以及 `runtime/pg_frontend.py`、`runtime/catalog_binding.py` 的本地策略。固定 PG 内核与补丁不纳入 Lemo 自有代码插桩分母。采集方式见 [PG 覆盖率入口](runner.md#postgresql-前端覆盖率)。
 
 完成标准：
@@ -378,7 +444,7 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 验证状态：生产 C++/PG 构建、11 个 C++ UT 入口（58 个具名 GoogleTest case 与五个原边界入口）、真实 RPC IT 的两个 case、9 个 Python UT、模块/文档与 runner 合同已通过。真实 PG 的 analyzer/lifecycle/network/internal 四项通过；SQL DDL 与 set-scope 两项在候选和 HEAD 控制制品上均失败，分别归 [Task83 空写入交接](../reference/protocols/task.md#task83-empty-table-output-handoff)及 [generic producer occurrence](../reference/rdd-core.md#generic-set-scope-producer-occurrence)，不在本目标自动实施机制修复。
 
-为取得被首个失败阻断的独立证据，新增 `pg_iceberg_schema_recovery --schema-recovery-only`，沿同一正式 fixture 验证 Schema 变更/映射/drop/create 恢复；原 `pg_iceberg_sql_ddl` 保留原全部分区类型场景和断言。`pg_native_set_scope` 改为记录所有 generic/custom、query/value 的独立结果后统一断言失败，原成功条件未放宽。组织补强已运行：set-scope 记录了完整 32 个组合（20 通过、12 失败），所有失败仍使入口非零退出。Schema 恢复组推进到列状态检查时，被 information_schema.columns 的辅助函数触发现有 local guard；夹具改用 pg_catalog 查询同一普通 BIGINT 列的名称/可空性/类型/默认值，期望保持不变。依据固定 PG 17.4 的 [columns view 定义](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/catalog/information_schema.sql)，该窄检查使用同一 pg_attribute/pg_attrdef 字段与 format_type/pg_get_expr，不声明支持任意 information_schema 查询。修订后恢复组已越过 Schema 变更阶段，随后 DROP 组的普通本地 CREATE 被当前受管 CREATE 门禁拒绝。控制对象改为另一 FDW 的非受管 foreign table，以目录查询验证列类型、关系种类和 FDW 归属不变，保留混合 DROP 的两种顺序及受管表身份/版本不变断言；修复同一循环的结果变量覆盖 rows() helper。产品门禁未变。DROP 夹具修订通过独立审查，运行已越过 DROP 组。CREATE 夹具另有同名结果变量覆盖目录 helper 的问题，已将 helper 一致改为 catalog_rows 并通过独立审查。随后真实 INSERT 断言失败，归 [新建类型表的 target projection](../reference/frontend.md#insert-target-projection-followup)。该错误及完整 set-scope 的 12 个失败均在 HEAD 五文件控制制品复现，后者失败坐标/SQLSTATE/消息一致，不推断为同一根因。候选已逐文件恢复，正式 prepare_dev.py 构建通过。恢复组失败之后的 CREATE 故障场景尚未执行。新增独立 `pg_iceberg_create_recovery --create-recovery-only` 沿同一正式环境执行 CREATE 准入拒绝、竞争提交、提交前/后退出、namespace/name 冲突、PG/metadata 重启和同名重建围栏，保留原完整入口及所有类型/写入断言。该入口明确不执行前置类型写入和动态数据生命周期，在结果中将相应能力标记为 false，不将其统计为通过；新入口已通过独立审查，正式运行也通过（报告 runs/test-runner/20261213T044705Z-34ca8b4d），但不代表前置类型/写入路径通过。用户随后收回到 UT 范围：尚未验证的 INSERT 产品修复已撤回，E2E 后续工作不再纳入本轮。直接 UT 新补读取上下文重试耗尽、同表来源/目标单次刷新并固定相同版本、取消消息传播、release 三次失败上限、写入 Submit 响应丢失保留原 operation/08007/不重放且不伪造 Query 清理身份，以及提交 principal/partitions 透传，已通过独立静态审查与首次统一 UT/覆盖率验证（runs/test-runner/20261213T050848Z-f98601d7）。九个生产路径中，三个私有策略/模板头已实际采集；四个 PG runtime C 文件明确未链接。依据遗漏线索再补 PendingFetch/等待消费背压期间同 Query 续租且无需求不取新批次，以及状态观测持续失败后 10 秒预算退出、不重放及诊断截断的直接 UT，保留生产等待预算。最终独立复审未发现可操作问题，正式统一直接 UT/覆盖率通过：11 个 C++ 入口包含 65 个具名 GoogleTest case 及五个原 ABI 边界入口，另有 9 个 Python case 全通过、无跳过；报告为 runs/test-runner/20261213T051311Z-22267278，Session 运行约 13 秒。覆盖率不作百分比验收：剩余非命中包括 OS 信号/pipe/fcntl 故障出口及依赖真实服务的 ABI 消费者，四个 PG C 文件仍明确未链接；不把这些写成直接 UT 已验证，也不因其存在继续本轮 E2E 修复。最终 runner 合同（95 case）、文档（12 case）和模块边界检查通过，报告为 runs/test-runner/20261213T051514Z-4e2cc4d7；文档零错误，既有过程措辞提示不作为产品验证。该完成结论严格按用户最新的直接 UT 范围，E2E 缺陷仍在各自 owner 保留，不宣称整个 PG runtime 或所有分支已经验证。
+为取得被首个失败阻断的独立证据，新增 `pg_iceberg_schema_recovery --schema-recovery-only`，沿同一正式 fixture 验证 Schema 变更/映射/drop/create 恢复；原 `pg_iceberg_sql_ddl` 保留原全部分区类型场景和断言。`pg_native_set_scope` 改为记录所有 generic/custom、query/value 的独立结果后统一断言失败，原成功条件未放宽。组织补强已运行：set-scope 记录了完整 32 个组合（20 通过、12 失败），所有失败仍使入口非零退出。Schema 恢复组推进到列状态检查时，被 information_schema.columns 的辅助函数触发现有 local guard；夹具改用 pg_catalog 查询同一普通 BIGINT 列的名称/可空性/类型/默认值，期望保持不变。依据固定 PG 17.4 的 [columns view 定义](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/catalog/information_schema.sql)，该窄检查使用同一 pg_attribute/pg_attrdef 字段与 format_type/pg_get_expr，不声明支持任意 information_schema 查询。修订后恢复组已越过 Schema 变更阶段，随后 DROP 组的普通本地 CREATE 被当前受管 CREATE 门禁拒绝。控制对象改为另一 FDW 的非受管 foreign table，以目录查询验证列类型、关系种类和 FDW 归属不变，保留混合 DROP 的两种顺序及受管表身份/版本不变断言；修复同一循环的结果变量覆盖 rows() helper。产品门禁未变。DROP 夹具修订通过独立审查，运行已越过 DROP 组。CREATE 夹具另有同名结果变量覆盖目录 helper 的问题，已将 helper 一致改为 catalog_rows 并通过独立审查。随后真实 INSERT 断言失败，归 [新建类型表的 target projection](../reference/frontend.md#insert-target-projection-followup)。该错误及完整 set-scope 的 12 个失败均在 HEAD 五文件控制制品复现，后者失败坐标/SQLSTATE/消息一致，不推断为同一根因。候选已逐文件恢复，正式 prepare_dev.py 构建通过。恢复组失败之后的 CREATE 故障场景尚未执行。新增独立 `pg_iceberg_create_recovery --create-recovery-only` 沿同一正式环境执行 CREATE 准入拒绝、竞争提交、提交前/后退出、namespace/name 冲突、PG/metadata 重启和同名重建围栏，保留原完整入口及所有类型/写入断言。该入口明确不执行前置类型写入和动态数据生命周期，在结果中将相应能力标记为 false，不将其统计为通过；新入口已通过独立审查，正式运行也通过（报告 runs/test-runner/20261213T044705Z-34ca8b4d），但不代表前置类型/写入路径通过。用户随后收回到 UT 范围：尚未验证的 INSERT 产品修复已撤回，E2E 后续工作不再纳入本轮。直接 UT 新补读取上下文重试耗尽、同表来源/目标单次刷新并固定相同版本、取消消息传播、release 三次失败上限、写入 Submit 响应丢失保留原 operation/08007/不重放且不伪造 Query 清理身份，以及提交 principal/partitions 透传，已通过独立静态审查与首次统一 UT/覆盖率验证（runs/test-runner/20261213T050848Z-f98601d7）。九个生产路径中，三个私有策略/模板头已实际采集；四个 PG runtime C 文件明确未链接。依据遗漏线索再补 PendingFetch/等待消费背压期间同 Query 续租且无需求不取新批次，以及状态观测持续失败后 10 秒预算退出、不重放及诊断截断的直接 UT，保留生产等待预算。前次独立复审未发现可操作问题，当时正式统一直接 UT/覆盖率通过：11 个 C++ 入口包含 65 个具名 GoogleTest case 及五个原 ABI 边界入口，另有 9 个 Python case 全通过、无跳过；报告为 runs/test-runner/20261213T051311Z-22267278，Session 运行约 13 秒。覆盖率不作百分比验收：剩余非命中包括 OS 信号/pipe/fcntl 故障出口及依赖真实服务的 ABI 消费者，四个 PG C 文件仍明确未链接；不把这些写成直接 UT 已验证，也不因其存在继续本轮 E2E 修复。最终 runner 合同（95 case）、文档（12 case）和模块边界检查通过，报告为 runs/test-runner/20261213T051514Z-4e2cc4d7；文档零错误，既有过程措辞提示不作为产品验证。该完成结论严格按用户最新的直接 UT 范围，E2E 缺陷仍在各自 owner 保留，不宣称整个 PG runtime 或所有分支已经验证。
 
 #### Catalog 模块 UT 完善目标
 
@@ -1623,7 +1689,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SET TRANSACTION 的四种隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内逐项设置并用 SHOW 核对隔离级别；READ COMMITTED 可读业务表，其余三种读取返回 0A000，每次回滚后均能继续读取 |
 | START TRANSACTION、END 与 ABORT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ ONLY 事务能读业务表，END 和 ABORT 的裸写法及显式 WORK、TRANSACTION 写法分别返回 COMMIT 和 ROLLBACK 标签并恢复会话配置；READ WRITE 事务读取返回 25006，退出后可继续读取 |
 | 失败事务中的 COMMIT 与 END | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 裸写法及 WORK、TRANSACTION 后缀共六种均返回 ROLLBACK 标签，撤销事务内会话设置并恢复业务读取 |
-| 失败事务中的 COMMIT AND CHAIN 与 END AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法均返回 ROLLBACK 并撤销会话设置；接续事务继承只读和隔离级别，可以建立保存点并读取业务表 |
+| 失败事务中的 COMMIT AND CHAIN 与 END AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法均返回 ROLLBACK 并撤销会话设置；接续事务属性与未加载扩展的同版本 PostgreSQL 比较。若接续事务为读写，业务读须返回 25006；转入只读事务后验证保存点和业务读取 |
 | BEGIN、COMMIT、ROLLBACK 的 WORK 与 TRANSACTION 写法 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种 BEGIN 写法均能开启只读事务并读取业务表；四种提交和回滚写法均结束事务、恢复会话配置并返回标准 COMMIT 或 ROLLBACK 标签，事务外 SAVEPOINT 返回 25P01，业务表随后仍可读取 |
 | SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通 BEGIN 继承只读默认值并允许业务读取；显式 READ WRITE 覆盖单次事务且读取报 25006，下一次 BEGIN 仍为只读，RESET 恢复初始默认值 |
 | SET SESSION CHARACTERISTICS 的默认隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 设置会话默认 REPEATABLE READ，普通事务继承并拒绝业务读取；显式 READ COMMITTED 仅覆盖当前事务并允许读取；RESET 恢复初始默认级别 |

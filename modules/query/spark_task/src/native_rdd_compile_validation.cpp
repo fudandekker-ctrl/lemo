@@ -263,7 +263,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             node->children().size() == 1 && node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(), parent->region()->output()),
             "Expand requires its actual complete same-query parent output");
-        require(access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
+        const auto topk = access.cast<const NativeTakeOrderedPlanningRDD>(parent);
+        require(topk || access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
             access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
             access.cast<const NativeCartesianPlanningRDD>(parent) || access.cast<const NativeWindowPlanningRDD>(parent) ||
             access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent) ||
@@ -273,6 +274,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent),
             "Expand parent has no installed complete-output qualification");
         if (const auto window = access.cast<const NativeWindowPlanningRDD>(parent)) window->validate();
+        if (topk) qualify_take_ordered_final_output(*topk);
         if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
             qualify_native_collection_final_output(*parent);
         const auto layout = native_rdd_output_layout(parent);

@@ -46,10 +46,13 @@ public:
     NativeLocalRelationEvaluator(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LocalRelationEvaluator(access), fields_(std::move(args)) {}
     execution::PlanningBorrow<const catalyst::LocalRelationData> project(const catalyst::Project &, const catalyst::LocalRelation &) const override;
+    execution::PlanningBorrow<const catalyst::LocalRelationData> try_project(const catalyst::Project &, const catalyst::LocalRelation &) const override;
     execution::PlanningBorrow<const catalyst::LocalRelationData> filter(const catalyst::Filter &, const catalyst::LocalRelation &) const override;
     execution::PlanningBorrow<const catalyst::LocalRelationData> limit(const catalyst::LocalRelation &, int32_t) const override;
     void Trace(cppgc::Visitor *visitor) const override { LocalRelationEvaluator::Trace(visitor); fields_.Trace(visitor); }
 private:
+    execution::PlanningBorrow<const catalyst::LocalRelationData> evaluate_project(const catalyst::Project &,
+        const catalyst::LocalRelation &, bool speculative) const;
     catalyst::PlanningFields<catalyst::QualifiedNative<NativePlanningConnection>> fields_;
 };
 } // namespace lemo

@@ -32,5 +32,5 @@ struct ComputationDescription {
     std::map<std::pair<size_t,uint32_t>,ReadComputation> read_computations;
 };
 ComputationDescription describe_computations(const e::PlanningBorrow<const NativeBatchPlanningRDD> &,
-    const InputAnalysis &, p::PlanIdentity, p::SessionId, const std::optional<Schema> &);
+    const InputAnalysis &, p::PlanIdentity, p::SessionId, const std::optional<Schema> &, bool private_wide_integer_result);
 } // namespace lemo::native_rdd_execution_detail

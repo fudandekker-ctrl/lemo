@@ -20,6 +20,8 @@
 #include "lemo/query/query_error.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "lemo/adaptive/native_planning.hpp"
+#include "lemo/native_planning/rank.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/adaptive/stage_statistics.hpp"
@@ -607,6 +609,77 @@ void source_partition_spec_contract(const fs::path &root) {
     }
     require(removed && repaired == 1,"Range Hash must repair exactly the lost producer partition");
 }
+void global_ntile_range_contract(const fs::path &root) {
+    const Schema schema{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},false}};
+    const TableDefinition table({root/"ntile-a.parquet",root/"ntile-b.parquet"},schema);
+    auto scan=test::scan_query_fixture("ntile_input",table);
+    scan.native_blocks.front().output_schema=schema;
+    const auto input=test::fixed_task_fragment(scan,{{"ntile_input",table}});
+    const NativeRangeMapSpec map{2,2,{{0,false,false},{1,true,true}},{"bound"}};
+    PlanStage writer;
+    writer.id=0;
+    writer.native_fragment=make_native_range_map(input,map);
+    writer.exchanges={{1,0,ExchangeKind::Range,2,1}};
+    for (uint32_t id=0;id<2;++id) {
+        PlanTask task;
+        task.id=id;
+        task.partition_id=id;
+        task.inputs={{"file://"+table.files.at(id).string(),{}}};
+        task.input_ports={{input.sources.front().port,{0},PartitionReadKind::Source,0}};
+        task.output_ports={{0,OutputLayout::Range,2,0,1}};
+        writer.tasks.push_back(std::move(task));
+    }
+    const NativeTaskSource source{1,"ntile-range",schema};
+    duckdb::DuckDB database(nullptr);
+    duckdb::Connection connection(database);
+    const auto definition=native_source_definition(source);
+    register_native_fragment_source(connection,definition);
+    NativeRankContract rank{NativeRankRole::Local,1,0,2,map.keys,
+        {"duckdb-v2.0.0:BIGINT","duckdb-v2.0.0:BIGINT"},{{NativeRankKind::Ntile,3}}};
+    auto native=native_rank_plan(connection,rank,{definition});
+    const auto fragment=serialize_native_rank_fragment(connection,native,rank);
+    auto output=native_intermediate_schema(native.types);
+    for (size_t i=0;i<output.size();++i) {
+        output[i].name=native.names[i].GetIdentifierName();
+        output[i].nullable=false;
+    }
+    PlanStage local;
+    local.id=1;
+    local.native_fragment=native_task_fragment(fragment,{source},output);
+    for (uint32_t bucket=0;bucket<2;++bucket) {
+        PlanTask task;
+        task.id=bucket;
+        task.inputs={{{},ProducerPartition{0,0,bucket,0}},{{},ProducerPartition{0,1,bucket,0}}};
+        task.input_ports={{1,{0,1},PartitionReadKind::Shuffle,1}};
+        task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        local.tasks.push_back(std::move(task));
+    }
+    ExecutionPlan plan;
+    plan.stages={writer,local};
+    plan.result_stage=local.id;
+    validate_plan(plan);
+    auto wrong_order=plan;
+    auto different=map;
+    different.keys.back().nulls_first=false;
+    wrong_order.stages.front().native_fragment=make_native_range_map(input,different);
+    auto wrong_bucket=plan;
+    wrong_bucket.stages.back().tasks.front().inputs.back().producer->partition=1;
+    auto missing_map=plan;
+    missing_map.stages.back().tasks.front().input_ports.front().inputs.pop_back();
+    missing_map.stages.back().tasks.front().inputs.pop_back();
+    const auto reject=[](const ExecutionPlan &candidate,const std::string &error) {
+        try { validate_plan(candidate); }
+        catch (const std::exception &failure) {
+            if (std::string(failure.what()).find(error)!=std::string::npos) return;
+            throw;
+        }
+        throw std::runtime_error("accepted invalid fixed Range GlobalRank input");
+    };
+    reject(wrong_order,"GlobalRank Local fixed Range order");
+    reject(wrong_bucket,"GlobalRank Local reads a wrong or duplicate fixed Range bucket");
+    reject(missing_map,"GlobalRank Local has an incomplete fixed Range bucket");
+}
+
 void shuffle_read_contract(const fs::path &root) {
     for (bool row_local : {false,true}) for (bool shared : {false,true}) {
         auto plan = native_fixture({root/"read-left.parquet"},root/"read-right.parquet");
@@ -931,6 +1004,7 @@ int main() {
             catch(const std::exception &error) { throw std::runtime_error(std::string(name)+": "+error.what()); }
             std::cout << "PASS " << name << '\n';
         };
+        run_contract("global_ntile_range_contract",[&]{global_ntile_range_contract(root);});
         run_contract("shuffle_read_contract",[&]{shuffle_read_contract(root);});
         run_contract("source_stage_observer_contract",[&]{source_stage_observer_contract(root);});
         run_contract("source_partition_spec_contract",[&]{source_partition_spec_contract(root);});

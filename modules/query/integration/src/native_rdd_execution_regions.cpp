@@ -81,6 +81,16 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> window_hash_reader(const e::P
     return reader;
 }
 
+e::PlanningBorrow<const NativeShuffledPlanningRDD> window_range_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window) {
+    if (!window || !window->global_ntile_apply()) return {};
+    const auto inputs=window->task_inputs();
+    require(inputs.size()==1,"Global NTILE lost its actual Range read");
+    const auto reader=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(inputs.front().owner);
+    require(reader && reader->range_binding() && inputs.front().boundary==window->region()->children()[0]->children()[0],
+        "Global NTILE lost its actual prepared Range Task cutoff");
+    return reader;
+}
+
 void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle) {
     unmaterialized(shuffle);
     const auto &parent = shuffle->parent();
@@ -555,13 +565,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
             require(native_window_input(*current)==window,
                 "native Window EP requires its actual deterministic Project/Filter root chain");
-            window->validate();one_to_one(window,window->parent());
+            window->validate();
+            const auto range_reader=window_range_reader(window);
+            if (!range_reader) one_to_one(window,window->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::window::WindowExec>(physical);
             require(actual && window->window_binding(),"native Window EP lost its actual binding");
-            const auto hash_reader=window_hash_reader(window);
-            if(hash_reader)validate_shuffle(hash_reader);
-            require(window->window_binding()->hash_binding() || (window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
-                "native Window EP requires its actual complete Single or authenticated Hash parent");
+            const auto reader=range_reader?range_reader:window_hash_reader(window);
+            if(reader)validate_shuffle(reader);
+            require(range_reader || window->window_binding()->hash_binding() ||
+                (window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
+                "native Window EP requires its actual complete Single, Hash or selected Range parent");
             window->window_binding()->validate(*actual,*window->parent());
             require((window->window_binding()->input_layout()->owner() ? &*window->window_binding()->input_layout()->owner() : nullptr)==(window->parent() ? &*window->parent() : nullptr),
                 "native Window EP input layout belongs to another RDD");
@@ -575,7 +588,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // Hash Window compiles its actual Sort inside the same native
                 // computation, so its runtime input is the original explicit
                 // Shuffle bucket. Single keeps the original immediate Sort cut.
-                frame.parents={hash_reader?shuffle_producer(hash_reader):same_scope(window->parent())};
+                frame.parents={reader?shuffle_producer(reader):same_scope(window->parent())};
             }
         } else if (const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(boundary)) {
             require(native_union_input(*current)==united,
@@ -642,8 +655,9 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 layout->validate(*topk,native_rdd_task_output_schema(*topk));
                 require(same_attributes(layout->business_attributes(),actual->output()),
                     "native TopK Final cutoff differs from its actual physical output");
-                require(current->region()->output_ordering().empty(),
-                    "native TopK consumer ordering requires a qualified immediate input");
+                if (!current->region()->output_ordering().empty())
+                    throw std::invalid_argument("native TopK consumer ordering requires a qualified immediate input: " +
+                        current->region()->tree_string());
                 gray.erase({scope,(topk ? &*topk : nullptr)});path.pop_back();frame.parents={same_scope(topk)};
             } else if(const auto reader=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(topk->parent());
                     reader && reader->take_ordered_origin() && reader->take_ordered_origin()->fast_equals(*actual)) {

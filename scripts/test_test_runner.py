@@ -460,7 +460,7 @@ class Contracts(unittest.TestCase):
                 (root / 'v2.0.0-source.tar.gz').write_bytes(source.read_bytes())
                 (root / 'httpfs-source.tar.gz').write_bytes(b'fixed httpfs archive')
                 (root / 'cancel-build.json').write_text(json.dumps({
-                    'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
+                    'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True, 'icu_static': True,
                     'machine': adapter.platform.machine(), 'toolchain': {'compiler': 'fixed'}}))
                 write_receipt(root, root, adapter.SOURCES, adapter.outputs('libduckdb'))
                 self.assertTrue(environment.verify_duckdb(root, root))
@@ -518,7 +518,7 @@ class Contracts(unittest.TestCase):
                 root = Path(tmp)
                 args = runner.parser().parse_args(['--tests', 'module_boundaries', mode])
                 instance = runner.Runner(root, args)
-                instance.report['layers'] = {'module_boundaries': 'tooling'}
+                instance.report['layers'] = {'module_boundaries': 'check'}
                 env = Mock(grpc_prefix='/verified/grpc')
                 env.identity.return_value = {}
                 del env.component_package_info
@@ -1307,7 +1307,10 @@ class Contracts(unittest.TestCase):
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         selected = runner.select_tests(commands, tiers, 'all', [])
-        self.assertEqual(set(selected['main']), set(commands)-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        explicit_it = {'cluster_membership_gc', 'transport_channel_reuse_scale'}
+        for name in sorted(explicit_it):
+            self.assertEqual(runner.select_tests(commands, tiers, 'it', [name])['main'], [name])
+        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])
@@ -1328,7 +1331,7 @@ class Contracts(unittest.TestCase):
         self.assertTrue({'native', 'hdfspp'} <= runner.features_for(sdk, commands))
         initialization = runner.select_tests(commands, tiers, 'all', ['duckdb_initialization'])
         self.assertEqual(initialization['auxiliary'], ['duckdb_initialization'])
-        self.assertEqual(runner.features_for(initialization, commands), set())
+        self.assertEqual(runner.features_for(initialization, commands), {'pytest'})
         tpcds_remote = runner.select_tests(commands, tiers, 'all', ['tpcds_remote'])
         self.assertEqual(tpcds_remote['auxiliary'], ['tpcds_remote'])
         self.assertEqual(runner.features_for(tpcds_remote, commands), {'pytest'})
@@ -1338,9 +1341,9 @@ class Contracts(unittest.TestCase):
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['membership_remote'])['auxiliary'], ['membership_remote'])
         self.assertEqual(runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])['auxiliary'], ['scheduler_remote'])
         scheduler_remote = runner.select_tests(commands, tiers, 'all', ['scheduler_remote'])
-        self.assertEqual(runner.features_for(scheduler_remote, commands), {'python'})
+        self.assertEqual(runner.features_for(scheduler_remote, commands), {'python', 'pytest'})
         remote = runner.select_tests(commands, tiers, 'all', ['membership_remote'])
-        self.assertEqual(runner.features_for(remote, commands), {'python'})
+        self.assertEqual(runner.features_for(remote, commands), {'python', 'pytest'})
         wire = runner.select_tests(commands, tiers, 'all', ['membership_wire'])
         self.assertEqual(runner.features_for(wire, commands), {'native', 'cppgc', 'python'})
         selected = runner.select_tests(commands, tiers, 'ut', ['pg_adapter'])
@@ -1388,7 +1391,7 @@ class Contracts(unittest.TestCase):
             selection = runner.select_tests(commands, tiers, 'all', [name])
             self.assertTrue({'native', 'cppgc'} <= runner.features_for(selection, commands))
         scripts = runner.select_tests(commands, tiers, 'all', ['module_boundaries'])
-        self.assertEqual(runner.features_for(scripts, commands), set())
+        self.assertEqual(runner.features_for(scripts, commands), {'pytest'})
         self.assertTrue({'native', 'cppgc'} <= runner.features_for(scripts, commands, ['lemo']))
         for name in ['hdfspp_contract', 'hdfs_writer_contract', 'documentation']:
             selection = runner.select_tests(commands, tiers, 'all', [name])
@@ -1398,10 +1401,85 @@ class Contracts(unittest.TestCase):
 
     def test_documentation_selection_has_no_engine_dependencies(self):
         commands, tiers = runner.source_tests(runner.ROOT)
-        for suite in ['tooling', 'all']:
+        for suite in ['check', 'tooling', 'all']:
             selection = runner.select_tests(commands, tiers, suite, ['documentation'])
             self.assertEqual(selection, {'main': [], 'metadata': [], 'auxiliary': ['documentation']})
-            self.assertEqual(runner.features_for(selection, commands), set())
+            self.assertEqual(runner.features_for(selection, commands), {'pytest'})
+
+    def test_execution_finishes_each_layer_across_all_namespaces_before_the_next(self):
+        args = runner.parser().parse_args(['--suite', 'all'])
+        runtime = runner.Runner(runner.ROOT, args)
+        runtime.report['features'] = []
+        runtime.report['layers'] = {
+            'unit_main': 'ut', 'unit_metadata': 'ut', 'unit_python': 'ut',
+            'integration': 'it', 'end_to_end': 'e2e', 'static_check': 'check',
+        }
+        selection = {'main': ['end_to_end', 'unit_main', 'static_check'],
+                     'metadata': ['unit_metadata'], 'auxiliary': ['integration', 'unit_python']}
+        calls = []
+        def execute_stage(environment, stage, env, layer):
+            calls.append((layer, stage))
+            for namespace, names in stage.items():
+                for name in names:
+                    runtime.report['results'].append({
+                        'namespace': namespace, 'name': name,
+                        'status': 'failed' if name == 'unit_main' else 'passed',
+                    })
+        with patch.object(runtime, '_execute_stage', side_effect=execute_stage), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(runtime.execute(SimpleNamespace(extensions=Path('/extensions')), selection))
+        self.assertEqual([layer for layer, _ in calls], ['ut', 'it', 'e2e', 'check'])
+        self.assertEqual(calls[0][1], {'main': ['unit_main'], 'metadata': ['unit_metadata'],
+                                      'auxiliary': ['unit_python']})
+        self.assertEqual([phase['status'] for phase in runtime.report['execution_phases']],
+                         ['failed', 'passed', 'passed', 'passed'])
+        self.assertEqual([result['name'] for result in runtime.report['results']],
+                         ['unit_main', 'unit_metadata', 'unit_python', 'integration', 'end_to_end', 'static_check'])
+
+    def test_layered_execution_preserves_each_ctest_junit_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = runner.Runner(runner.ROOT, runner.parser().parse_args(['--suite', 'all']))
+            runtime.output = Path(temporary)
+            runtime.report['features'] = []
+            runtime.report['layers'] = {'unit': 'ut', 'integration': 'it'}
+            selection = {'main': ['integration', 'unit'], 'metadata': [], 'auxiliary': []}
+            def command(argv, **kwargs):
+                xml = Path(argv[argv.index('--output-junit') + 1])
+                name = 'unit' if 'unit' in argv[-1] else 'integration'
+                xml.write_text('<testsuite><testcase name="' + name + '" time="0"/></testsuite>')
+                return SimpleNamespace(returncode=0)
+            with patch.object(runtime, 'command', side_effect=command), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(runtime.execute(SimpleNamespace(extensions=Path('/extensions'),
+                                                                metadata=Path('/metadata')), selection))
+            results = runtime.report['results']
+            self.assertEqual([result['name'] for result in results], ['unit', 'integration'])
+            self.assertNotEqual(results[0]['junit'], results[1]['junit'])
+            for result in results:
+                self.assertIn('name="' + result['name'] + '"', Path(result['junit']).read_text())
+
+    def test_execution_stops_after_interruption_instead_of_starting_later_layers(self):
+        runtime = runner.Runner(runner.ROOT, runner.parser().parse_args(['--suite', 'all']))
+        runtime.report['features'] = []
+        runtime.report['layers'] = {'first': 'ut', 'later': 'it'}
+        selection = {'main': ['first', 'later'], 'metadata': [], 'auxiliary': []}
+        with patch.object(runtime, '_execute_stage', side_effect=KeyboardInterrupt) as stage, \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            runtime.execute(SimpleNamespace(extensions=Path('/extensions')), selection)
+        stage.assert_called_once()
+        self.assertEqual(runtime.report['execution_phases'][0]['status'], 'interrupted')
+
+    def test_tooling_compatibility_scope_preserves_engineering_entries(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for name in ('file_io_contracts', 'metadata_model', 'lemo_identity', 'module_boundaries',
+                     'deployment', 'compiler_cache_remote', 'documentation'):
+            with self.subTest(name=name):
+                selected = runner.select_tests(commands, tiers, 'tooling', [name])
+                self.assertEqual(sum(selected.values(), []), [name])
+        selected = runner.select_tests(commands, tiers, 'check', ['module_boundaries', 'documentation'])
+        self.assertEqual(selected['main'], ['module_boundaries'])
+        self.assertEqual(selected['auxiliary'], ['documentation'])
+        with self.assertRaisesRegex(environment.EnvironmentError, 'outside suite'):
+            runner.select_tests(commands, tiers, 'check', ['deployment'])
 
     def test_typo_and_wrong_tier_do_not_silently_pass(self):
         commands, tiers = runner.source_tests(runner.ROOT)
@@ -1413,7 +1491,7 @@ class Contracts(unittest.TestCase):
         commands, tiers = runner.source_tests(runner.ROOT)
         whole = runner.select_tests(commands, tiers, 'all', [])
         seen = set()
-        for suite in ('ut', 'it', 'e2e', 'tooling'):
+        for suite in ('ut', 'it', 'e2e', 'check'):
             selected = runner.select_tests(commands, tiers, suite, [])
             current = {(space, name) for space, names in selected.items() for name in names}
             self.assertFalse(seen & current)
@@ -1424,16 +1502,17 @@ class Contracts(unittest.TestCase):
                              ('ut', ['iceberg_store']), ('it', ['documentation'])]:
             with self.subTest(suite=suite, names=names), self.assertRaisesRegex(environment.EnvironmentError, 'outside suite'):
                 runner.select_tests(commands, tiers, suite, names)
-        for suite in ('ut', 'it', 'e2e', 'tooling', 'all'):
+        for suite in ('ut', 'it', 'e2e', 'check', 'tooling', 'all'):
             selected = runner.select_tests(commands, tiers, suite, [])
             self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 's3_cancel_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
 
     def test_test_framework_registration_rejects_new_unwrapped_entries(self):
-        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest')):
+        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest'), ('check', 'pytest')):
             with self.subTest(tier=tier), self.assertRaisesRegex(runner.EnvironmentError, framework):
                 runner.require_test_framework('new_contract', tier, googletest=False, pytest=False)
-        runner.require_test_framework('console_diagnostics', 'ut', googletest=False, pytest=False)
-        runner.require_test_framework('pg_adapter_null_query', 'ut', googletest=False, pytest=False)
+        runner.require_test_framework('console_diagnostics', 'ut', googletest=False, pytest=True)
+        with self.assertRaises(runner.EnvironmentError):
+            runner.require_test_framework('pg_adapter_null_query', 'ut', googletest=False, pytest=False)
         with self.assertRaisesRegex(runner.EnvironmentError, 'GoogleTest'):
             runner.require_test_framework('pg_adapter_null_query', 'it', googletest=False, pytest=False)
 
@@ -1451,7 +1530,7 @@ class Contracts(unittest.TestCase):
                 runner.source_tests(runner.ROOT)
 
     def test_actual_registration_requires_framework_evidence(self):
-        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest')):
+        for tier, framework in (('ut', 'GoogleTest'), ('it', 'GoogleTest'), ('e2e', 'pytest'), ('check', 'pytest')):
             labels = [tier, 'worker']
             entry = {'name': 'new_contract', 'command': [sys.executable],
                      'properties': [{'name': 'LABELS', 'value': labels}]}
@@ -1474,14 +1553,14 @@ class Contracts(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             checks = runner.Runner(runner.ROOT, args)
             self.assertEqual(checks.run(), 0)
-        self.assertEqual(checks.report['features'], [])
+        self.assertEqual(checks.report['features'], ['pytest'])
         self.assertEqual(checks.build.name, 'test-runner-scripts')
         args = runner.parser().parse_args(['--suite', 'ut', '--tests', 'console_diagnostics', '--list'])
         with contextlib.redirect_stdout(io.StringIO()):
             console = runner.Runner(runner.ROOT, args)
             self.assertEqual(console.run(), 0)
         self.assertEqual(console.report['layers'], {'console_diagnostics': 'ut'})
-        self.assertEqual(console.report['features'], [])
+        self.assertEqual(console.report['features'], ['pytest'])
         self.assertEqual(console.build.name, 'test-runner-scripts')
         commands, tiers = runner.source_tests(runner.ROOT)
         for name in ('catalog', 'catalog_gc', 'executor', 'native_plan'):
@@ -1795,7 +1874,7 @@ lemo_label_tests(it
 )
 lemo_label_tests(e2e
 )
-lemo_label_tests(engineering
+lemo_label_tests(check
 )
 lemo_label_tests(tooling ok bad)
 ''')

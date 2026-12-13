@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include <iostream>
 #include <string>
@@ -22,7 +23,7 @@ void rejects(const std::string &uri, const char *expected) {
     }
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         require(argc == 2, "expected an S3FileIO case");
         const std::string name = argv[1];
@@ -50,4 +51,38 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(S3FileIoTest, identity) {
+    char program[] = "s3_file_io_test";
+    char scenario[] = "identity";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(S3FileIoTest, invalid_bucket) {
+    char program[] = "s3_file_io_test";
+    char scenario[] = "invalid-bucket";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(S3FileIoTest, missing_object) {
+    char program[] = "s3_file_io_test";
+    char scenario[] = "missing-object";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(S3FileIoTest, unsafe_selector) {
+    char program[] = "s3_file_io_test";
+    char scenario[] = "unsafe-selector";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

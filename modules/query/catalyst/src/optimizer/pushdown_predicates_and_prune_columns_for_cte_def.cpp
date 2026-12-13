@@ -43,6 +43,10 @@ bool needs_pruning(const LogicalPlan::Ptr &plan, const AttributeSet &attributes)
     const auto output = plan->output_set();
     return attributes.size() < output.size() && attributes.subset_of(output);
 }
+bool can_prune_materialized(const CTERelationDef &definition, const AttributeSet &attributes) {
+    // Keep a row carrier and only map layouts with a unique slot per attribute.
+    return attributes.size() != 0 && definition.output().size() == definition.output_set().size();
+}
 }
 LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null CTE pushdown plan");
@@ -73,7 +77,7 @@ void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap 
             if (found == mapping.end()) mapping.emplace_back(ref_output[i], output[i]);
             else found->second = output[i];
         }
-        if (!is_true(info.predicates)) {
+        if (!info.definition->materialized() && !is_true(info.predicates)) {
             Expression::Children filtered;
             for (const auto &predicate : operation->filters) {
                 const bool forward = predicate->exists([&](const Expr &e) {
@@ -114,8 +118,19 @@ void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap 
 LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::push_down(const Ptr &plan, const CTEMap &map) {
     return plan->transform_with_subqueries([&](const Ptr &p) -> std::optional<Ptr> {
         if (const auto definition = CurrentAccess::get().cast<const CTERelationDef>(p)) {
-            if (definition->materialized()) return {};
             const auto &info = map.at(definition->id());
+            if (definition->materialized()) {
+                // The fence prevents consumer predicates from limiting production.
+                // Shared storage still needs a carrier for rows with no demanded columns.
+                if (!can_prune_materialized(*definition, info.attributes) ||
+                        !needs_pruning(definition->child(), info.attributes)) return {};
+                auto access = CurrentAccess::get();
+                const auto attributes = info.attributes.to_seq();
+                const auto child = NodeFactory<Project>::make(access,
+                    Project::ProjectList(attributes.begin(), attributes.end()), definition->child());
+                return NodeFactory<CTERelationDef>::make(access, child, definition->id(),
+                    std::nullopt, definition->under_subquery(), true);
+            }
             const auto &old = definition->original_plan_with_predicates();
             const auto original = old ? old->first : definition->child();
             const Expression::Children previous = old ? old->second : Expression::Children{};
@@ -136,7 +151,7 @@ LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::push_down(const Ptr
             }
         } else if (const auto ref = CurrentAccess::get().cast<const CTERelationRef>(p)) {
             const auto &info = map.at(ref->cte_id());
-            if (info.definition->materialized()) return {}; // Definition and references retain the same fenced layout.
+            if (info.definition->materialized() && !can_prune_materialized(*info.definition, info.attributes)) return {};
             if (needs_pruning(info.definition->child(), info.attributes)) {
                 const auto definition_output = info.definition->output(), output = ref->output();
                 LogicalPlan::Attributes next;

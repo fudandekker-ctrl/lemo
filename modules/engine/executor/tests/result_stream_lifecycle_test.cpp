@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/executor/result_stream.hpp"
 #include <filesystem>
 #include <iostream>
@@ -49,7 +50,7 @@ void run_contract(const std::string &name,const std::filesystem::path &root) {
     }
 }
 
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     std::filesystem::path root;
     try {
         require(argc == 2, "expected a result lifecycle case");
@@ -67,4 +68,31 @@ int main(int argc, char **argv) {
         if(!root.empty())std::cerr << "retained result fixture: " << root << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(ResultStreamLifecycleTest, empty_eof) {
+    char program[] = "result_stream_lifecycle_test";
+    char scenario[] = "empty-eof";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ResultStreamLifecycleTest, schema_name) {
+    char program[] = "result_stream_lifecycle_test";
+    char scenario[] = "schema-name";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ResultStreamLifecycleTest, stop_after_eof) {
+    char program[] = "result_stream_lifecycle_test";
+    char scenario[] = "stop-after-eof";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

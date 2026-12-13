@@ -1,5 +1,7 @@
 """Native PG join keys scenarios, independent of other scenario sessions."""
 from decimal import Decimal
+import json
+
 
 def run_join_keys(*, distributed_explain, native_expected, native_ordered_expected, numeric_bag, query, query_errors, subcase=None):
     def check_join_key_shapes_and_full_join_rejections():
@@ -31,7 +33,7 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
                 continue
             if kind == 'FULL' and key_id in ('bigint_arithmetic', 'fixed_numeric_cast'):
                 errors = query_errors(sql)
-                assert 'FULL JOIN has no safe distributed plan' in str(errors), (sql, errors)
+                assert any(error['C'] == '0A000' and 'Full BNLJ requires a consistent nonthrowing nonvolatile predicate without subqueries' in error['M'] for error in errors), (sql, errors)
                 continue
             actual = query(sql)
             expected = native_expected(sql)
@@ -80,7 +82,12 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
             if complete_join_cache=='force_generic_plan':
                 complete_join_actual=query('EXECUTE '+complete_join_name+'(0,TRUE)')
                 assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_parameter,[0,True]),(complete_join_cache,complete_join_actual)
-                distributed_explain('EXECUTE '+complete_join_name+'(0,TRUE)')
+                execute_sql = 'EXECUTE '+complete_join_name+'(0,TRUE)'
+                distributed_explain(execute_sql, pending_range=True)
+                analyzed = json.loads(query('EXPLAIN (ANALYZE, FORMAT JSON) '+execute_sql)[0][0])[0]
+                assert analyzed['Planning Path'] == 'native' and analyzed['Fallback'].startswith('disabled'), analyzed
+                assert 'range_boundaries pending execution-time sampling' in analyzed['Distributed Plan'], analyzed
+                assert analyzed['Actual Rows'] == len(complete_join_actual), analyzed
             query('SET plan_cache_mode=auto')
 
     checks = {

@@ -4,6 +4,12 @@ from decimal import Decimal
 
 def run_set_operations(*, assert_composition, distributed_explain, literal, native_expected, native_ordered_expected, numeric_bag, query, subcase=None):
     def check_intersect_distinct_null_rows():
+        wide_union = ('SELECT SUM(CAST(9223372036854775807 AS bigint)) AS x FROM business.orders WHERE user_id<2 '
+                      'UNION ALL SELECT SUM(amount) FROM business.orders WHERE user_id<0 ORDER BY x NULLS LAST')
+        wide_rows = query(wide_union)
+        assert [tuple(None if value is None else Decimal(value) for value in row) for row in wide_rows] == (
+            native_ordered_expected(wide_union)), (wide_union, wide_rows)
+
         intersect_nulls = (
             'SELECT CAST(user_id AS TEXT) FROM business.native_values WHERE user_id<=1 OR user_id IS NULL '
             'INTERSECT '

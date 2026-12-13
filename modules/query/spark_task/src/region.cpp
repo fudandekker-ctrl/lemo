@@ -184,7 +184,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
                 if(!expression)continue;
                 const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
                 private_values|=bool(c::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function())) ||
-                    (aggregate && native_tuple_count(*aggregate->aggregate_function()));
+                    (aggregate && !aggregate->filter() && native_tuple_count(*aggregate->aggregate_function()));
             }
             std::optional<d::TableIndex> zero_input_projection,value_input_projection;
             if (window->child()->output().empty() || private_values) zero_input_projection=allocate();

@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/catalog/catalog_client.hpp"
 #include "lemo/transaction/internal.hpp"
 #include <iostream>
@@ -44,7 +45,7 @@ static int run_case(int argc, char **argv, const std::filesystem::path &root) {
 }
 
 
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     std::filesystem::path root;
     try {
         auto pattern = (std::filesystem::temp_directory_path() / "lemo-transaction-admission-XXXXXX").string();
@@ -63,4 +64,31 @@ int main(int argc, char **argv) {
         if (!root.empty()) std::cerr << "Catalog fixture retained: " << root << '\n';
         return 1;
     }
+
+}
+
+TEST(TransactionAdmissionTest, identity) {
+    char program[] = "transaction_admission_test";
+    char scenario[] = "identity";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(TransactionAdmissionTest, mode) {
+    char program[] = "transaction_admission_test";
+    char scenario[] = "mode";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(TransactionAdmissionTest, revision) {
+    char program[] = "transaction_admission_test";
+    char scenario[] = "revision";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

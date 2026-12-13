@@ -82,6 +82,7 @@ def verified(root, destination, library):
     try:
         receipt = json.loads((Path(destination) / 'cancel-build.json').read_text())
         return (receipt['httpfs_commit'] == HTTPFS_COMMIT and receipt['httpfs_static'] is True
+                and receipt['icu_static'] is True
                 and receipt['machine'] == platform.machine()
                 and receipt.get('toolchain') == toolchain_identity(root)
                 and verify_receipt(root, destination, SOURCES, outputs(library)))
@@ -115,6 +116,13 @@ def extract(archive, destination, prefix):
                 target.symlink_to(link)
             else:
                 raise ValueError('non-regular source archive entry')
+
+
+def static_extension_config(httpfs):
+    return ('duckdb_extension_load(core_functions)\nduckdb_extension_load(json)\n'
+            'duckdb_extension_load(parquet)\nduckdb_extension_load(icu)\n'
+            f'duckdb_extension_load(httpfs SOURCE_DIR "{httpfs.resolve()}")\n'
+            'duckdb_extension_statically_link(core_functions json parquet httpfs icu)\n')
 
 
 def httpfs_archive(destination):
@@ -171,10 +179,7 @@ def prepare(root, destination, library, jobs):
         marker.write_text(recipe)
         shutil.rmtree(stage)
     config = work / 'extensions.cmake'
-    config.write_text('duckdb_extension_load(core_functions)\nduckdb_extension_load(json)\n'
-                      'duckdb_extension_load(parquet)\n'
-                      'duckdb_extension_load(httpfs SOURCE_DIR "' + str(httpfs.resolve()) + '")\n'
-                      'duckdb_extension_statically_link(core_functions json parquet httpfs)\n')
+    config.write_text(static_extension_config(httpfs))
     build = work / 'build'
     command = ['cmake', '-S', str(duckdb.resolve()), '-B', str(build.resolve()), '-G', 'Ninja',
                '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_UNITTESTS=OFF', '-DBUILD_SHELL=OFF',
@@ -209,7 +214,7 @@ def prepare(root, destination, library, jobs):
         shutil.copy2(duckdb / core_header, destination / 'source' / core_header)
     (destination / 'cancel-build.json').write_text(json.dumps({
         'toolchain': toolchain,
-        'duckdb_version':'2.0.0','httpfs_commit':HTTPFS_COMMIT,'httpfs_static':True,
+        'duckdb_version':'2.0.0','httpfs_commit':HTTPFS_COMMIT,'httpfs_static':True,'icu_static':True,
         'machine':platform.machine(),'command':command,'jobs':jobs,
         'compiler':subprocess.check_output([os.environ.get('CXX','c++'),'--version'],text=True).splitlines()[0]
     }, indent=2))

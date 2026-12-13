@@ -140,7 +140,7 @@ void native_qualification(){
     for(auto mode:{EvalMode::Legacy,EvalMode::Try}){auto raw=planning_node<Divide>(real(1),real(2),mode);check(!raw->fail_on_error()&&raw->nullable(),"Divide overrides parent failOnError for TRY and Legacy");rejects([&]{lemo::bind_native_binary_arithmetic(c,raw);},mode==EvalMode::Legacy?"Spark legacy binary arithmetic":"native TRY arithmetic");}
     const auto strict_bound=bind(real(7),real(2));
     check(!ieee_bound->semantic_equals(*strict_bound),"identical division inputs with different native settings are not equivalent");
-    rejects([&]{bind(integer(1),real(2));},"qualified unannotated DOUBLE");rejects([&]{compiler.evaluate_constant(bind(real(1),real(0)));},"zero");
+    rejects([&]{bind(integer(1),real(2));},"matching unannotated floating-point inputs");rejects([&]{compiler.evaluate_constant(bind(real(1),real(0)));},"zero");
     E missing=lit(d::Value(d::LogicalType::DOUBLE));check(compiler.evaluate_constant(bind(missing,real(0))).IsNull()&&compiler.evaluate_constant(bind(real(1),missing)).IsNull(),"native null/zero behavior");
     auto a=planning_node<AttributeReference>("a",d::LogicalType::DOUBLE),b=planning_node<AttributeReference>("b",d::LogicalType::DOUBLE);auto ordered=bind(a,b),swapped=bind(b,a);check(!ordered->can_commute()&&!ordered->semantic_equals(*swapped),"division is ordered and never granted Add/Multiply equivalence");
     auto stale=ordered->with_new_children({integer(1),b});check(stale->data_type()==d::LogicalType::INTEGER&&!stale->resolved(),"changed types retain only analysis facts");rejects([&]{compiler.compile(stale);},"requires a resolved expression");

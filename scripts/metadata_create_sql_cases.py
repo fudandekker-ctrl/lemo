@@ -18,7 +18,7 @@ from pyiceberg.types import (
 )
 
 
-def check_create_rejections(case, query, client, failed, table, catalog_rows):
+def check_create_rejections(case, query, client, failed, table, catalog_rows, *, prepared=False):
     for case_id, relation, state in (
         ('create_reject_unmapped_schema', 'business.unmapped', '0A000'),
         ('create_reject_missing_schema', 'absent_create_schema.unmapped', '3F000'),
@@ -68,7 +68,7 @@ def check_create_rejections(case, query, client, failed, table, catalog_rows):
     ):
         if case not in (None, case_id):
             continue
-        if case == 'create_reject_inherits':
+        if case == 'create_reject_inherits' and not prepared:
             query('CREATE TABLE created.lifecycle (user_id bigint NOT NULL, amount numeric(38,6))')
         result, errors, description, _ = client.query(sql)
         assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
@@ -118,6 +118,21 @@ def check_create_rejections(case, query, client, failed, table, catalog_rows):
             failed('CREATE TABLE created.transactional (x bigint)', '25001')
         finally:
             query('ROLLBACK')
+
+
+def check_conditional_create_rejection(case, query, client, table):
+    for case_id, identifier, table_name in (
+        ('create_if_not_exists_rejected', 'conditional_create', 'conditional_create'),
+        ('create_quoted_if_not_exists_rejected', '"Conditional_Create"', 'Conditional_Create'),
+    ):
+        if case not in (None, case_id):
+            continue
+        sql = f'CREATE TABLE IF NOT EXISTS created.{identifier} (id bigint)'
+        rows, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+        assert rows == [] and description is None and client.tags == [], (sql, rows, description, client.tags)
+        assert query(f"SELECT to_regclass('created.{identifier}') IS NULL") == [['t']], sql
+        assert not table(table_name), sql
 
 
 def exercise(binary, endpoint, store, root, schema, run, query, client, new_client, faults,
@@ -189,18 +204,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 query('RESET search_path')
             query('DROP TABLE created_peer.same_name')
             query('DROP SCHEMA created_peer')
-        for case_id, identifier, table_name in (
-            ('create_if_not_exists_rejected', 'conditional_create', 'conditional_create'),
-            ('create_quoted_if_not_exists_rejected', '"Conditional_Create"', 'Conditional_Create'),
-        ):
-            if case not in (None, case_id):
-                continue
-            sql = f'CREATE TABLE IF NOT EXISTS created.{identifier} (id bigint)'
-            rows, errors, description, _ = client.query(sql)
-            assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-            assert rows == [] and description is None and client.tags == [], (sql, rows, description, client.tags)
-            assert query(f"SELECT to_regclass('created.{identifier}') IS NULL") == [['t']], sql
-            assert not table(table_name), sql
+        check_conditional_create_rejection(case, query, client, table)
         if case in (None, 'create_basic_column_lifecycle'):
             assert query(
                 'CREATE TABLE created.basic_column_types (ID BIGINT NOT NULL, small INTEGER NULL, flag BOOLEAN, '
@@ -247,7 +251,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
             alias_insert = (
                 "INSERT INTO created.basic_column_types AS target "
                 "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
-                "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1"
+                "CAST(-12.34 AS NUMERIC(12,2)) FROM business.input WHERE user_id=1"
             )
             # Retain the PG-owned rewritten target in the failure artifact so a
             # shared admission message can be traced to its actual input shape.
@@ -352,7 +356,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
             uuid = UUID('00112233-4455-6677-8899-aabbccddeeff')
             insert = 'INSERT INTO created.additional_column_types SELECT '
-            query(insert + "32767::SMALLINT::INTEGER, 1.25::REAL, -2.5::DOUBLE PRECISION, '\\x00ff'::BYTEA, "
+            query(insert + "32767::SMALLINT::INTEGER, 1.25::REAL, CAST(-2.5 AS DOUBLE PRECISION), '\\x00ff'::BYTEA, "
                   "TIME '12:34:56.000001', TIMESTAMP '2024-02-29 12:34:56.123456', "
                   f"TIMESTAMPTZ '2024-02-29 18:04:56.123456+05:30', '{uuid}'::UUID "
                   'FROM business.input WHERE user_id=1')
@@ -550,21 +554,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 reads_drained()
 
         if case in (None, 'create_without_schema_privilege', 'create_status_without_privilege', 'create_recover_without_privilege', 'create_initialize_without_privilege'):
-            if case is not None:
-                query('CREATE ROLE ddl_owner')
-            query('SET ROLE ddl_owner')
-            try:
-                if case in (None, 'create_without_schema_privilege'):
-                    failed('CREATE TABLE created.unauthorized (x bigint)', '42501')
-                for case_id, function in (
-                    ('create_status_without_privilege', 'lemo_ddl_status'),
-                    ('create_recover_without_privilege', 'lemo_recover_ddl'),
-                    ('create_initialize_without_privilege', 'lemo_ddl_initialize'),
-                ):
-                    if case in (None, case_id):
-                        failed(f'SELECT pg_catalog.{function}()', '42501')
-            finally:
-                query('RESET ROLE')
+            check_create_privileges(case, query, failed)
 
         if case is None:
             check_create_rejections(case, query, client, failed, table, catalog_rows)
@@ -693,3 +683,21 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         'iceberg_v2_oracle': not recovery_only, 'dynamic_discovery_after_master_restart': not recovery_only,
         'retired_create_did_not_attach_replacement': True, 'dynamic_drop_gc_done': not recovery_only,
     }, indent=2) + '\n')
+
+
+def check_create_privileges(case, query, failed):
+    if case is not None:
+        query('CREATE ROLE ddl_owner')
+    query('SET ROLE ddl_owner')
+    try:
+        if case in (None, 'create_without_schema_privilege'):
+            failed('CREATE TABLE created.unauthorized (x bigint)', '42501')
+        for case_id, function in (
+            ('create_status_without_privilege', 'lemo_ddl_status'),
+            ('create_recover_without_privilege', 'lemo_recover_ddl'),
+            ('create_initialize_without_privilege', 'lemo_ddl_initialize'),
+        ):
+            if case in (None, case_id):
+                failed(f'SELECT pg_catalog.{function}()', '42501')
+    finally:
+        query('RESET ROLE')

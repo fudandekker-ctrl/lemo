@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "lemo/storage/file_io.hpp"
 #include <iostream>
 #include <string>
@@ -20,7 +21,7 @@ void rejects_uri(const std::string &uri, const std::string &expected) {
     }
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     try {
         require(argc == 2, "expected a LocalFileIO case");
         const std::string name = argv[1];
@@ -49,4 +50,45 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(LocalFileIoTest, embedded_nul) {
+    char program[] = "local_file_io_test";
+    char scenario[] = "embedded-nul";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(LocalFileIoTest, empty) {
+    char program[] = "local_file_io_test";
+    char scenario[] = "empty";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(LocalFileIoTest, identity) {
+    char program[] = "local_file_io_test";
+    char scenario[] = "identity";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(LocalFileIoTest, non_normalized) {
+    char program[] = "local_file_io_test";
+    char scenario[] = "non-normalized";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(LocalFileIoTest, remote) {
+    char program[] = "local_file_io_test";
+    char scenario[] = "remote";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

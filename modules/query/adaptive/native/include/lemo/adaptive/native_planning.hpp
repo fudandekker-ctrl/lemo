@@ -36,7 +36,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, 
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage,
     const Materialization &, const std::vector<uint32_t> &boundaries,
-    std::shared_ptr<const ExecutionPlanSnapshot> original = {});
+    std::shared_ptr<const ExecutionPlanSnapshot> original = {}, const Materialization *secondary = nullptr);
 // Select current Shuffle read coalescing; the caller fences unstarted tasks
 // and installs the validated revision in memory.
 std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,

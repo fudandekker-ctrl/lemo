@@ -22,6 +22,8 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_rule.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
 #include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
 #include "lemo/execution/adaptive/stage_materialization_exception.hpp"
@@ -452,8 +454,19 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
     SparkPlan::Children children;
     std::vector<PlanningBorrow<const QueryStageExec>> stages;
     bool ready = true;
-    for (const auto &child : plan->children()) {
-        auto result = create_non_result_query_stages(child);
+    const auto full_join = access.cast<const joins::BroadcastNestedLoopJoinExec>(plan);
+    const auto actual_children = plan->children();
+    for (size_t i = 0; i < actual_children.size(); ++i) {
+        const auto &child = actual_children[i];
+        const auto build = full_join && access.cast<const c::FullOuter>(full_join->join_type()) &&
+            i == (full_join->build_side() == c::BuildLeft ? 0u : 1u) ?
+            access.cast<const exchange::BroadcastExchangeExec>(child) :
+            PlanningBorrow<const exchange::BroadcastExchangeExec>{};
+        // Full BNLJ numbers its build before sharing it. Prepare the child
+        // stages, but leave that broadcast occurrence for the decomposition.
+        const bool deferred_build = build && access.cast<const c::IdentityBroadcastMode>(build->mode());
+        auto result = create_non_result_query_stages(deferred_build ? build->child() : child);
+        if (deferred_build) result.new_plan = exchange_with_child(build, result.new_plan);
         children.push_back(result.new_plan);
         ready = ready && result.all_child_stages_materialized;
         stages.insert(stages.end(), result.new_stages.begin(), result.new_stages.end());

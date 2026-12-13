@@ -5,6 +5,7 @@
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include <algorithm>
 #include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/expressions/eval_helper.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/plan/native_subquery.hpp"
@@ -145,7 +146,8 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
         arguments.push_back(argument);
     }
     if (std::all_of(arguments.begin(),arguments.end(),[](const auto &argument) {
-        return argument->foldable() && argument->deterministic();
+        const auto prepared=c::EvalHelper::prepare_for_eval(argument);
+        return prepared->foldable() && prepared->deterministic();
     })) return integer_series(input);
     const auto generator=bind_integer_series_generator(connection_,std::move(arguments),true,false,false,left_lateral_rhs);
     const auto value=c::NodeFactory<c::AttributeReference>::make(access,input.schema[0].name,d::LogicalType::BIGINT,false);
@@ -176,10 +178,16 @@ c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
     std::vector<Expression> arguments;
     for (const auto &argument : {generator.start,generator.end,generator.step}) {
-        auto value=scalar(argument,{});
-        require(value->resolved() && value->foldable() && value->deterministic() &&
-            value->data_type().EqualsIncludingCollation(type) && inline_values_->evaluable(value),
-            "Catalyst integer series requires qualified constant arguments in an empty field scope");
+        auto value=c::EvalHelper::prepare_for_eval(scalar(argument,{}));
+        const std::string argument_name = "Catalyst integer series argument " +
+            std::to_string(arguments.size() + 1) + " (" + value->node_name() + ")";
+        if(!value->resolved() || !value->foldable() || !value->deterministic())
+            throw std::invalid_argument(argument_name + " requires a resolved deterministic constant");
+        if(!value->data_type().EqualsIncludingCollation(type))
+            throw std::invalid_argument(argument_name + " has type " + value->data_type().ToString() +
+                ", expected " + type.ToString());
+        if(!inline_values_->evaluable(value))
+            throw std::invalid_argument(argument_name + " is not foldable in the native empty field scope");
         auto evaluated=compiler.evaluate_constant(value);
         require(evaluated.type().EqualsIncludingCollation(type),"Catalyst integer series argument type changed");
         arguments.push_back(evaluated.IsNull()?null_expression():integer_expression(evaluated.GetValue<int64_t>()));

@@ -266,6 +266,31 @@ TEST_F(IcebergStoreUnit, SchemaClientReceiptsPreserveBinaryPayloadAndBoundPendin
     auto oversized = client; oversized.operation = "oversized"; oversized.request.assign(256 * 1024, 'x'); EXPECT_FALSE(store->prepare_schema_client(nullptr, oversized));
     EXPECT_TRUE(take(store->schema_clients("origin", "")).empty());
 }
+TEST_F(IcebergStoreUnit, DefaultAndExplicitEmptySchemaClientFiltersReturnOnlyPendingOriginReceipts) {
+    SqliteStore::SchemaClient pending{"pending", "origin", "mapping", "source", "request", "", "payload"};
+    auto acknowledged = pending; acknowledged.operation = "acknowledged";
+    auto foreign = pending; foreign.operation = "foreign"; foreign.origin = "other-origin";
+    require_ok(store->prepare_schema_client(nullptr, pending));
+    require_ok(store->prepare_schema_client(nullptr, acknowledged));
+    require_ok(store->prepare_schema_client(nullptr, foreign));
+    require_ok(store->acknowledge_schema_client("origin", "acknowledged"));
+    // Omitted, null-backed and non-null-backed empty views are the same text filter.
+    for (const auto operation : {std::string_view{}, std::string_view{""}}) {
+        const auto rows = take(store->schema_clients("origin", operation));
+        ASSERT_EQ(rows.size(), 1u); EXPECT_EQ(rows[0].operation, "pending");
+        EXPECT_TRUE(rows[0].base.empty());
+    }
+    const auto rows = take(store->schema_clients("origin"));
+    ASSERT_EQ(rows.size(), 1u); EXPECT_EQ(rows[0].operation, "pending");
+    const auto historical = take(store->schema_clients("origin", "acknowledged"));
+    ASSERT_EQ(historical.size(), 1u); EXPECT_EQ(historical[0].operation, "acknowledged");
+    EXPECT_TRUE(take(store->schema_clients("origin", "missing")).empty());
+    EXPECT_TRUE(take(store->schema_clients("origin", "foreign")).empty());
+    require_ok(store->acknowledge_schema_client("origin", "pending"));
+    EXPECT_TRUE(take(store->schema_clients("origin")).empty());
+    const auto other = take(store->schema_clients("other-origin"));
+    ASSERT_EQ(other.size(), 1u); EXPECT_EQ(other[0].operation, "foreign");
+}
 TEST_F(IcebergStoreUnit, QueryOnlyReaderNeverMutatesExistingStoreState) {
     create(); SqliteStore reader(database, "catalog"); require_ok(reader.Initialize()); require_ok(reader.enable_query_only());
     EXPECT_EQ(take(reader.table_identity("analytics", "orders")), "table-id");

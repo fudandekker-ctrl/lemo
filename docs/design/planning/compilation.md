@@ -271,6 +271,8 @@ SQL 编译在物理属性准备之后、分区与 Stage 生成之前检查具体
 
 每分区最多保留 `N + offset` 行再 Gather；足够大的 P 个输入分区可产生 `P × (N + offset)` 候选，受实际输入行数上限约束。全局 OFFSET 只能应用一次，不能直接把局部保留缩成N或让各分区先跳offset。例如3个分区按 `id % 3` 分布全局0..2999，各自先跳100行会从id=300附近开始，无法得到全局 OFFSET 100 要求的100..104。现有行为符合两阶段TopN合同，不将候选放大直接列为错算。
 
+纯 `OFFSET` 沿固定 Spark 4.0.1 `SpecialLimits` 和 `BasicOperators` 的完整输入域应用一次偏移。PG E2E 核对无序多分区输入的实际 Gather 和单结果任务、排序分页的完整顺序以及无排序分页的合法行袋与基数。`LIMIT + OFFSET` 另核对实际候选阶段的分区数和上界。
+
 `topn_offset_cost` 固定3000行、BIGINT唯一排序键和128字符payload，在两个同进程真实 WorkerServer、真实编译/Stage/Shuffle/结果交接上运行。输入分区为1/3/6，LIMIT固定5，OFFSET为0/100/1000/4000/10000，分别检查 DistributedTopN 开关两路，共30种条件。已证明汇集多分区源行的后备检查规划拒绝；可执行的结果对照固定DuckDB直接查询，并用独立的ID顺序及切片算术检查offset只应用一次。启用且选中局部TopN的条件要求候选数等于各输入分区的 `min(分区行数,N+offset)` 之和；可执行且未产生局部候选的条件标为 NA。
 
 在3分区、OFFSET为0/100/1000时，选中候选实际为15/315/3000行，而最终都返回5行；对应 `stored_bytes` 约3.4/16.9/136.9KB。6分区的候选为30/630/3000行。OFFSET 4000超过输入总数时返回0行，局部TopN仍可物化全部3000行。此处字节是选中候选编码大小，不是网络传输总量、磁盘峰值或最终端内存；同Worker借读、压缩和元信息开销仍各自存在。数据生成、编译、注册宿主构造及参考查询/结果校验不在记录的execute耗时内；各条件只执行一次，不用墙钟样本推导稳定性能或SQL回退。未测试真实深分页业务规模、跨进程/物理多机或最终端资源峰值。
@@ -308,6 +310,8 @@ Project 传递输出需求；Filter 的有限输出不证明有限输入行数�
 准入要求为已支持的常量/UNSET Limit 或 CTE 根、可传输的边界及域内原生类型证明、非副作用、无内部排序需求且作用域闭合；百分比、动态与 scan-pruned offset 不借此区域放开。未知/相关/递归节点、未闭合依赖、排序或私有类型缺少证明时明确拒绝。GroupingSets/private-state/subquery 专用区域仍使用已有物理合同。`SharedSpec.complete_production` 仍是跨 Stage 完整发布承诺，不能直接改为 false 代表流式早停。ClosedEvaluation family、理由、完整外部输入、单次独立 seed 及冻结计算规格分别校验；任意 family 不可作为单机后备。
 
 若正数 LIMIT 的输入或物化 CTE 的生产子树是含可失败或易变条件的投影／过滤链，并通过过滤器实际读取的输入端口 Gather Hash Join、Broadcast Join 或 `PartitionedNestedLoopJoin` 的多分区逐行结果，Stage 生成前报能力错误。生产子树中的 UNION ALL 按各分支实际读取的代理和端口分别校验，遇到归约算子停止。CTE 仅在闭合体内的读者能证明有限消费时适用，按绑定身份合并需求，完整读者优先于有限读者。分区数取自 RDD 推导的实际 JOIN 输出。真实单生产分区继续由 DuckDB 执行原有 Filter、CTE 和 LIMIT，保留原生的批次求值和转换错误。
+
+PG/Spark 入口按准备后物理节点的身份合并有限和完整读者。仅有有限读者时，可失败 Filter 直接消费多分区 Join，或经窄层和单分区 Shuffle 消费该输入，均按能力错误处理。计划核对实际 RDD 的分区数量。普通 Window 的可失败动态 LEAD/LAG 偏移也沿输入检查 Join 域；LEFT OUTER 场景以逻辑左侧在分布要求引入 Shuffle 前的实际分区为准。Spark 的共享 CTE 重分区和原生 Window 输入合同继续提供生产者和读取形态。这项拒绝是 Lemo 的求值保护。[Spark 4.0.1 CTE 重分区源码](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/ReplaceCTERefWithRepartition.scala)
 
 适用范围仅为上述显式消费控制边界；没有 Limit/CTE 控制祖先的 Unknown（例如普通 Join 两侧的条件可达性）、列级和窗口参数需求、精确 volatile 次数、固定 Source 的存储/解码晚错误仍未统一解决。不得据新增合同宣称全部求值边界已完整。
 

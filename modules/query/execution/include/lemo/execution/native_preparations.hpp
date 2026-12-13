@@ -71,6 +71,7 @@ void validate_native_batch_preparation_output(const SparkPlan::Ptr &,
 NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPreparationOptions & = {});
 // Native Join orientation/key-slot adaptation, shared by ordinary and adaptive preparation.
 // Idempotent; it retains public output identities and runs before requirements.
+bool native_join_key_can_be_materialized(const catalyst::Expression::Ptr &);
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &);
 SparkPlan::Ptr prepare_native_shuffle_join_keys(const SparkPlan::Ptr &);
 // After physical requirements/cleanup, split mixed frames into existing

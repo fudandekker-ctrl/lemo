@@ -13,9 +13,23 @@
 
 GlobalRank 独立物理规格冻结阶段、数据宽度、函数/NTILE 常量、完整排序键及计算类型。格式47/48 对应 Task58/59，空块外层能力取与计算能力的最大值，不能降级到 Task57；Worker 重建固定阶段模板并核对实际原生树、来源、表达式、回调、帧和类型。执行计划还校验摘要完整覆盖、分区身份、同一物化来源与 Range 顺序。阶段间禁止流水线融合，不准计算变体、表输出或部分文件范围读取。
 
+PG/Spark 入口的普通无分区窗口由 `complete_window_parent_scope` 校验完整单分区。对已绑定的正整数常量 NTILE，当窗口子树通过固定扫描、确定性投影和过滤或 Union 提供可重复采样的输入时，原生读规划可将 Spark 为该窗口插入的 Single Shuffle 替换为实际的 Range Shuffle。Local 的同一份物化结果交给 Count 和 Apply，Prefix 完整读取分区摘要并供 Apply 复用。阶段沿现有 Spark 计划、RDD 生产链和 Worker 协议执行。
+
+GlobalRank Local 的现有执行计划校验要求多分区输入来自具有完整输出键证明的 Range Sort。当前 Spark 固定边界的 Range map 在 Shuffle 输出端按原生比较键分桶。与该路径集成时，Local 必须能从实际读取证明完整键类型、方向和 NULL 顺序，证明每个分区只读取对应的完整桶，并维持桶序与分区编号一致。仅有 Range Exchange 或分区数量相等不足以证明上述条件。
+
+固定边界的 Range writer 直接写入目标桶；旧 Range Sort 片段则要求输入带有 Range Route 产生的末尾隐藏桶列。接入固定边界路径时，以已校验的 writer 分桶程序及每桶的完整 Shuffle 读取为依据。Local 自身的 DuckDB 窗口负责桶内排序。Count 即使遇到空桶也须产生一行摘要，Prefix 对全部桶生成累计行数，并向 Apply 提供同一全局总行数。
+
+常量 NTILE 的阶段编码以原 Window 为依据。窗口内的所有调用须为已经绑定的正整数 NTILE，并共享直接输入排序键及标准排名帧。Local、Count、Apply 逐键核对原生绑定后的槽位、类型、方向和 NULL 顺序。Prefix 只读取摘要，保持无排序键的阶段合同。
+
+显式选择分阶段 NTILE 的 WindowExec 要求有序分区，输出只声明实际分区数量。RDD 绑定验证全局 Sort 对应的固定 Range Shuffle、每个完整桶与对应分区的一对一映射，并拒绝截断过的 WindowGroupLimit 输入。普通 Window 编译入口拒绝这一执行模式，四阶段执行图负责生成片段。
+
 有界 ROWS/GROUPS、CURRENT ROW 到 CURRENT ROW 的 RANGE 聚合/取值窗口、固定整数偏移 LAG/LEAD 可采用逻辑分片重叠输入路径：全局唯一行位置与 NTILE 分片建立一次，按分片汇总最小/最大位置，只把帧所需的邻接行复制到对应逻辑分片。原生 Window 按 owner 完整 Hash 分区执行，完成后才剔除边界副本。复制原生 Window 表达式时，按输入槽一次映射原始列引用，保留连接两侧的列身份。ROWS 支持 NO OTHERS/CURRENT ROW 排除，peer 空间支持 GROUP/TIES；动态或非法偏移、未证明的 RANGE 帧、求值不稳定/可能抛错的参数仍保留原路径。唯一 tie-break 使用原生 create_sort_key，不用于传输编码。
 
 LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 DuckDB `LeadLagIndex` 的行号/偏移/目标查找算法拆为分布式等值 Left Join。原始值/偏移/默认值先对同一物化源求值。跨 Binder 复制参数时，每个原始列引用按输入槽映射一次，保留外连接两侧各自的列身份。Hugeint 目标位置运算避免中间整数溢出，仅在真实行域内转为 BIGINT。NULL 偏移直接输出 NULL，缺失目标使用默认值，目标值自身为 NULL 不误用默认值。固定及动态偏移使用同一机制；带未证明帧属性或可失败求值的情况保留原路径/有限帧路径，不新增 DuckDB 算子或函数。
+
+PG/Spark 入口对固定域之外的 LAG、LEAD 和 NTH_VALUE 保留 `BoundValueWindow` 的逐行控制和值参数，由 DuckDB v2.0.0 的对应原生窗口函数在完整窗口输入上求值。编译时验证实际内核、参数类型和帧，片段恢复时再次验证内核与类型。NULL 控制、目标行和默认值依照 DuckDB 的窗口求值规则处理。该路径不参加 WindowGroupLimit，也不改变固定控制走标准窗口的路径。
+
+PG/Spark 的固定 NULL ROWS 边界保留 PRECEDING 或 FOLLOWING 方向和 BIGINT NULL。消费边界的 DuckDB 窗口报出对应错误，忽略边界的固定导航函数可保留原结果。带缩放的日历 RANGE 将已绑定的 INTERVAL 算术留在边界表达式内，由窗口初始化求值。其乘除重用 DuckDB v2.0.0 的原生签名，保留除零和空结果的消费语义。
 
 FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLLOWING` 整帧复用上述同源编号与等值 Left Join 查找。目标位置分别为1、总行数和当前行的 N；不复制完整帧。NULL/非正/超出行域的 N 返回 NULL，目标行值为 NULL 时仍返回 NULL。保持与普通导航相同的纯净参数、排序键、无 IGNORE NULLS/参数内排序/排除规则门禁；其他帧仍由原有 Window 或已有有界路径处理。验证状态见[能力矩阵](../../development/capabilities.md#验证边界)。
 
@@ -75,11 +89,13 @@ RANGE 目标定位复用有序最近匹配的语义：同源数据输出排序�
 
 有限帧语法不改变排名函数的完整分区语义。重叠分片路径只接纳聚合、FIRST_VALUE/LAST_VALUE/NTH_VALUE 及已证明的 LAG/LEAD；带帧偏移而未满足 GlobalRank 准入的排名窗口保留现有完整输入路径，不按 owner 重启排名，也不把 peer 排序改为唯一行号。回归场景对有限 ROWS 帧的 RANK/DENSE_RANK/PERCENT_RANK/CUME_DIST 比较完整结果，包含重复值、NULL、空输入和全 NULL 输入。
 
+PG 入口为 RANK 保留可绑定的稳定 ROWS 边界表达式，由普通 Window Task 初始化。DuckDB v2.0.0 的 `WindowExecutor` 注册并初始化边界表达式，`WindowRankExecutor` 用分区与同值组计算排名。初始化失败沿 Worker 错误路径传播，已消去 Window 的 `LIMIT 0` 不求值。Spark 的标准排名帧校验仍应用于未选择原生 ROWS 语义的窗口。
+
 ## 有限消费窗口的物理校验
 
 普通无分区键窗口仍声明完整输入域。有限消费者下，能证明合法的 Range、前缀或状态分解继续由原有构造器选择。原生规划会话用已有的求值需求识别保留的普通 Window，并从单输入或多输入 ClosedEvaluation 的原生体识别 LIMIT 下的全局窗口。分区确定后，仅在已识别的完整执行路径会把多个物理生产分区的原始行送入同一个 Task 时拒绝。来源证明沿 Scan、行局部 Projection/Filter 和 UNION ALL，连续窗口保留输入行域。混合 UNION ALL 按 RDD 的拼接或对齐方式核对源分区下界，常量分支和已局部归约的输入不增加原始行分区证据。
 
-当前 Spark 规划路径允许完整消费的无分区键动态 NTILE 由现有 Single Window Task 读取 Gather 的输入。在有限消费下，实际窗口输入经局部计算或连续 Window 追溯到汇集多个生产分区的 Gather 时，规划拒绝该路径。已消去窗口的 `LIMIT 0` 不触发该检查。
+当前 Spark 规划路径允许完整消费的无分区键动态 NTILE 由现有 Single Window Task 读取 Gather 的输入。上游窗口的结果一旦被后续阻塞排序完整读取，也按完整消费处理。在有限消费下，实际窗口输入经局部计算或连续 Window 追溯到汇集多个可能含原始行的生产分区时，规划拒绝该路径。已绑定的固定输入为空，或其所有选中文件的确切行数均为零时，该输入的执行分区不增加原始行来源计数。统计缺失时仍按物理分区计数。已消去窗口的 `LIMIT 0` 不触发该检查。
 
 对于闭合区域内的 `MATERIALIZED CTE`，从有限消费者沿绑定的 `LogicalCTERef` 进入其可见的生产者。窗口子树中实际使用的输入代理映射到 Prepared PP 的对应端口。原始行证明可穿过只转发原分区的 `SharedRead` 和 `SharedBoundary`，同一物化生产者被多次读取时只计算一次分区来源，遇到聚合等归约算子停止。DuckDB v2.0.0 的 `bind_cte_node.cpp` 和 `test_materialized_cte.test` 提供绑定身份、作用域和有限消费对照。
 

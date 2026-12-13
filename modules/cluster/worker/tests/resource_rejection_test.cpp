@@ -1,3 +1,4 @@
+#include "gtest_runner.hpp"
 #include "../src/resource_configuration.hpp"
 #include <fstream>
 #include <iostream>
@@ -18,7 +19,7 @@ std::string contents(const std::filesystem::path &file) {
     return value;
 }
 }
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     struct Cleanup {
         std::filesystem::path path;
         ~Cleanup() { if (!path.empty()) std::cerr << "retained resource fixture: " << path << '\n'; }
@@ -79,4 +80,38 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(ResourceRejectionTest, invalid_budget) {
+    char program[] = "resource_rejection_test";
+    char scenario[] = "invalid-budget";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ResourceRejectionTest, invalid_id) {
+    char program[] = "resource_rejection_test";
+    char scenario[] = "invalid-id";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ResourceRejectionTest, oversized_id) {
+    char program[] = "resource_rejection_test";
+    char scenario[] = "oversized-id";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(ResourceRejectionTest, stale_revision) {
+    char program[] = "resource_rejection_test";
+    char scenario[] = "stale-revision";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

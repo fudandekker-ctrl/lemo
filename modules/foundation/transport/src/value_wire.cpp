@@ -13,11 +13,19 @@ wire::DataType encode_storage_type(const DataType &value) {
     return result;
 }
 DataType decode_storage_type(const wire::DataType &value, unsigned depth, size_t &nodes) {
-    if (depth > 32 || ++nodes > 10000 || value.children_size() > 10000 ||
-        value.children_size() != value.child_names_size()) throw std::invalid_argument("storage type tree limit");
+    if (depth > 32 || ++nodes > 10000 || value.children_size() > 10000)
+        throw std::invalid_argument("storage type tree limit");
     DataType decoded{};
     if (!wire::TypeKindValue_IsValid(value.kind())) throw std::invalid_argument("invalid TypeKind");
     decoded.kind = static_cast<TypeKind>(value.kind());
+    // LIST has one unnamed element type; STRUCT pairs each child with a name.
+    // Check before copying the incoming arrays, then retain type_sql validation.
+    if (decoded.kind == TypeKind::InternalList) {
+        if (value.children_size() != 1 || value.child_names_size() != 0)
+            throw std::invalid_argument("invalid LIST wire shape");
+    } else if (value.children_size() != value.child_names_size()) {
+        throw std::invalid_argument("storage type tree limit");
+    }
     decoded.precision = value.precision();
     decoded.scale = value.scale();
     for (const auto &name : value.child_names()) decoded.child_names.push_back(name);

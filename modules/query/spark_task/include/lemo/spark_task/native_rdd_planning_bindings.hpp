@@ -382,6 +382,9 @@ class NativeWindowBinding final : public execution::PlanningHeapObject {
 public:
     using Ptr = execution::PlanningBorrow<const NativeWindowBinding>;
     NativeWindowBinding(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
+    static std::vector<uint32_t> global_ntile_counts(const execution::window::WindowExec &);
+    static bool global_ntile_order_matches(duckdb::Connection &, const execution::window::WindowExec &,
+        const NativeRankContract &);
     execution::PlanningBorrow<const execution::window::WindowExec> actual() const;
     NativeRDDOutputLayout::Ptr input_layout() const;
     NativeHashShuffleBinding::Ptr hash_binding() const;

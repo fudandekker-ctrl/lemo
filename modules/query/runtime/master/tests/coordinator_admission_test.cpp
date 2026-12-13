@@ -1,10 +1,11 @@
+#include "gtest_runner.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
 
-int main(int argc, char **argv) {
+static int run_contract_scenario(int argc, char **argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("lemo-coordinator-admission-" + std::to_string(getpid()));
     struct Cleanup {
@@ -63,4 +64,31 @@ int main(int argc, char **argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+
+TEST(CoordinatorAdmissionTest, missing_hooks) {
+    char program[] = "coordinator_admission_test";
+    char scenario[] = "missing-hooks";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(CoordinatorAdmissionTest, missing_owner) {
+    char program[] = "coordinator_admission_test";
+    char scenario[] = "missing-owner";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+TEST(CoordinatorAdmissionTest, shared_domain) {
+    char program[] = "coordinator_admission_test";
+    char scenario[] = "shared-domain";
+    char *arguments[] = {program, scenario, nullptr};
+    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
+}
+
+int main(int argc, char **argv) {
+    lemo::test::initialize_googletest(argc, argv);
+    return RUN_ALL_TESTS();
 }

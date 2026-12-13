@@ -20,6 +20,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include <cctype>
 #include <algorithm>
@@ -165,8 +166,14 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
             if (auto result = sort_merge()) return result;
             if (auto result = cartesian()) return result;
             const auto required = get_broadcast_nested_loop_join_build_side(hint, type);
-            const auto side = ordered_existence_only ? c::BuildRight :
+            auto side = ordered_existence_only ? c::BuildRight :
                 required ? *required : get_smaller_side(*left, *right, options.statistics);
+            if (hint.is_empty() && !joins::NativeBroadcastJoinSides(side).supports(type)) {
+                // As in the non-equi fallback, stream the preserved outer side.
+                // The final fallback has already exhausted size-based selection.
+                const auto alternate = side == c::BuildLeft ? c::BuildRight : c::BuildLeft;
+                if (joins::NativeBroadcastJoinSides(alternate).supports(type)) side = alternate;
+            }
             return c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition());
         };
         if (!hint.is_empty()) {

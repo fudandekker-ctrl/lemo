@@ -17,6 +17,8 @@
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -54,14 +56,33 @@ bool is_native_aggregate(const std::string &name) {
         "regr_sxx", "regr_syy", "regr_sxy"};
     return functions.count(name)!=0 || native_bitwise_aggregate(name);
 }
-// Only integer literals and range-safe integer Cast chains are frozen here.
+c::PlanningBorrow<const c::NativeAggregateFunction> bind_query_aggregate(d::Connection &connection,
+        const std::string &name, c::Expression::Children arguments) {
+    // The PG query descriptor uses DuckDB CORR, whose one-pair result is NaN.
+    // Spark's direct Catalyst binding retains its own singleton policy.
+    if (name == "corr" && arguments.size() == 2)
+        return bind_native_corr(connection, std::move(arguments[0]), std::move(arguments[1]), false);
+    return bind_native_catalyst_aggregate(connection, name, std::move(arguments));
+}
+// Prove literals, range-safe Casts and checked integral addition/subtraction.
 // This is a shape/range proof, not evaluation of arbitrary frame expressions.
-std::optional<int64_t> frozen_integer_literal(const Expression &expression) {
+std::optional<int64_t> frozen_integer_value(const Expression &expression) {
     if (!expression) return {};
     std::optional<int64_t> value;
     if (expression->kind==ExpressionKind::Integer && expression->children.empty()) value=expression->integer;
     else if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
-        value=frozen_integer_literal(expression->children[0]);
+        value=frozen_integer_value(expression->children[0]);
+    else if ((expression->kind==ExpressionKind::Add || expression->kind==ExpressionKind::Subtract) &&
+            expression->children.size()==2) {
+        const auto left=frozen_integer_value(expression->children[0]);
+        const auto right=frozen_integer_value(expression->children[1]);
+        if (!left || !right) return {};
+        int64_t result;
+        if (expression->kind==ExpressionKind::Add) {
+            if (__builtin_add_overflow(*left,*right,&result)) return {};
+        } else if (__builtin_sub_overflow(*left,*right,&result)) return {};
+        value=result;
+    }
     if (!value) return {};
     switch (expression->type.kind) {
     case TypeKind::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
@@ -76,6 +97,21 @@ bool frozen_null_literal(const Expression &expression) {
     if (expression->kind==ExpressionKind::Null && expression->children.empty()) return true;
     return expression->kind==ExpressionKind::Cast && expression->children.size()==1 &&
         frozen_null_literal(expression->children[0]);
+}
+bool frozen_null_count(const Expression &expression) {
+    if (frozen_null_literal(expression)) return true;
+    if (!expression) return false;
+    if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
+        return frozen_null_count(expression->children[0]);
+    if ((expression->kind!=ExpressionKind::Add && expression->kind!=ExpressionKind::Subtract) ||
+        expression->children.size()!=2) return false;
+    const auto &left=expression->children[0],&right=expression->children[1];
+    const bool left_null=frozen_null_count(left),right_null=frozen_null_count(right);
+    return (left_null && (right_null || frozen_integer_value(right))) ||
+        (right_null && frozen_integer_value(left));
+}
+bool calendar_has_scale(const CalendarOffset &offset) {
+    return offset.factor || std::any_of(offset.arguments.begin(),offset.arguments.end(),calendar_has_scale);
 }
 // Qualification only: prove each fixed interval kernel cannot overflow its
 // separate native components. DuckDB still computes and owns every result.
@@ -141,15 +177,56 @@ c::Expression::Ptr row_window_boundary(NativeWindowBoundary boundary, uint64_t o
 } // namespace
 
 c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary, const Expression &offset,
-        const std::optional<CalendarOffset> &calendar) {
+        const std::optional<CalendarOffset> &calendar, c::NativeFrameDirection &direction) {
     if (boundary != NativeWindowBoundary::Preceding && boundary != NativeWindowBoundary::Following)
         return row_window_boundary(boundary,0);
     auto access = execution::CurrentAccess::get();
+    const auto mark_direction = [&] {
+        direction = boundary == NativeWindowBoundary::Preceding ?
+            c::NativeFrameDirection::Preceding : c::NativeFrameDirection::Following;
+    };
     if(calendar) {
         require(!offset,"Catalyst ingress calendar RANGE has two offset authorities");
-        size_t entries=0;auto literal=frozen_calendar_offset(connection_,*calendar,entries);
+        size_t entries=0;
+        if (calendar_has_scale(*calendar)) {
+            // Preserve the bound arithmetic tree for the native Window. A
+            // division or scale can fail, even when its arguments are fixed.
+            const auto bind_calendar=[&](auto &&bind,const CalendarOffset &node,unsigned depth) -> c::Expression::Ptr {
+                require(depth<64 && ++entries<=100000 && !node.infinity && node.operation<=6,
+                    "Catalyst ingress calendar RANGE scale limits");
+                const size_t arity=node.operation==2 || node.operation==3?2:node.operation>=4?1:0;
+                const bool scale=node.operation==5 || node.operation==6;
+                require(node.arguments.size()==arity && bool(node.factor)==scale,"Catalyst ingress calendar RANGE scale arity");
+                if (node.operation<=1) return c::NodeFactory<c::Literal>::make(access,node.operation==1?
+                    d::Value(d::LogicalType::INTERVAL):d::Value::INTERVAL(node.months,node.days,node.micros));
+                c::Expression::Children arguments;
+                for (const auto &child:node.arguments) arguments.push_back(bind(bind,child,depth+1));
+                if (scale) {
+                    const auto factor=scalar(*node.factor,{});
+                    require(factor->data_type()==d::LogicalType::DOUBLE && factor->foldable() && factor->deterministic(),
+                        "Catalyst ingress calendar RANGE requires a fixed DOUBLE scale");
+                    arguments.push_back(factor);
+                }
+                const char *name=node.operation==2?"+":node.operation<=4?"-":node.operation==5?"*":"/";
+                std::vector<c::AnnotatedType> types;
+                for (const auto &argument:arguments) types.emplace_back(argument->data_type(),argument->type_annotations());
+                const auto function=bind_native_scalar_function(connection_,"main",name,std::move(types));
+                auto result=c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,std::move(arguments));
+                require(result->resolved() && result->foldable() && result->data_type()==d::LogicalType::INTERVAL,
+                    "Catalyst ingress calendar RANGE requires bound constant interval arithmetic");
+                return result;
+            };
+            mark_direction();
+            return bind_calendar(bind_calendar,*calendar,0);
+        }
+        auto literal=frozen_calendar_offset(connection_,*calendar,entries);
         if(literal->value().IsNull())return literal;
         const auto components=literal->value().GetValue<d::interval_t>();
+        if (components.months <= 0 && components.days <= 0 && components.micros <= 0 &&
+            (components.months < 0 || components.days < 0 || components.micros < 0)) {
+            mark_direction();
+            return literal;
+        }
         require(components.months>=0 && components.days>=0 && components.micros>=0,
             "Catalyst ingress calendar RANGE requires nonnegative components with a fixed direction");
         if(boundary==NativeWindowBoundary::Following)return literal;
@@ -163,9 +240,30 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
     // Preserve the existing literal/range proofs. Other constant trees
     // require native total evidence before freezing, so their errors and
     // side effects cannot move from window initialization into adaptation.
-    const auto expected=frozen_integer_literal(offset);
+    const auto expected=frozen_integer_value(offset);
     const auto prepared=scalar(offset,{});
     auto literal=access.cast<const c::Literal>(prepared);
+    const auto decimal_literal = [&](const c::Expression::Ptr &expression) -> c::PlanningBorrow<const c::Literal> {
+        if (expression->data_type().id() != d::LogicalTypeId::DECIMAL) return {};
+        if (const auto value = access.cast<const c::Literal>(expression)) return value;
+        const auto cast = access.cast<const c::Cast>(expression);
+        if (!cast || cast->mode() != c::CastMode::Native || !cast->binding_matches_input()) return {};
+        const auto value = access.cast<const c::Literal>(cast->child());
+        if (!value || (!value->data_type().IsIntegral() && value->data_type() != d::LogicalType::VARCHAR)) return {};
+        const auto converted = value->value().TryCastAs(*connection_.context, cast->data_type());
+        return converted ? c::NodeFactory<c::Literal>::make(access, *converted) : c::PlanningBorrow<const c::Literal>{};
+    };
+    if (!literal) literal = decimal_literal(prepared);
+    if (!literal) {
+        if (const auto minus = access.cast<const c::UnaryMinus>(prepared)) {
+            if (const auto child = decimal_literal(minus->child())) {
+                // The signed representation covers both signs for every admitted DECIMAL.
+                const auto negation = bind_native_unary_arithmetic(connection_, c::NodeFactory<c::UnaryMinus>::make(access, child));
+                literal = c::NodeFactory<c::Literal>::make(access,
+                    CatalystExpressionCompiler(connection_, c::AttributeSeq({})).evaluate_constant(negation));
+            }
+        }
+    }
     if(!literal && expected) {
         require(prepared->foldable() && prepared->deterministic(),"Catalyst ingress RANGE integer Cast requires a frozen deterministic input");
         auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(prepared);
@@ -173,7 +271,7 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
             "Catalyst ingress RANGE Cast changed its frozen integer value");
         literal=c::NodeFactory<c::Literal>::make(access,std::move(value));
     }
-    if(!literal && frozen_null_literal(offset)) {
+    if(!literal && frozen_null_count(offset)) {
         require(prepared->foldable() && prepared->deterministic(),"Catalyst ingress RANGE NULL Cast requires a frozen deterministic input");
         auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(prepared);
         require(value.IsNull() && value.type().IsNumeric(),"Catalyst ingress RANGE Cast changed its frozen numeric NULL");
@@ -198,16 +296,11 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
     // Keep the type: native ORDER/endpoint promotion can change peer groups.
     // WindowSpec still authenticates the original ORDER +/- offset family.
     if(value.IsNull())return literal;
-    require(!d::ValueOperations::LessThan(value,d::Value::Numeric(literal->data_type(),0)),
-        "Catalyst ingress RANGE offset must be nonnegative");
     if (literal->data_type() == d::LogicalType::FLOAT || literal->data_type() == d::LogicalType::DOUBLE)
         require(std::isfinite(value.GetValue<double>()),"Catalyst ingress RANGE requires a finite numeric offset");
-    if (boundary == NativeWindowBoundary::Following) return literal;
-    const auto negative = bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,literal));
-    // Only the frozen value changes sign here; the native kernel owns decimal
-    // scale and numeric negation. No business row is run.
-    return c::NodeFactory<c::Literal>::make(access,
-        CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(negative));
+    // Preserve the operation chosen by DuckDB, including its overflow diagnostic.
+    mark_direction();
+    return literal;
 }
 
 c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
@@ -239,14 +332,18 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         execution::PlanningBorrow<const c::Alias> rank,wide;
     };
     std::vector<PeerGroup> peer_groups;
-    const auto frozen_count=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset,bool null_is_current_group=false) {
-        if (!offset) return legacy;
+    const auto frozen_count=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset,
+            bool allow_null,bool allow_negative) -> std::optional<int64_t> {
+        if (!offset) {
+            require(legacy <= uint64_t(INT64_MAX),"Catalyst ingress window frame offset exceeds BIGINT bounds");
+            return int64_t(legacy);
+        }
         require(!legacy && (boundary==NativeWindowBoundary::Preceding || boundary==NativeWindowBoundary::Following),
             "Catalyst ingress window frame expression requires a value boundary without a legacy count");
-        const bool null_offset=null_is_current_group && frozen_null_literal(offset);
-        const auto expected=frozen_integer_literal(offset);
+        const bool null_offset=allow_null && frozen_null_count(offset);
+        const auto expected=frozen_integer_value(offset);
         const char *frozen_required="Catalyst ingress window frame requires a frozen integral literal, range-safe Cast or native total constant";
-        if(expected)require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
+        if(expected && !allow_negative)require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
         const auto native=scalar(offset,input);
         require(native->foldable() && native->deterministic(),frozen_required);
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
@@ -260,21 +357,38 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 (type==d::LogicalType::SMALLINT || type==d::LogicalType::INTEGER || type==d::LogicalType::BIGINT),frozen_required);
             const auto expression=compiler.compile(native);
             const auto facts=native_expression_properties(*expression);
-            require(facts.foldable && facts.consistent && !facts.volatile_expression && !facts.can_throw,frozen_required);
+            require(facts.foldable && facts.consistent && !facts.volatile_expression,frozen_required);
+            if (facts.can_throw) {
+                // The already-bound terminal LIMIT 0 erases the Window's
+                // entire row domain. Keep the checked frame type without
+                // evaluating a constant its native kernel cannot consume.
+                require(block.has_slice && block.limit==std::optional<uint64_t>(0) && !block.limit_expression,
+                    frozen_required);
+                return 0;
+            }
         }
         // Use the real bound tree, not a host-language conversion. Existing
         // shape/range proofs additionally authenticate their exact value.
         const auto value=compiler.evaluate_constant(native);
-        if(null_offset)require(value.IsNull(),"Catalyst ingress GROUPS Cast changed its frozen NULL value");
+        if(null_offset)require(value.IsNull(),"Catalyst ingress window control changed its frozen NULL value");
         if(value.IsNull()) {
-            require(null_is_current_group,frozen_required);
-            return uint64_t(0); // Native GROUPS NULL selects the current peer, unlike ROWS.
+            require(allow_null && value.type().IsIntegral(),frozen_required);
+            return {};
         }
         require(value.type().IsIntegral() && (!expected || value.GetValue<int64_t>()==*expected),
             "Catalyst ingress window frame Cast changed its frozen integer value");
         const auto count=value.GetValue<int64_t>();
-        require(count>=0,"Catalyst ingress window frame offset must be nonnegative");
-        return static_cast<uint64_t>(count);
+        require(allow_negative || count>=0,"Catalyst ingress window frame offset must be nonnegative");
+        return count;
+    };
+    const auto frame_direction=[](NativeWindowBoundary boundary) {
+        if (boundary == NativeWindowBoundary::Preceding) return c::NativeFrameDirection::Preceding;
+        if (boundary == NativeWindowBoundary::Following) return c::NativeFrameDirection::Following;
+        return c::NativeFrameDirection::Infer;
+    };
+    const auto raw_count_boundary=[&](NativeWindowBoundary boundary,int64_t count) -> c::Expression::Ptr {
+        if (frame_direction(boundary) == c::NativeFrameDirection::Infer) return row_window_boundary(boundary,0);
+        return c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(count));
     };
 
     for (const auto &call:block.windows) {
@@ -284,13 +398,31 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         const bool navigation=call.function=="lead" || call.function=="lag";
         const bool tile=call.function=="ntile";
         const bool controlled=call.function=="nth_value" || navigation || tile;
-        const bool ignores_frame=ranking || navigation || tile;
-        // Navigation ignores the user frame for value selection. Discard only
-        // controls proved constant, deterministic, non-throwing, non-NULL and
-        // nonnegative by the same owner as ordinary ROWS/GROUPS boundaries.
+        const auto has_narrow_frame_cast=[](auto &&has_cast,const Expression &offset) -> bool {
+            if (!offset || offset->kind!=ExpressionKind::Cast || offset->children.size()!=1) return false;
+            if (offset->type.kind!=TypeKind::SmallInt && offset->type.kind!=TypeKind::Integer &&
+                offset->type.kind!=TypeKind::BigInt) return false;
+            const auto &child=offset->children[0];
+            return (frozen_integer_value(child) && !frozen_integer_value(offset)) || has_cast(has_cast,child);
+        };
+        const auto narrow_frame_cast=[&](const Expression &offset) {
+            return has_narrow_frame_cast(has_narrow_frame_cast,offset);
+        };
+        const bool navigation_rows_init=navigation && call.frame_unit==NativeWindowFrameUnit::Rows &&
+            (narrow_frame_cast(call.start_expression) || narrow_frame_cast(call.end_expression));
+        const bool navigation_frame=navigation_rows_init || (navigation && call.frame_unit==NativeWindowFrameUnit::Range &&
+            (call.start_expression || call.end_expression || call.start_calendar || call.end_calendar));
+        // RANK does not use ROWS boundaries to calculate its result, but
+        // DuckDB's shared Window executor still initializes the expressions.
+        const bool rank_rows_init=call.function=="rank" && call.frame_unit==NativeWindowFrameUnit::Rows &&
+            call.exclusion==NativeWindowExclusion::NoOthers && (call.start_expression || call.end_expression);
+        const bool ignores_frame=(ranking && !rank_rows_init) || (navigation && !navigation_frame) || tile;
+        // Navigation ignores the user frame for value selection. A fixed
+        // ROWS/GROUPS NULL or negative count has no effect when it is not consumed.
+        // Discard only controls proved safe to evaluate.
         // General initialization and RANGE/calendar arithmetic remain explicit
         // refusals; do not add an unused Window or move an observable effect.
-        if(navigation && (call.start_offset || call.end_offset || call.start_expression || call.end_expression ||
+        if(navigation && !navigation_frame && (call.start_offset || call.end_offset || call.start_expression || call.end_expression ||
                 call.start_calendar || call.end_calendar)) {
             require((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Groups) &&
                 !call.start_calendar && !call.end_calendar,
@@ -301,8 +433,8 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 "Catalyst ingress invalid navigation frame boundary order");
             require(call.frame_unit!=NativeWindowFrameUnit::Groups || !call.order.empty(),
                 "Catalyst ingress navigation GROUPS controls require ORDER BY");
-            (void)frozen_count(call.start,call.start_offset,call.start_expression);
-            (void)frozen_count(call.end,call.end_offset,call.end_expression);
+            (void)frozen_count(call.start,call.start_offset,call.start_expression,true,true);
+            (void)frozen_count(call.end,call.end_offset,call.end_expression,true,true);
         }
         const bool first_last=call.function=="first_value" || call.function=="last_value";
         require(aggregate || (controlled && !call.filter) || (first_last && call.arguments.size()==1 && !call.filter) ||
@@ -335,6 +467,19 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         c::Expression::Children internal_order;
         for (const auto &key:call.order) {
             auto attribute=key_attribute(key.expression);
+            // PG exports typed temporal literals as a cast of their canonical
+            // text. Prove a successful conversion before treating the key
+            // as a literal. A failed conversion keeps its original expression.
+            if (const auto cast = access.cast<const c::Cast>(attribute);
+                cast && cast->mode() == c::CastMode::Native && cast->binding_matches_input()) {
+                const auto type = cast->data_type();
+                const auto literal = access.cast<const c::Literal>(cast->child());
+                if (literal && literal->data_type() == d::LogicalType::VARCHAR &&
+                    (type == d::LogicalType::DATE || type == d::LogicalType::TIME || type == d::LogicalType::TIMESTAMP)) {
+                    if (auto converted = literal->value().TryCastAs(*connection_.context, type))
+                        attribute = c::NodeFactory<c::Literal>::make(access, std::move(*converted));
+                }
+            }
             c::LogicalPlan::Attributes fields;
             for(const auto &named:ordinary)fields.push_back(named->to_attribute());
             orders.push_back(CatalystExpressionCompiler(connection_,c::AttributeSeq(fields)).bind_order(c::NodeFactory<c::SortOrder>::make(access, attribute,
@@ -367,6 +512,12 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         } else if(controlled) {
             c::Expression::Children arguments;
             for(const auto &argument:call.arguments)arguments.push_back(scalar(argument,input));
+            if (navigation && arguments.size()==3) {
+                const auto fallback=access.cast<const c::Literal>(arguments[2]);
+                if (fallback && fallback->value().IsNull())
+                    arguments[2]=c::NodeFactory<c::Literal>::make(access,d::Value(arguments[0]->data_type()),
+                        arguments[0]->type_annotations());
+            }
             const auto control=tile?arguments[0]:arguments.size()>1?arguments[1]:
                 c::Expression::Ptr(c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(1)));
             const auto count=c::IntegerLiteral::unapply(*control);
@@ -377,13 +528,13 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             if(tile) {
                 function=bind_native_ranking_window(connection_,c::NodeFactory<c::NTile>::make(access,control),!fixed);
                 cast_ntile=true;
-            } else if(fixed && navigation) {
+            } else if(fixed && navigation && !navigation_frame) {
                 const c::Expression::Ptr value=arguments.size()>2?arguments[2]:c::Expression::Ptr{};
                 execution::PlanningBorrow<const c::LeadLag> raw;
                 if(call.function=="lead")raw=c::NodeFactory<c::Lead>::make(access,arguments[0],control,value,false);
                 else raw=c::NodeFactory<c::Lag>::make(access,arguments[0],control,value,false);
                 function=bind_native_lead_lag(connection_,raw);
-            } else if(fixed) {
+            } else if(fixed && !navigation) {
                 function=bind_native_nth_value(connection_,c::NodeFactory<c::NthValue>::make(access,arguments[0],control,false));
             } else {
                 function=c::NodeFactory<c::BoundValueWindow>::make(access,call.function,std::move(arguments));
@@ -406,7 +557,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 // Window would evaluate them even for rejected input rows.
                 arguments.push_back(call.filter?expression:extract_argument(expression));
             }
-            const auto native=bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
+            const auto native=bind_query_aggregate(connection_,call.function,std::move(arguments));
             std::optional<c::Expression::Ptr> filter;
             if(call.filter) {
                 filter=scalar(call.filter,input);
@@ -427,11 +578,26 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         if (!ignores_frame && static_rows) {
             // Preserve the complete signed frame in LP. Backend eligibility
             // (including its current int4 offset domain) is checked later.
-            const auto lower=frozen_count(call.start,call.start_offset,call.start_expression);
-            const auto upper=frozen_count(call.end,call.end_offset,call.end_expression);
-            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
-                row_window_boundary(call.start,lower),row_window_boundary(call.end,upper));
-            frame=frame->with_native_row_semantics();
+            const auto row_bound=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset)
+                    -> std::pair<c::Expression::Ptr,c::NativeFrameDirection> {
+                if ((navigation_rows_init && narrow_frame_cast(offset)) || (rank_rows_init && offset &&
+                        !frozen_integer_value(offset) && !frozen_null_count(offset))) {
+                    const auto value=scalar(offset,{});
+                    require(value->foldable() && value->deterministic(),
+                        "native Window ROWS initialization requires a stable constant");
+                    auto widened=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).bind_cast(
+                        c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::BIGINT));
+                    return {std::move(widened),frame_direction(boundary)};
+                }
+                const auto count=frozen_count(boundary,legacy,offset,true,true);
+                if (!count) return {c::NodeFactory<c::Literal>::make(access,d::Value(d::LogicalType::BIGINT)),frame_direction(boundary)};
+                if (*count<0 || *count>INT32_MAX) return {raw_count_boundary(boundary,*count),frame_direction(boundary)};
+                return {row_window_boundary(boundary,uint64_t(*count)),c::NativeFrameDirection::Infer};
+            };
+            const auto [lower,lower_direction]=row_bound(call.start,call.start_offset,call.start_expression);
+            const auto [upper,upper_direction]=row_bound(call.end,call.end_offset,call.end_expression);
+            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,lower,upper);
+            frame=frame->with_native_row_semantics(lower_direction,upper_direction);
             frame=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).bind_window_frame(frame);
             require(frame->check_input_data_types().is_success(),
                 "Catalyst ingress invalid native ROWS frame boundaries");
@@ -444,50 +610,61 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             require(!call.order.empty(),"Catalyst ingress GROUPS requires ORDER BY");
             require(unsigned(call.start)<=3 && unsigned(call.end)>=1 && unsigned(call.start)<=unsigned(call.end),
                 "Catalyst ingress invalid GROUPS boundary order");
-            const auto lower=frozen_count(call.start,call.start_offset,call.start_expression,true);
-            const auto upper=frozen_count(call.end,call.end_offset,call.end_expression,true);
-            for(auto count:{lower,upper})require(count<=uint64_t(INT64_MAX),"Catalyst ingress GROUPS offset exceeds BIGINT bounds");
-            auto peer_order=orders;
-            const auto same_peer=[&](const PeerGroup &peer) {
-                if(peer.partitions.size()!=partitions.size() || peer.order.size()!=peer_order.size())return false;
-                for(size_t i=0;i<partitions.size();++i)if(!partitions[i]->semantic_equals(*peer.partitions[i]))return false;
-                for(size_t i=0;i<peer_order.size();++i)if(!peer_order[i]->semantic_equals(*peer.order[i]))return false;
-                return true;
-            };
-            auto peer=std::find_if(peer_groups.begin(),peer_groups.end(),same_peer);
-            if(peer==peer_groups.end()) {
-                c::Expression::Children rank_keys;
-                for(const auto &order:peer_order)rank_keys.push_back(order->child());
-                const auto rank_function=bind_native_ranking_window(connection_,c::NodeFactory<c::DenseRank>::make(access,rank_keys));
-                const auto rank_frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
-                    c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
-                const auto rank_spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,peer_order,rank_frame);
-                const auto rank=c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::WindowExpression>::make(access,rank_function,rank_spec),
-                    "__native_peer_rank_"+std::to_string(peer_groups.size()+1));
-                const auto wide_cast=CatalystExpressionCompiler(connection_,c::AttributeSeq({rank->to_attribute()})).bind_cast(
-                    c::NodeFactory<c::Cast>::make(access,rank->to_attribute(),peer_coordinate_type));
-                const auto wide=c::NodeFactory<c::Alias>::make(access,wide_cast,"__native_peer_order_"+std::to_string(peer_groups.size()+1));
-                consume_entries(4);peer_groups.push_back({partitions,peer_order,rank,wide});peer=std::prev(peer_groups.end());
+            const auto lower=frozen_count(call.start,call.start_offset,call.start_expression,true,true).value_or(0);
+            const auto upper=frozen_count(call.end,call.end_offset,call.end_expression,true,true).value_or(0);
+            if (lower < 0 || upper < 0) {
+                // Keep the original GROUPS operation for native validation.
+                // Rewriting these counts as ordinal RANGE would change the
+                // error reported by the window evaluator.
+                frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::GroupsFrame,
+                    raw_count_boundary(call.start,lower),raw_count_boundary(call.end,upper),
+                    std::nullopt,false,false,c::WindowFrameExclusion::NoOthers,
+                    frame_direction(call.start),frame_direction(call.end));
+            } else {
+                auto peer_order=orders;
+                const auto same_peer=[&](const PeerGroup &peer) {
+                    if(peer.partitions.size()!=partitions.size() || peer.order.size()!=peer_order.size())return false;
+                    for(size_t i=0;i<partitions.size();++i)if(!partitions[i]->semantic_equals(*peer.partitions[i]))return false;
+                    for(size_t i=0;i<peer_order.size();++i)if(!peer_order[i]->semantic_equals(*peer.order[i]))return false;
+                    return true;
+                };
+                auto peer=std::find_if(peer_groups.begin(),peer_groups.end(),same_peer);
+                if(peer==peer_groups.end()) {
+                    c::Expression::Children rank_keys;
+                    for(const auto &order:peer_order)rank_keys.push_back(order->child());
+                    const auto rank_function=bind_native_ranking_window(connection_,c::NodeFactory<c::DenseRank>::make(access,rank_keys));
+                    const auto rank_frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
+                        c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
+                    const auto rank_spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,peer_order,rank_frame);
+                    const auto rank=c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::WindowExpression>::make(access,rank_function,rank_spec),
+                        "__native_peer_rank_"+std::to_string(peer_groups.size()+1));
+                    const auto wide_cast=CatalystExpressionCompiler(connection_,c::AttributeSeq({rank->to_attribute()})).bind_cast(
+                        c::NodeFactory<c::Cast>::make(access,rank->to_attribute(),peer_coordinate_type));
+                    const auto wide=c::NodeFactory<c::Alias>::make(access,wide_cast,"__native_peer_order_"+std::to_string(peer_groups.size()+1));
+                    consume_entries(4);peer_groups.push_back({partitions,peer_order,rank,wide});peer=std::prev(peer_groups.end());
+                }
+                const auto ordinal=peer->wide->to_attribute();
+                orders={CatalystExpressionCompiler(connection_,c::AttributeSeq({ordinal})).bind_order(
+                    c::NodeFactory<c::SortOrder>::make(access,ordinal,c::SortDirection::ascending(),c::NullOrdering::nulls_first()))};
+                const auto group_boundary=[&](NativeWindowBoundary boundary,uint64_t count) -> c::Expression::Ptr {
+                    const auto value=row_window_boundary(boundary,count);
+                    if(const auto literal=access.cast<const c::Literal>(value))
+                        return c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(peer_coordinate_type));
+                    return value;
+                };
+                frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,
+                    group_boundary(call.start,uint64_t(lower)),group_boundary(call.end,uint64_t(upper)));
+                frame=frame->with_native_range_semantics();
             }
-            const auto ordinal=peer->wide->to_attribute();
-            orders={CatalystExpressionCompiler(connection_,c::AttributeSeq({ordinal})).bind_order(
-                c::NodeFactory<c::SortOrder>::make(access,ordinal,c::SortDirection::ascending(),c::NullOrdering::nulls_first()))};
-            const auto group_boundary=[&](NativeWindowBoundary boundary,uint64_t count) -> c::Expression::Ptr {
-                const auto value=row_window_boundary(boundary,count);
-                if(const auto literal=access.cast<const c::Literal>(value))
-                    return c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(peer_coordinate_type));
-                return value;
-            };
-            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,
-                group_boundary(call.start,lower),group_boundary(call.end,upper));
-            frame=frame->with_native_range_semantics();
         }
         const bool prepare_range = !ignores_frame && frozen_range && !basic_range && !orders.empty();
         if (prepare_range) {
-            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,
-                range_window_boundary(call.start,call.start_expression,call.start_calendar),
-                range_window_boundary(call.end,call.end_expression,call.end_calendar));
-            frame=frame->with_native_range_semantics();
+            auto lower_direction = c::NativeFrameDirection::Infer;
+            auto upper_direction = c::NativeFrameDirection::Infer;
+            auto lower = range_window_boundary(call.start, call.start_expression, call.start_calendar, lower_direction);
+            auto upper = range_window_boundary(call.end, call.end_expression, call.end_calendar, upper_direction);
+            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,std::move(lower),std::move(upper));
+            frame=frame->with_native_range_semantics(lower_direction, upper_direction);
         }
         if (!ignores_frame) {
             c::WindowFrameExclusion exclusion;
@@ -588,7 +765,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
     // compatible SUM or COUNT regardless of the output order.
     const auto bind_aggregate = [&](const std::string &name, c::Expression::Children arguments,
                                     bool distinct, std::optional<c::Expression::Ptr> filter = {}) {
-        auto function = bind_native_catalyst_aggregate(connection_,name,std::move(arguments));
+        auto function = bind_query_aggregate(connection_,name,std::move(arguments));
         return c::NodeFactory<c::AggregateExpression>::make(access,function,c::AggregateMode::Complete,
             distinct,std::move(filter));
     };
@@ -653,13 +830,23 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
             if (same_group_descriptor(marker,entry.first)) return;
         c::LogicalPlan::Attributes slots;
         for (const auto &child:marker->children) {
-            const auto argument=scalar(child,input);
-            require(std::any_of(groups.begin(),groups.end(),[&](const auto &group) {
-                return argument->semantic_equals(*group);
-            }), "Catalyst ingress GROUPING argument is not its grouping key");
+            const auto descriptor=std::find_if(block.groups.begin(),block.groups.end(),[&](const auto &group) {
+                return same_group_descriptor(child,group);
+            });
+            auto group=groups.end();
+            if (descriptor!=block.groups.end()) {
+                // Use the actual bound key for an identical PG descriptor.
+                group=groups.begin()+(descriptor-block.groups.begin());
+            } else {
+                const auto argument=scalar(child,input);
+                group=std::find_if(groups.begin(),groups.end(),[&](const auto &key) {
+                    return argument->semantic_equals(*key);
+                });
+            }
+            require(group!=groups.end(), "Catalyst ingress GROUPING argument is not its grouping key");
             c::Expression::Ptr bit=block.grouping_sets.empty()?
                 c::Expression::Ptr(c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(0))):
-                c::Expression::Ptr(c::NodeFactory<c::Grouping>::make(access,argument));
+                c::Expression::Ptr(c::NodeFactory<c::Grouping>::make(access,*group));
             const auto flag=c::NodeFactory<c::Alias>::make(access,bit,
                 "__native_grouping_flag_"+std::to_string(outputs.size()));
             slots.push_back(flag->to_attribute());outputs.push_back(flag);

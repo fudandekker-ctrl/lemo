@@ -31,6 +31,7 @@
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -67,6 +68,7 @@
 #include "../../../../tests/planning_fixture.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <iostream>
 #include <duckdb/main/settings.hpp>
@@ -603,26 +605,36 @@ void frozen_slice_counts(d::Connection &connection) {
         else if(profile==4)block.limit=0;
         else if(profile==5)block.limit=1;
         if(ordered)block.order={{test::query_column(query,1,"k"),false,true}};
+        if(block.limit && *block.limit>uint64_t(INT64_MAX)-block.offset) {
+            rejects([&] { (void)admitted_scalar_query(connection,query); }, "LIMIT + OFFSET exceeds INT64_MAX");
+            continue;
+        }
         const auto plan=admitted_scalar_query(connection,query);
-        check(plan->resolved(),"frozen BIGINT counts preserve a resolved native LP");
-        const auto global=planning_cast<const c::GlobalLimit>(plan);
-        auto child=plan;
-        if(block.limit) {
-            const auto pair=global?c::Limit::unapply(*global):std::nullopt;
-            const auto literal=pair?planning_cast<const c::Literal>(pair->first):execution::PlanningBorrow<const c::Literal>{};
-            check(pair && literal && literal->data_type()==d::LogicalType::BIGINT &&
-                literal->value().GetValue<int64_t>()==int64_t(*block.limit),
-                "wide limit preserves exact count independently from offset");
-            child=pair->second;
-        } else check(!global,"offset-only never creates a GlobalLimit");
-        const auto offset=planning_cast<const c::Offset>(child);
-        if(block.offset) {
-            const auto literal=offset?planning_cast<const c::Literal>(offset->offset_expr()):execution::PlanningBorrow<const c::Literal>{};
-            check(literal && literal->data_type()==d::LogicalType::BIGINT &&
-                literal->value().GetValue<int64_t>()==int64_t(block.offset),"wide OFFSET never truncates");
-            child=offset->child();
-        } else check(!offset,"OFFSET zero omits the standard node");
-        check(bool(planning_cast<const c::Sort>(child))==ordered,"wide counts retain terminal ordering");
+        check(plan->resolved() && plan->output().size()==1,"wide slice retains resolved public output");
+        size_t row_numbers=0;
+        std::optional<int64_t> lower,upper;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &child) {
+                row_numbers+=bool(planning_cast<const c::RowNumber>(child));
+                if(const auto bound=planning_cast<const c::LessThanOrEqual>(child)) {
+                    const auto literal=planning_cast<const c::Literal>(bound->right());
+                    if(literal && literal->data_type()==d::LogicalType::BIGINT)upper=literal->value().GetValue<int64_t>();
+                }
+                if(const auto bound=planning_cast<const c::GreaterThan>(child)) {
+                    const auto literal=planning_cast<const c::Literal>(bound->right());
+                    if(literal && literal->data_type()==d::LogicalType::BIGINT)lower=literal->value().GetValue<int64_t>();
+                }
+            });
+        });
+        if(block.limit==0) {
+            check(plan->max_rows()==std::optional<int64_t>(0) && row_numbers==0,"wide zero limit avoids evaluating row positions");
+            continue;
+        }
+        check(row_numbers==1 && lower==(block.offset ? std::optional<int64_t>(block.offset) : std::nullopt) &&
+            upper==(block.limit ? std::optional<int64_t>(block.offset+*block.limit) : std::nullopt),
+            "wide slice preserves exact lower and upper row positions");
+        check(plan->exists([](const c::LogicalPlan::Ptr &node) { return bool(planning_cast<const c::Sort>(node)); })==ordered,
+            "wide slice preserves terminal ordering");
         const auto copied=plan->with_new_children({plan->children().front()});
         check(copied->fast_equals(*plan),"standard node copies preserve BIGINT counts");
         // These optional int4 algorithms have no callbacks. A conservative
@@ -1323,11 +1335,15 @@ void hidden_terminal_order(d::Connection &connection) {
             const auto large_limit = int64_t(std::numeric_limits<int32_t>::max()) + 1;
             slice.limit = uint64_t(large_limit);
             slice.offset = 1;
-            const auto large = planning_cast<const c::GlobalLimit>(build_readable_query(connection, limited));
-            const auto large_bound = large ? planning_cast<const c::Literal>(large->limit_expr()) :
-                execution::PlanningBorrow<const c::Literal>{};
-            check(large_bound && large_bound->value() == d::Value::BIGINT(large_limit),
-                "hidden ORDER retains LIMIT above INTEGER range without truncation");
+            const auto large = planning_cast<const c::Project>(build_readable_query(connection, limited));
+            const auto sort = large ? planning_cast<const c::Sort>(large->child()) : execution::PlanningBorrow<const c::Sort>{};
+            check(sort && sort->global() && sort->order().size()==block.order.size() &&
+                large->output().size()==output.size(),"wide slice retains all ORDER clauses and public width");
+            for(size_t i=0;i<sort->order().size();++i) {
+                check(sort->order()[i]->is_ascending()!=block.order[i].descending &&
+                    sort->order()[i]->null_ordering().is_nulls_first()==block.order[i].nulls_first,
+                    "wide slice retains direction and explicit NULL placement");
+            }
             slice.limit = uint64_t(std::numeric_limits<int64_t>::max()) + 1;
             rejects([&] { build_readable_query(connection, limited); }, "native block slice bounds");
         }
@@ -2098,6 +2114,10 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
             const auto clone=planning_cast<const c::BoundValueWindow>(pg->clone());
             check(clone && clone->fast_equals(*pg),"PG value description clones every argument and semantic policy");
             check(pg->references().subset_of(window->child()->output_set()),"PG value call retains its actual input scope");
+            const auto bound=compile_native_runtime_value_window(connection,*expression,c::AttributeSeq(window->child()->output()));
+            check(bound->GetReturnType()==d::LogicalType::BIGINT && bound->GetChildren()[1]->GetReturnType()==d::LogicalType::BIGINT,
+                "runtime value Window compiles the actual value and BIGINT DuckDB control");
+            if(profile==1)check(!bound->GetChildren()[1]->IsFoldable(),"row-dependent control survives native binding");
         } else if(tile) {
             const auto ntile=planning_cast<const c::NTile>(function);
             check(ntile && ntile->binding_matches_input() && ntile->definition()->uses_runtime_buckets()==!fixed &&
@@ -2122,7 +2142,7 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
         call.order={{test::query_column(query,1,"v"),false,false}};call.start=NativeWindowBoundary::Preceding;
         call.start_expression=null_offset?null_expression({TypeKind::BigInt}):integer_expression(-1);
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"v",window_slot(1)}});
-        rejects([&]{build_catalyst_query(connection,query);},null_offset?"frozen integral literal":"offset must be nonnegative");
+        check(build_readable_query(connection,query)->resolved(),"navigation keeps its value results with an ignored fixed ROWS control");
     }
     auto mixed=test::scan_query_fixture("mixed_controls",source);
     BoundExpression positive{ExpressionKind::Integer,{TypeKind::Integer},false};positive.integer=2;
@@ -2324,7 +2344,7 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
         {B::UnboundedPreceding,B::UnboundedFollowing,0,0}
     };
     const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
-    const auto check_boundary=[](const c::Expression::Ptr &expression,B boundary,uint64_t offset) {
+    const auto check_boundary=[](const c::Expression::Ptr &expression,B boundary,uint64_t offset,c::NativeFrameDirection direction) {
         if(boundary==B::UnboundedPreceding)check(bool(planning_cast<const c::UnboundedPreceding>(expression)),
             "ROWS keeps its original unbounded lower boundary");
         else if(boundary==B::UnboundedFollowing)check(bool(planning_cast<const c::UnboundedFollowing>(expression)),
@@ -2333,10 +2353,13 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
             "ROWS keeps CURRENT ROW as the standard special boundary");
         else {
             const auto literal=planning_cast<const c::Literal>(expression);
-            const auto expected=boundary==B::Preceding?-static_cast<int64_t>(offset):static_cast<int64_t>(offset);
-            check(literal && literal->data_type()==d::LogicalType::BIGINT &&
+            const bool wide=offset>uint64_t(INT32_MAX);
+            const auto expected=boundary==B::Preceding && !wide?-static_cast<int64_t>(offset):static_cast<int64_t>(offset);
+            const auto expected_direction=wide?(boundary==B::Preceding?c::NativeFrameDirection::Preceding:
+                c::NativeFrameDirection::Following):c::NativeFrameDirection::Infer;
+            check(literal && literal->data_type()==d::LogicalType::BIGINT && direction==expected_direction &&
                 !literal->value().IsNull() && literal->value().GetValue<int64_t>()==expected,
-                "ROWS offset must retain its exact signed BIGINT value without int4 narrowing");
+                "ROWS offset retains its exact BIGINT value and direction without int4 narrowing");
         }
     };
     for(const auto &frame:frames)for(bool ordered:{false,true})
@@ -2364,12 +2387,12 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
             const auto actual=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
             check(actual && actual->frame_type()==c::RowFrame && actual->native_rows_allow_empty() && actual->resolved(),
                 "adapter explicitly selects native ROWS semantics on the standard frame");
-            check_boundary(actual->lower(),frame.start,frame.start_offset);
-            check_boundary(actual->upper(),frame.end,frame.end_offset);
+            check_boundary(actual->lower(),frame.start,frame.start_offset,actual->native_frame_direction(true));
+            check_boundary(actual->upper(),frame.end,frame.end_offset,actual->native_frame_direction(false));
             const bool lower_value=frame.start==B::Preceding || frame.start==B::Following;
             const bool upper_value=frame.end==B::Preceding || frame.end==B::Following;
-            if(lower_value && upper_value) {
-                check(actual->comparison_matches_input(),"two numeric frame boundaries retain real native comparison evidence");
+            if(lower_value && upper_value && frame.start_offset<=uint64_t(INT32_MAX) && frame.end_offset<=uint64_t(INT32_MAX)) {
+                check(actual->comparison_matches_input(),"two implicit frame boundaries retain real native comparison evidence");
                 const auto lower=frame.start==B::Preceding?-static_cast<int64_t>(frame.start_offset):static_cast<int64_t>(frame.start_offset);
                 const auto upper=frame.end==B::Preceding?-static_cast<int64_t>(frame.end_offset):static_cast<int64_t>(frame.end_offset);
                 check(actual->native_comparison().value().greater==(lower>upper),
@@ -2421,18 +2444,34 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
         const auto plan=build_catalyst_query(connection,query);const auto frame=frame_of(plan);
         const auto lower=frame?planning_cast<const c::Literal>(frame->lower()):execution::PlanningBorrow<const c::Literal>{};
         const auto upper=frame?planning_cast<const c::Literal>(frame->upper()):execution::PlanningBorrow<const c::Literal>{};
+        const bool wide=offset.second>INT32_MAX;
         check(frame && frame->native_rows_allow_empty() && frame->resolved() && lower && upper && lower->data_type()==d::LogicalType::BIGINT &&
-            lower->value().GetValue<int64_t>()==-offset.second && upper->value().GetValue<int64_t>()==3,"typed ROWS becomes exact signed BIGINT standard boundaries without int4 narrowing");
+            lower->value().GetValue<int64_t>()==(wide?offset.second:-offset.second) &&
+            frame->native_frame_direction(true)==(wide?c::NativeFrameDirection::Preceding:c::NativeFrameDirection::Infer) &&
+            upper->value().GetValue<int64_t>()==3,
+            "typed ROWS keeps exact BIGINT bounds and the direction of wide offsets");
     }
     for(const auto *name:{"avg","first_value","last_value","nth_value"}) {
         const auto plan=build_catalyst_query(connection,make_query(cast_expression(integer_expression(2),{TypeKind::Integer}),integer_expression(3),name));
         check(plan->resolved() && frame_of(plan)->native_rows_allow_empty(),"typed offsets share the existing aggregate and value Window frame path");
     }
-    for(const auto &bad:std::vector<Expression>{null_expression({TypeKind::BigInt}),arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1)),
+    const auto safe_add=arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1));
+    const auto safe_frame=frame_of(build_catalyst_query(connection,make_query(safe_add,integer_expression(1))));
+    const auto safe_lower=safe_frame?planning_cast<const c::Literal>(safe_frame->lower()):execution::PlanningBorrow<const c::Literal>{};
+    check(safe_lower && safe_lower->value()==d::Value::BIGINT(-2),
+        "safe arithmetic preserves the exact ROWS endpoint");
+    for(const auto &bad:std::vector<Expression>{arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1)),
             cast_expression(integer_expression(int64_t(INT32_MAX)+1),{TypeKind::Integer})}) {
         rejects([&]{(void)build_catalyst_query(connection,make_query(bad,integer_expression(1)));},"frozen integral literal");
     }
-    rejects([&]{(void)build_catalyst_query(connection,make_query(integer_expression(-1),integer_expression(1)));},"offset must be nonnegative");
+    const auto null=frame_of(build_catalyst_query(connection,make_query(null_expression({TypeKind::BigInt}),integer_expression(1))));
+    check(null && null->native_frame_direction(true)==c::NativeFrameDirection::Preceding &&
+        planning_cast<const c::Literal>(null->lower())->value().IsNull(),
+        "NULL ROWS retains the typed NULL and original direction for native execution");
+    const auto negative=frame_of(build_catalyst_query(connection,make_query(integer_expression(-1),integer_expression(1))));
+    check(negative && negative->native_frame_direction(true)==c::NativeFrameDirection::Preceding &&
+        planning_cast<const c::Literal>(negative->lower())->value()==d::Value::BIGINT(-1),
+        "negative ROWS retains its original value and direction for native execution");
     auto reversed=make_query(integer_expression(3),integer_expression(1));reversed.native_blocks[0].windows[0].start=NativeWindowBoundary::Following;
     const auto empty=frame_of(build_catalyst_query(connection,reversed));
     check(empty && empty->comparison_matches_input() && empty->native_comparison().value().greater,"typed ROWS retains a reversed empty frame");
@@ -2518,8 +2557,16 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
     const auto proof=native_expression_properties(*compiled);
     check(proof.foldable && proof.consistent && !proof.volatile_expression && !proof.can_throw,
         "newly admitted control is a genuinely total native constant");
+    const auto added=arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1));
+    const auto subtracted=arithmetic_expression(ExpressionKind::Subtract,integer_expression(2),integer_expression(1));
+    const auto overflow=arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1));
     for(auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Groups}) {
-        rejects([&]{(void)build_catalyst_query(connection,query_for(unit,"count_star",coalesce(integer_expression(-1)),zero));},"offset must be nonnegative");
+        const auto exact=build_readable_query(connection,query_for(unit,"count_star",added,subtracted));
+        check(exact->resolved() && exact->missing_input().empty(),"safe arithmetic freezes both integral frame endpoints");
+        rejects([&]{(void)build_catalyst_query(connection,query_for(unit,"count_star",overflow,zero));},"frozen integral literal");
+        const auto negative=build_readable_query(connection,query_for(unit,"count_star",coalesce(integer_expression(-1)),zero));
+        check(negative->resolved() && negative->missing_input().empty(),
+            "negative constant frame values remain native execution controls");
         BoundExpression unsafe{ExpressionKind::Scalar,{TypeKind::BigInt},true};unsafe.name="abs";unsafe.children={integer_expression(INT64_MIN)};
         for(bool empty:{false,true}) {
             auto bad=query_for(unit,"count_star",std::make_shared<const BoundExpression>(unsafe),zero);
@@ -2530,7 +2577,8 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
         dynamic.native_blocks[0].windows[0].start_expression=test::query_column(dynamic,1,"k");
         rejects([&]{(void)build_catalyst_query(connection,dynamic);},"frozen integral literal");
     }
-    rejects([&]{(void)build_catalyst_query(connection,query_for(NativeWindowFrameUnit::Rows,"count_star",null,zero));},"frozen integral literal");
+    check(build_readable_query(connection,query_for(NativeWindowFrameUnit::Rows,"count_star",null,zero))->resolved(),
+        "typed NULL ROWS is preserved for the frame consumer");
 }
 void groups_window_lp_ingress(d::Connection &connection) {
     using B=NativeWindowBoundary;
@@ -2615,7 +2663,7 @@ void groups_window_lp_ingress(d::Connection &connection) {
     bad=fixture();bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Group;check(build_catalyst_query(connection,bad)->resolved(),"GROUPS exclusion retains its peer-rank RANGE composition");
     bad=fixture();bad.native_blocks[0].windows[0].start=B::Following;bad.native_blocks[0].windows[0].end=B::CurrentRow;bad.native_blocks[0].windows[0].end_offset=0;
     rejects([&]{build_catalyst_query(connection,bad);},"native ROWS boundary order");
-    for(const auto &offset:std::vector<Expression>{arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1))}) {
+    for(const auto &offset:std::vector<Expression>{arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1))}) {
         bad=fixture();auto &call = bad.native_blocks[0].windows[0];
         call.end_expression = integer_expression(int64_t(call.end_offset));
         call.start_offset = call.end_offset = 0;
@@ -2652,7 +2700,8 @@ void groups_null_offsets(d::Connection &connection) {
         check(lower && upper && lower->value()==d::Value::BIGINT(sides&1?0:-1).DefaultCastAs(d::LogicalType::DECIMAL(38,0)) &&
             upper->value()==d::Value::BIGINT(sides&2?0:1).DefaultCastAs(d::LogicalType::DECIMAL(38,0)),"GROUPS NULL maps only its own endpoint to the current peer distance");
         auto rows=query;rows.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Rows;
-        rejects([&]{build_catalyst_query(connection,rows);},"frozen integral literal");
+        const auto row_plan=build_readable_query(connection,rows);
+        check(row_plan->resolved(),"ROWS keeps its NULL endpoint for native evaluation");
     }
     const std::string seed="WITH input(id,k) AS (VALUES (1,1),(2,1),(3,2),(4,NULL),(5,NULL)) ";
     auto native=connection.Query(seed+"SELECT id,count(*) OVER (ORDER BY k NULLS FIRST GROUPS BETWEEN NULL::BIGINT PRECEDING AND NULL::BIGINT FOLLOWING) FROM input ORDER BY id");
@@ -2757,7 +2806,21 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
     NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
     call.start=B::Preceding;call.start_expression=integer_expression(1);call.order={{test::query_column(query,1,"k"),false,false}};
     query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});
-    for(const auto &bad:std::vector<Expression>{integer_expression(-1),real("inf"),
+    auto negative = query;
+    negative.native_blocks[0].windows[0].start_expression = integer_expression(-1);
+    const auto negative_plan = build_catalyst_query(connection, negative);
+    const auto negative_window = planning_cast<const c::Window>(negative_plan->find([](const auto &node) {
+        return bool(planning_cast<const c::Window>(node));
+    }));
+    check(negative_plan->resolved() && negative_window, "negative RANGE is admitted for native execution");
+    const auto negative_alias = planning_cast<const c::Alias>(negative_window->window_expressions()[0]);
+    const auto negative_expression = planning_cast<const c::WindowExpression>(negative_alias->child());
+    const auto negative_frame = planning_cast<const c::SpecifiedWindowFrame>(negative_expression->window_spec()->frame_specification());
+    const auto negative_offset = planning_cast<const c::Literal>(negative_frame->lower());
+    check(negative_offset && negative_offset->value().GetValue<int64_t>() == -1 &&
+        negative_frame->native_frame_direction(true) == c::NativeFrameDirection::Preceding,
+        "negative RANGE retains its original value and PRECEDING direction");
+    for(const auto &bad:std::vector<Expression>{real("inf"),
             arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1))}) {
         auto changed=query;changed.native_blocks[0].windows[0].start_expression=bad;
         rejects([&]{build_catalyst_query(connection,changed);},"RANGE");
@@ -2807,10 +2870,20 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
             "integer Cast admission preserves original order direction and input identity");
         check(native_basic_window_frame_supported(*frame,true),"normalized integer RANGE controls retain the existing basic consumer qualification");
     }
-    for(const auto &offset:std::vector<Expression>{cast_expression(typed(-1,TypeKind::Integer),{TypeKind::BigInt}),
+    const auto safe_add=cast_expression(arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1)),{TypeKind::BigInt});
+    const auto safe_plan=build_catalyst_query(connection,fixture(safe_add,3,false));
+    const auto safe_window=planning_cast<const c::Window>(planning_cast<const c::Project>(safe_plan)->child());
+    const auto safe_call=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(safe_window->window_expressions()[0])->child());
+    const auto safe_frame=planning_cast<const c::SpecifiedWindowFrame>(safe_call->window_spec()->frame_specification());
+    const auto safe_lower=planning_cast<const c::Literal>(safe_frame->lower()),safe_upper=planning_cast<const c::Literal>(safe_frame->upper());
+    check(safe_lower && safe_upper && safe_lower->value()==d::Value::BIGINT(-2) && safe_upper->value()==d::Value::BIGINT(2),
+        "safe arithmetic CAST preserves exact RANGE endpoints");
+    check(build_catalyst_query(connection,fixture(cast_expression(typed(-1,TypeKind::Integer),{TypeKind::BigInt}),3,false))->resolved(),
+        "a negative typed RANGE cast remains a native execution control");
+    for(const auto &offset:std::vector<Expression>{
             cast_expression(typed(INT16_MAX+1,TypeKind::BigInt),{TypeKind::SmallInt}),
             cast_expression(cast_expression(typed(INT16_MAX+1,TypeKind::BigInt),{TypeKind::SmallInt}),{TypeKind::BigInt}),
-            cast_expression(arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1)),{TypeKind::BigInt})})
+            cast_expression(arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1)),{TypeKind::BigInt})})
         rejects([&]{(void)build_catalyst_query(connection,fixture(offset,3,false));},"RANGE");
     auto incompatible=fixture(offsets[0],3,false);
     incompatible.native_blocks[0].windows[0].order[0].expression=comparison_expression(">",test::query_column(incompatible,1,"k"),integer_expression(0));
@@ -2870,9 +2943,9 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
             check(spec->native_binding()->order_type==order_type && window->order_spec()[0]->data_type()==order_type &&
                 window->order_spec()[0]->direction().is_ascending()==!descending,
                 "constant freezing preserves original ORDER type and direction");
-            check(native_basic_window_frame_supported(*frame,true)==!null_control,
-                "existing downstream frame eligibility retains its explicit NULL refusal");
-            if(!null_control)try {
+            check(native_basic_window_frame_supported(*frame,true),
+                "downstream frame eligibility includes typed NULL RANGE controls");
+            try {
                     validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before);
                 } catch (const std::exception &error) {
                     throw std::runtime_error(std::string(name) + ": " + error.what());
@@ -2899,7 +2972,9 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection, build_readable_query(connection, mixed), c::OptimizerReadPhase::Before);
     }, "native RANGE endpoint coercion would change the actual ORDER peer domain");
     BoundExpression unsafe{ExpressionKind::Scalar,{TypeKind::BigInt},true};unsafe.name="abs";unsafe.children={integer_expression(INT64_MIN)};
-    for(const auto &bad:std::vector<Expression>{coalesce(integer_expression(-1),false),
+    check(build_readable_query(connection,query_for(coalesce(integer_expression(-1),false),false,false,"count_star"))->resolved(),
+        "a total negative RANGE expression reaches native execution");
+    for(const auto &bad:std::vector<Expression>{
             coalesce(number(ExpressionKind::DoubleLiteral,{TypeKind::Double},"inf"),false),
             coalesce(number(ExpressionKind::DoubleLiteral,{TypeKind::Double},"nan"),false),std::make_shared<const BoundExpression>(unsafe)}) {
         for(bool empty:{false,true}) {
@@ -2955,10 +3030,12 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
         check(spec->order_spec()[0]->data_type()==decode_duckdb_type({type}) &&
             window->order_spec()[0]->direction().is_ascending()==!descending && plan->missing_input().empty(),
             "calendar LP does not eagerly rewrite the actual ORDER domain or identity");
-        check(native_basic_window_frame_supported(*frame,true)==(expected_offset.operation!=1),
-            "existing consumer accepts fixed interval directions while NULL remains a downstream refusal");
+        check(native_basic_window_frame_supported(*frame,true),
+            "consumer accepts fixed interval directions and typed NULL interval bounds");
     }
-    for(const auto &offset:std::vector<CalendarOffset>{{-1,0,0},{1,-1,0},{0,1,-1},
+    check(build_readable_query(connection,fixture({-1,0,0},3,TypeKind::Date,false))->resolved(),
+        "a fixed negative calendar offset remains a native execution control");
+    for(const auto &offset:std::vector<CalendarOffset>{{1,-1,0},{0,1,-1},
             operation(2,{{INT32_MAX,0,0},{1,0,0}}),operation(2,{{0,INT32_MAX,0},{0,1,0}}),
             operation(2,{{0,0,INT64_MAX},{0,0,1}}),operation(3,{{INT32_MIN,0,0},{1,0,0}}),
             operation(4,{{INT32_MIN,0,0}}),operation(4,{{0,INT32_MIN,0}}),operation(4,{{0,0,INT64_MIN}}),
@@ -2969,8 +3046,14 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
             rejects([&]{(void)build_catalyst_query(connection,query);},"calendar RANGE");
         }
     BoundExpression factor{ExpressionKind::DoubleLiteral,{TypeKind::Double},false};factor.name="2";
-    CalendarOffset scale=operation(5,{{1,0,0}});scale.factor=std::make_shared<const BoundExpression>(factor);
-    rejects([&]{(void)build_catalyst_query(connection,fixture(scale,3,TypeKind::Date,false));},"calendar RANGE");
+    for (const unsigned op:{5u,6u}) for (const char *value:{"2","0"}) {
+        factor.name=value;
+        auto scale=operation(op,{{1,0,0}});
+        scale.factor=std::make_shared<const BoundExpression>(factor);
+        const auto query=decode_native_query(encode_native_query(fixture(scale,3,TypeKind::Date,false)));
+        const auto plan=admitted_scalar_query(connection,query);
+        check(plan->resolved() && plan->missing_input().empty(),"calendar scale remains a bound native frame control");
+    }
     rejects([&]{(void)build_catalyst_query(connection,fixture({1,0,0},3,TypeKind::BigInt,false));},"qualified ORDER and offset arithmetic");
     auto mixed=fixture({1,0,0},3,TypeKind::Date,false);
     mixed.native_blocks[0].windows[0].end_calendar.reset();
@@ -3015,8 +3098,13 @@ void null_range_window_lp_ingress(d::Connection &connection) {
     for(const auto &offset:nulls)for(unsigned sides:{1u,2u,3u}) {
         const auto query=decode_native_query(encode_native_query(fixture(offset,sides)));
         const auto plan=build_catalyst_query(connection,query);execution::PlanningBorrow<const c::WindowExpression> expression;
-        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node))
-            expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());});
+        c::LogicalPlan::Attributes input;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto window=planning_cast<const c::Window>(node)) {
+                expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+                input=window->child()->output();
+            }
+        });
         const auto spec=expression->window_spec();const auto frame=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
         check(plan->resolved() && frame && frame->native_range_semantics() && spec->binding_matches_input() && spec->native_binding()->accepted,
             "NULL RANGE keeps the original arithmetic/type qualification on a standard frame");
@@ -3025,7 +3113,26 @@ void null_range_window_lp_ingress(d::Connection &connection) {
         check(lower && upper && lower->value().IsNull()==bool(sides&1) && upper->value().IsNull()==bool(sides&2),"NULL RANGE preserves each endpoint independently rather than replacing both by zero");
         if(sides&1)check(lower->data_type()==decode_duckdb_type(offset->type),"NULL lower endpoint retains its cast/result type");
         if(sides&2)check(upper->data_type()==decode_duckdb_type(offset->type),"NULL upper endpoint retains its cast/result type");
-        check(!native_basic_window_frame_supported(*frame,true),"existing task window frame eligibility explicitly refuses NULL controls");
+        check(native_basic_window_frame_supported(*frame,true),"Task accepts typed NULL RANGE controls");
+        const auto compile=[&] {
+            return compile_native_basic_window_expression(connection,*expression,c::AttributeSeq(input));
+        };
+        if(decode_duckdb_type(offset->type)==d::LogicalType::DOUBLE && sides!=3) {
+            rejects([&] { (void)compile(); }, "native RANGE endpoint coercion would change the actual ORDER peer domain");
+        } else {
+            const auto native=compile();
+            const auto check_null=[&](const d::unique_ptr<d::Expression> &bound) {
+                const auto *literal=dynamic_cast<const d::BoundConstantExpression *>(bound.get());
+                check(literal && literal->GetValue().IsNull() &&
+                    literal->GetReturnType()==native->OrderBy()[0].expression->GetReturnType(),
+                    "native NULL endpoint uses the same final type as its promoted ORDER key");
+            };
+            if(sides&1)check_null(native->StartExpr());
+            if(sides&2)check_null(native->EndExpr());
+            if(decode_duckdb_type(offset->type)==d::LogicalType::DOUBLE)
+                check(native->OrderBy()[0].expression->GetReturnType()==d::LogicalType::DOUBLE,
+                    "NULL-only DOUBLE endpoints preserve DuckDB's peer-domain promotion");
+        }
         auto incompatible=query;incompatible.native_blocks[0].windows[0].order[0].expression=
             comparison_expression(">",test::query_column(query,1,"k"),integer_expression(0));
         rejects([&]{build_catalyst_query(connection,incompatible);},"qualified ORDER and offset arithmetic");
@@ -5665,6 +5772,8 @@ void concat_ws_lp_ingress(d::Connection &connection) {
     };
     struct Case {std::vector<Expression> inputs;std::string sql;std::optional<std::string> expected;};
     const std::vector<Case> cases{
+        {{text(",")},"concat_ws(',',NULL::VARCHAR)",""},
+        {{null_expression(varchar)},"concat_ws(NULL::VARCHAR,NULL::VARCHAR)",{}},
         {{text(","),text("a")},"concat_ws(',','a')","a"},
         {{text("|"),integer_expression(42),null_expression({TypeKind::Blob}),text("x")},"concat_ws('|',42::BIGINT,NULL::BLOB,'x')","42|x"},
         {{text("||"),text("a"),null_expression(varchar),text("b")},"concat_ws('||','a',NULL::VARCHAR,'b')","a||b"},
@@ -5675,7 +5784,7 @@ void concat_ws_lp_ingress(d::Connection &connection) {
     for(const auto &item:cases) {
         const auto plan=admitted_scalar_query(connection,query_for(call(item.inputs)));const auto expression=value_of(plan);
         const auto concat=planning_cast<const c::ConcatWs>(expression);
-        check(concat && concat->binding_matches_input() && concat->children().size()==item.inputs.size() &&
+        check(concat && concat->binding_matches_input() && concat->children().size()==std::max<size_t>(2,item.inputs.size()) &&
             !concat->null_intolerant() && concat->nullable()==concat->children()[0]->nullable() &&
             dynamic_cast<const c::ImplicitCastInputTypes *>(&*concat),"CONCAT_WS keeps ordered n-ary/source input and separator NULL contracts");
         const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
@@ -5739,7 +5848,6 @@ void concat_ws_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_optimizer_read_plan(connection,post_optimizer_validation_projection(invalid_plan),c::OptimizerReadPhase::After);},"qualified native definition");
     const auto invalid=value_of(admitted_scalar_query(connection,query_for(call({null_expression(varchar),cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar)}))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid);},"date field format");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text(",")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),text("x")})));},"plain VARCHAR");
 }

@@ -41,9 +41,18 @@ class Results:
         self.cases[nodeid]['status'] = 'running'
         self.save()
 
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item, call):
+        outcome = yield
+        report = outcome.get_result()
+        if report.when == 'call':
+            item._lemo_case_failed = report.failed or report.skipped
+
     def pytest_runtest_logreport(self, report):
         case = self.cases[report.nodeid]
         case['seconds'] += report.duration
+        if report.user_properties:
+            case['properties'] = dict(report.user_properties)
         if report.failed:
             case['status'] = 'failed'
             failure = f'{report.when}: {report.longrepr}'
