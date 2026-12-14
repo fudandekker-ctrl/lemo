@@ -10913,7 +10913,7 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "partial",
+        "state": "static_reviewed",
         "baseline": "4be09b0bd8b44370fd17f953adf3fd64ed0d4298",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
@@ -10929,9 +10929,266 @@
               "independent_review": "completed",
               "reviewer": "/root/review_string_oracle"
             }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/arithmetic-two-sides",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "One application changes left string, next right; fixed point preserves tags/Alias identity and original tree; bound native result compares independent SQL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/interval-directions",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Add/Subtract/Multiply/Divide x both directions preserve interval operands; right-only string branch retains left input.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/combined-implicit",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Later real ImplicitTypeCasts consumes preparation; DOUBLE operands execute to independent 4.5.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/wrapper-gates",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Unresolved children and analyzed plan skipped by wrapper.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/arithmetic-rejections",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Missing cast, invalid descriptor and bad text require diagnostic substrings; backend error concrete type not enforced.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/comparison-order",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Guard/body double common query followed by left/right casts; original children retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/no-common",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "None result queries once, performs no cast and retains node.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/changing-common",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Second missing result rejected with diagnostic and two calls.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/common-failures",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Guard and body injected native failures propagate diagnostic; body call count two.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/instant-provider",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Default custom instant cast refused; explicit query provider used with throwing finder proving bypass.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/instant-equalities",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "EqualTo/EqualNullSafe x both directions target TZ and execute true.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/ntz-equality",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "NTZ not instant special case and queries common once.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/typed-null",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "SQLNULL becomes typed literal rather than Cast and comparison executes NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/null-annotations",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Qualified VARCHAR annotations preserved in NULL literal; matching right child retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/nonliteral-null",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Bound nonliteral SQLNULL elimination rejected with diagnostic.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/source-eligibility",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Numeric/numeric and complex/string nonmatches retain identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/column-ordering",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Column VARCHAR/INTEGER ordering no common target; separate native SQL rejects. SQL error class remains unchecked.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/literal-targets",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Literal integer comparison targets INTEGER and decimal targets DECIMAL(6,2); independent SQL values compare results.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/same-string",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Same-type VARCHAR child identity preserved.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/date-instant",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Default custom cast rejected; explicit provider binds DATE/TZ and executes true; DATE/NTZ ineligible.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/legacy-policy",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Legacy datetime/string refusal scoped to eligible domain; other strings retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/bad-comparison",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Native bind/evaluate path rejects bad numeric text with input diagnostic; current assertion does not isolate the failing substage.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/collation-isolation",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Separate DuckDB with nocase default is explicitly rejected; local owner lifetime prevents setting leakage.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/custom-cast",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::custom_cast_guard",
+            "conclusion": "Separate engine registers never_execute cast; default provider rejects before execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/producer-lifetime",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::producer_lifetime",
+            "conclusion": "Owner frame collection expires weak producer; retained native arithmetic descriptor executes on fresh engine to explicit DOUBLE 3.75; root reset/collect/close.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
           }
         ],
-        "remaining": "Full test source and StringPromotionTypeCoercion/native binding source read; remaining scenario-by-scenario evidence, registration and failure/lifetime review not yet completed. Ordering SQL still checks HasError only. No build or tests."
+        "remaining": "Static source audit complete, not runtime acceptance. Ordering SQL only checks HasError; rejection helper checks diagnostic but not concrete exception class. These evidence-strength limits remain. Single run aggregates internal groups. Upstream internals not inspected and no migration claim.",
+        "evidence": [
+          "modules/query/catalyst/src/analysis/string_promotion_type_coercion.cpp",
+          "modules/query/catalyst/src/analysis/type_coercion_rule.cpp",
+          "modules/query/native_planning/src/catalyst_binding/catalyst_type_coercion.cpp:523",
+          "modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp::evaluate_constant",
+          "modules/engine/tests/registration/main.cmake:514"
+        ]
       }
     },
     {
@@ -22881,9 +23138,9 @@
   "correctness_progress": {
     "total_entries": 363,
     "pending": 252,
-    "partial": 1,
-    "static_reviewed": 110,
+    "partial": 0,
+    "static_reviewed": 111,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 677
+    "distinct_reviewed_scenarios": 702
   }
 }
