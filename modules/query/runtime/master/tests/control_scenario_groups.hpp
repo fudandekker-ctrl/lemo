@@ -1,7 +1,14 @@
 #pragma once
 // Each control-plane group owns its original calls and independent fixture directories.
 void run_control_group(const fs::path &root, const std::string &group) {
-    if (group == "submit-unknown") registered_unknown_submission();
+    if (group == "submit-unknown") {
+        registered_unknown_submission();
+        single_slot_unknown_submission(false,false);
+        single_slot_unknown_submission(true,false);
+        single_slot_unknown_submission(true,true);
+        single_slot_unknown_submission(true,false,true);
+        single_slot_unknown_submission(true,false,false,true);
+    }
     else if (group == "events") scheduler_event_contracts();
     else if (group == "offer-alignment") offer_alignment_contracts();
     else if (group == "result-cost") remote_result_cost(root/"result-cost");

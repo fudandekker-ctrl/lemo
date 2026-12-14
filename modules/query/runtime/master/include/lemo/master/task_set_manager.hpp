@@ -36,6 +36,7 @@ public:
         bool reselecting = false;
         std::optional<SchedulingWorker> rejected_worker;
         bool submission_started = false; // true until a definite no-admission reply
+        bool submission_unknown = false; // retain identity until terminal reconciliation
         std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
         std::optional<std::chrono::steady_clock::time_point> balance_wait_until;

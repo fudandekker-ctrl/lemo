@@ -1329,6 +1329,12 @@ public:
         credit.reset();if(done)done();return future;
     }
     void cancel(size_t,const TaskIdentity &) override {++cancelled;}
+    std::future<RemoteStatus> retire_async(size_t,const TaskIdentity &,bool,std::function<void()> done) override {
+        ++cancelled;
+        std::promise<RemoteStatus> reply;auto result=reply.get_future();
+        reply.set_exception(std::make_exception_ptr(NetworkError("termination remains unknown")));
+        if(done)done();return result;
+    }
 };
 void registered_unknown_submission() {
     TaskSchedulerImpl owner;auto backend=std::make_unique<UnknownSubmitBackend>();auto *remote=backend.get();
@@ -1377,6 +1383,109 @@ void registered_unknown_submission() {
     std::lock_guard<std::mutex> guard(mutex);
     check(unknown_keys.size()==2 && reservations.size()==2,"unknown reservations were lost or successful retries leaked capacity");
     for(const auto &key:unknown_keys)check(reservations.count(key),"unknown Attempt no longer charged");
+}
+// Production scheduler + Registry; the Worker responses alone are controlled.
+void single_slot_unknown_submission(bool pushed, bool fail_first_cancel, bool retire_stage = false, bool delay_cancel = false) {
+    WorkerInventory inventory;
+    inventory.worker_id="single-slot-worker";inventory.duckdb_version="v2.0.0";
+    inventory.hash_semantics="duckdb_hash_2_0_0";inventory.slots=1;
+    inventory.task_status_protocol=pushed?1:0;
+    ClusterRegistry registry(60000,500,[&](const auto &,const auto &){return inventory;});
+    registry.register_worker(inventory.worker_id,"instance",{"127.0.0.1",1});
+    auto resources=registry.scheduling();const auto worker=resources.discover().at(0);
+    class Backend final : public AsyncBackend {
+    public:
+        std::atomic<unsigned> sends{0},cancels{0};
+        std::atomic<bool> terminal{false};
+        bool fail_first,delay;
+        std::promise<RemoteStatus> cancellation;
+        std::function<void()> cancelled_reply;
+        std::atomic<bool> pending_cancel{false};
+        Backend(const SchedulingWorker &worker,bool fail,bool delayed):fail_first(fail),delay(delayed) {
+            nodes={SchedulingNode{worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,
+                true,false,worker.task_status_updates,worker.task_protocol,worker.worker_id,worker.scan_preparation_protocol}};
+        }
+        std::future<int> submit_async(size_t,const RemoteTask &task,
+            std::function<std::shared_ptr<void>()> acquire,std::function<void()> done) override {
+            auto credit=acquire();check(bool(credit),"unknown submit lost dispatch credit");
+            ++sends;std::promise<int> reply;auto result=reply.get_future();
+            reply.set_value(task.spec.identity.attempt_id==0?2:0);
+            credit.reset();if(done)done();return result;
+        }
+        std::future<RemoteStatus> retire_async(size_t,const TaskIdentity &,bool fetch,std::function<void()> done) override {
+            const auto count=++cancels;
+            if(delay && count==1) {
+                auto result=cancellation.get_future();cancelled_reply=std::move(done);pending_cancel=true;return result;
+            }
+            std::promise<RemoteStatus> reply;auto result=reply.get_future();
+            if(fail_first && count==1)reply.set_exception(std::make_exception_ptr(NetworkError("lost cancellation reply")));
+            else reply.set_value(RemoteStatus{fetch && terminal?"cancelled":"queued",0,{},{},{}});
+            if(done)done();return result;
+        }
+    };
+    TaskSchedulerImpl owner;auto backend=std::make_unique<Backend>(worker,fail_first_cancel,delay_cancel);auto *remote=backend.get();
+    std::atomic<unsigned> selected{0};
+    NetworkSchedulingCallbacks callbacks;callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &send){send();};
+    callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};callbacks.event=[](const auto &){};
+    callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+    callbacks.confirm_result=[&](const auto &task,const auto &,const auto &,const auto &){
+        check(task.spec.identity.attempt_id==1,"unknown Attempt output selected");
+        return PreparedTaskResult{[&]{++selected;}};
+    };
+    NetworkOptions options;options.admission_timeout_ms=2000;options.task_timeout_ms=2000;
+    const std::string id=pushed?"unknown-pushed":"unknown-legacy";
+    auto query=owner.create_query(id,options,resources,lemo::test::with_dispatch(callbacks),std::move(backend));
+    struct DrainCancellation {
+        Backend *backend;
+        bool delayed;
+        ~DrainCancellation() {
+            if(!delayed)return;
+            try { backend->cancellation.set_value(RemoteStatus{"queued",0,{},{},{}}); } catch(const std::future_error &) {}
+            if(backend->pending_cancel && backend->cancelled_reply)backend->cancelled_reply();
+        }
+    } drain{remote,delay_cancel};
+    query->initialize();query->submit_tasks({1,1},{simulated_task(id,1,0)});
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+    const auto progress=[&] {
+        check(std::chrono::steady_clock::now()<until,"single-slot unknown submission stalled");
+        return lemo::test::observe_scheduler(*query);
+    };
+    while(remote->cancels<(fail_first_cancel?2u:1u))check(progress().empty(),"unknown submission completed without terminal proof");
+    check(remote->sends==1 && selected==0 && registry.members().at(0).occupied==1,
+        "unknown submission released or reused its only slot before termination");
+    if(retire_stage) query->retire_stages({1});
+    if(pushed) {
+        auto stale=worker;stale.registration="stale-generation";
+        owner.status_updates(stale,{TaskStatusUpdate{1,{id,1,0,0},"succeeded"}});
+        progress();
+        check(remote->sends==1 && registry.members().at(0).occupied==1,"stale registration released unknown slot");
+        owner.status_updates(worker,{TaskStatusUpdate{2,{id,1,0,0},"succeeded"}});
+        if(delay_cancel) {
+            while(!remote->pending_cancel) progress();
+            progress();
+            check(remote->sends==1 && registry.members().at(0).occupied==1,
+                "terminal notice removed Attempt while cancellation closure was outstanding");
+            remote->cancellation.set_value(RemoteStatus{"queued",0,{},{},{}});
+            if(remote->cancelled_reply)remote->cancelled_reply();
+        }
+    } else remote->terminal=true;
+    if(retire_stage) {
+        while(registry.members().at(0).occupied) progress();
+        check(remote->sends==1 && selected==0,"retired unknown Attempt was retried or selected");
+        query->detach();return;
+    }
+    bool completed=false,notified=false;
+    while(!completed) {
+        for(const auto &event:progress()) {
+            check(event.kind==TaskSetEventKind::Completed,"single-slot retry failed");completed=true;
+        }
+        if(pushed && remote->sends==2 && !notified) {
+            owner.status_updates(worker,{TaskStatusUpdate{3,{id,1,0,1},"succeeded"}});notified=true;
+        }
+    }
+    check(selected==1 && remote->sends==2 && registry.members().at(0).occupied==0,
+        "terminal confirmation did not free single slot for exactly one retry");
+    query->detach();
 }
 class CallbackBackend final : public AsyncBackend {
 public:

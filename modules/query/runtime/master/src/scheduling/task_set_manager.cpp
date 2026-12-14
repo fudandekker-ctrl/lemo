@@ -228,6 +228,7 @@ void TaskSetManager::remove_running_attempt(size_t index, TaskSchedulerQuery &sc
     scheduler.pushed_status_.erase(key);
     task.active = false;
     task.submitted = false;
+    task.submission_unknown = false;
     --occupied[task.node];
     if (!offers.candidates().empty()) offers.update(task.node, node.alive && node.schedulable, occupied[task.node]);
 }
@@ -282,6 +283,14 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     if (zombie_) {
         if (!task.cancel_sent || !scheduler.uses_task_status_updates(task.node)) arm(index, retry);
         else arm(index, task.deadline > now ? deadline_tick(task.deadline) : retry);
+        return;
+    }
+    if (task.submission_unknown) {
+        if (task.next_status > now) arm(index, std::min(task.next_status, deadline_tick(task.deadline)));
+        else if (!task.cancel_sent || !scheduler.uses_task_status_updates(task.node) ||
+            (scheduler.task_status_notice(task.node, requests_[index].spec.identity) &&
+             terminal_task_status(scheduler.task_status_notice(task.node, requests_[index].spec.identity)->state))) local_waiters_.insert(index);
+        else arm(index, deadline_tick(task.deadline));
         return;
     }
     if (!task.submitted) {
@@ -534,6 +543,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         // them by Attempt identity, including a validity race after refresh;
         // never let a retry inherit an old submit/status/validation reply.
         if (state.submitting.valid()) { try { state.submitting.get(); } catch (...) {} }
+        if (state.retiring.valid()) { try { state.retiring.get(); } catch (...) {} }
         release_submission(state);
         if (state.reading.valid()) { try { state.reading.get(); } catch (...) {} }
         if (state.reading_result.valid()) {
@@ -556,7 +566,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (!scheduling_.discover) nodes_[state.node].alive = false;
         // Unknown completion retains the global reservation until query close
         // or membership expiry. Do not make capacity available speculatively.
-        if (scheduling_.discover) {
+        if (scheduling_.discover && !state.submission_unknown) {
             {
                 scheduler.background_rpc_.push_back(backend_->retire_async(state.node, requests[i].spec.identity, false, scheduler.wake_scheduler_));
             }
@@ -611,6 +621,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         // control-thread wait and no retry can reuse their mutable request.
 
         if (state.submitting.valid() && !reply_ready(state.submitting)) continue;
+        if (state.retiring.valid() && !reply_ready(state.retiring)) continue;
         if (state.reading.valid() && !reply_ready(state.reading)) continue;
         if (state.reading_result.valid() && !reply_ready(state.reading_result)) continue;
         if(state.active && nodes_[state.node].outputs_lost && state.result_cancellation)state.result_cancellation->cancel();
@@ -744,6 +755,62 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             queue_task(i);
             continue;
         }
+        if (state.submission_unknown) {
+            // Submit may have run even when both acknowledgements were lost.
+            // Keep the original Attempt routable until its terminal notice (or
+            // legacy Status) proves that Registry may release its reservation.
+            if (state.retiring.valid() && !reply_ready(state.retiring)) continue;
+            const auto *notice = scheduler.uses_task_status_updates(state.node) ?
+                scheduler.task_status_notice(state.node, request.spec.identity) : nullptr;
+            if (notice && terminal_task_status(notice->state)) {
+                // A fenced terminal notice is sufficient even when Cancel's
+                // acknowledgement was lost. Drain its closure before removal.
+                if (state.retiring.valid()) {
+                    try { state.retiring.get(); }
+                    catch (const NetworkError &) {}
+                    catch (const WorkerBusy &) {}
+                }
+                release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, notice->sequence);
+                lose(i, "submit unknown; original Attempt termination confirmed");
+                continue;
+            }
+            if (Clock::now() > state.deadline) {
+                lose(i, "submit unknown; termination confirmation deadline exceeded");
+                continue;
+            }
+            if (Clock::now() < state.next_status) continue;
+            try {
+                std::string terminal;
+                uint64_t sequence = 0;
+                const bool pushed = scheduler.uses_task_status_updates(state.node);
+                if (state.retiring.valid()) {
+                    if (!reply_ready(state.retiring)) continue;
+                    const auto status = state.retiring.get();
+                    if (!pushed) {
+                        validate_remote_status(status);
+                        terminal = status.state; sequence = status.observation_sequence;
+                    }
+                    state.cancel_sent = true;
+                } else if (!state.cancel_sent || !pushed) {
+                    state.retiring = backend_->retire_async(state.node, request.spec.identity, !pushed, completion(i, scheduler));
+                    continue;
+                }
+                if (pushed) {
+                    const auto *notice = scheduler.task_status_notice(state.node, request.spec.identity);
+                    if (notice) { terminal = notice->state; sequence = notice->sequence; }
+                }
+                if (!terminal.empty() && terminal_task_status(terminal)) {
+                    release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, sequence);
+                    lose(i, "submit unknown; original Attempt termination confirmed");
+                } else if (!pushed) state.next_status = Clock::now() + std::chrono::milliseconds(50);
+            } catch (const WorkerBusy &) {
+                state.next_status = Clock::now() + std::chrono::milliseconds(50);
+            } catch (const NetworkError &) {
+                // Cancellation failure is still unknown, never release capacity.
+                state.next_status = Clock::now() + std::chrono::milliseconds(50);
+            }
+            continue;
+        }
         if (!state.submitted) {
             if (scheduling_.valid && !scheduling_.valid(nodes_[state.node].descriptor())) {
                 lose(i, "cluster membership expired before admission"); continue;
@@ -811,7 +878,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 state.next_submit = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
                 continue;
             }
-            if (!submitted) { lose(i, "submit unreachable/timeout"); continue; }
+            if (!submitted) {
+                if (!scheduling_.discover) { lose(i, "submit unreachable/timeout"); continue; }
+                state.submission_unknown = true;
+                state.next_status = {};
+                queue_task(i);
+                continue;
+            }
             state.submitted = true;
             state.reselecting=false;state.rejected_worker.reset();
             state.prepared_task.reset();
