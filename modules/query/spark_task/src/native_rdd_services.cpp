@@ -1,4 +1,5 @@
 #include "lemo/spark_task/native_rdd_services.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
@@ -26,6 +27,7 @@ public:
         : services_(std::move(services)), environment_(std::move(environment)) {}
     std::shared_ptr<SparkContext> spark_context() const override { return services_->spark_context(); }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
+        StartupTrace timing("master", "native_region.open_session");
         return std::make_unique<BoundCompileSession>(services_->open_compile_session(), environment_);
     }
 private:
@@ -58,6 +60,9 @@ private:
     const std::shared_ptr<NativeSparkContext> context_;
 };
 } // namespace
+bool has_native_fixed_binding_environment(const NativeRDDPlanningServices &services) noexcept {
+    return dynamic_cast<const BoundPlanningServices *>(&services) != nullptr;
+}
 
 NativePlanningServicesAttachment NativePlanningServicesAttachment::with_environment(duckdb::Connection &connection) const {
     if (!services_) throw std::invalid_argument("missing native planning services");

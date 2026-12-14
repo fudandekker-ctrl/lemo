@@ -7,6 +7,8 @@
 namespace lemo {
 class NativeBatchPlanningRDD;
 class NativeRDDOutputLayout;
+struct NativeRDDRegionSelection;
+struct NativeRDDCompiledRegion;
 // Lexical owner-thread scope only. Each scope starts empty (including nested
 // scopes); completed layouts are retained through controlled external Roots.
 // No provider, graph address or Borrow escapes its current checked callback.
@@ -16,6 +18,10 @@ public:
     ~NativeRDDLayoutReuseScope();
     NativeRDDLayoutReuseScope(const NativeRDDLayoutReuseScope &) = delete;
     NativeRDDLayoutReuseScope &operator=(const NativeRDDLayoutReuseScope &) = delete;
+    // Fixed-source compilation only; identity and complete selected inputs must
+    // match. Values are retained only in this lexical compilation scope.
+    static bool find_compilation(const NativeRDDRegionSelection &, const Schema &, NativeRDDCompiledRegion &);
+    static void publish_compilation(const NativeRDDRegionSelection &, const Schema &, const NativeRDDCompiledRegion &);
 private:
     friend execution::PlanningBorrow<const NativeRDDOutputLayout> native_rdd_output_layout(
         execution::PlanningBorrow<const NativeBatchPlanningRDD>, const std::optional<Schema> &);

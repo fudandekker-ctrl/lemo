@@ -386,6 +386,21 @@ void NativeRDDOutputLayout::validate_native(const NativeBatchPlanningRDD &actual
             "native output carrier type differs from sealed storage schema");
 }
 struct NativeRDDLayoutReuseScope::Impl {
+    struct Input {
+        execution::PlanningObjectIdentity boundary, owner;
+        std::optional<Schema> schema;
+        NativeRDDRegionInputRole role;
+    };
+    struct Compilation {
+        execution::PlanningObjectIdentity owner;
+        Schema schema;
+        std::vector<Input> inputs;
+        std::shared_ptr<const TaskComputationBase> computation;
+        uint32_t source_port;
+        std::vector<NativeRDDTaskPortBinding> ports;
+        execution::PlanningRoot<const NativeRDDOutputLayout> layout;
+    };
+    std::vector<Compilation> compilations;
     struct Entry {
         execution::PlanningObjectIdentity owner;
         execution::PlanningRoot<const NativeRDDOutputLayout> layout;
@@ -393,6 +408,37 @@ struct NativeRDDLayoutReuseScope::Impl {
     std::unordered_multimap<size_t, Entry> layouts;
 };
 thread_local NativeRDDLayoutReuseScope *NativeRDDLayoutReuseScope::active_ = nullptr;
+bool NativeRDDLayoutReuseScope::find_compilation(const NativeRDDRegionSelection &selection,
+        const Schema &schema, NativeRDDCompiledRegion &result) {
+    if (!active_) return false;
+    auto access = e::CurrentAccess::get();
+    for (const auto &entry : active_->impl_->compilations) {
+        if (entry.schema != schema || !access.matches_identity(entry.owner, selection.root) ||
+            entry.inputs.size() != selection.inputs.size()) continue;
+        bool same = true;
+        for (size_t i = 0; i < entry.inputs.size(); ++i) {
+            const auto &saved = entry.inputs[i]; const auto &input = selection.inputs[i];
+            if (saved.schema != input.storage_schema || saved.role != input.role ||
+                !access.matches_identity(saved.boundary, input.boundary) ||
+                !access.matches_identity(saved.owner, input.owner)) { same = false; break; }
+        }
+        if (!same) continue;
+        result = {entry.computation, entry.source_port, entry.ports, access.borrow(entry.layout)};
+        log_planning_decision("native_region", "compile_reuse", [](LogRecord &) {});
+        return true;
+    }
+    return false;
+}
+void NativeRDDLayoutReuseScope::publish_compilation(const NativeRDDRegionSelection &selection,
+        const Schema &schema, const NativeRDDCompiledRegion &result) {
+    if (!active_ || !result.output_layout || active_->impl_->compilations.size() >= 512) return;
+    auto access = e::CurrentAccess::get();
+    std::vector<Impl::Input> inputs;
+    for (const auto &input : selection.inputs)
+        inputs.push_back({access.identity_key(input.boundary), access.identity_key(input.owner), input.storage_schema, input.role});
+    active_->impl_->compilations.push_back({access.identity_key(selection.root), schema, std::move(inputs),
+        result.computation, result.source_port, result.ports, access.export_root(result.output_layout)});
+}
 NativeRDDLayoutReuseScope::NativeRDDLayoutReuseScope()
     : impl_(std::make_unique<Impl>()), previous_(active_) {
     (void)e::CurrentAccess::get().frame_stamp();
