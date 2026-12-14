@@ -203,6 +203,12 @@ class SharedSelection(unittest.TestCase):
                 self.assertTrue(can_share_native_case(family, next(iter(cases))))
                 self.assertFalse(can_share_native_case(family, 'unreviewed_future_case'))
         for family, case in (
+            ('integer-types', 'tinyint_foreign_mapping_rejection_and_restore'),
+            ('integer-types', 'utinyint_foreign_mapping_rejection_and_restore'),
+            ('integer-types', 'usmallint_foreign_mapping_rejection_and_restore'),
+            ('integer-types', 'uinteger_foreign_mapping_rejection_and_restore'),
+            ('integer-types', 'ubigint_foreign_mapping_rejection_and_restore'),
+            ('integer-types', 'ubigint_numeric_precision_rejection_and_restore'),
             ('resident-lifecycle', 'schema_create_missing_owner'),
             ('resident-lifecycle', 'schema_create_explicit_owner'),
             ('resident-lifecycle', 'schema_alter_missing_owner'),
@@ -304,7 +310,15 @@ class SharedSelection(unittest.TestCase):
         self.assertIsNotNone(shared.shared_command([*resident,'--case','resident-lifecycle','--subcase','prepared_session_isolation']))
         self.assertIsNone(shared.shared_command([*resident,'--case','resident-lifecycle','--subcase','master_loss']))
         self.assertIsNotNone(shared.shared_command([*resident,'--case','integer-types','--subcase','tinyint_sort_ascending_nulls_first']))
-        self.assertIsNone(shared.shared_command([*resident,'--case','integer-types','--subcase','tinyint_foreign_mapping_rejection_and_restore']))
+        for case in (
+            'tinyint_foreign_mapping_rejection_and_restore',
+            'utinyint_foreign_mapping_rejection_and_restore',
+            'usmallint_foreign_mapping_rejection_and_restore',
+            'uinteger_foreign_mapping_rejection_and_restore',
+            'ubigint_foreign_mapping_rejection_and_restore',
+            'ubigint_numeric_precision_rejection_and_restore',
+        ):
+            self.assertIsNotNone(shared.shared_command([*resident,'--case','integer-types','--subcase',case]))
 
     def test_catalog_selection_preserves_seed_and_full_configuration(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_resident_catalog.py'),
@@ -985,6 +999,25 @@ class SeededIcebergState(unittest.TestCase):
 
 
 class ResidentSpecializedSelection(unittest.TestCase):
+    def test_same_oid_numeric_precision_changes_the_resident_baseline(self):
+        from resident_fixture_state import snapshot
+        def peer_with(typmod):
+            peer=Mock()
+            def query(sql):
+                rows=[]
+                if 'FROM pg_attribute a' in sql:
+                    row=['1000', '2', 'value', '1700']
+                    if 'a.atttypmod' in sql:row.append(str(typmod))
+                    rows=[row+[None, None, None, '[]']]
+                return rows, [], None, b'Z'
+            peer.query.side_effect=query
+            return peer
+        numeric19=(19 << 16)+4
+        numeric20=(20 << 16)+4
+        initial=snapshot(peer_with(numeric20))
+        self.assertNotEqual(initial, snapshot(peer_with(numeric19)))
+        self.assertEqual(initial, snapshot(peer_with(numeric20)))
+
     def test_generator_execute_acl_is_part_of_the_resident_baseline(self):
         from resident_fixture_state import snapshot
         def peer_with(acl):

@@ -2186,7 +2186,7 @@ print(json.dumps(result))
                 query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
                 run_integer_types(subcase=args.subcase, client=client, db=oracle, failed=failed, inspected_native_plan=inspected_native_plan, integer_files=integer_files, integer_types=integer_types, literal=literal, peer_endpoint=peer_endpoint, query=query, root=case_root, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
-                run_shared_resident_cases(run_read_case)
+                run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
             else:
                 run_read_case(root, db)
             return
