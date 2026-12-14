@@ -17,14 +17,27 @@ def packet(kind,data=b''):
 
 
 class Client:
-    def __init__(self,path):
-        self.path=path;self.socket=socket.socket(socket.AF_UNIX);self.socket.connect(str(path))
-        data=b'user\0'+getpass.getuser().encode()+b'\0database\0postgres\0client_encoding\0UTF8\0\0'
-        self.socket.sendall(struct.pack('!II',len(data)+8,196608)+data)
-        self.key=None;self.read_until(b'Z')
+    def __init__(self,path,*,deadline=None):
+        self.path=path;self.deadline=deadline;self.socket=socket.socket(socket.AF_UNIX)
+        try:
+            self.refresh_timeout()
+            self.socket.connect(str(path))
+            data=b'user\0'+getpass.getuser().encode()+b'\0database\0postgres\0client_encoding\0UTF8\0\0'
+            self.refresh_timeout()
+            self.socket.sendall(struct.pack('!II',len(data)+8,196608)+data)
+            self.key=None;self.read_until(b'Z')
+        except BaseException:
+            self.socket.close()
+            raise
+    def refresh_timeout(self):
+        if self.deadline is not None:
+            remaining=self.deadline-time.monotonic()
+            if remaining<=0:raise TimeoutError('PG client deadline exceeded')
+            self.socket.settimeout(remaining)
     def receive(self,n):
         result=b''
         while len(result)<n:
+            self.refresh_timeout()
             part=self.socket.recv(n-len(result))
             if not part:raise RuntimeError('PG connection closed')
             result+=part
@@ -47,6 +60,7 @@ class Client:
             if kind==terminal or (terminal==b's' and kind in (b'C',b'E')):
                 return rows,errors,description,kind
     def query(self,sql,*,command_tags=None):
+        self.refresh_timeout()
         self.socket.sendall(packet(b'Q',sql.encode()+b'\0'))
         if command_tags is None:
             return self.read_until(b'Z')

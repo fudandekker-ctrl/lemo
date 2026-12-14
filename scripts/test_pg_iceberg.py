@@ -1081,8 +1081,9 @@ def main():
         timings.switch('source_binding')
         for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
             bound_source = 'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name
-            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                 '--schema', 'business', '--relation', name, '--source', bound_source])
+            from test_pg_resident import bind_test_source
+            bind_test_source(sockets / '.s.PGSQL.55442', name, bound_source,
+                             retry_metadata_busy=True, timeout=45)
         client = new_ddl_client()
         timings.switch('scenario_execution')
         if shared_reads and shared_family not in ('cow', 'basic:seeded'):

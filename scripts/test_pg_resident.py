@@ -31,20 +31,32 @@ from plan_description import input_summaries,stage_sections as explain_stage_sec
 ROOT=Path(__file__).resolve().parents[1]
 
 def literal(s):return "'"+str(s).replace("'","''")+"'"
-def bind_test_source(socket_path, relation, source, schema='business'):
-    """Use the CLI's SQL and fresh backends, without launching Python/psql per table."""
-    def execute(sql):
-        client=Client(socket_path)
-        try:
-            client.socket.settimeout(30)
-            rows,errors,_,_=client.query(sql)
-            if errors:raise AssertionError((sql,errors))
-            return rows
-        finally:
-            client.socket.close()
-    ddl=execute('SELECT pg_catalog.lemo_source_ddl('+','.join(literal(s) for s in [schema,relation,source])+')')
+def bind_test_source(socket_path, relation, source, schema='business', *, retry_metadata_busy=False, timeout=30):
+    """Bind on fresh sessions; optionally wait for read-only metadata admission."""
+    deadline = time.monotonic() + timeout if retry_metadata_busy else None
+    def execute(sql, *, allow_retry=False):
+        while True:
+            remaining = timeout if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Frontend source binding exceeded its readiness budget')
+            client=Client(socket_path, deadline=deadline) if deadline is not None else Client(socket_path)
+            try:
+                client.socket.settimeout(remaining)
+                rows,errors,_,_=client.query(sql)
+                if not errors:
+                    return rows
+                busy = (len(errors) == 1 and errors[0].get('C') == '08006'
+                        and errors[0].get('M') == 'lemo: metadata planning registry busy; retry')
+                if not (allow_retry and busy and deadline - time.monotonic() > .03):
+                    raise AssertionError((sql,errors))
+            finally:
+                client.socket.close()
+            time.sleep(.03)
+    ddl=execute('SELECT pg_catalog.lemo_source_ddl('+','.join(literal(s) for s in [schema,relation,source])+')',
+                allow_retry=retry_metadata_busy)
     assert len(ddl)==1 and len(ddl[0])==1 and ddl[0][0],ddl
     execute('BEGIN; CREATE SCHEMA IF NOT EXISTS '+identifier(schema)+'; '+ddl[0][0]+'; COMMIT')
+
 
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
