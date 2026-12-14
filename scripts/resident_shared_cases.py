@@ -1597,6 +1597,9 @@ SHARED_RESIDENT_READ_CASES = {
         'join_portal_coalescing',
     }),
     'resident-decimal-bindings': frozenset({
+        'wrong_precision_restore',
+        'wrong_scale_restore',
+        'unconstrained_numeric_restore',
         'decimal_aggregates',
         'decimal_arithmetic',
         'decimal_sum_overflow',

@@ -214,6 +214,9 @@ class SharedSelection(unittest.TestCase):
             ('native-subqueries', 'nested_exists_permission_granted'),
             ('native-subqueries', 'nested_scalar_permission_denied'),
             ('native-subqueries', 'nested_column_permission_revocation'),
+            ('resident-decimal-bindings', 'wrong_precision_restore'),
+            ('resident-decimal-bindings', 'wrong_scale_restore'),
+            ('resident-decimal-bindings', 'unconstrained_numeric_restore'),
             ('resident-lifecycle', 'schema_create_missing_owner'),
             ('resident-lifecycle', 'schema_create_explicit_owner'),
             ('resident-lifecycle', 'schema_alter_missing_owner'),
@@ -238,7 +241,7 @@ class SharedSelection(unittest.TestCase):
             ('correlated-slice', 'zero_limit_function_acl'),
             ('correlated-slice', 'zero_limit_column_acl'),
             ('extension-assessment', 'generator_cached_acl_unreviewed'),
-            ('resident-decimal-bindings', 'wrong_precision_restore'),
+            ('resident-decimal-bindings', 'unreviewed_mapping_case'),
         ):
             self.assertFalse(can_share_native_case(family, case))
 

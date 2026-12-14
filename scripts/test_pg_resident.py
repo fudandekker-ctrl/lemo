@@ -2111,7 +2111,7 @@ print(json.dumps(result))
             def execute_read_case(case_root, duckdb_cursor):
                 return run_resident_decimal_bindings(args=args, client=client, db=db, failed=failed, query=query)
             if args.shared_native_cases:
-                run_shared_resident_cases(execute_read_case)
+                run_shared_resident_cases(execute_read_case, check_state=shared_pg_state)
             else:
                 execute_read_case(root, db)
             return

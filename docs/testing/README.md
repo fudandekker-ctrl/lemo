@@ -223,6 +223,8 @@ Resident 共享生命周期：初始 PG 客户端在进入 case 循环前关闭�
 
 Resident 专项读取也沿同一宿主接入：分布式生成/Limit/Order/TopN/聚合/子查询/集合/全局与分区窗口、优化器和统计选项、AQE Portal、惰性聚合需求、窗口初始化及日历参数场景，保留原开关组合、输入规模和运行计划断言。CLI 策略服务仍按 case 创建、观察后释放；服务日志目录与 case 证据目录明确区分，避免拿到别项的日志或错查空目录。aggregate-demand 的环境停止动作由独立路径回调或共享环境总收尾负责，不在共享 case 内关闭 PG。生成器的已见 Stage 集合按 case 初始化，不依赖别的分支先赋值。
 
+`pg_resident_decimal_mapping` 的三项精度、标度及无约束 NUMERIC 映射检查复用既有 DECIMAL 宿主，保留原临时错误类型拒绝和恢复 `numeric(18,2)` 后与固定来源行袋比较的断言。DECIMAL 共享路径逐项新建会话并核对完整 PG 目录，类型 OID 与 `atttypmod` 同时保护精度/标度恢复；任何残留、断言或清理失败均停止复用，不改变产品映射合同。
+
 `pg_native_subqueries_permissions` 的三项嵌套查询权限检查复用原子查询宿主，保持列授权下的 EXISTS 成功、未授权标量子查询拒绝、预备语句列权限撤销后返回 42501 的断言。每项新会话；原 finally 恢复角色、释放预备语句并删除夹具角色，随后子查询共享路径核对完整 PG 目录（含列 ACL 和角色），残留或失败会停止复用，其他未核查权限 case 不自动接入。
 
 `pg_resident_temporal_admission` 的 TIME/TIMESTAMPTZ 两项精度准入检查也接入原时间类型共享组，避免切断其余五项。沿用精度 3 映射拒绝和恢复后读取原数据的断言；恢复时使用变更前 PG `format_type` 的原始声明，并精确核对 OID、`atttypmod` 和类型文本，区分默认精度与显式精度 6 的目录表示；时间类型共享路径逐项检查完整 PG 目录，现有 `atttypmod` 比较保护精度恢复。会话时区、DateStyle 仍随新连接和 oracle cursor 隔离，其他未核查映射场景保持原准入边界。
