@@ -10913,8 +10913,25 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "partial",
+        "baseline": "4be09b0bd8b44370fd17f953adf3fd64ed0d4298",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp": "c86ad11c64114a2625f3e8f362d385b327cf4662cf44d476c0c4b77573fc3d22"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_string_promotion_type_coercion/single-value-sql-oracle",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::oracle",
+            "conclusion": "All oracle callers are scalar SELECT without FROM: arithmetic, timestamp/date literals, decimal literals and comparisons. Require exactly one column and one row, copy value before next Fetch, then require exhaustion. SQL remains an independent native binder/execution path rather than reusing the rule output.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_oracle"
+            }
+          }
+        ],
+        "remaining": "Full test source and StringPromotionTypeCoercion/native binding source read; remaining scenario-by-scenario evidence, registration and failure/lifetime review not yet completed. Ordering SQL still checks HasError only. No build or tests."
       }
     },
     {
@@ -22609,10 +22626,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 254,
-    "partial": 0,
+    "pending": 253,
+    "partial": 1,
     "static_reviewed": 109,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 652
+    "distinct_reviewed_scenarios": 653
   }
 }

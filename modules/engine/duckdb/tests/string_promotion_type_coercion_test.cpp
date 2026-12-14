@@ -23,7 +23,7 @@ template<class F>void rejects(F f,const std::string &s){try{f();}catch(const std
 template<class T,class U>auto as(const PlanningBorrow<U>&p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected string promotion shape");return r;}
 E lit(d::Value v){return planning_node<Literal>(std::move(v));}E text(const char *v){return lit(d::Value(v));}E integer(int v){return lit(d::Value::INTEGER(v));}E null(){return lit(d::Value(d::LogicalType::SQLNULL));}
 P project(E e){return planning_node<Project>(Project::ProjectList{planning_node<Alias>(e,"s")},planning_node<OneRowRelation>());}E value(P p){return as<Alias>(as<Project>(p)->project_list()[0])->child();}
-d::Value oracle(d::Connection &c,const std::string &sql){auto r=c.Query(sql);r->Complete();if(r->HasError())r->ThrowError();auto rows=r->Fetch();check(rows&&rows->size()==1,"SQL oracle cardinality");return rows->GetValue(0,0);}
+d::Value oracle(d::Connection &c,const std::string &sql){auto r=c.Query(sql);r->Complete();if(r->HasError())r->ThrowError();auto rows=r->Fetch();check(rows&&rows->size()==1&&rows->ColumnCount()==1,"SQL oracle cardinality and width");auto expected=rows->GetValue(0,0);auto tail=r->Fetch();check(!tail||tail->size()==0,"SQL oracle has no trailing rows");return expected;}
 void setting(d::Connection &c,const char *sql){auto r=c.Query(sql);r->Complete();if(r->HasError())r->ThrowError();}
 class Batch final:public RuleExecutor<LogicalPlan>{
     struct GCArgs{std::tuple<cppgc::Member<const PromoteStrings>> fields;};friend struct lemo::catalyst::NodeFactory<Batch>;
