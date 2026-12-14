@@ -21,8 +21,8 @@ using namespace lemo::catalyst;
 namespace d = duckdb;
 using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
-template<class Function> void rejects(Function function) {
-    try { function(); } catch (const std::exception &) { return; }
+template<class Function> void rejects(Function function, const std::string &reason="PrettyAttribute is a printing placeholder") {
+    try { function(); } catch (const std::exception &error) { if(std::string(error.what())==reason)return; throw; }
     throw std::runtime_error("expected placeholder operation rejection");
 }
 // Schema-only fixture. It cannot generate rows or execute a kernel.
@@ -135,7 +135,7 @@ void run() {
     check(outer->element_schema() == generator->element_schema() && outer->data_type() == generator->data_type(), "outer generator delegates native schema and LIST type");
     check(outer->tree_pattern_bits().contains_pattern(TreePattern::GENERATOR), "actual outer Generator identity and pattern");
     check(outer->clone()->fast_equals(*outer), "outer generator copy");
-    rejects([&] { outer->with_new_children({one}); });
+    rejects([&] { outer->with_new_children({one}); },"GeneratorOuter requires Generator");
     for (const Expression::Ptr &g : Expression::Children{generator, outer}) {
         auto multi = planning_cast<const MultiAlias>(resolve(g, function));
         check(multi && multi->child() == g && multi->names().empty(), "both resolved generators and unresolved outer wrapper receive empty MultiAlias before callback");
@@ -216,8 +216,8 @@ void run() {
     const auto replaced_extract=planning_cast<const Project>(planning_node<ReplaceExpressions>()->apply(extract_plan));
     check(planning_cast<const Alias>(replaced_extract->project_list()[0])->child()==one,
         "existing ReplaceExpressions consumes the standard Extract wrapper");
-    rejects([&]{(void)planning_node<Extract>(extract_field,extract_source,Expression::Ptr{});});
-    rejects([&]{(void)extract->with_new_children({one,text});});
+    rejects([&]{(void)planning_node<Extract>(extract_field,extract_source,Expression::Ptr{});},"Extract requires field, source and analyzed replacement");
+    rejects([&]{(void)extract->with_new_children({one,text});},"Incorrect number of children");
     auto inner = planning_node<UnresolvedAlias>(one);
     auto nested = planning_node<UnresolvedAlias>(inner);
     check(AliasResolution::has_unresolved_alias({nested}) && !AliasResolution::has_unresolved_alias({attribute}), "hasUnresolvedAlias inspects nested expression nodes");

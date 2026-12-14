@@ -301,7 +301,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "already_shared",
       "reason": "所选main/run路径已经一次创建本地DuckDB/Connection并覆盖该入口的完整类型/规则/行值矩阵；没有逐场景部署服务或重复生成固定文件的环境准备。保留原独立owner frame和局部计算，不跨不同原生算子程序重组engine。",
       "evidence": [
@@ -317,13 +317,94 @@
         "modules/engine/duckdb/tests/alias_resolution_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/alias_resolution_test.cpp": "5cf4e726e70d33d7bf603e8384e261df7cc3c535f8dd8ff1b26f1663539d7681"
+        "modules/engine/duckdb/tests/alias_resolution_test.cpp": "3f11f0e4e704e82b76dfa1b210e15591ac1b6da52f364de07693f9c0d3fb17ae"
       },
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "98329d795084af04aaa31bf9ee1587e24760b4e9",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/alias_resolution_test.cpp": "3f11f0e4e704e82b76dfa1b210e15591ac1b6da52f364de07693f9c0d3fb17ae"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_alias_resolution/pretty-placeholder",
+            "location": "modules/engine/duckdb/tests/alias_resolution_test.cpp::pretty-placeholder",
+            "conclusion": "Pretty SQL and placeholder identity/copy; unsupported operations require exact cause.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/alias_resolution_test.cpp": "3f11f0e4e704e82b76dfa1b210e15591ac1b6da52f364de07693f9c0d3fb17ae"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-ALIAS-REJECTION-CAUSES",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Match exact placeholder, invalid generator, null Extract and public TreeNode arity rejection causes.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_alias_resolution/alias-precedence",
+            "location": "modules/engine/duckdb/tests/alias_resolution_test.cpp::alias-precedence",
+            "conclusion": "Named/unresolved/generator/cast/extract/callback/literal ordering, fresh identity and generated metadata.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/alias_resolution_test.cpp": "3f11f0e4e704e82b76dfa1b210e15591ac1b6da52f364de07693f9c0d3fb17ae"
+              }
+            }
+          },
+          {
+            "id": "catalyst_alias_resolution/runtime-replacement",
+            "location": "modules/engine/duckdb/tests/alias_resolution_test.cpp::runtime-replacement",
+            "conclusion": "Original parameters vs replacement type/NULL/reference/semantic identity and pretty rendering.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/alias_resolution_test.cpp": "3f11f0e4e704e82b76dfa1b210e15591ac1b6da52f364de07693f9c0d3fb17ae"
+              }
+            }
+          },
+          {
+            "id": "catalyst_alias_resolution/extract-contract",
+            "location": "modules/engine/duckdb/tests/alias_resolution_test.cpp::extract-contract",
+            "conclusion": "Extract fields/source vs sole replacement, tags/alias separators, ReplaceExpressions and exact invalid input/arity reasons.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/alias_resolution_test.cpp": "3f11f0e4e704e82b76dfa1b210e15591ac1b6da52f364de07693f9c0d3fb17ae"
+              }
+            }
+          },
+          {
+            "id": "catalyst_alias_resolution/nested-assignment",
+            "location": "modules/engine/duckdb/tests/alias_resolution_test.cpp::nested-assignment",
+            "conclusion": "Bottom-up nested alias assignment and deferred unresolved children.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/alias_resolution_test.cpp": "3f11f0e4e704e82b76dfa1b210e15591ac1b6da52f364de07693f9c0d3fb17ae"
+              }
+            }
+          }
+        ],
+        "remaining": "Full static entry complete. Generator/runtime/type-finder fixtures are controlled; native binding/evaluation coverage does not prove full SQL execution. No build/tests."
       }
     },
     {
@@ -348,8 +429,67 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "98329d795084af04aaa31bf9ee1587e24760b4e9",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp": "1ee3a7a445cc45329c922331ce232cbcf52718d6f6ac7039e8777d35e88c5eac"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_ansi_string_promotion_type_coercion/source-mechanisms",
+            "location": "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp::source-mechanisms",
+            "conclusion": "Binding callback order, guard/body consistency, null/unresolved/analyzed handling and missing service errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp": "1ee3a7a445cc45329c922331ce232cbcf52718d6f6ac7039e8777d35e88c5eac"
+              }
+            }
+          },
+          {
+            "id": "catalyst_ansi_string_promotion_type_coercion/unary-dates",
+            "location": "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp::unary-dates",
+            "conclusion": "Native unary expressions, date fixedpoint two-pass casts/tags/alias identity, independent SQL values and invalid date/NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp": "1ee3a7a445cc45329c922331ce232cbcf52718d6f6ac7039e8777d35e88c5eac"
+              }
+            }
+          },
+          {
+            "id": "catalyst_ansi_string_promotion_type_coercion/native-policies",
+            "location": "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp::native-policies",
+            "conclusion": "Native widening eligibility versus source targets, SQL arithmetic oracle, literal/column eligibility and combined rule IDs.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp": "1ee3a7a445cc45329c922331ce232cbcf52718d6f6ac7039e8777d35e88c5eac"
+              }
+            }
+          },
+          {
+            "id": "catalyst_ansi_string_promotion_type_coercion/producer-lifetime",
+            "location": "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp::producer-lifetime",
+            "conclusion": "Producer engine/connection released while retained native descriptor evaluates in fresh consumer.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/ansi_string_promotion_type_coercion_test.cpp": "1ee3a7a445cc45329c922331ce232cbcf52718d6f6ac7039e8777d35e88c5eac"
+              }
+            }
+          }
+        ],
+        "remaining": "Full static entry complete. Generator/runtime/type-finder fixtures are controlled; native binding/evaluation coverage does not prove full SQL execution. No build/tests."
       }
     },
     {
@@ -13726,17 +13866,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue remaining pending Catalyst integration entries by actual registered commands and selected cases.",
+      "Continue catalyst_array_item and subsequent pending entries by actual selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 340,
+    "pending": 338,
     "partial": 0,
-    "static_reviewed": 23,
+    "static_reviewed": 25,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 145
+    "distinct_reviewed_scenarios": 154
   }
 }
