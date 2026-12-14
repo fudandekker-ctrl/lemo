@@ -188,6 +188,12 @@ protected:
     RuleList operator_optimization_rule_set() const;
     std::vector<Batch> operator_optimization_batches() const;
     OptimizerServices::Arguments services() const;
+    PlanningBorrow<const OptimizerServices> service_context() const {
+        auto access = CurrentAccess::get();
+        auto services = access.local(fields_.get<1>().fields_.get<0>());
+        if (!services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
+        return services;
+    }
     bool has_read_profile() const { return bool(configuration().validate_read_plan); }
     // Construction-time native adaptation of the same excludedRules contract.
     // Only explicitly excluded, non-protected rules may avoid construction.

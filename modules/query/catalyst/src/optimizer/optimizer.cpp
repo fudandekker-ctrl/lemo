@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 namespace lemo::catalyst {
 Optimizer::BaseGCArgs Optimizer::prepare_base(PlanningOwnerAccess &access,
@@ -103,6 +104,7 @@ std::set<std::string> Optimizer::excluded_rules_for_assembly() const {
     return result;
 }
 std::vector<Optimizer::Batch> Optimizer::batches() const {
+    OptimizerAssemblyTrace assembly_trace;
     // SparkStringUtils.stringToSeq: split comma, trim, drop empty entries.
     std::vector<std::string> excluded;
     for (const auto &rule : parse_excluded_rules(conf()->optimizer_excluded_rules())) {
