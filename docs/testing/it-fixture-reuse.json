@@ -4265,14 +4265,14 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
       },
       "admission_sha256": null,
       "correctness_review": {
         "state": "partial",
         "baseline": "e27738d78132e7c860c52990af6445fa8490c7b0",
         "source_sha256": {
-          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
         },
         "method": "static_only_no_build_or_tests",
         "scenarios": [
@@ -4339,9 +4339,80 @@
               "reviewer": "/root/review_three_it",
               "source_sha256": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
             }
+          },
+          {
+            "id": "metadata_runtime/external-description",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::external-description",
+            "conclusion": "三模式捕获旧mount期间detach/replace不阻塞；精确取消/bridge IO原因；子进程终止/reap与临时响应目录清理。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-EXTERNAL-DESCRIPTION-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "三模式捕获旧mount期间detach/replace不阻塞；精确取消/bridge IO原因；子进程终止/reap与临时响应目录清理。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/description-lifetime",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::description-lifetime",
+            "conclusion": "三种观察×两个reader，publish/replacement不阻塞、旧JSON保护直到最后reader退出且不删除replacement。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
+            }
+          },
+          {
+            "id": "metadata_runtime/description-error",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::description-error",
+            "conclusion": "取消/失败read服务端退出前保留保护，之后purge完成、无durable pin；barrier退出释放。取消精确CANCELLED；注入异常精确匹配失败原因。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-DESCRIPTION-ERROR-CAUSE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "取消精确CANCELLED；失败匹配注入原始异常文本。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/description-expiration",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::description-expiration",
+            "conclusion": "过期发布围栏新reader，旧reader存活期间保留JSON；完整原版本/Schema结果及最后reader退出回收。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-DESCRIPTION-EXPIRATION-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "过期发布围栏新reader，旧reader存活期间保留JSON；完整原版本/Schema结果及最后reader退出回收。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
           }
         ],
-        "remaining": "external description、description生命周期/错误/过期、view publication/RPC、DDL/schema/seal/overwrite/partition及main剩余流程待审；本批只覆盖五个具名函数。"
+        "remaining": "view publication/RPC、DDL/schema/seal/overwrite/partition及main剩余流程待审；已审九个具名场景不外推全入口。"
       }
     },
     {
@@ -13162,6 +13233,6 @@
     "partial": 1,
     "static_reviewed": 18,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 105
+    "distinct_reviewed_scenarios": 109
   }
 }

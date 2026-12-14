@@ -382,7 +382,13 @@ void external_description_contract(const fs::path &root,const std::string &bridg
             const auto old=protobuf::from_wire(response);
             check(status.ok() && old.table.table_id==old_id+":old-source" && old.source_identity=="old-source",
                   "in-flight description followed a detached/replaced catalog name");
-        } else check(!status.ok(),"cancelled or failed external description returned success");
+        } else if(mode==1) {
+            check(status.error_code()==grpc::StatusCode::CANCELLED,"external description cancellation lost its status");
+        } else {
+            check(status.error_code()==grpc::StatusCode::DATA_LOSS &&
+                status.error_message()=="native Hudi metadata bridge failed",
+                "external bridge failure lost its specific IO cause");
+        }
         if(mode==1) {
             const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             while(kill(pid,0)==0) {
@@ -545,7 +551,11 @@ void metadata_description_error_contract(const fs::path &root) {
         check(pending_drop.state == "waiting_readers" && pending_drop.error.empty() && fs::exists(original.metadata),
               "client cancellation or failed read released protection before server exit");
         barrier.release(1);
-        check(!read.get().ok(), "cancelled or failed description returned success");
+        const auto status=read.get();
+        if(failed_read)check(!status.ok() && status.error_message()=="description fixture read failed",
+                            "failed description lost its injected read cause");
+        else check(status.error_code()==grpc::StatusCode::CANCELLED,
+                   "cancelled description lost its cancellation status");
         await_description_purge(client, "description-error-drop");
         check(!fs::exists(original.metadata) && scalar(directory, "SELECT count(*) FROM ice_reads") == 0,
               "description error retained its file or a durable pin");
@@ -584,7 +594,11 @@ void metadata_description_expiration_contract(const fs::path &root) {
     catch (const MetadataError &error) { rejected = error.code == MetadataErrorCode::NotFound; }
     check(rejected && fs::exists(original.metadata), "retired description version was reacquired or deleted while in use");
     barrier.release(1);
-    check(read.get().table.table_id == original.table_id, "active historical description did not finish its original version");
+    const auto captured=read.get().table;
+    check(captured.table_id==original.table_id && captured.metadata==original.metadata &&
+          captured.revision==original.revision && captured.schema_id==original.schema_id &&
+          captured.schema==original.schema,
+          "active historical description did not finish its complete original version");
     while (client.maintenance_status(table, "description-expire").state != "done") {
         check(std::chrono::steady_clock::now() < deadline, "expiration did not resume after description exit");
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
