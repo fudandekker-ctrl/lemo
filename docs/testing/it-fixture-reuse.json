@@ -4250,7 +4250,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "同一端到端metadata合同内刻意启动/关闭/重启服务，验证持久身份、原子回执、DDL/覆盖恢复及CLI进程失败。重启和磁盘状态是输入，不复用为常驻服务；单次工作流已有共享root和分段服务所有权。",
       "evidence": [
@@ -4265,12 +4265,83 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "425e91cdf838f57959d8f91d4ef52cf98435e87f00a6f611c11bd52995f85e10"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
       },
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "partial",
+        "baseline": "e27738d78132e7c860c52990af6445fa8490c7b0",
+        "source_sha256": {
+          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "metadata_runtime/catalog-reload",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::catalog-reload",
+            "conclusion": "SQLite已提交后reload首/次行失败、cache失效围栏、receipt冲突/重放恢复及重启身份。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+            }
+          },
+          {
+            "id": "metadata_runtime/observation-cancellation",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::observation-cancellation",
+            "conclusion": "七种RPC观察/BeginRead取消与期限在writer仍阻塞时释放控制线程；持久pin零与正常fixed-version恢复。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+            }
+          },
+          {
+            "id": "metadata_runtime/observation-before-io",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::observation-before-io",
+            "conclusion": "provider IO factory后取消，三种描述路径不得物理read；正常读取恢复。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+            }
+          },
+          {
+            "id": "metadata_runtime/observation-write-lock",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::observation-write-lock",
+            "conclusion": "持有SQLite写锁时冷连接观察完成；补表名称/重复次数及catalog/namespace完整身份，namespace身份。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-OBSERVATION-LIST-IDENTITY",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "持有SQLite写锁时冷连接观察完成；补表名称/重复次数及catalog/namespace完整身份，namespace身份。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/catalog-reload-rpc",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::catalog-reload-rpc",
+            "conclusion": "真实RPC映射Unknown/IO/Conflict，存储fault解除后原请求重放恢复cache。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "745d97adaa90a1105a5b5183c52034ca2d1b05f2e5943e1e9985daa4036d1c59"
+            }
+          }
+        ],
+        "remaining": "external description、description生命周期/错误/过期、view publication/RPC、DDL/schema/seal/overwrite/partition及main剩余流程待审；本批只覆盖五个具名函数。"
       }
     },
     {
@@ -13080,17 +13151,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "继续其余pending入口，优先核对metadata_runtime及native_fixed_scan_runtime_pruning实际选择范围",
+      "继续metadata_runtime其余具名函数，入口保持partial直至完整默认范围审完",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 345,
-    "partial": 0,
+    "pending": 344,
+    "partial": 1,
     "static_reviewed": 18,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 100
+    "distinct_reviewed_scenarios": 105
   }
 }

@@ -287,9 +287,17 @@ void metadata_observation_write_lock_contract(const fs::path &root) {
               "layout description changed its immutable version");
         check(reader.table_exists(second) && !reader.table_exists({"local","default","missing"}),
               "existence query failed while another connection owned writes");
-        check(reader.list_tables("local","default").size()==2,
-              "table list failed while another connection owned writes");
-        check(reader.list_namespaces("local").size()==1 &&
+        const auto tables=reader.list_tables("local","default");
+        std::vector<std::string> names;
+        for(const auto &table:tables) {
+            check(table.catalog=="local" && table.ns=="default","table list changed its namespace identity");
+            names.push_back(table.name);
+        }
+        std::sort(names.begin(),names.end());
+        check(names==std::vector<std::string>{"reader_target","writer_target"},
+              "table list changed names or multiplicities while another connection owned writes");
+        const auto namespaces=reader.list_namespaces("local");
+        check(namespaces.size()==1 && namespaces.front().name=="default" && namespaces.front().catalog=="local" &&
               reader.describe_namespace("local","default").name=="default" &&
               !reader.describe_catalog("local").id.empty(),
               "directory observation required a write transaction");
