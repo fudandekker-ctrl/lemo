@@ -11522,13 +11522,120 @@
         "modules/engine/duckdb/tests/update_fields_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/update_fields_test.cpp": "b367ededaf45f30540635a722487cd12c603b603b50c230a27a0855121dd5b57"
+        "modules/engine/duckdb/tests/update_fields_test.cpp": "eb1c8eed657eb2e8728b48ae2f350ebbeecb7685ff803d1f5822b250f63c3c55"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "b5e886b44ead7f4d703583c7961b76295427a6e7",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/update_fields_test.cpp": "eb1c8eed657eb2e8728b48ae2f350ebbeecb7685ff803d1f5822b250f63c3c55"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_update_fields/source-shape",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "raw children/new expressions, metadata, unbound refusal",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/binding-nullability",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "resolved proof, cached If and nonnull constructor",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/ordered-operations",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "case sensitivity, replace/drop/append order and absent drop",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/invalid-operations",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "all-fields drop, scalar input and unevaluable operations diagnostics",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/rebind-clone",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "changed schema invalidates proof, rebind and clone",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/duplicate-empty-fields",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "duplicate replacement/drop and complete tuple values (9,9), empty-name positional schema",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/nested-path",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "bottom-up nested updates, absent annotations and unresolved extraction diagnostics",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/batch-null-values",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "three ordered rows retain complete fields and NULL container/fields",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/guarded-failure",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "NULL base skips bad cast; nonnull base conversion diagnostic",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/fresh-consumer",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "fresh native database evaluates complete independent STRUCT(1,2,3), exactly one row",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          }
+        ],
+        "remaining": "No runtime verification. Current production UpdateFields::new_field_exprs/eval_expr and WithField/DropField source inspected; no upstream migration claimed."
       }
     },
     {
@@ -22315,10 +22422,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 256,
+    "pending": 255,
     "partial": 0,
-    "static_reviewed": 107,
+    "static_reviewed": 108,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 624
+    "distinct_reviewed_scenarios": 634
   }
 }
