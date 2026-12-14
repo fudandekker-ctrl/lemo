@@ -11719,8 +11719,220 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "79b8b0967",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/union_test.cpp": "0fd6cc4e1d053179c186986ed7b0b0b0f2405b9dd1a951fa2de3ee88a2be39ef"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_union/output-identity",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Variadic UnionBase, first output identity/name/metadata/qualifier, OR nullability and immutable input; no metadata/order/expressions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/lazy-eager",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Successful lazy output cached; explicit eager recomputes twice.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/duplicate-identities",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Resolution separate from duplicateResolved; per-child outputSet dedup and full process UUID considered.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/flags-clone",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "byName unresolved, clone flags/config/hash preserved, different flags unequal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/invalid-construction",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Missing child and invalid allowMissing/byName diagnostic rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/empty-unary",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Empty/unary descriptors unresolved; empty output/maxRows0; empty constraints rejected.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/width-type-collation",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Width/native type/collation mismatch unresolved; output rejects incompatible schema.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/unresolved-guard",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Unresolved child guard avoids failing output access.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/lazy-failure-retry",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Injected output failure does not publish partial schema; retry succeeds after flag reset.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/variadic-rewrite",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Traversal visits 3 branches plus root; child reorder adopts new first identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/zero-columns",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Two zero-column inputs resolved with empty output.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/bounds",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::bounds_stats_and_keys",
+            "conclusion": "Independent total35/perPartition11; unknown and int64 overflow short circuit later branches.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/statistics",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::bounds_stats_and_keys",
+            "conclusion": "Size-only300 excludes rows/column/runtime; arbitrary-precision byte sum; CBO known35 rows and first-success cache retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/distinct-empty",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::bounds_stats_and_keys",
+            "conclusion": "Union ALL drops child uniqueness; empty byte sum0.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/common-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Native-bound common predicate mapped to first identities, exact complete ExpressionSet expected.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/disjoint-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Different columns produce no common predicate.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/relaxed-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Single shared reference relaxes through OR; each branch conjunction grouped first; multiple columns relax independently.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/multi-reference",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Noncommon multicolumn predicate excluded from relaxation while common nonnull retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/disabled-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Disabled propagation avoids failing child output; local flags restored.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/malformed-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Mismatched constraint output width rejected with owned diagnostic.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          }
+        ],
+        "evidence": [
+          "modules/query/catalyst/src/plans/logical/union.cpp",
+          "modules/query/catalyst/src/plans/logical/stats_estimation/union_estimation.cpp",
+          "modules/engine/tests/registration/main.cmake:716"
+        ],
+        "remaining": "Static audit only; no build/runtime proof. This entry checks logical descriptor/statistics/constraints with native comparison binding, not Union row execution. Rejection helper checks diagnostic substring, not concrete exception type. No production changes or upstream migration claim."
       }
     },
     {
@@ -23278,10 +23490,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 251,
+    "pending": 250,
     "partial": 0,
-    "static_reviewed": 112,
+    "static_reviewed": 113,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 715
+    "distinct_reviewed_scenarios": 735
   }
 }
