@@ -5535,13 +5535,444 @@
         "modules/query/catalyst/tests/logical_plan_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/logical_plan_test.cpp": "96350b3c32745caf52dbf3a1d397b7d3fcf1f4f45d22f644e1814edf5ec5ae2c"
+        "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "partial",
+        "baseline": "07060f2b600a21b1ef7fe33d59c6646c0e98e7ec",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+        },
+        "scenario_inventory": {
+          "basis": "Distinct direct scenario calls in main PlanningHeapHost invocation, in source order.",
+          "total": 111,
+          "reviewed": 20,
+          "pending": [
+            "tvf_and_window_description_contracts",
+            "namespace_identifier_description_contracts",
+            "existing_catalog_command_description_contracts",
+            "cache_variable_description_contracts",
+            "basic_boundary_description_contracts",
+            "python_group_description_contracts",
+            "python_evaluation_description_contracts",
+            "scripting_leaf_description_contracts",
+            "serde_and_hint_description_contracts",
+            "resource_command_description_contracts",
+            "catalog_control_description_contracts",
+            "legacy_function_description_contracts",
+            "database_description_contracts",
+            "limit_domain_description_contracts",
+            "table_command_description_contracts",
+            "resolved_function_and_empty_contracts",
+            "boundary_placeholder_contracts",
+            "table_listing_description_contracts",
+            "partition_command_description_contracts",
+            "distribution_and_observation_contracts",
+            "configuration_and_json_description_contracts",
+            "cte_description_contracts",
+            "legacy_table_metadata_contracts",
+            "legacy_describe_contracts",
+            "directory_writer_description_contracts",
+            "filter_alias_description_contracts",
+            "create_sql_function_description_contracts",
+            "column_identity_description_contracts",
+            "legacy_column_schema_description_contracts",
+            "table_creation_description_contracts",
+            "ctas_description_contracts",
+            "data_source_create_table_contracts",
+            "insert_data_source_description_contracts",
+            "create_index_description_contracts",
+            "window_expand_description_contracts",
+            "column_definition_metadata_contracts",
+            "v2_table_specification_contracts",
+            "v2_create_table_description_contracts",
+            "v2_ctas_description_contracts",
+            "insert_into_statement_contracts",
+            "legacy_view_binding_contracts",
+            "legacy_analysis_view_contracts",
+            "create_temp_view_using_contracts",
+            "scripting_control_description_contracts",
+            "text_command_description_contracts",
+            "unresolved_data_source_description_contracts",
+            "v2_partition_description_contracts",
+            "merge_rows_description_contracts",
+            "lateral_asof_description_contracts",
+            "resolved_table_description_contracts",
+            "write_v2_description_contracts",
+            "python_group_diagnostic_contracts",
+            "inline_tvf_transpose_diagnostic_contracts",
+            "python_batch_map_contracts",
+            "object_mapping_description_contracts",
+            "object_group_description_contracts",
+            "r_object_description_contracts",
+            "procedure_description_contracts",
+            "existing_rdd_description_contracts",
+            "v2_column_description_contracts",
+            "cluster_by_description_contracts",
+            "shape_description_contracts",
+            "source_set_description_contracts",
+            "object_tail_description_contracts",
+            "typed_filter_source_contracts",
+            "append_columns_source_contracts",
+            "append_with_object_source_contracts",
+            "project_schema_description_contracts",
+            "project_nested_schema_contracts",
+            "cache_tail_description_contracts",
+            "v2_write_command_source_contracts",
+            "append_data_source_contracts",
+            "overwrite_expression_source_contracts",
+            "overwrite_dynamic_source_contracts",
+            "row_level_write_source_contracts",
+            "replace_data_source_contracts",
+            "rewrite_update_copy_on_write_contracts",
+            "rewrite_update_delta_contracts",
+            "rewrite_single_insert_merge_contracts",
+            "rewrite_group_merge_contracts",
+            "rewrite_delta_merge_contracts",
+            "write_delta_source_contracts",
+            "delete_from_table_source_contracts",
+            "delete_filters_source_contracts",
+            "update_table_source_contracts",
+            "merge_table_source_contracts",
+            "metadata_resolution_origin_contracts",
+            "logical_relation_source_contracts",
+            "insert_hadoop_source_contracts",
+            "write_files_source_contracts",
+            "save_hive_description_contracts"
+          ]
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_logical_plan/main_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::main_contracts",
+            "conclusion": "OneRowRelation states/stats/clone, actual tree traversal, missing refs, streaming and analyzer access.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/range_expression_description_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::range_expression_description_contracts",
+            "conclusion": "Range defaults, foldability/type errors, controlled adapter order and fresh ExprId; no Range data execution proof.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/hive_relation_description_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::hive_relation_description_contracts",
+            "conclusion": "Hive schema/canonical/diagnostics/statistics and scoped configuration; no backend I/O proof.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-HIVE-CONF-SCOPE",
+                "kind": "cleanup_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Use cloned SQLConf and ExistingScope RAII instead of success-only manual restoration.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/resolution_and_metadata",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::resolution_and_metadata",
+            "conclusion": "Metadata precedence, qualified-only/conflict rename, schema matching and missing/ambiguous errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/statistics_and_constraints",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::statistics_and_constraints",
+            "conclusion": "Statistics cache/invalidation/visitor errors, actual UnaryNode constraints with native NULL-safe equality binding.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-ALIAS-COMPLETE-CONSTRAINTS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check original non-null constraint and exact four-member set alongside independent native alias equalities.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/unresolved_basic_nodes",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::unresolved_basic_nodes",
+            "conclusion": "DropColumns/InsertIntoDir declarations, copy/CTE/expressions and storage identity; no write execution proof.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/remaining_small_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::remaining_small_descriptions",
+            "conclusion": "MultiResult child order/resolution and Transpose copy/expression/pattern contracts.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/alter_table_property_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::alter_table_property_descriptions",
+            "conclusion": "Actual property TableChange contents, partition rejection, copies and identity; no catalog commit.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/unresolved_catalog_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::unresolved_catalog_descriptions",
+            "conclusion": "Unresolved table/view/procedure fields, patterns, clone/hash and empty identifiers.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/catalog_command_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::catalog_command_descriptions",
+            "conclusion": "Namespace/table declarations, resolution, copy/tags and independent policy identity; no backend invocation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/control_command_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::control_command_descriptions",
+            "conclusion": "Structured identifier errors, quoting/options/privileges and optional/ordered command fields.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            },
+            "simplifications": [
+              {
+                "id": "IT-LP-EMPTY-NAME-DUPLICATE",
+                "state": "removed_static_reviewed",
+                "removed": "Duplicate table_name() error invocation.",
+                "retained_coverage": "Structured exception assertion also checks fixed message; distinct name() route retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/show_command_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::show_command_descriptions",
+            "conclusion": "Five SHOW fixed complete schemas, full-output copy/rewrite and invalid output rejection; no SHOW execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-SHOW-FULL-OUTPUT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check every output slot and width on child copy and expression rewrite.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/time_travel_description",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::time_travel_description",
+            "conclusion": "TimeTravel hidden relation, timestamp rewriting and optional version identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/unresolved_identifier_description",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::unresolved_identifier_description",
+            "conclusion": "Typed planBuilder captures/callback, identifiers/child order, copy and builder identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/function_command_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::function_command_descriptions",
+            "conclusion": "Function/UDF resources/options and variable rewrites/copy/hash; no class loading.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/catalog_relation_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::catalog_relation_descriptions",
+            "conclusion": "Catalog/view leaves, hidden plans, complete metadata and catalog object identity; no storage access.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/view_command_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::view_command_descriptions",
+            "conclusion": "View child/CTE roles, declaration fields and schema modes; no view creation execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/describe_command_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::describe_command_descriptions",
+            "conclusion": "DESCRIBE fixed schema/metadata, column/output roles and full-output copy; no backend query.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-DESCRIBE-FULL-OUTPUT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check every output slot and width on child copy.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/expression_host_descriptions",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::expression_host_descriptions",
+            "conclusion": "ExecuteImmediate hidden query/target expressions, holder rewrites and clone; no SQL execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/existing_analysis_description_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::existing_analysis_description_contracts",
+            "conclusion": "Parameterized query/HAVING/aliases/inline ragged rows and rewrites; no analyzer completion claim.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "54c973e551552ced59fe5f521d54923200496c53e6d6a85d4a2db23ba70dd339"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
+            }
+          }
+        ],
+        "remaining": "20/111 groups statically reviewed; remaining 91 explicitly inventoried. Description cases do not establish analyzer, catalog backend or data execution. No build/runtime validation.",
+        "fixture_reuse_recheck": "Original managed owner/native binding retained. Hive uses a cloned SQLConf and existing RAII scope; no new environment/service."
       }
     },
     {
@@ -17843,17 +18274,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_logical_plan as an explicitly tracked large-entry batch; then floating collection/constructor/number normalization and remaining pending entries.",
+      "Continue catalyst_logical_plan from tvf_and_window_description_contracts: 20/111 groups reviewed, 91 pending; then remaining pending entries.",
       "删除有证据的重复/闲置测试代码，保留独立语义与错误保障；保持入口/内部场景双计数。"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 280,
-    "partial": 0,
+    "pending": 279,
+    "partial": 1,
     "static_reviewed": 83,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 404
+    "distinct_reviewed_scenarios": 424
   }
 }

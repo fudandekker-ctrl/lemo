@@ -652,11 +652,11 @@ void catalog_command_descriptions() {
 }
 void control_command_descriptions() {
     const auto empty_relation = make<c::UnresolvedRelation>(std::vector<std::string>{});
-    rejects([&] { empty_relation->table_name(); }, "Empty multipart identifier");
     rejects([&] { empty_relation->name(); }, "Empty multipart identifier");
     try { empty_relation->table_name(); throw std::runtime_error("missing empty-name rejection"); }
     catch (const c::AnalysisException &error) {
-        check(error.condition == "_LEGACY_ERROR_TEMP_1186" && error.sql_state.empty() && error.parameters.empty(),
+        check(error.condition == "_LEGACY_ERROR_TEMP_1186" && error.sql_state.empty() && error.parameters.empty() &&
+            std::string(error.what()).find("Empty multipart identifier") != std::string::npos,
             "empty name access preserves source error identity rather than rejecting construction");
     }
     const c::TableIdentifier table_id("a.b", std::string{}, std::string("catalog"));
@@ -806,7 +806,7 @@ void show_command_descriptions() {
         plan->set_tag_value(tag, std::string("saved"));
         const auto original_output = plan->output();
         const auto copied = plan->with_new_children({replacement});
-        check(copied->output()[0] == original_output[0] && copied->get_tag_value(tag) == "saved" &&
+        check(same_attrs(copied->output(), original_output) && copied->get_tag_value(tag) == "saved" &&
             copied->with_new_children({input})->fast_equals(*plan), "SHOW child copy preserves output identity and fields");
         check(plan->resolved() && !plan->with_new_children({unresolved})->resolved() &&
             plan->stats({}) == c::Statistics::dummy() && plan->produced_attributes() == plan->output_set(),
@@ -817,7 +817,9 @@ void show_command_descriptions() {
             if (expression == original_output[0]) return custom;
             return {};
         });
-        check(transformed->output()[0] == custom && transformed->children()[0] == input &&
+        auto expected_output = original_output;
+        expected_output[0] = custom;
+        check(same_attrs(transformed->output(), expected_output) && transformed->children()[0] == input &&
             transformed->get_tag_value(tag) == "saved", "SHOW output attributes participate in expression rewrites");
         rejects([&] { plan->transform_expressions_down([&](const Expr &expression) -> std::optional<Expr> {
             if (expression == original_output[0]) return make<c::Literal>(d::Value::INTEGER(1));
@@ -1137,7 +1139,7 @@ void describe_command_descriptions() {
         plan->set_tag_value(tag, std::string("saved"));
         const auto copied = plan->with_new_children({replacement});
         const auto clone = plan->clone();
-        check(copied->children()[0] == replacement && copied->output()[0] == plan->output()[0] &&
+        check(copied->children()[0] == replacement && same_attrs(copied->output(), plan->output()) &&
             copied->get_tag_value(tag) == "saved" && copied->with_new_children({target})->fast_equals(*plan) &&
             clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && plan->stats({}) == c::Statistics::dummy(),
             "DESCRIBE copy/clone preserves output identity, fields, tags and command statistics");
@@ -2056,7 +2058,8 @@ void statistics_and_constraints() {
     auto literal=make<c::Literal>(d::Value::INTEGER(5));
     auto constant=make<c::Alias>(literal,"five");
     auto all=unary->aliases({alias,constant},equal);
-    check(all.contains(make<c::IsNotNull>(alias->to_attribute())) && all.contains(equal(a,alias->to_attribute())) &&
+    check(all.size() == 4 && all.contains(make<c::IsNotNull>(a)) &&
+        all.contains(make<c::IsNotNull>(alias->to_attribute())) && all.contains(equal(a,alias->to_attribute())) &&
         all.contains(equal(constant->to_attribute(),literal)),"unary alias helper retains original, aliased and literal equality constraints with real native binding");
     rejects([&]{unary->aliases({alias},{});},"require native NULL-safe equality");
     using WrongCaptures=std::tuple<c::UnaryNode::EqualityFactory,c::AttributePtr>;
@@ -7514,42 +7517,42 @@ void hive_relation_description_contracts() {
     check(wide_relation->as_code().find(wide.back()->as_code()) != std::string::npos &&
         wide_relation->to_json().find(wide.back()->to_json()) != std::string::npos,
         "Hive complete diagnostics retain columns beyond the human display limit");
-    const auto conf = lemo::sql::internal::SQLConf::get();
-    const auto old_settings = conf->get_all_confs();
-    conf->set_conf_string("spark.sql.caseSensitive", "false");
-    check(make<c::HiveTableRelation>(table, Attrs{data->with_name("COLUMN")}, Attrs{partition->with_name("PARTITION")})->resolved(),
-        "Hive schema validation follows current source case-insensitive names and ignores slot nullability");
-    conf->set_conf_string("spark.sql.caseSensitive", "true");
-    rejects([&] { make<c::HiveTableRelation>(table, Attrs{data->with_name("COLUMN")}, Attrs{partition}); }, "schema-typed");
-    auto nested_table = description_metadata();
-    const auto source_type = d::LogicalType::STRUCT({{"item", d::LogicalType::INTEGER}});
-    const auto target_type = d::LogicalType::STRUCT({{"ITEM", d::LogicalType::INTEGER}});
-    nested_table.schema.fields = {{"column", source_type, false, {}, {}}};
-    const auto nested = make<c::AttributeReference>("column", target_type, true);
-    rejects([&] { make<c::HiveTableRelation>(nested_table, Attrs{nested}, Attrs{}); }, "schema-typed");
-    conf->set_conf_string("spark.sql.caseSensitive", "false");
-    check(make<c::HiveTableRelation>(nested_table, Attrs{nested}, Attrs{})->resolved(), "Hive nested name comparison follows the same resolver");
-    const auto wrong_nested = make<c::AttributeReference>("column", d::LogicalType::STRUCT({{"item", d::LogicalType::BIGINT}}));
-    rejects([&] { make<c::HiveTableRelation>(nested_table, Attrs{wrong_nested}, Attrs{}); }, "schema-typed");
-    table.stats = c::CatalogStatistics{512, {}, {}};
-    check(make<c::HiveTableRelation>(table, Attrs{data}, Attrs{partition}, std::optional<c::Statistics>{fallback})->compute_stats({}).size_in_bytes == 512,
-        "catalog statistics take precedence over fallback tableStats");
-    conf->set_conf_string("spark.sql.maxMetadataStringLength", "8");
-    const auto short_text = relation->simple_string(25);
-    check(short_text.find("Data Cols: [colu...") != std::string::npos && short_text.find("Partition Cols: [part...") != std::string::npos,
-        "Hive abbreviates individual metadata values under the current SQLConf");
-    auto unicode_table = description_metadata();
-    unicode_table.schema.fields = {{"汉字汉字汉字", d::LogicalType::INTEGER, true, {}, {}}};
-    const auto unicode = make<c::HiveTableRelation>(unicode_table, Attrs{make<c::AttributeReference>("汉字汉字汉字", d::LogicalType::INTEGER)}, Attrs{});
-    check(unicode->simple_string(25).find("Data Cols: [汉字汉字...") != std::string::npos,
-        "Hive metadata abbreviation counts UTF-16 units rather than UTF-8 bytes");
-    unicode_table.schema.fields[0].name = "aaa😀long";
-    const auto split_surrogate = make<c::HiveTableRelation>(unicode_table, Attrs{make<c::AttributeReference>("aaa😀long", d::LogicalType::INTEGER)}, Attrs{});
-    rejects([&] { split_surrogate->simple_string(25); }, "UTF-16 surrogate");
-    for (const auto *key : {"spark.sql.caseSensitive", "spark.sql.maxMetadataStringLength"}) {
-        const auto found = old_settings.find(key);
-        if (found == old_settings.end()) conf->unset_conf(key); else conf->set_conf_string(key, found->second);
-    }
+    const auto original_conf = lemo::sql::internal::SQLConf::get();
+    const auto conf = original_conf->clone();
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        conf->set_conf_string("spark.sql.caseSensitive", "false");
+        check(make<c::HiveTableRelation>(table, Attrs{data->with_name("COLUMN")}, Attrs{partition->with_name("PARTITION")})->resolved(),
+            "Hive schema validation follows current source case-insensitive names and ignores slot nullability");
+        conf->set_conf_string("spark.sql.caseSensitive", "true");
+        rejects([&] { make<c::HiveTableRelation>(table, Attrs{data->with_name("COLUMN")}, Attrs{partition}); }, "schema-typed");
+        auto nested_table = description_metadata();
+        const auto source_type = d::LogicalType::STRUCT({{"item", d::LogicalType::INTEGER}});
+        const auto target_type = d::LogicalType::STRUCT({{"ITEM", d::LogicalType::INTEGER}});
+        nested_table.schema.fields = {{"column", source_type, false, {}, {}}};
+        const auto nested = make<c::AttributeReference>("column", target_type, true);
+        rejects([&] { make<c::HiveTableRelation>(nested_table, Attrs{nested}, Attrs{}); }, "schema-typed");
+        conf->set_conf_string("spark.sql.caseSensitive", "false");
+        check(make<c::HiveTableRelation>(nested_table, Attrs{nested}, Attrs{})->resolved(), "Hive nested name comparison follows the same resolver");
+        const auto wrong_nested = make<c::AttributeReference>("column", d::LogicalType::STRUCT({{"item", d::LogicalType::BIGINT}}));
+        rejects([&] { make<c::HiveTableRelation>(nested_table, Attrs{wrong_nested}, Attrs{}); }, "schema-typed");
+        table.stats = c::CatalogStatistics{512, {}, {}};
+        check(make<c::HiveTableRelation>(table, Attrs{data}, Attrs{partition}, std::optional<c::Statistics>{fallback})->compute_stats({}).size_in_bytes == 512,
+            "catalog statistics take precedence over fallback tableStats");
+        conf->set_conf_string("spark.sql.maxMetadataStringLength", "8");
+        const auto short_text = relation->simple_string(25);
+        check(short_text.find("Data Cols: [colu...") != std::string::npos && short_text.find("Partition Cols: [part...") != std::string::npos,
+            "Hive abbreviates individual metadata values under the current SQLConf");
+        auto unicode_table = description_metadata();
+        unicode_table.schema.fields = {{"汉字汉字汉字", d::LogicalType::INTEGER, true, {}, {}}};
+        const auto unicode = make<c::HiveTableRelation>(unicode_table, Attrs{make<c::AttributeReference>("汉字汉字汉字", d::LogicalType::INTEGER)}, Attrs{});
+        check(unicode->simple_string(25).find("Data Cols: [汉字汉字...") != std::string::npos,
+            "Hive metadata abbreviation counts UTF-16 units rather than UTF-8 bytes");
+        unicode_table.schema.fields[0].name = "aaa😀long";
+        const auto split_surrogate = make<c::HiveTableRelation>(unicode_table, Attrs{make<c::AttributeReference>("aaa😀long", d::LogicalType::INTEGER)}, Attrs{});
+        rejects([&] { split_surrogate->simple_string(25); }, "UTF-16 surrogate");
+    });
+    check(lemo::sql::internal::SQLConf::get() == original_conf,
+        "Hive configuration scope restores the original SQLConf identity");
 }
 
 int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_group_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();python_group_diagnostic_contracts();inline_tvf_transpose_diagnostic_contracts();python_batch_map_contracts();object_mapping_description_contracts();object_group_description_contracts();r_object_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();append_columns_source_contracts();append_with_object_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
