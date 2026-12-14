@@ -261,7 +261,10 @@ int main() {
         lemo::test::initialize_planner_conf();
         d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;
         auto root=heap.export_root([&](PlanningOwnerAccess &){sort_bounds_and_order();auto rows=grouping_and_native_projection(database);distinct_copy_contracts();streaming_scope_and_reapply();return rows;});
-        heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto rows=access.borrow(root);check(rows->data() && rows->data()->row_count()==1 && rows->max_rows()==1 && rows->output()[0]->name()=="incremented","Root retains actual native projection rows and original output across frames");});
+        heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto rows=access.borrow(root);Fixture reference(&database);
+            check(rows->data() && rows->data()->equals(*reference.data("SELECT 8::INTEGER AS incremented")) &&
+                rows->max_rows()==1 && rows->output()[0]->name()=="incremented",
+                "Root retains fixed native projection value, type and original output across collection frames");});
         std::cout << "OptimizeOneRowPlan source and native consumer contracts passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
