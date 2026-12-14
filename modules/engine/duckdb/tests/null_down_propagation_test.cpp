@@ -262,16 +262,23 @@ void native_cases(Fixture &f){
             auto input=project(null_check(comparison(f,a,b,kind),positive),leaf);auto actual=rule->apply(input);auto answer=project(expected(a,b,positive),leaf);
             check(value(actual)->fast_equals(*value(answer)),"native matrix actually consumes transformed shape");
             auto actual_values=execute_branch(f,actual,leaf,rows);
+            std::vector<std::string> truth;
+            for(const auto &row:rows){const bool any_null=row[0].IsNull()||row[1].IsNull();truth.push_back((positive?any_null:!any_null)?"true":"false");}
+            check(actual_values==truth,"NULL-check results match independent input-validity truth table");
             check(execute_branch(f,input,leaf,rows)==actual_values&&actual_values==execute_branch(f,answer,leaf,rows),"native ordering NULL/NaN/infinity/signed-zero Task equivalence");
             auto input_filter=project(number(1),planning_node<c::Filter>(value(input),leaf));
             auto output_filter=project(number(1),planning_node<c::Filter>(value(actual),leaf));
-            check(execute_branch(f,input_filter,leaf,rows)==execute_branch(f,output_filter,leaf,rows),"native FILTER selection preserves NULL-check truth cardinality");
+            const std::vector<std::string> selected(static_cast<size_t>(std::count(truth.begin(),truth.end(),"true")),"1");
+            const auto selected_values=execute_branch(f,output_filter,leaf,rows);
+            check(selected_values==selected,"FILTER output matches independent NULL-validity selection count");
+            check(execute_branch(f,input_filter,leaf,rows)==selected_values,"native FILTER selection preserves NULL-check truth cardinality");
         }
     }
     auto flag=attr("flag",true,d::LogicalType::BOOLEAN);auto leaf=planning_node<c::LocalRelation>(Attrs{flag});Rows rows{{d::Value(d::LogicalType::BOOLEAN)},{d::Value::BOOLEAN(false)},{d::Value::BOOLEAN(true)},{d::Value::BOOLEAN(true)}};
     for(bool positive:{false,true}){
         auto input=project(null_check(planning_node<c::Not>(flag),positive),leaf);auto actual=rule->apply(input);
-        check(execute_branch(f,input,leaf,rows)==execute_branch(f,actual,leaf,rows),"native unary NULL Boolean Task equivalence");
+        const std::vector<std::string> truth=positive?std::vector<std::string>{"true","false","false","false"}:std::vector<std::string>{"false","true","true","true"};
+        check(execute_branch(f,input,leaf,rows)==truth&&execute_branch(f,actual,leaf,rows)==truth,"native unary NULL Boolean Tasks match fixed truth values");
     }
 }
 } // namespace
@@ -313,7 +320,6 @@ TEST(CatalystNullDownPropagation, NestedAndCollation) {
 
 TEST(CatalystNullDownPropagation, DefaultCollation) {
     lemo::test::physical::owner_run([] {
-        Fixture f;
         default_collation();
     });
 }

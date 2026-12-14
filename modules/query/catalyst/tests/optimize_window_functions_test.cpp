@@ -50,7 +50,7 @@ struct Fixture{
     }
 };
 lemo::execution::PlanningBorrow<const c::WindowExpression> expression(const LP &plan){auto w=lemo::execution::CurrentAccess::get().cast<const c::Window>(plan);check(bool(w),"same Window root");return lemo::execution::CurrentAccess::get().cast<const c::WindowExpression>(lemo::execution::CurrentAccess::get().cast<const c::Alias>(w->window_expressions()[0])->child());}
-std::vector<std::string> rows(d::QueryResult &result){if(result.HasError())result.ThrowError();result.Complete();std::vector<std::string> out;for(d::idx_t i=0;i<result.RowCount();++i){std::string row;for(size_t j=0;j<result.GetTypes().size();++j)row+=result.Collection().GetValue(j,i).ToString()+"|";out.push_back(row);}std::sort(out.begin(),out.end());return out;}
+std::vector<std::string> rows(d::QueryResult &result){result.Complete();if(result.HasError())result.ThrowError();std::vector<std::string> out;for(d::idx_t i=0;i<result.RowCount();++i){std::string row;for(size_t j=0;j<result.GetTypes().size();++j)row+=result.Collection().GetValue(j,i).ToString()+"|";out.push_back(row);}std::sort(out.begin(),out.end());return out;}
 std::vector<std::string> execute(Fixture&f,const c::WindowExpression &expr){
     auto statements=f.connection->ExtractStatements(f.source);d::unique_ptr<d::LogicalOperator> child;
     f.connection->context->RunFunctionInTransaction([&]{d::Planner planner(*f.connection->context);planner.CreatePlan(std::move(statements[0]));child=std::move(planner.plan);});
@@ -130,7 +130,10 @@ void restore_and_empty() {
     Fixture consumer;
     auto rebound=lemo::execution::CurrentAccess::get().cast<const c::NthValue>(saved->with_new_children({consumer.v,number(2)}));
     auto window=consumer.window(rebound,consumer.spec(false));
-    check(execute(consumer,*expression(window)).size()==6,"native definition restores after producer instance destruction");
+    auto expected=consumer.connection->Query("SELECT *, nth_value(v,2 IGNORE NULLS) OVER "
+        "(PARTITION BY p ORDER BY k ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
+        "FROM ("+consumer.source+") t");
+    check(execute(consumer,*expression(window))==rows(*expected),"restored native definition matches independent offset-2 SQL after producer destruction");
     consumer.source="SELECT NULL::INTEGER p,NULL::INTEGER k,NULL::INTEGER v WHERE FALSE";
     check(execute(consumer,*expression(window)).empty(),"empty native input has no output rows");
     Fixture drift(false, true);
