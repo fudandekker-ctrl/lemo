@@ -250,6 +250,21 @@ class SharedSelection(unittest.TestCase):
             environment.close.assert_called_once()
             self.assertEqual(pool.environments, {})
 
+    def test_join_pruning_shares_only_reviewed_local_cases(self):
+        from iceberg_shared_cases import SHARED_JOIN_PRUNING_CASES
+        base=[sys.executable, str(ROOT/'scripts/test_pg_iceberg.py'), '/bin/lemo', '/deps',
+              '/module', '/metadata', '--master-scan', '/extensions']
+        identities=[]
+        for case in SHARED_JOIN_PRUNING_CASES:
+            selected=shared.shared_command([*base, '--case', case])
+            self.assertIsNotNone(selected)
+            identities.append(selected[0])
+            for topology in ('--hdfs', '--real-hdfs', '--webhdfs-read'):
+                self.assertIsNone(shared.shared_command([*base, topology, '--case', case]))
+        self.assertEqual(len(set(identities)), 1)
+        self.assertIsNone(shared.shared_command([*base, '--case', 'independent_dynamic_pruning']))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'join_pruning_unreviewed']))
+
     def test_new_entries_preserve_modes_and_exclude_mutations(self):
         base=[sys.executable,str(ROOT/'scripts/test_pg_internal.py'),'/bin/lemo','/deps','/module']
         self.assertIsNotNone(shared.shared_command([*base,'--case','grouped_source_reads']))

@@ -131,6 +131,8 @@ def shared_command(command):
             if i + 1 >= len(flags) or not flags[i + 1] or flags[i + 1].startswith('--'):
                 return None
             switches = flags[:i] + flags[i + 2:]
+            if group == 'join' and switches:
+                return None
             permitted = {'--hdfs', '--real-hdfs', '--webhdfs-read'}
             if group.startswith('keys:'):
                 permitted.add('--partition-key-operations')

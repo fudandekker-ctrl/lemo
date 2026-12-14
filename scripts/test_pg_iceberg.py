@@ -561,17 +561,22 @@ def main():
             time.sleep(.05)
 
     def run_shared_reads():
-        nonlocal client
+        nonlocal client, master, workers
         from iceberg_read_environment import shared_read_cases, close_connection
         from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
         from iceberg_read_cases import prepare_typed_pruning, check_cow_case, check_basic_read_case, check_read_fault_case
         from metadata_master_scan_cases import (exercise_partition_key_operations, seed_partition_cases,
-                                               partition_cases, typed_partition_cases)
+                                               partition_cases, typed_partition_cases, join_partition_cases)
         from metadata_partition_sql_cases import exercise_multi_partition
         from test_worker_resources import rpc as fixture_rpc
         allowed = frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items() if group == shared_family)
         representative = min(allowed)
         local_head = None
+        retired_join_processes = set()
+        join_enabled = True
+        join_restarts = 0
+        join_heads = {}
+        join_log = None
         if shared_family.startswith('ddl:'):
             assert sql_only and not master_scan and not schema_recovery_only
         elif shared_family == 'cow' or shared_family.startswith('basic:'):
@@ -581,7 +586,8 @@ def main():
             assert master_scan and not benchmark_source and not tpcds_nightly and not sql_only
             assert partition_key_operations == shared_family.startswith('keys:')
         def health():
-            assert all(process.poll() is None for process in children), 'Shared Iceberg service exited'
+            assert all(process.poll() is None for process in children
+                       if process not in retired_join_processes), 'Shared Iceberg service exited'
             assert len(shared_workers) == len(workers) == 2, 'Shared Iceberg Worker identities missing'
             assert not any(faults.get(name) for name in ('drop','lost','fail','drop_read_begin','drop_read_end',
                 'block_read_end','read_end_blocked','ddl_before','ddl_after','ddl_block_ack','ddl_block_recover',
@@ -603,8 +609,35 @@ def main():
                     return
                 assert time.monotonic() < deadline, (pins, diagnostic, capacities)
                 time.sleep(.02)
+        def restart_join_mode(enabled):
+            nonlocal master, workers, join_enabled, join_restarts, join_log
+            drained()
+            for process in [*workers, master]:
+                process.terminate()
+                process.wait(timeout=10)
+                retired_join_processes.add(process)
+            shared_workers.clear()
+            join_restarts += 1
+            arguments = list(coordinator_args)
+            arguments[2] = master_ep
+            options = [] if enabled else ['--iceberg-join-partition-pruning', 'off']
+            master, _ = start(arguments + options, 'coordinator', coordinator_env)
+            join_log = Path(logs[-1].name)
+            workers = [start([binary, 'worker', master_ep, '127.0.0.1:0',
+                              root / f'worker-shared-join-{join_restarts}-{n}'], 'worker', worker_env)[0]
+                       for n in range(2)]
+            deadline = time.monotonic() + 20
+            while True:
+                members = run([binary, 'cluster-members', master_ep]).splitlines()[1:]
+                if len(members) == len(workers) and all(shlex.split(row)[4] == 'alive' for row in members):
+                    break
+                assert time.monotonic() < deadline, members
+                time.sleep(.02)
+            assert {name: location(name) for name in join_heads} == join_heads
+            join_enabled = enabled
+            health()
         def prepare(peer):
-            nonlocal client, local_head
+            nonlocal client, local_head, join_log
             client = peer
             if shared_family == 'ddl:drop':
                 from metadata_drop_sql_cases import exercise as drop_case
@@ -631,6 +664,12 @@ def main():
                 exercise_partition_key_operations(root, query, location, peer, case=representative, prepare_only=True)
             elif shared_family.startswith('typed:'):
                 prepare_typed_pruning(query, location, peer, case=representative)
+            elif shared_family == 'join':
+                seed_partition_cases(query)
+                query('CREATE TABLE prune.keys (k BIGINT)')
+                query('INSERT INTO prune.keys SELECT user_id FROM business.input')
+                join_heads.update({name: location(name) for name in ('events', 'keys')})
+                join_log = next(root.glob('coordinator-*.log'))
             elif shared_family == 'static':
                 seed_partition_cases(query)
             elif shared_family.startswith('multi:'):
@@ -668,6 +707,23 @@ def main():
             elif shared_family == 'basic:seeded' and case in ('read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
                 check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
                                       store=store, faults=faults, expected=bag)
+            elif shared_family == 'join':
+                modes = (join_enabled, not join_enabled)
+                for index, enabled in enumerate(modes):
+                    if index:
+                        restart_join_mode(enabled)
+                    mode_peer = new_ddl_client()
+                    client = mode_peer
+                    try:
+                        join_partition_cases(root, join_log, query, reads_drained,
+                            join_heads['events'], enabled=enabled, case=case)
+                    finally:
+                        close_connection(mode_peer)
+                        client = peer
+                (case_root / 'join-pruning-modes.json').write_text(json.dumps({
+                    'modes': list(modes), 'metadata': join_heads,
+                    'restart_count': join_restarts, 'fresh_session_per_mode': True,
+                }, indent=2) + '\n')
             elif shared_family == 'legacy-read':
                 from metadata_master_scan_cases import check_legacy_master_read
                 check_legacy_master_read(query, faults)

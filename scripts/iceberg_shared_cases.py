@@ -383,3 +383,13 @@ SHARED_LOCAL_DDL_GROUPS = {
     'create_reject_inherits': 'ddl:inherits',
 }
 SHARED_ICEBERG_READ_GROUPS.update(SHARED_LOCAL_DDL_GROUPS)
+
+# Local join-pruning cases retain both configurations inside each named case.
+SHARED_JOIN_PRUNING_CASES = frozenset({
+    'join_pruning_explicit_range', 'join_pruning_implicit_range', 'join_pruning_null_right_key',
+    'join_pruning_explicit_partition_filter', 'join_pruning_on_clause_equality',
+    'join_pruning_transitive_inner_chain', 'join_pruning_transitive_cross_chain',
+    'join_pruning_disjunctive_on', 'join_pruning_disjunctive_where', 'join_pruning_cast_join_key',
+    'join_pruning_null_safe_null', 'join_pruning_left_join_on', 'join_pruning_left_join_where',
+})
+SHARED_ICEBERG_READ_GROUPS.update({case: 'join' for case in SHARED_JOIN_PRUNING_CASES})
