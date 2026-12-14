@@ -1,3 +1,4 @@
+#include "lemo/common/fingerprint.hpp"
 #include "gtest_runner.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "../../../../../tests/selected_output_fixture.hpp"

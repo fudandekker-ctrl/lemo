@@ -30,6 +30,9 @@ public:
     R decode(R,const Attributes &,const Attributes &,const Conf &,bool,e::SparkPlan::Ptr) const override { throw std::logic_error("unexpected decode"); }
     R persist(R,S,const std::string &,const cache::CacheStatisticsCounters &) const override { throw std::logic_error("unexpected persist"); }
     void unpersist(R,bool) const override { throw std::logic_error("unexpected unpersist"); }
+    R with_scan_metrics(R,const cache::CacheScanCounters &,bool) const override {
+        throw std::logic_error("unexpected scan metrics");
+    }
     R filter(R input,const std::vector<cache::CacheBatchFilter::Ptr> &filters,const Attributes &) const override {
         EXPECT_TRUE(input && input->core());
         auto access=c::CurrentAccess::get(); fields_.get<0>().clear();

@@ -1102,9 +1102,9 @@ class Runner:
                 # One resident environment executes one scenario at a time. Give
                 # CTest exactly its largest existing resource charge, so a waiting
                 # second scenario cannot consume its timeout before admission.
-                ctest_jobs = max(int(prop['value'])
+                ctest_jobs = max((int(prop['value'])
                     for test in self.report['main_registration'] if test['name'] in names
-                    for prop in test['properties'] if prop['name'] == 'PROCESSORS')
+                    for prop in test['properties'] if prop['name'] == 'PROCESSORS'), default=1)
             print('Running %s %s: %d tests, %d resource slots' % (layer.upper(), namespace, len(names), ctest_jobs), flush=True)
             self.command(['ctest', '--test-dir', build, '-j', ctest_jobs, '--no-tests=error',
                           '--output-on-failure', '--output-junit', xml, '-R', pattern],

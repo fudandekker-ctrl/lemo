@@ -161,7 +161,8 @@ private:
 std::shared_ptr<duckdb::DataChunk> batch(size_t rows,
         std::vector<duckdb::LogicalType> types = {duckdb::LogicalType::BIGINT}) {
     auto result = std::make_shared<duckdb::DataChunk>();
-    result->Initialize(duckdb::Allocator::DefaultAllocator(), types);
+    result->Initialize(duckdb::Allocator::DefaultAllocator(),
+        duckdb::vector<duckdb::LogicalType>(types.begin(), types.end()));
     result->SetCardinality(rows);
     return result;
 }

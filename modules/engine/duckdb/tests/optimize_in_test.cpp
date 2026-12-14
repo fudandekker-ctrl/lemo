@@ -166,8 +166,15 @@ void empty_and_execution(const lemo::NativePlanningConnection &owner) {
         auto raw = compiler.bind_in(planning_node<c::In>(a,std::move(list)));
         auto optimized = result(planning_node<Executor>(native)->execute(project(raw)));
         auto before = execute(raw), after = execute(optimized);
-        check(before.size() == after.size(), "native before/after result cardinality");
-        for (size_t row = 0; row < before.size(); ++row) check(d::Value::NotDistinctFrom(before[row],after[row]), "native results agree before/after OptimizeIn including NULL");
+        const auto unknown = d::Value(d::LogicalType::BOOLEAN);
+        const std::vector<d::Value> expected{d::Value::BOOLEAN(true),size >= 2 ? d::Value::BOOLEAN(true) : unknown,
+            unknown,size >= 11 ? d::Value::BOOLEAN(true) : unknown};
+        for (const auto &actual : {before,after}) {
+            check(actual.size() == expected.size(), "native IN exact result cardinality");
+            for (size_t row = 0; row < expected.size(); ++row)
+                check(actual[row].type() == d::LogicalType::BOOLEAN && d::Value::NotDistinctFrom(actual[row],expected[row]),
+                    "native IN before/after matches independent membership/NULL truth vector");
+        }
     }
     auto bad = compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")),d::LogicalType::INTEGER));
     auto empty = compiler.bind_in(planning_node<c::In>(bad,Children{}));

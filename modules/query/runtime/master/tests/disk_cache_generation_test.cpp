@@ -17,7 +17,7 @@ TEST(DiskCacheGenerationContract, AdmissionBoundsDoNotTurnEmptyDomainIntoReadyCa
         EXPECT_FALSE(generation.partition(std::numeric_limits<uint32_t>::max()));
     }
     EXPECT_THROW(DiskCacheGeneration(4097),std::invalid_argument);
-    EXPECT_THROW(DiskCacheGeneration(std::numeric_limits<uint32_t>::max()),std::invalid_argument);
+    EXPECT_THROW((void)DiskCacheGeneration(std::numeric_limits<uint32_t>::max()),std::invalid_argument);
 }
 TEST(DiskCacheGenerationContract, UnfilledRetirementAndReleaseAreStableWithoutRemoteObligations) {
     DiskCacheGeneration generation(2);

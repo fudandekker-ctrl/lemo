@@ -306,7 +306,7 @@ TEST(CatalystResolveRelations, PersistentViewBodyFailureDoesNotCachePartialRelat
         lemo::test::initialize_planner_conf();
         AnalysisContext::with_new_analysis_context([&] {
             const auto builtin = make_node<Tables>();
-            builtin->initialize("spark_catalog", {});
+            builtin->initialize("spark_catalog", CaseInsensitiveStringMap{});
             builtin->missing(true);
             const auto manager = make_node<CatalogManager>(builtin, make_node<Session>());
             const auto context = AnalysisContext::get();
@@ -388,7 +388,7 @@ TEST(CatalystResolveRelations, ExplicitTimeTravelRoutesMetadataAndDefersUnreadyT
         lemo::test::initialize_planner_conf();
         AnalysisContext::with_new_analysis_context([&] {
             const auto tables = make_node<Tables>();
-            tables->initialize("spark_catalog", {});
+            tables->initialize("spark_catalog", CaseInsensitiveStringMap{});
             const auto manager = make_node<CatalogManager>(tables, make_node<Session>());
             const auto relations = make_node<RelationResolution>(manager, exact_names());
             const auto rule = make_node<ResolveRelations>(relations);
@@ -446,8 +446,10 @@ TEST(CatalystResolveRelations, ExplicitTimeTravelRoutesMetadataAndDefersUnreadyT
                 });
             const auto timed = make_node<ResolveRelations>(relations, ViewResolution::ResolveChild{},
                 ViewResolution::CheckChild{}, evaluate);
-            EXPECT_TRUE(access.cast<const SubqueryAlias>(timed->apply(no_evaluator)));
-            EXPECT_TRUE(access.cast<const SubqueryAlias>(timed->apply(no_evaluator)));
+            const auto evaluable = make_node<RelationTimeTravel>(target,
+                std::optional<Expression::Ptr>{timestamp}, std::optional<std::string>{});
+            EXPECT_TRUE(access.cast<const SubqueryAlias>(timed->apply(evaluable)));
+            EXPECT_TRUE(access.cast<const SubqueryAlias>(timed->apply(evaluable)));
             EXPECT_EQ(tables->timestamps(), (std::vector<int64_t>{-17}));
             EXPECT_EQ(tables->loads(), 3);
             EXPECT_TRUE(bridge->relations_with_resolved_metadata().empty());
@@ -462,7 +464,7 @@ TEST(CatalystResolveRelations, TemporaryViewDDLRetainsMetadataAndEnforcesRequest
         lemo::test::initialize_planner_conf();
         AnalysisContext::with_new_analysis_context([&] {
             const auto tables = make_node<Tables>();
-            tables->initialize("spark_catalog", {});
+            tables->initialize("spark_catalog", CaseInsensitiveStringMap{});
             const auto session = make_node<Session>();
             const auto manager = make_node<CatalogManager>(tables, session);
             const auto relations = make_node<RelationResolution>(manager, exact_names());
@@ -526,7 +528,7 @@ TEST(CatalystResolveRelations, PreExistingUnresolvedViewRefusesBeforeCatalogLook
         lemo::test::initialize_planner_conf();
         AnalysisContext::with_new_analysis_context([&] {
             const auto tables = make_node<Tables>();
-            tables->initialize("spark_catalog", {});
+            tables->initialize("spark_catalog", CaseInsensitiveStringMap{});
             const auto session = make_node<Session>();
             const auto manager = make_node<CatalogManager>(tables, session);
             const auto rule = make_node<ResolveRelations>(make_node<RelationResolution>(manager, exact_names()));

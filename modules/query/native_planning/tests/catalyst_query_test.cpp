@@ -1952,7 +1952,7 @@ void ranking_window_ingress(d::Connection &connection) {
     c::Window::WindowExpressions unbound_outputs{planning_node<c::Alias>(
         planning_node<c::WindowExpression>(planning_node<c::RowNumber>(),original->window_spec()),"unbound")};
     auto unbound=planning_node<c::Window>(unbound_outputs,c::Expression::Children{},original_orders,window->child());
-    rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"ranking window requires a native-bound function");
+    rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"native read Window requires an actual bound native function definition");
     auto missing_order=bind_native_ranking_window(connection,planning_node<c::Rank>());
     c::Window::WindowExpressions inconsistent_outputs{planning_node<c::Alias>(
         planning_node<c::WindowExpression>(missing_order,original->window_spec()),"missing_internal_order")};
@@ -2751,12 +2751,12 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
         check(literal && literal->data_type().EqualsIncludingCollation(decode_duckdb_type(offset->type)),
             "RANGE must retain each original offset type rather than narrowing to INTEGER ORDER");
         if(offset->kind==ExpressionKind::Integer) {
-            const auto expected=kind==B::Preceding?-offset->integer:offset->integer;
-            check(literal->value().GetValue<int64_t>()==expected,"RANGE retains the exact signed integral offset");
+            const auto expected=offset->integer;
+            check(literal->value().GetValue<int64_t>()==expected,"RANGE retains the original integral offset independently of frame direction");
         } else {
-            const auto magnitude=std::stod(offset->name),expected=kind==B::Preceding?-magnitude:magnitude;
+            const auto expected=std::stod(offset->name);
             check(literal->value().DefaultCastAs(d::LogicalType::DOUBLE).GetValue<double>()==expected,
-                "RANGE retains the decimal/floating fraction and signed direction");
+                "RANGE retains the original decimal/floating offset");
         }
     };
     for(const auto &frame:frames)for(bool descending:{false,true})
@@ -2785,6 +2785,8 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
             check(actual && actual->frame_type()==c::RangeFrame && actual->native_range_semantics() &&
                 actual->resolved() && !actual->native_rows_allow_empty(),"RANGE uses its explicit native semantics without changing ROWS");
             boundary(actual->lower(),frame.start,frame.lower);boundary(actual->upper(),frame.end,frame.upper);
+            if (frame.lower) check(actual->native_frame_direction(true) == (frame.start == B::Preceding ? c::NativeFrameDirection::Preceding : c::NativeFrameDirection::Following), "RANGE retains explicit lower direction");
+            if (frame.upper) check(actual->native_frame_direction(false) == (frame.end == B::Preceding ? c::NativeFrameDirection::Preceding : c::NativeFrameDirection::Following), "RANGE retains explicit upper direction");
             if(frame.lower || frame.upper) {
                 check(spec->binding_matches_input() && spec->native_binding().value().accepted &&
                     spec->native_binding().value().order_type==d::LogicalType::INTEGER,
@@ -2864,8 +2866,10 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
             "safe integer Cast carriers reach a qualified standard RANGE frame");
         check(lower && upper && lower->data_type()==decode_duckdb_type(sides&1?offset->type:DataType{TypeKind::BigInt}) &&
             upper->data_type()==decode_duckdb_type(sides&2?offset->type:DataType{TypeKind::BigInt}) &&
-            lower->value().GetValue<int64_t>()==-(sides&1?leaf->integer:1) && upper->value().GetValue<int64_t>()==(sides&2?leaf->integer:1),
-            "RANGE keeps both actual Cast target types and native signed endpoint values");
+            lower->value().GetValue<int64_t>()==(sides&1?leaf->integer:1) && upper->value().GetValue<int64_t>()==(sides&2?leaf->integer:1),
+            "RANGE keeps actual Cast target types and original offsets");
+        check(frame->native_frame_direction(true) == c::NativeFrameDirection::Preceding &&
+            frame->native_frame_direction(false) == c::NativeFrameDirection::Following, "typed RANGE retains each explicit direction");
         check(window->order_spec().at(0)->direction().is_ascending()==!descending && plan->missing_input().empty(),
             "integer Cast admission preserves original order direction and input identity");
         check(native_basic_window_frame_supported(*frame,true),"normalized integer RANGE controls retain the existing basic consumer qualification");
@@ -2876,8 +2880,10 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
     const auto safe_call=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(safe_window->window_expressions()[0])->child());
     const auto safe_frame=planning_cast<const c::SpecifiedWindowFrame>(safe_call->window_spec()->frame_specification());
     const auto safe_lower=planning_cast<const c::Literal>(safe_frame->lower()),safe_upper=planning_cast<const c::Literal>(safe_frame->upper());
-    check(safe_lower && safe_upper && safe_lower->value()==d::Value::BIGINT(-2) && safe_upper->value()==d::Value::BIGINT(2),
-        "safe arithmetic CAST preserves exact RANGE endpoints");
+    check(safe_lower && safe_upper && safe_lower->value()==d::Value::BIGINT(2) && safe_upper->value()==d::Value::BIGINT(2),
+        "safe arithmetic CAST preserves exact RANGE offsets");
+    check(safe_frame->native_frame_direction(true) == c::NativeFrameDirection::Preceding &&
+        safe_frame->native_frame_direction(false) == c::NativeFrameDirection::Following, "arithmetic RANGE retains explicit directions");
     check(build_catalyst_query(connection,fixture(cast_expression(typed(-1,TypeKind::Integer),{TypeKind::BigInt}),3,false))->resolved(),
         "a negative typed RANGE cast remains a native execution control");
     for(const auto &offset:std::vector<Expression>{
@@ -2936,9 +2942,11 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
             check(lower && higher && lower->data_type()==(upper?d::LogicalType::BIGINT:type) &&
                 higher->data_type()==(upper?type:d::LogicalType::BIGINT),"RANGE preserves independently typed constant results on each side");
             const auto endpoint=upper?higher:lower;
-            const auto expected=null_control?d::Value(type):d::Value((upper?std::string():std::string("-"))+profile.magnitude).DefaultCastAs(type);
-            check(d::Value::NotDistinctFrom(endpoint->value(),expected) && (upper?lower:higher)->value()==d::Value::BIGINT(upper?-1:1),
-                "frozen RANGE preserves decimals, fractions, NULL payloads and signed direction without integer narrowing");
+            const auto expected=null_control?d::Value(type):d::Value(profile.magnitude).DefaultCastAs(type);
+            check(d::Value::NotDistinctFrom(endpoint->value(),expected) && (upper?lower:higher)->value()==d::Value::BIGINT(1),
+                "frozen RANGE preserves original decimals, fractions and NULL payloads without integer narrowing");
+            if (!null_control) check(frame->native_frame_direction(true) == c::NativeFrameDirection::Preceding &&
+                frame->native_frame_direction(false) == c::NativeFrameDirection::Following, "constant RANGE retains explicit directions");
             const auto order_type = type == d::LogicalType::DOUBLE ? d::LogicalType::DOUBLE : d::LogicalType::INTEGER;
             check(spec->native_binding()->order_type==order_type && window->order_spec()[0]->data_type()==order_type &&
                 window->order_spec()[0]->direction().is_ascending()==!descending,

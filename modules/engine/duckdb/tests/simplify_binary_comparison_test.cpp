@@ -138,37 +138,67 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
     result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
 }
 
-std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
+Rows execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
-    std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+    check(result->GetTypes().size()==logical->output().size(),"native comparison output arity");
+    for(size_t column=0;column<result->GetTypes().size();++column)
+        check(result->GetTypes()[column].EqualsIncludingCollation(logical->output()[column]->data_type()),"native comparison output type");
+    Rows values;
+    for(size_t i=0;i<result->RowCount();++i){std::vector<d::Value> row;for(size_t column=0;column<result->GetTypes().size();++column)row.push_back(result->Collection().GetValue(column,i));values.push_back(std::move(row));}
+    return values;
 }
 
 
+bool same_rows(const Rows &actual,const Rows &expected) {
+    if(actual.size()!=expected.size())return false;
+    std::vector<bool> matched(expected.size(),false);
+    for(const auto &row:actual) {
+        bool found=false;
+        for(size_t i=0;i<expected.size();++i) {
+            if(matched[i]||row.size()!=expected[i].size())continue;
+            bool equal=true;
+            for(size_t column=0;column<row.size();++column)
+                if(!row[column].type().EqualsIncludingCollation(expected[i][column].type())||!d::Value::NotDistinctFrom(row[column],expected[i][column])){equal=false;break;}
+            if(equal){matched[i]=true;found=true;break;}
+        }
+        if(!found)return false;
+    }
+    return true;
+}
 void native_matrix(Fixture &f){
-    auto rule=planning_node<c::SimplifyBinaryComparison>();int cases=0;
+    auto rule=planning_node<c::SimplifyBinaryComparison>();
     for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::DOUBLE,d::LogicalType::BOOLEAN}){
         auto a=attr("a",type,false);auto source=leaf({a});Rows rows;
         if(type==d::LogicalType::INTEGER)rows={{1},{-1},{1}};
         else if(type==d::LogicalType::DOUBLE)rows={{d::Value::DOUBLE(0.0)},{d::Value::DOUBLE(-0.0)},{d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN())},{d::Value::DOUBLE(std::numeric_limits<double>::infinity())}};
         else rows={{d::Value::BOOLEAN(true)},{d::Value::BOOLEAN(false)},{d::Value::BOOLEAN(true)}};
-        for(const auto &candidate:comparisons(a,a)){auto original=project(f.bind(candidate),source);auto optimized=rule->apply(original);
+        const auto candidates=comparisons(a,a);
+        for(size_t i=0;i<candidates.size();++i){auto original=project(f.bind(candidates[i]),source);auto optimized=rule->apply(original);
             check(dynamic_cast<const c::Literal *>((&*value(optimized))),"native self-comparison matrix must actually fold");
-            check(execute_branch(f,original,source,rows)==execute_branch(f,optimized,source,rows),"self comparison differs in complete native Task including NaN and signed zero");++cases;}
+            const Rows expected(rows.size(),{d::Value::BOOLEAN(i<4)});
+            check(same_rows(execute_branch(f,original,source,rows),expected)&&same_rows(execute_branch(f,optimized,source,rows),expected),
+                "self comparisons match fixed Boolean results including NaN and signed zero");}
     }
     auto b=attr("nullable_bool",d::LogicalType::BOOLEAN);auto source=leaf({b});Rows rows{{d::Value::BOOLEAN(true)},{d::Value::BOOLEAN(false)},{d::Value(d::LogicalType::BOOLEAN)},{d::Value::BOOLEAN(true)}};
     for(bool ns:{false,true})for(bool left:{false,true})for(bool truth:{false,true}){Expr constant=truth?c::Literal::true_literal():c::Literal::false_literal();Expr l=left?constant:Expr(b),r=left?Expr(b):constant;
         auto comparison=f.bind(ns?e::PlanningBorrow<const c::BinaryComparison>(planning_node<c::EqualNullSafe>(l,r)):e::PlanningBorrow<const c::BinaryComparison>(planning_node<c::EqualTo>(l,r)));
-        auto original=project(comparison,source);check(execute_branch(f,original,source,rows)==execute_branch(f,rule->apply(original),source,rows),"Boolean NULL literal-side comparison Task mismatch");++cases;
+        auto original=project(comparison,source);
+        const Rows expected{{d::Value::BOOLEAN(truth)},{d::Value::BOOLEAN(!truth)},
+            {ns?d::Value::BOOLEAN(false):d::Value(d::LogicalType::BOOLEAN)},{d::Value::BOOLEAN(truth)}};
+        check(same_rows(execute_branch(f,original,source,rows),expected)&&same_rows(execute_branch(f,rule->apply(original),source,rows),expected),
+            "Boolean literal-side comparisons match fixed nullable/null-safe truth table");
     }
     auto a=attr("nullable_int");auto ints=leaf({a});Rows int_rows{{1},{d::Value(d::LogicalType::INTEGER)},{1},{2}};
-    for(const auto &candidate:comparisons(a,a)){auto original=filter(planning_node<c::And>(planning_node<c::IsNotNull>(a),f.bind(candidate)),ints);
-        check(execute_branch(f,original,ints,int_rows)==execute_branch(f,rule->apply(original),ints,int_rows),"Filter contextual non-null rewrite changed NULL/duplicate result");++cases;}
-    check(cases==32,"native scenario count changed");
+    const auto candidates=comparisons(a,a);
+    for(size_t i=0;i<candidates.size();++i){auto original=filter(planning_node<c::And>(planning_node<c::IsNotNull>(a),f.bind(candidates[i])),ints);
+        const Rows expected=i<4?Rows{{1},{1},{2}}:Rows{};
+        check(same_rows(execute_branch(f,original,ints,int_rows),expected)&&same_rows(execute_branch(f,rule->apply(original),ints,int_rows),expected),
+            "Filter contextual rewrite matches fixed non-NULL row multiset and multiplicities");}
 }
 } // namespace
 

@@ -202,6 +202,7 @@ void merge_reference_scope_contracts() {
 
 } // namespace
 TEST(CatalystRowLevelAssignments, AlignmentAndAtomicDeferral) {
+    lemo::test::initialize_planner_conf();
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](c::PlanningOwnerAccess &) { row_level_assignment_resolution_contracts(); });
 }

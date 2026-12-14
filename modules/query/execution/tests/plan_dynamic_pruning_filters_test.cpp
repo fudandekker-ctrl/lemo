@@ -2,6 +2,7 @@
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
 #include "gtest_runner.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
 #include "lemo/execution/dynamicpruning/partition_pruning.hpp"
 #include "lemo/execution/dynamicpruning/cleanup_dynamic_pruning_filters.hpp"
@@ -578,7 +579,7 @@ TEST(SparkPlanDynamicPruningFilters, MergeGroupFilterRewritesPulledExistsBeforeB
         EXPECT_NE(key->expr_id(), input.table_key->expr_id());
         EXPECT_EQ(key->expr_id(), batch->output()[0]->expr_id());
         EXPECT_EQ(rewritten->right(), build_key);
-        EXPECT_EQ(aggregate->grouping_expressions()[0], batch->output()[0]);
+        EXPECT_TRUE(aggregate->grouping_expressions()[0]->fast_equals(*batch->output()[0]));
         EXPECT_EQ(optimizer->calls, 1);
         EXPECT_EQ(optimizer->input(), result->query());
         // Binding is a separate real native adapter step, as in DELETE/UPDATE.
@@ -658,7 +659,8 @@ TEST(SparkPlanDynamicPruningFilters, GroupScanPlanningSkipsAlreadyPlannedReadsAn
                 -> std::optional<c::LogicalPlan::Ptr> {
             return node == input.read ? std::optional<c::LogicalPlan::Ptr>(input.read->relation()) : std::nullopt;
         });
-        const auto unplanned = planned->with_new_query(query);
+        const auto unplanned = cast<c::ReplaceData>(planned->with_new_query(query));
+        ASSERT_TRUE(unplanned);
         try {
             rule->apply(unplanned);
             FAIL() << "operation builder failure was swallowed";
@@ -683,7 +685,8 @@ TEST(SparkPlanDynamicPruningFilters, GroupScanPlanningBuildsOneScanForTwoUpdateR
         const auto second_key = make<c::AttributeReference>("key", duckdb::LogicalType::BIGINT);
         const auto second_relation = make<c::DataSourceV2Relation>(input.target->table(), c::LogicalPlan::Attributes{second_key});
         const auto second = make<c::Project>(c::Project::ProjectList{project->project_list()[0], second_key}, second_relation);
-        const auto pair = original->with_new_query(make<c::Union>(c::LogicalPlan::Children{first, second}));
+        const auto pair = cast<c::ReplaceData>(original->with_new_query(make<c::Union>(c::LogicalPlan::Children{first, second})));
+        ASSERT_TRUE(pair);
         const auto rule = make<e::datasources::v2::GroupBasedRowLevelOperationScanPlanning>();
         const auto planned = cast<c::ReplaceData>(rule->apply(pair)); ASSERT_TRUE(planned);
         const auto left = cast<c::DataSourceV2ScanRelation>(planned->query()->children()[0]->children()[0]);

@@ -876,11 +876,17 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
         }
         const auto duplicate_totals=make<c::Aggregate>(c::LogicalPlan::Expressions{make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}, {}})},
             cast<c::Aggregate>(logical)->aggregate_expressions(),cast<c::Aggregate>(logical)->child());
-        const auto duplicate_plan=session->execute_plan(duplicate_totals)->logical();
+        const auto duplicate_plan=session->execute_plan(duplicate_totals)->analyzed();
         check(duplicate_plan->exists([](const c::LogicalPlan::Ptr &node) {
-            return cast<c::Union>(node) && node->children().size()==3 &&
-                cast<c::Expand>(node->children().front()) &&
-                cast<c::Expand>(node->children().front())->projections().size()==3;
+            if (!cast<c::Union>(node) || node->children().size()!=2) return false;
+            const auto live=cast<c::Expand>(node->children()[0]), seed=cast<c::Expand>(node->children()[1]);
+            if (!live || !seed || live->projections().size()!=3 || seed->projections().size()!=2) return false;
+            const auto rows=seed->projections();
+            const auto position=rows[0].size()-2;
+            return rows[0].size()==rows[1].size() &&
+                !rows[0][position]->fast_equals(*rows[1][position]) &&
+                cast<c::Literal>(rows[0].back())->value()==d::Value::BOOLEAN(false) &&
+                cast<c::Literal>(rows[1].back())->value()==d::Value::BOOLEAN(false);
         }), "duplicate empty grouping sets lost their independent markers");
         if(input[0]->nullable()) {
             const auto unsafe=input[0]->with_nullability(false);

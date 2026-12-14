@@ -116,7 +116,7 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
     result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
 }
 
-std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
+std::vector<d::Value> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
@@ -124,10 +124,22 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
     auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
-    std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+    std::vector<d::Value> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i));return values;
 }
 
 
+
+bool same_values(const std::vector<d::Value> &actual,const std::vector<d::Value> &expected) {
+    if(actual.size()!=expected.size())return false;
+    std::vector<bool> matched(expected.size(),false);
+    for(const auto &value:actual) {
+        size_t i=0;
+        for(;i<expected.size();++i)if(!matched[i]&&value.type().EqualsIncludingCollation(expected[i].type())&&d::Value::NotDistinctFrom(value,expected[i]))break;
+        if(i==expected.size())return false;
+        matched[i]=true;
+    }
+    return true;
+}
 
 using Ops = c::UpdateFields::Operations;
 auto with(const std::string &name, Expr expression, bool sensitive = false) {
@@ -256,7 +268,16 @@ void task_matrix(Fixture &f) {
             update(f, s, {with("b1", number(1)), with("B1", v)}),
             update(f, s, {with("a1", number(3)), with("b1", v), with("a1", number(5))}),
             update(f, update(f, s, {with("b1", v)}), {planning_node<c::DropField>("a1"), with("b1", number(5))})};
-        for (const auto &expression : expressions) {
+        const auto i7=d::Value::INTEGER(7),i5=d::Value::INTEGER(5),i6=d::Value::INTEGER(6),i9=d::Value::INTEGER(9);
+        const auto ni=d::Value(d::LogicalType::INTEGER);
+        const std::vector<std::vector<d::Value>> fixed{
+            {d::Value::STRUCT({{"a1",i7},{"b1",i9},{"c1",i5}}),d::Value::STRUCT({{"a1",i7},{"b1",ni},{"c1",i5}})},
+            {d::Value::STRUCT({{"a1",i7},{"b1",i9},{"c1",i5},{"d1",i6}}),d::Value::STRUCT({{"a1",i7},{"b1",ni},{"c1",i5},{"d1",i6}})},
+            {d::Value::STRUCT({{"a1",i7},{"B1",i9}}),d::Value::STRUCT({{"a1",i7},{"B1",ni}})},
+            {d::Value::STRUCT({{"a1",i5},{"b1",i9}}),d::Value::STRUCT({{"a1",i5},{"b1",ni}})},
+            {d::Value::STRUCT({{"b1",i5}}),d::Value::STRUCT({{"b1",i5}})}};
+        for (size_t index=0;index<expressions.size();++index) {
+            const auto &expression=expressions[index];
             auto original = project(expression, leaf);
             auto optimized = planning_node<Executor>(f)->execute(original);
             check(!value(original)->fast_equals(*value(optimized)), "native Task matrix actually rewrites updates");
@@ -264,9 +285,14 @@ void task_matrix(Fixture &f) {
             check(!value(replaced)->tree_pattern_bits().contains_pattern(c::TreePattern::UPDATE_FIELDS), "replacement removes complete UpdateFields chain");
             for (bool empty : {false,true}) {
                 const auto data = empty ? Rows{} : rows;
-                const auto expected = execute_branch(f, original, leaf, data);
-                check(expected == execute_branch(f, optimized, leaf, data) && expected == execute_branch(f, replaced, leaf, data),
-                    "native update Task preserves type/NULL/duplicates/field order/empty input and eval replacement");
+                std::vector<d::Value> expected;
+                if(!empty) {
+                    expected={fixed[index][0],fixed[index][1],fixed[index][0]};
+                    if(nullable)expected.push_back(d::Value(fixed[index][0].type()));
+                }
+                for(const auto &plan:std::vector<Plan>{original,optimized,replaced})
+                    check(same_values(execute_branch(f,plan,leaf,data),expected),
+                        "each native update Task matches fixed typed struct fields/NULL/duplicates/empty input");
             }
         }
     }
@@ -288,7 +314,9 @@ void failure_boundary(Fixture &f) {
     auto one = update(f, s, {with("x", bad),with("x", number(0))});
     auto simplified = planning_node<Executor>(f)->execute(project(one, leaf));
     check(planning_cast<const c::UpdateFields>(value(simplified))->field_ops().size() == 1 &&
-        execute_branch(f, project(one, leaf), leaf, rows) == execute_branch(f, simplified, leaf, rows), "already overwritten error is not evaluated before or after dedup");
+        same_values(execute_branch(f, project(one, leaf), leaf, rows),{d::Value::STRUCT({{"a1",d::Value::INTEGER(7)},{"x",d::Value::INTEGER(0)}})}) &&
+        same_values(execute_branch(f, simplified, leaf, rows),{d::Value::STRUCT({{"a1",d::Value::INTEGER(7)},{"x",d::Value::INTEGER(0)}})}),
+        "already overwritten error is not evaluated and yields fixed struct before/after dedup");
 }
 } // namespace
 

@@ -71,9 +71,9 @@ class SDKPackages(unittest.TestCase):
             root = Path(temporary)
             remote = Mock()
             for previous, remote_head, expected in [('', '', {'delta': False, 'bundle': True}),
-                    ('{"file":"checksum"}', 'head', {'delta': True, 'bundle': False})]:
-                remote.run.side_effect = [previous, remote_head]
-                with patch.object(nightly_remote.subprocess, 'check_output', return_value='head'), \
+                    ('{"file":"checksum"}', 'a' * 40, {'delta': True, 'bundle': False})]:
+                remote.run.side_effect = [previous, remote_head] + ([''] if not remote_head else [])
+                with patch.object(nightly_remote.subprocess, 'check_output', return_value='a' * 40), \
                      patch.object(nightly_remote, 'snapshot', return_value='source') as snapshot:
                     self.assertEqual(nightly_remote.snapshot_build_source(root, root, remote, site), 'source')
                 self.assertEqual(json.loads((root / 'source-transfer.json').read_text()), expected)

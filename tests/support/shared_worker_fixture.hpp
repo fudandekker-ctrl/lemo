@@ -7,12 +7,17 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/worker/server.hpp"
 #include <chrono>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <thread>
 #include <fcntl.h>
 
 namespace lemo::test {
@@ -82,6 +87,23 @@ public:
                 throw std::runtime_error("shared IT Worker has unfinished work");
         }
     }
+    void confirm_query_close(const std::string &query) const {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (const auto *worker : {&first_, &second_}) {
+            for (;;) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now()).count();
+                if (remaining <= 0)
+                    throw std::runtime_error("shared IT query close deadline: " + query);
+                NetworkClient client(worker->endpoint(), int(std::min<int64_t>(3000, remaining)));
+                const bool closed = client.close_query(worker->incarnation(), query);
+                if (std::chrono::steady_clock::now() >= deadline)
+                    throw std::runtime_error("shared IT query close deadline: " + query);
+                if (closed) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+    }
 private:
     WorkerServer first_, second_;
 };
@@ -99,6 +121,10 @@ public:
     void check_clean() const {
         if (workers_) workers_->check_drained();
         if (fingerprint_inputs() != baseline_) throw std::runtime_error("shared IT immutable input changed");
+    }
+    void confirm_query_close(const std::string &query) const {
+        if (!workers_) throw std::runtime_error("shared IT query has no owning Workers");
+        workers_->confirm_query_close(query);
     }
     const std::filesystem::path inputs;
     // Only the serial fixture controller calls this accessor. Source-free
@@ -149,6 +175,7 @@ inline void serve_shared_worker_cases(const SharedWorkerFixture::Prepare &prepar
             if (selected == cases.end()) throw std::invalid_argument("case is not approved for shared IT execution");
             const auto started = std::chrono::steady_clock::now();
             fixture.check_clean();
+            std::set<std::string> draining_queries;
             FixtureDirectory work("lemo-shared-it-case-");
             std::cout << "SHARED_IT case=" << selected->first << " root=" << work.path << std::endl;
             FixtureDiagnostics diagnostics(work.path/"case-diagnostics.log");
@@ -156,17 +183,34 @@ inline void serve_shared_worker_cases(const SharedWorkerFixture::Prepare &prepar
             selected->second(fixture, work.path);
             const auto executed = std::chrono::steady_clock::now();
             diagnostics.finish();
-            fixture.check_clean();
             for (const auto &entry : std::filesystem::recursive_directory_iterator(work.path)) {
                 if (!entry.is_regular_file() || entry.path().extension() != ".log") continue;
                 std::ifstream file(entry.path());
                 if (!file) throw std::runtime_error("shared IT cleanup diagnostics are unreadable");
                 const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-                if (text.find("_unconfirmed") != std::string::npos ||
-                    text.find("\"state\":\"unconfirmed\"") != std::string::npos ||
-                    text.find("\"state\":\"draining\"") != std::string::npos)
+                if (text.find("cleanup_failed") != std::string::npos ||
+                    text.find("_unconfirmed") != std::string::npos ||
+                    text.find("\"state\":\"unconfirmed\"") != std::string::npos)
                     throw std::runtime_error("shared IT query cleanup is unconfirmed");
+                std::istringstream records(text);
+                for (std::string line; std::getline(records, line);) {
+                    if (line.find("\"event\":\"worker_query_close\"") == std::string::npos ||
+                        line.find("\"state\":\"draining\"") == std::string::npos) continue;
+                    std::smatch match;
+                    if (!std::regex_search(line, match, std::regex("\"query_id\":\"([^\"]+)\"")))
+                        throw std::runtime_error("shared IT draining query identity is missing");
+                    draining_queries.insert(match[1].str());
+                }
             }
+            // Data-only cases own their Workers inside the case callback; returning
+            // has already joined their destructors. Only persistent fixture Workers
+            // need an additional close acknowledgement before reuse.
+            for (const auto &query : draining_queries) {
+                if (!with_workers) continue;
+                fixture.confirm_query_close(query);
+                std::cout << "SHARED_IT query_close_confirmed query=" << query << std::endl;
+            }
+            fixture.check_clean();
             work.remove();
             const auto finished = std::chrono::steady_clock::now();
             auto seconds = [](auto begin, auto end) { return std::chrono::duration<double>(end - begin).count(); };

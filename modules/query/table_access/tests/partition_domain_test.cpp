@@ -74,9 +74,11 @@ TEST(TableScanEntry, IcebergPreCancellationPrecedesSnapshotValidationAndIo) {
 TEST(TableScanEntry, IcebergInvalidSnapshotRefusesBeforeIoAndReadFailureRemainsTyped) {
     ReadTripwire io; lemo::IcebergTableFormat format(".");
     lemo::CatalogSnapshot snapshot;
-    EXPECT_THROW(format.plan_pinned(snapshot,1,io),std::invalid_argument);
+    try { format.plan_pinned(snapshot,1,io); FAIL() << "invalid snapshot accepted"; }
+    catch (const std::runtime_error &error) { EXPECT_STREQ(error.what(), "scan planner: invalid Catalog snapshot"); }
     snapshot.revision=1;
-    EXPECT_THROW(format.plan_pinned(snapshot,1,io),std::invalid_argument);
+    try { format.plan_pinned(snapshot,1,io); FAIL() << "invalid snapshot accepted"; }
+    catch (const std::runtime_error &error) { EXPECT_STREQ(error.what(), "scan planner: invalid Catalog snapshot"); }
     EXPECT_EQ(io.reads,0u);
     snapshot.table_id="table"; snapshot.metadata_uri="metadata-marker";
     snapshot.schema={{1,"value",{lemo::TypeKind::BigInt},true}};

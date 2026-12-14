@@ -28,7 +28,7 @@ public:
 };
 using Budget = lemo::master_detail::BroadcastDescriptionBudget;
 
-TEST(SchedulerLifecycleContracts, BroadcastDescriptionCreditsRetainQueryAndProcessBytes) {
+TEST(BroadcastBudgetContracts, BroadcastDescriptionCreditsRetainQueryAndProcessBytes) {
     BudgetEnvironment environment("10", "6");
     Budget first, second;
     EXPECT_FALSE(first.acquire(0));
@@ -45,7 +45,7 @@ TEST(SchedulerLifecycleContracts, BroadcastDescriptionCreditsRetainQueryAndProce
     auto spare = second.acquire(4); EXPECT_TRUE(spare);
 }
 
-TEST(SchedulerLifecycleContracts, BroadcastDescriptionGroupCapsRecoverOnLastCreditRelease) {
+TEST(BroadcastBudgetContracts, BroadcastDescriptionGroupCapsRecoverOnLastCreditRelease) {
     BudgetEnvironment environment("1048576", "1048576");
     std::vector<std::unique_ptr<Budget>> queries;
     std::vector<std::vector<std::shared_ptr<void>>> credits(4);
@@ -66,7 +66,7 @@ TEST(SchedulerLifecycleContracts, BroadcastDescriptionGroupCapsRecoverOnLastCred
     EXPECT_TRUE(queries[0]->acquire(1));
 }
 
-TEST(SchedulerLifecycleContracts, BroadcastDescriptionBudgetRejectsInvalidSettingsAndSupportsDisable) {
+TEST(BroadcastBudgetContracts, BroadcastDescriptionBudgetRejectsInvalidSettingsAndSupportsDisable) {
     for (const auto &invalid : std::vector<std::string>{"-1", "nan", "0x10", "17179869185", "7x"}) {
         { BudgetEnvironment environment(invalid, "10"); EXPECT_THROW((Budget{}), std::invalid_argument); }
         { BudgetEnvironment environment("10", invalid); EXPECT_THROW((Budget{}), std::invalid_argument); }
@@ -76,7 +76,7 @@ TEST(SchedulerLifecycleContracts, BroadcastDescriptionBudgetRejectsInvalidSettin
     { BudgetEnvironment environment("10", "10"); Budget valid; EXPECT_TRUE(valid.acquire(10)); }
 }
 
-TEST(SchedulerLifecycleContracts, BroadcastDescriptionGroupingRetainsActualReadAndVariantIdentity) {
+TEST(BroadcastBudgetContracts, BroadcastDescriptionGroupingRetainsActualReadAndVariantIdentity) {
     BudgetEnvironment environment("67108864", "67108864");
     auto budget = std::make_shared<Budget>();
     lemo::master_detail::StageBroadcastDescriptions cache(budget, {});
@@ -99,7 +99,7 @@ TEST(SchedulerLifecycleContracts, BroadcastDescriptionGroupingRetainsActualReadA
     auto read = planned; read.input_ports[0].read_group = 42;
     auto *other_read = cache.prepare(read, spec); ASSERT_NE(other_read, nullptr); EXPECT_NE(other_read, first);
 }
-TEST(SchedulerLifecycleContracts, BroadcastDescriptionUnsupportedBindingsBypassWithoutPublishingGroup) {
+TEST(BroadcastBudgetContracts, BroadcastDescriptionUnsupportedBindingsBypassWithoutPublishingGroup) {
     BudgetEnvironment environment("67108864", "67108864");
     auto budget = std::make_shared<Budget>();
     lemo::master_detail::StageBroadcastDescriptions cache(budget, {});
@@ -159,7 +159,7 @@ lemo::PlanTask selected_broadcast_plan() {
     planned.input_ports = {{1, {0}, lemo::PartitionReadKind::Broadcast, 11}};
     return planned;
 }
-TEST(SchedulerLifecycleContracts, BroadcastPublicationRetainsImmutableSelectedProducerAcrossRecompute) {
+TEST(BroadcastBudgetContracts, BroadcastPublicationRetainsImmutableSelectedProducerAcrossRecompute) {
     BudgetEnvironment environment("67108864", "67108864");
     auto budget = std::make_shared<Budget>();
     auto task = selected_broadcast_request(); const auto canonical = lemo::encode_remote_task(task);
@@ -188,13 +188,14 @@ TEST(SchedulerLifecycleContracts, BroadcastPublicationRetainsImmutableSelectedPr
     EXPECT_EQ(task.files[0].fallback_key, "backup");
     EXPECT_EQ(replacement.files[0].fallback_key, "replacement-backup");
 }
-TEST(SchedulerLifecycleContracts, BroadcastPublicationPropagatesFullRequestProofFailure) {
+TEST(BroadcastBudgetContracts, BroadcastPublicationPropagatesFullRequestProofFailure) {
     BudgetEnvironment environment("67108864", "67108864");
     auto task = selected_broadcast_request();
     lemo::master_detail::StageBroadcastDescriptions cache(std::make_shared<Budget>(), selected_snapshot(task));
     auto *entry = cache.prepare(selected_broadcast_plan(), task.spec); ASSERT_NE(entry, nullptr);
     task.broadcasts[0].version = std::string(64, 'c');
-    EXPECT_THROW(cache.publish(*entry, task), std::invalid_argument);
+    try { cache.publish(*entry, task); FAIL() << "invalid request accepted"; }
+    catch (const std::runtime_error &error) { EXPECT_NE(std::string(error.what()).find("network protocol:"), std::string::npos); }
     EXPECT_TRUE(entry->attempted); EXPECT_FALSE(entry->description); EXPECT_FALSE(task.broadcast_description);
 }
 }

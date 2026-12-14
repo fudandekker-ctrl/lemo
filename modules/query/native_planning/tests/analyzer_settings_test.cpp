@@ -428,7 +428,7 @@ TEST(NativeAnalyzerSettings, AnsiDateFieldCoercionUsesNativeDateCastOnlyForTimes
         const auto helper = make_node<c::AnsiGetDateFieldOperationsTypeCoercion>(bindings.cast);
         const c::TreeNodeTag<int> tag{"ansi_date_field_coercion"};
         for (const auto &type : std::vector<d::LogicalType>{d::LogicalType::TIMESTAMP,
-                d::LogicalType::TIMESTAMP_TZ, d::LogicalType::TIMESTAMP_SEC,
+                d::LogicalType::TIMESTAMP_TZ, d::LogicalType::TIMESTAMP_S,
                 d::LogicalType::TIMESTAMP_MS, d::LogicalType::TIMESTAMP_NS}) {
             const auto input = make_node<c::AttributeReference>("timestamp_input", type, false);
             const auto original = make_node<c::Year>(input);

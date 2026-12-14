@@ -201,20 +201,21 @@ void native_truth_tables() {
         return output;
     };
     std::vector<Expr> literals{c::Literal::true_literal(), c::Literal::false_literal(), null_value(d::LogicalType::BOOLEAN)};
-    size_t checked = 0;
     for (const Expr &condition : std::vector<Expr>{p, q}) for (const auto &yes : literals) for (const auto &no : literals) {
         for (const auto &original : {if_then(condition, yes, no), when({{condition, yes}}, no)}) {
             auto simplified = result(optimizer->execute(project(original)));
             auto before = evaluate(original), after = evaluate(simplified);
             check(before->size() == 6 && after->size() == 6, "native expression execution retains row cardinality");
             for (d::idx_t i = 0; i < 6; ++i) {
-                check(d::Value::NotDistinctFrom(before->GetValue(0, i), after->GetValue(0, i)),
-                    "original and simplified native results differ on complete Boolean/NULL matrix");
-                ++checked;
+                const bool take_yes=condition==p ? i<3 : i%3==0;
+                const auto expected=planning_cast<const c::Literal>(take_yes?yes:no)->value();
+                for(const auto *actual:{before.get(),after.get()})
+                    check(actual->GetValue(0,i).type()==d::LogicalType::BOOLEAN && d::Value::NotDistinctFrom(actual->GetValue(0,i),expected),
+                        "each native conditional matches independently selected literal for fixed Boolean/NULL inputs");
             }
         }
     }
-    check(checked == 216 && bindings->value() == 4, "all 216 values checked; only four nullable Boolean-shape rewrites bind equality");
+    check(bindings->value() == 4, "only four nullable Boolean-shape rewrites bind equality");
     auto bad = compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")), d::LogicalType::INTEGER));
     auto unreachable = if_then(c::Literal::true_literal(), integer(7), bad);
     auto observed = compiler.evaluate_constant(result(optimizer->execute(project(unreachable))));

@@ -1,3 +1,4 @@
+#include "duckdb.hpp"
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
 #include "../../../../tests/native_query_fixture.hpp"

@@ -587,9 +587,9 @@ void captured_thread_scope() {
     host.invoke([&](e::PlanningOwnerAccess &) {
         auto root = lemo::util::ThreadContext::bind_root(); lemo::test::initialize_planner_conf();
         check(!e::QueryExecutionSession::active_session(), "captured Session restored after executor completion");
-        check(context->get_local_properties() == owner_properties &&
-            context->get_local_property("capture") == "owner-after-submit",
-            "failing captured action restores exact owner properties before the next request");
+        check(owner_properties->get_property("capture") == "owner-after-submit" &&
+            !context->get_local_property("capture"),
+            "failing captured action leaves caller properties intact and does not leak into a fresh request scope");
     });
     host.collect(); host.close();
 }

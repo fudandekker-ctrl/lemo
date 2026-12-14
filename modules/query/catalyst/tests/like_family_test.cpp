@@ -181,7 +181,7 @@ void plan_consumers_and_rejection() {
             ? "Like requires a valid native definition provider"
             : "MultiLike requires native binding";
         rejects([&] { compiler.compile(filter->condition()); }, missing_provider);
-        rejects([&] { compiler.compile(project->project_list().at(0)); }, missing_provider);
+        rejects([&] { compiler.compile(project->project_list()[0]); }, missing_provider);
     }
     check(!family[1]->semantic_equals(*family[2]) && !family[3]->semantic_equals(*family[4]) &&
           !family[1]->semantic_equals(*family[3]), "quantifier and per-pattern negation have distinct node identity");

@@ -87,7 +87,9 @@ TEST(RewriteDistinctContracts, NativeBindingsProduceDisjointExpandAndPreserveRes
                 EXPECT_EQ(projection[row], row == 1 ? f.x : f.y);
             }
         }
-        EXPECT_EQ(output->output(), input->output());
+        ASSERT_EQ(output->output().size(), input->output().size());
+        for (size_t i = 0; i < output->output().size(); ++i)
+            EXPECT_TRUE(output->output()[i]->fast_equals(*input->output()[i]));
         const std::vector<ExprId> ids{f.dx->result_id(), f.dy->result_id(), f.regular->result_id()};
         for (size_t i = 1; i < output->aggregate_expressions().size(); ++i) {
             auto alias = access.cast<const Alias>(output->aggregate_expressions()[i]); ASSERT_TRUE(alias);
@@ -107,7 +109,7 @@ TEST(RewriteDistinctContracts, NativeBindingsProduceDisjointExpandAndPreserveRes
 }
 
 TEST(RewriteDistinctContracts, SingleSemanticDistinctSetDoesNotRequireBindings) {
-    with_fixture([](PlanningOwnerAccess &, Fixture &f) {
+    with_fixture([](PlanningOwnerAccess &access, Fixture &f) {
         auto distinct = f.dx->aggregate_function()->to_aggregate_expression(true);
         auto input = make<Aggregate>(Expression::Children{f.g}, Aggregate::AggregateList{f.g,
             make<Alias>(distinct, "one"), make<Alias>(distinct, "two"), make<Alias>(f.regular, "regular")}, f.relation);
@@ -119,7 +121,7 @@ TEST(RewriteDistinctContracts, SingleSemanticDistinctSetDoesNotRequireBindings) 
 }
 
 TEST(RewriteDistinctContracts, MissingAndIncompatibleNativeBindingsRejectRequiredRewrite) {
-    with_fixture([](PlanningOwnerAccess &, Fixture &f) {
+    with_fixture([](PlanningOwnerAccess &access, Fixture &f) {
         auto input = f.input();
         const auto rejected = [&](RewriteDistinctAggregateBindings bindings, const char *message) {
             try { make<RewriteDistinctAggregates>(bindings)->apply(input); FAIL() << "invalid binding accepted"; }
@@ -129,12 +131,12 @@ TEST(RewriteDistinctContracts, MissingAndIncompatibleNativeBindingsRejectRequire
         bindings = f.bindings; bindings.first = {}; rejected(bindings, "requires native First(ignoreNulls=true) binding");
         bindings = f.bindings; bindings.equality = {}; rejected(bindings, "requires native equality binding");
         bindings = f.bindings;
-        bindings.max = decltype(bindings.max)::make(CurrentAccess::get(), std::tuple<>{},
+        bindings.max = decltype(bindings.max)::make(access, std::tuple<>{},
             [](PlanningOwnerAccess &, const std::tuple<> &, const Expression::Ptr &)
                     -> RewriteDistinctAggregateBindings::Function { return {}; });
         rejected(bindings, "received incompatible native aggregate binding");
         bindings = f.bindings;
-        bindings.equality = decltype(bindings.equality)::make(CurrentAccess::get(), std::tuple<>{},
+        bindings.equality = decltype(bindings.equality)::make(access, std::tuple<>{},
             [](PlanningOwnerAccess &, const std::tuple<> &, const Expression::Ptr &left, const Expression::Ptr &right) {
                 return make<EqualTo>(left, right); // fault: unbound, not a substitute native implementation
             });

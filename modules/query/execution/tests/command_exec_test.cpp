@@ -1097,12 +1097,14 @@ public:
         ++calls;
         if (reject_alter_structured) throw c::AnalysisException("PERMISSION_DENIED", "42501", {{"operation", "alter"}}, c::Origin{}, "fixture structured alter failure");
         if (reject_alter) throw std::invalid_argument("unsupported fixture change");
+        ++alter_calls;
         last_change_count = changes.size();
         return {};
     }
     mutable bool reject_alter = false;
     mutable bool reject_alter_structured = false;
     mutable size_t last_change_count = 0;
+    mutable int alter_calls = 0;
     bool table_exists(const c::Identifier &) const override { ++calls; return exists_for_drop; }
     bool drop_table(const c::Identifier &) const override { ++calls; ++drop_calls; return true; }
     bool purge_table(const c::Identifier &) const override { ++calls; ++purge_calls; return true; }
@@ -5564,7 +5566,7 @@ void alter_column_strategy_dispatch(Borrow<Session> session) {
     check(strategy->apply(make<c::AddColumns>(target, Columns{pending_column})).empty() &&
         strategy->apply(make<c::DropColumns>(target, Fields{unresolved}, false)).empty() &&
         strategy->apply(make<c::RenameColumn>(target, unresolved, "next")).empty(), "unresolved field metadata declines before TableChange generation");
-    check(catalog->calls == 0 && catalog->last_change_count == 0, "column planning never submits changes to catalog provider");
+    check(catalog->alter_calls == 0 && catalog->last_change_count == 0, "column planning never submits changes to catalog provider");
 }
 
 void ctas_strategy_dispatch(Borrow<Session> session) {

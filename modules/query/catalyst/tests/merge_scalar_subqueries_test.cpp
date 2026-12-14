@@ -26,7 +26,8 @@ struct Fixture {
         make<Alias>(first, "first"), make<Alias>(second, "second")}, make<OneRowRelation>());
     MergeScalarSubqueries::BindStruct binder;
     explicit Fixture(lemo::NativePlanningConnection lease) {
-        binder = MergeScalarSubqueries::BindStruct::make(CurrentAccess::get(), qualify_native(lease),
+        auto access = CurrentAccess::get();
+        binder = MergeScalarSubqueries::BindStruct::make(access, qualify_native(lease),
             [](PlanningOwnerAccess &, const QualifiedNative<lemo::NativePlanningConnection> &connection,
                     const PlanningBorrow<const CreateNamedStruct> &expression) {
                 return lemo::CatalystExpressionCompiler(*connection.get().get(), AttributeSeq({})).bind_named_struct(expression);
@@ -73,9 +74,13 @@ TEST(MergeScalarSubqueries, NativeStructPreservesFieldsAndScalarExpressionIdenti
             auto scalar = access.cast<const ScalarSubquery>(field->child()); ASSERT_TRUE(scalar);
             EXPECT_EQ(scalar->expr_id(), ids[i]);
             auto reference = access.cast<const CTERelationRef>(scalar->plan()); ASSERT_TRUE(reference);
-            EXPECT_EQ(reference->cte_id(), definitions[0]->id()); EXPECT_EQ(reference->output(), packed->output());
+            EXPECT_EQ(reference->cte_id(), definitions[0]->id()); ASSERT_EQ(reference->output().size(), packed->output().size());
+            for (size_t i = 0; i < reference->output().size(); ++i)
+                EXPECT_TRUE(reference->output()[i]->fast_equals(*packed->output()[i]));
         }
-        EXPECT_EQ(result->output(), f.input->output());
+        ASSERT_EQ(result->output().size(), f.input->output().size());
+        for (size_t i = 0; i < result->output().size(); ++i)
+            EXPECT_TRUE(result->output()[i]->fast_equals(*f.input->output()[i]));
         EXPECT_EQ(rule->apply(result), result); // already wrapped CTE is outside this rule invocation
         auto again = access.cast<const WithCTE>(rule->apply(f.input)); ASSERT_TRUE(again);
         ASSERT_EQ(again->cte_defs().size(), 1u);
@@ -104,7 +109,7 @@ TEST(MergeScalarSubqueries, IdenticalPlansReuseWithoutSyntheticStructAndCorrelat
         auto input = make<Project>(Project::ProjectList{make<Alias>(f.first, "one"),
             make<Alias>(other, "two")}, make<OneRowRelation>());
         // If identical-plan reuse tries to create a struct, this binder fails.
-        auto reject_binding = MergeScalarSubqueries::BindStruct::make(CurrentAccess::get(), std::tuple<>{},
+        auto reject_binding = MergeScalarSubqueries::BindStruct::make(access, std::tuple<>{},
             [](PlanningOwnerAccess &, const std::tuple<> &, const PlanningBorrow<const CreateNamedStruct> &)
                     -> PlanningBorrow<const CreateNamedStruct> {
                 throw std::logic_error("identical plan must not need native struct");
@@ -128,12 +133,12 @@ TEST(MergeScalarSubqueries, IdenticalPlansReuseWithoutSyntheticStructAndCorrelat
 }
 
 TEST(MergeScalarSubqueries, InvalidNativeStructBindingFailsBeforePublishingCte) {
-    with_fixture([](PlanningOwnerAccess &, Fixture &f, auto) {
-        auto unbound = MergeScalarSubqueries::BindStruct::make(CurrentAccess::get(), std::tuple<>{},
+    with_fixture([](PlanningOwnerAccess &access, Fixture &f, auto) {
+        auto unbound = MergeScalarSubqueries::BindStruct::make(access, std::tuple<>{},
             [](PlanningOwnerAccess &, const std::tuple<> &, const PlanningBorrow<const CreateNamedStruct> &input) {
                 return input; // deliberate invalid binding result; never a replacement native backend
             });
-        auto missing = MergeScalarSubqueries::BindStruct::make(CurrentAccess::get(), std::tuple<>{},
+        auto missing = MergeScalarSubqueries::BindStruct::make(access, std::tuple<>{},
             [](PlanningOwnerAccess &, const std::tuple<> &, const PlanningBorrow<const CreateNamedStruct> &) {
                 return PlanningBorrow<const CreateNamedStruct>{};
             });

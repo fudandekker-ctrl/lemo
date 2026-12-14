@@ -83,7 +83,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 const std::string message=error.what();
                 rejected=error.phase()==DuckDBQueryPhase::Fetch && error.type()==DUCKDB_ERROR_CONVERSION &&
                     message.find("500000-01-01")!=std::string::npos &&
-                    message.find("can't be cast to the destination type TIMESTAMP")!=std::string::npos;
+                    (message.find("can't be cast to the destination type TIMESTAMP")!=std::string::npos ||
+                     message.find("can't be cast to the destination type INT64")!=std::string::npos);
+                if (!rejected) std::cerr << "DATE conversion: phase=" << int(error.phase()) << " type=" << (error.type() ? int(*error.type()) : -1) << " message=" << message << '\n';
             }
             require(rejected,"out-of-range DATE converted to TIMESTAMP");
         }

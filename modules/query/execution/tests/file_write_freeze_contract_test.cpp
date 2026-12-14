@@ -448,14 +448,14 @@ std::set<std::string> drive_ordinary(e::PlanningOwnerAccess &access,
     auto plan = make<OrdinaryPlan>(rdd);
     ds::FileFormatOutputSpec output; output.output_path = "fixture-output"; output.output_columns = columns;
     return ds::FileFormatWriter::write(access, make<DriverSession>(), plan, make<DriverFormat>(),
-        make<DriverCommitter>(state), output, {}, {}, {}, {}, {}, make<DriverRuntime>(state), 0);
+        make<DriverCommitter>(state), output, {}, {}, {}, {}, {{"timeZone", "UTC"}}, make<DriverRuntime>(state), 0);
 }
 std::set<std::string> drive(e::PlanningOwnerAccess &access, e::PlanningBorrow<const DriverState> state) {
     const auto child = make<e::EmptyRelationExec>(make<c::LocalRelation>(c::LogicalPlan::Attributes{}));
     const auto plan = make<WritePlan>(child);
     ds::FileFormatOutputSpec output; output.output_path = "fixture-output";
     return ds::FileFormatWriter::write(access, make<DriverSession>(), plan, make<DriverFormat>(),
-        make<DriverCommitter>(state), output, {}, {}, {}, {}, {}, make<DriverRuntime>(state), 0);
+        make<DriverCommitter>(state), output, {}, {}, {}, {}, {{"timeZone", "UTC"}}, make<DriverRuntime>(state), 0);
 }
 TEST(FileWriteFreezeContract, DriverAcceptsEachPartitionOnceBeforeCommit) {
     on_owner([](e::PlanningOwnerAccess &access) {

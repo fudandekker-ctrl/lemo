@@ -5,7 +5,7 @@
 namespace {
 using Batch = lemo::master_detail::ResultRetentionBatch;
 using namespace std::chrono_literals;
-TEST(SchedulerLifecycleContracts, RetentionRejectsInvalidWindowsAndCompletesEmptyDomain) {
+TEST(ResultRetentionContracts, RetentionRejectsInvalidWindowsAndCompletesEmptyDomain) {
     EXPECT_THROW((Batch({}, 0, 1h)), std::invalid_argument);
     EXPECT_THROW((Batch({}, 5, 1h)), std::invalid_argument);
     EXPECT_THROW((Batch({}, 1, 0ms)), std::invalid_argument);
@@ -18,7 +18,7 @@ TEST(SchedulerLifecycleContracts, RetentionRejectsInvalidWindowsAndCompletesEmpt
         });
     EXPECT_FALSE(failure); EXPECT_EQ(attempts, 0U); EXPECT_EQ(launches, 0U);
 }
-TEST(SchedulerLifecycleContracts, RetentionRecordsAttemptsBeforeLaunchAndRenewsEveryHeldKey) {
+TEST(ResultRetentionContracts, RetentionRecordsAttemptsBeforeLaunchAndRenewsEveryHeldKey) {
     Batch batch({"a", "a", "b", "b", "c"}, 2, 24h);
     std::vector<size_t> attempted;
     std::vector<unsigned> retained(5), renewed(5);
@@ -39,7 +39,7 @@ TEST(SchedulerLifecycleContracts, RetentionRecordsAttemptsBeforeLaunchAndRenewsE
         EXPECT_EQ(retained[index], 1U); EXPECT_EQ(renewed[index], 1U);
     }
 }
-TEST(SchedulerLifecycleContracts, RetentionPreservesFailingIndexAndOriginalReplyException) {
+TEST(ResultRetentionContracts, RetentionPreservesFailingIndexAndOriginalReplyException) {
     Batch batch({"a", "b", "c"}, 2, 24h);
     struct Failure { std::shared_ptr<const int> identity; };
     const auto identity = std::make_shared<const int>(7);
@@ -57,7 +57,7 @@ TEST(SchedulerLifecycleContracts, RetentionPreservesFailingIndexAndOriginalReply
     try { std::rethrow_exception(failure->error); FAIL() << "missing original reply failure"; }
     catch (const Failure &error) { EXPECT_EQ(error.identity, identity); }
 }
-TEST(SchedulerLifecycleContracts, RetentionRefusesMissingReplyAndPreCancelledRequests) {
+TEST(ResultRetentionContracts, RetentionRefusesMissingReplyAndPreCancelledRequests) {
     {
         Batch batch({"a"}, 1, 24h); unsigned attempts = 0;
         const auto failure = batch.run({}, [&](size_t) { ++attempts; },
