@@ -1634,7 +1634,9 @@ int main(int argc, char **argv) {
             server.start();
             MetadataClient c(server.endpoint());
             rejects(MetadataErrorCode::Validation, [&] { c.begin_read_transaction({"local","default",""},"invalid",-1); });
-            check(c.list_catalogs().size() == 1, "initial catalog");
+            const auto initial_catalogs=c.list_catalogs();
+            check(initial_catalogs.size()==1 && initial_catalogs.front().name=="local" &&
+                  !initial_catalogs.front().id.empty(),"initial catalog identity");
             c.create_catalog("analytics", "create-analytics");
             c.create_catalog("analytics", "create-analytics");
             catalog_id = c.describe_catalog("analytics").id;
@@ -1647,12 +1649,16 @@ int main(int argc, char **argv) {
             rejects(MetadataErrorCode::NotFound, [&] { c.describe_catalog("missing"); });
             rejects(MetadataErrorCode::Validation, [&] { c.create_catalog("bad.name", "bad-name"); });
             c.create_namespace("analytics", "empty", "create-empty");
-            check(c.list_namespaces("analytics").size() == 1, "empty namespace persisted");
+            const auto namespaces=c.list_namespaces("analytics");
+            check(namespaces.size()==1 && namespaces.front().catalog=="analytics" && namespaces.front().name=="empty",
+                  "empty namespace identity was not persisted");
             c.replace_namespace_properties("analytics", "empty", "empty-props", {{"owner", "team a"}});
             c.replace_namespace_properties("analytics", "empty", "empty-props", {{"owner", "team a"}});
             rejects(MetadataErrorCode::Conflict, [&] {
                 c.replace_namespace_properties("analytics", "empty", "empty-props", {{"owner", "changed"}});
             });
+            check(c.describe_namespace("analytics","empty").properties==MetadataProperties{{"owner","team a"}},
+                  "namespace property replacement lost its value");
             c.replace_namespace_properties("analytics", "empty", "empty-clear", {});
             check(c.describe_namespace("analytics", "empty").properties.empty(), "property removal");
             rejects(MetadataErrorCode::Validation, [&] {
@@ -1665,7 +1671,9 @@ int main(int argc, char **argv) {
             c.create(t, "create-orders", schema);
             c.create({"local", "sales", "orders"}, "create-orders", schema);
             c.create({"analytics", "other", "orders"}, "create-other-orders", schema);
-            check(c.list_tables("analytics", "sales").size() == 1, "list table");
+            const auto listed=c.list_tables("analytics","sales");
+            check(listed.size()==1 && listed.front().catalog==t.catalog && listed.front().ns==t.ns &&
+                  listed.front().name==t.name,"table listing changed its complete identity");
             auto info = c.describe_table(t);
             table_id = info.table_id; metadata = info.metadata;
             const auto checks = c.list_data_rewrite_checks("analytics", "sales", "", 1);
@@ -1748,11 +1756,14 @@ int main(int argc, char **argv) {
             c.create_namespace("analytics", "rollback", "fault");
             c.drop_namespace("analytics", "rollback", "drop-rollback");
             c.drop_namespace("analytics", "rollback", "drop-rollback");
-            check(c.list_catalogs().size() == 2, "catalog listing");
+            std::vector<std::string> catalog_names;
+            for(const auto &catalog:c.list_catalogs())catalog_names.push_back(catalog.name);
+            std::sort(catalog_names.begin(),catalog_names.end());
+            check(catalog_names==std::vector<std::string>{"analytics","local"},"catalog listing changed names or multiplicities");
             const Schema decimal_schema{{7, "amount", {TypeKind::Decimal, 38, 6}, true}};
             const MetadataTable decimal_table{"local", "types", "decimal"};
             const auto decimal_read = c.create(decimal_table, "create-decimal", decimal_schema);
-            check(decimal_read.schema.size() == 1 && decimal_read.schema.front().type == decimal_schema.front().type,
+            check(decimal_read.schema == decimal_schema,
                   "Iceberg DECIMAL precision/scale changed");
             check(c.describe_table_version(decimal_table, decimal_read.metadata).table.schema == decimal_read.schema,
                   "versioned DECIMAL description changed");

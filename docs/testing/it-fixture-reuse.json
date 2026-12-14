@@ -4265,14 +4265,14 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
       },
       "admission_sha256": null,
       "correctness_review": {
-        "state": "partial",
+        "state": "static_reviewed",
         "baseline": "e27738d78132e7c860c52990af6445fa8490c7b0",
         "source_sha256": {
-          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
         },
         "method": "static_only_no_build_or_tests",
         "scenarios": [
@@ -4567,9 +4567,104 @@
               "reviewer": "/root/review_three_it",
               "source_sha256": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
             }
+          },
+          {
+            "id": "metadata_runtime/main-cli-names",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::main/main-cli-names",
+            "conclusion": "CLI exit, structured diagnostics and name resolution",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            }
+          },
+          {
+            "id": "metadata_runtime/main-directory-management",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::main/main-directory-management",
+            "conclusion": "Complete directory identities, multiplicities and actual namespace property values",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-MAIN-DIRECTORY-MANAGEMENT-COMPLETE-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Complete directory identities, multiplicities and actual namespace property values",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/main-description-rewrite-queue",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::main/main-description-rewrite-queue",
+            "conclusion": "Descriptions, fixed versions, rewrite queue acknowledgement and pin-free preview",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            }
+          },
+          {
+            "id": "metadata_runtime/main-read-transactions",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::main/main-read-transactions",
+            "conclusion": "Acquisition cancellation, replay, independent pin identity and commit/abort fences",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            }
+          },
+          {
+            "id": "metadata_runtime/main-management-receipt-rollback",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::main/main-management-receipt-rollback",
+            "conclusion": "Rename identity, dropped-object replay and atomic receipt rollback/retry",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            }
+          },
+          {
+            "id": "metadata_runtime/main-types-external-layout",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::main/main-types-external-layout",
+            "conclusion": "Complete Decimal schema, external read-only rejection and partition layout codec",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-MAIN-TYPES-EXTERNAL-LAYOUT-COMPLETE-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Complete Decimal schema, external read-only rejection and partition layout codec",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/main-restart-compatibility",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::main/main-restart-compatibility",
+            "conclusion": "Restart identities, legacy ownership, capability limits and receipt replay",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            }
           }
         ],
-        "remaining": "main后续catalog/namespace/read/write流程、CLI退出与partition_fixture/check_contract等配套仍待核查；不能由具名函数覆盖外推全入口。"
+        "remaining": "Full default entry statically reviewed. Custom warehouse skips both view fixtures; external bridge is controlled. No build or test execution."
       }
     },
     {
@@ -13379,7 +13474,7 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "继续metadata_runtime其余具名函数，入口保持partial直至完整默认范围审完",
+      "Continue native_fixed_scan_runtime_pruning and other pending entries; metadata_runtime static coverage complete.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
@@ -13387,9 +13482,9 @@
   "correctness_progress": {
     "total_entries": 363,
     "pending": 344,
-    "partial": 1,
-    "static_reviewed": 18,
+    "partial": 0,
+    "static_reviewed": 19,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 120
+    "distinct_reviewed_scenarios": 127
   }
 }
