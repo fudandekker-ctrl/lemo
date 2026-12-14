@@ -493,7 +493,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
                     "queue admission wait ignored cancellation");
                 occupied.reset();
                 ShuffleReader{}.fetch_many({{33,{fast.endpoint(),"block",5},directory/"bounded-reuse",digest}},bounded,check,{});
-                require(std::filesystem::file_size(directory/"bounded-reuse")==5,"cancelled full queue could not be reused");
+                require(fingerprint_local_file(directory/"bounded-reuse").sha256==digest,"cancelled full queue could not be reused");
             }
             ShufflePrefetch prefetch({{0,{fast.endpoint(),"block",5},directory/"fast-copy",digest},
                 {1,{slow.endpoint(),"block",5},directory/"slow-copy",digest}},reads,check);
@@ -501,7 +501,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
             require(std::filesystem::exists(directory/"fast-copy") && !std::filesystem::exists(directory/"slow-copy"),
                 "ready Shuffle block waited for unrelated blocked input");
             held.reset();prefetch.finish();prefetch.wait(1);
-            require(std::filesystem::file_size(directory/"slow-copy")==5,"prefetch finish did not drain selected inputs");
+            require(fingerprint_local_file(directory/"slow-copy").sha256==digest,"prefetch finish did not drain selected inputs");
             // An abandoned/cancelled query must not leave a reader waiting for
             // an owner permit while its staging directory is being destroyed.
             held=reads.reserve_read(slow.endpoint(),check);
@@ -511,7 +511,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
             try {
                 ShufflePrefetch invalid({{7,{fast.endpoint(),"block",5},directory/"bad-prefetch",std::string(64,'0')}},reads,check);
                 invalid.wait(7);
-            } catch(const ShuffleFetchFailure &error) {failed=error.input==7;}
+            } catch(const ShuffleFetchFailure &error) {failed=error.input==7 && std::string(error.what())=="Shuffle input digest differs from selected output";}
             require(failed && !std::filesystem::exists(directory/"bad-prefetch"),"prefetch exposed unverified input or lost failure identity");
             fast.stop();slow.stop();fast.join();slow.join();
         }
@@ -570,7 +570,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
             invalid[0].destination=cache/"bad-a";invalid[1].destination=cache/"bad-b";invalid[2].destination=cache/"bad-c";
             bool failed=false;
             try{ShuffleReadWindow bad(std::move(invalid),quota,5,[]{});bad.wait(0);bad.finish();}
-            catch(const ShuffleFetchFailure &error){failed=error.input==9;}
+            catch(const ShuffleFetchFailure &error){failed=error.input==9 && std::string(error.what())=="Shuffle input digest differs from selected output";}
             require(failed,"unconsumed bad input lost its original FetchFailed identity");
             std::filesystem::remove_all(cache);std::filesystem::create_directory(cache);bad_reservation.reset();
             auto cancel_reservation=quota.reserve_staging(5,[]{});
@@ -619,12 +619,12 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
             {
                 ShuffleReadWindow complete(requests,resident_budget,resident.bytes,[]{});
                 for(uint32_t id=0;id<3;++id)complete.wait(id);
-                const auto read=[&](uint32_t id,char expected){
+                const auto read=[&](uint32_t id,const char *expected){
                     for(unsigned n=0;n<16;++n){char value[5];complete.read(id,value,5,0);
-                        require(value[0]==expected,"resident concurrent scan changed bytes");}
+                        require(std::string(value,5)==expected,"resident concurrent scan changed bytes");}
                 };
-                auto one=std::async(std::launch::async,[&]{read(0,'a');});
-                auto two=std::async(std::launch::async,[&]{read(1,'u');});one.get();two.get();read(2,'1');
+                auto one=std::async(std::launch::async,[&]{read(0,"abcde");});
+                auto two=std::async(std::launch::async,[&]{read(1,"uvwxy");});one.get();two.get();read(2,"12345");
                 complete.finish();
                 require(complete.resident_bytes()==15 && RpcClient(source.endpoint()).stats().files_sent==before+3,
                     "complete residency redownloaded a selected block after metadata or scan reads");
@@ -723,7 +723,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
         std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim claim(lock,serial);
         bool failed=false;
         try {claim.run([]()->bool{throw std::runtime_error("delete failure");});}
-        catch(const std::runtime_error &){failed=true;}
+        catch(const std::runtime_error &error){failed=std::string(error.what())=="delete failure";}
         require(failed && lock.owns_lock(),"cleanup exception lost Worker state locking");
     }
     {
@@ -791,7 +791,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
         });
     }
     bool oversized = false;
-    try { budget.reserve_staging(101, []{}); } catch (const std::runtime_error &) { oversized = true; }
+    try { budget.reserve_staging(101, []{}); } catch (const std::runtime_error &error) { oversized = std::string(error.what())=="task inputs exceed Worker Shuffle staging budget"; }
     require(oversized, "oversized task bypassed staging budget");
     auto staged = budget.reserve_staging(100, []{});
     bool cancelled = false;

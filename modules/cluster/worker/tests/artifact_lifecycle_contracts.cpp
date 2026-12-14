@@ -12,7 +12,10 @@ namespace fs=std::filesystem;
 namespace {
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
 template<class Action> void rejects(Action action) {
-    try {action();}catch(const std::exception &) {return;}
+    try {action();}catch(const std::runtime_error &error) {
+        if(std::string(error.what())=="network protocol: Attempt still owns execution or artifacts")return;
+        throw;
+    }
     throw std::runtime_error("ordinary artifact ownership was discarded before cleanup");
 }
 struct Source final : worker_detail::ResultSource {

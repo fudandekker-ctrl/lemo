@@ -46,6 +46,10 @@ void admission_fairness_contracts(const std::filesystem::path &root) {
         held.reset();for(auto &call:calls)call.get();
         require(order.size()==10 && order[0]==0 && order[1]==100 && order[2]==200,
             "registered batches did not receive successive owner admission turns");
+        const std::set<uint32_t> expected{0,1,2,3,4,5,6,7,100,200};
+        require(std::set<uint32_t>(order.begin(),order.end())==expected,"fair admission lost or duplicated an input identity");
+        for(const auto *batch:{&a,&b,&c})for(const auto &request:*batch)
+            require(fingerprint_local_file(request.destination).sha256==digest,"fair admission changed payload");
         require(!budget.execution_stats().batches,"completed admission waiter remained registered");
     }
     {

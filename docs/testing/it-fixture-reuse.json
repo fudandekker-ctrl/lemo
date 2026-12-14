@@ -10512,8 +10512,8 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
+        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -10521,11 +10521,13 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "partial",
+        "state": "static_reviewed",
         "method": "static_only_no_build_or_tests",
         "baseline": "1d562e892d4c919d5c7e3982f81d0c4b6571540e",
         "source_sha256": {
-          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+          "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+          "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
         },
         "scenarios": [
           {
@@ -10611,9 +10613,198 @@
                 "validation": "not_run_by_user_instruction"
               }
             ]
+          },
+          {
+            "id": "worker_input_budget/artifact-lifecycle",
+            "location": "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp::artifact-lifecycle",
+            "conclusion": "ordinary/cache/result独立持有、metadata pin、cleanup失败保留配额、错误去重与恢复；拒绝forget精确原因。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-ARTIFACT-LIFECYCLE-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "ordinary/cache/result独立持有、metadata pin、cleanup失败保留配额、错误去重与恢复；拒绝forget精确原因。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_input_budget/admission-fairness",
+            "location": "modules/cluster/worker/tests/input_admission_contracts.hpp::admission-fairness",
+            "conclusion": "三batch轮转、capacity/share、取消排队与fallback公平；补完整身份集合与payload。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-ADMISSION-FAIRNESS-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "三batch轮转、capacity/share、取消排队与fallback公平；补完整身份集合与payload。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_input_budget/prefetch-executor",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::prefetch-executor",
+            "conclusion": "单/多请求、owner阻塞、回调/reader异常、固定线程复用、取消与摘要失败；补payload与拒绝原因。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-PREFETCH-EXECUTOR-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "单/多请求、owner阻塞、回调/reader异常、固定线程复用、取消与摘要失败；补payload与拒绝原因。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_input_budget/disk-window",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::disk-window",
+            "conclusion": "逻辑句柄重读、并发读、eviction失败恢复、未消费摘要失败、取消及descriptor/inode变更矩阵。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            }
+          },
+          {
+            "id": "worker_input_budget/resident-window",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::resident-window",
+            "conclusion": "完整驻留三块各下载一次、并发完整payload、cleanup失败保留quota与取消loader收尾。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-RESIDENT-WINDOW-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "完整驻留三块各下载一次、并发完整payload、cleanup失败保留quota与取消loader收尾。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_input_budget/runtime-sessions",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::runtime-sessions",
+            "conclusion": "清理只移除历史owned session，保护current/log/custom与symlink外部目标。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            }
+          },
+          {
+            "id": "worker_input_budget/cancellation-marks",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::cancellation-marks",
+            "conclusion": "到期边界、身份、刷新、回收及forget。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            }
+          },
+          {
+            "id": "worker_input_budget/cleanup-claim",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::cleanup-claim",
+            "conclusion": "阻塞cleanup释放state且排斥竞争claim，失败恢复锁并保留具体原始错误。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-CLEANUP-CLAIM-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "阻塞cleanup释放state且排斥竞争claim，失败恢复锁并保留具体原始错误。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_input_budget/owner-and-staging-cleanup",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::owner-and-staging-cleanup",
+            "conclusion": "owner隔离、取消回收、staging失败保留/成功释放、重复cleanup幂等及oversized具体拒绝原因。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+                "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+                "modules/cluster/worker/tests/input_admission_contracts.hpp": "753c45ab2edd2389d07f14ade7d830dbcad9d6ed34b1c0665c86f60d2e914d95"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-OWNER-AND-STAGING-CLEANUP-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "owner隔离、取消回收、staging失败保留/成功释放、重复cleanup幂等及oversized具体拒绝原因。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
           }
         ],
-        "remaining": "默认选择的ArtifactLifecycle、AdmissionFairness以及BudgetAdmissionStagingAndCleanup中prefetch开始至结尾仍待核查；不把共用cpp其他专属入口计入覆盖。"
+        "remaining": "默认main过滤选中范围静态核对完成；专属cost/Busy/IO/runtime/resource入口独立记录。未编译或运行。"
       }
     },
     {
@@ -10741,8 +10932,8 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
+        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -10753,8 +10944,8 @@
         "state": "static_reviewed",
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
-          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
+          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
           "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
@@ -10774,7 +10965,7 @@
           }
         ],
         "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。",
-        "source_change_note": "本批仅修改默认BudgetAdmissionStagingAndCleanup内异常断言；专属过滤入口与已审场景不变。"
+        "source_change_note": "仅修改默认入口断言；专属入口选中函数无变更。"
       }
     },
     {
@@ -11250,8 +11441,8 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
+        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -11262,8 +11453,8 @@
         "state": "static_reviewed",
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
-          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
+          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
           "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
@@ -11365,7 +11556,7 @@
           }
         ],
         "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。",
-        "source_change_note": "本批仅修改默认BudgetAdmissionStagingAndCleanup内异常断言；专属过滤入口与已审场景不变。"
+        "source_change_note": "仅修改默认入口断言；专属入口选中函数无变更。"
       }
     },
     {
@@ -11552,8 +11743,8 @@
         "modules/cluster/worker/tests/task_runtime_contracts.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
+        "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -11564,8 +11755,8 @@
         "state": "static_reviewed",
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
-          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
+          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
           "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
@@ -11651,7 +11842,7 @@
           }
         ],
         "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。",
-        "source_change_note": "本批仅修改默认BudgetAdmissionStagingAndCleanup内异常断言；专属过滤入口与已审场景不变。"
+        "source_change_note": "仅修改默认入口断言；专属入口选中函数无变更。"
       }
     },
     {
@@ -12779,17 +12970,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "继续worker_input_budget默认选择，按实际调用分批核对并记录内部场景",
-      "完整静态核查后再推进其他pending入口；不外推共享文件的未选择函数"
+      "继续worker_resources及库存中其余pending独立入口，按注册命令与实际过滤范围核对",
+      "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
     "pending": 346,
-    "partial": 1,
-    "static_reviewed": 16,
+    "partial": 0,
+    "static_reviewed": 17,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 83
+    "distinct_reviewed_scenarios": 92
   }
 }
