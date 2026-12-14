@@ -709,12 +709,45 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "6cf3368b99f29c3019df98dfb21e8321b9a3e299",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/assert_not_null_test.cpp": "3b657c3943319f7104c7c6c5491f78a097b339a3d6ad705852261f6cccc04fba"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_assert_not_null/contracts",
+            "location": "modules/engine/duckdb/tests/assert_not_null_test.cpp::contracts",
+            "conclusion": "Type/NULL/foldability/throwability, references, path framing, clone/identity/origin and recursive annotations.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/assert_not_null_test.cpp": "3b657c3943319f7104c7c6c5491f78a097b339a3d6ad705852261f6cccc04fba"
+              }
+            }
+          },
+          {
+            "id": "catalyst_assert_not_null/compiler-boundary",
+            "location": "modules/engine/duckdb/tests/assert_not_null_test.cpp::compiler-boundary",
+            "conclusion": "Unsupported compilation and native comparison simplification must preserve potential assertion failure; no fallback execution claimed.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/assert_not_null_test.cpp": "3b657c3943319f7104c7c6c5491f78a097b339a3d6ad705852261f6cccc04fba"
+              }
+            }
+          }
+        ],
+        "remaining": "Selected entry static coverage complete; no build/test evidence. AssertNotNull has no execution implementation and only validates description, compilation refusal and optimizer preservation."
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "包含自定义cast/function/catalog变更及原生描述恢复检查；实例中的注册状态属于被测语义环境，保留独立，避免污染其他入口。 未发现可从该入口外提的重复服务部署或固定外部数据准备。",
       "evidence": [
@@ -732,13 +765,103 @@
         "modules/engine/duckdb/tests/bin_hex_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/bin_hex_test.cpp": "92accb6c4b57108b894d29f259334c2949ee1deae8f586535803ccd30241d50a"
+        "modules/engine/duckdb/tests/bin_hex_test.cpp": "b13e10ad10f79221e663d235c100ce266fd31411d60c79486ce2a51ee9814150"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "6cf3368b99f29c3019df98dfb21e8321b9a3e299",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/bin_hex_test.cpp": "b13e10ad10f79221e663d235c100ce266fd31411d60c79486ce2a51ee9814150"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_bin_hex/matrix",
+            "location": "modules/engine/duckdb/tests/bin_hex_test.cpp::matrix",
+            "conclusion": "Signed/unsigned widths/extremes/BIGNUM, UTF8/embedded NUL/BLOB, NULL/duplicates and empty Task; complete independent SQL values and overload error types.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/bin_hex_test.cpp": "b13e10ad10f79221e663d235c100ce266fd31411d60c79486ce2a51ee9814150"
+              }
+            }
+          },
+          {
+            "id": "catalyst_bin_hex/contracts",
+            "location": "modules/engine/duckdb/tests/bin_hex_test.cpp::contracts",
+            "conclusion": "Fixed byte examples, 128-bit widths, tags/types, stale/lookalike binding rejection and nested expression Task.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/bin_hex_test.cpp": "b13e10ad10f79221e663d235c100ce266fd31411d60c79486ce2a51ee9814150"
+              }
+            }
+          },
+          {
+            "id": "catalyst_bin_hex/custom-cast",
+            "location": "modules/engine/duckdb/tests/bin_hex_test.cpp::custom-cast",
+            "conclusion": "Custom native integer cast introducing NULL remains observable through both encoding Tasks.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/bin_hex_test.cpp": "b13e10ad10f79221e663d235c100ce266fd31411d60c79486ce2a51ee9814150"
+              }
+            }
+          },
+          {
+            "id": "catalyst_bin_hex/collation-folding",
+            "location": "modules/engine/duckdb/tests/bin_hex_test.cpp::collation-folding",
+            "conclusion": "Independent SQL collation/byte results; original and folded branches both match fixed BIN28/HEX28 results, inactive error preserved.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/bin_hex_test.cpp": "b13e10ad10f79221e663d235c100ce266fd31411d60c79486ce2a51ee9814150"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-BIN-HEX-COLLATION-FOLDING-ORACLE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Independent SQL collation/byte results; original and folded branches both match fixed BIN28/HEX28 results, inactive error preserved.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_bin_hex/restoration",
+            "location": "modules/engine/duckdb/tests/bin_hex_test.cpp::restoration",
+            "conclusion": "Producer destroyed before independent consumer; independent SQL oracle for -28, changed IEEE/dialect rejection and explicit rebinding.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/bin_hex_test.cpp": "b13e10ad10f79221e663d235c100ce266fd31411d60c79486ce2a51ee9814150"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-BIN-HEX-RESTORATION-ORACLE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Producer destroyed before independent consumer; independent SQL oracle for -28, changed IEEE/dialect rejection and explicit rebinding.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Selected entry static coverage complete; no build or test execution evidence."
       }
     },
     {
@@ -14002,17 +14125,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_assert_not_null and subsequent pending entries by actual selected cases.",
+      "Continue catalyst_binary_arithmetic and subsequent pending entries by actual selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 336,
+    "pending": 334,
     "partial": 0,
-    "static_reviewed": 27,
+    "static_reviewed": 29,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 162
+    "distinct_reviewed_scenarios": 169
   }
 }
