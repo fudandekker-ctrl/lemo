@@ -3250,13 +3250,147 @@
         "modules/engine/duckdb/tests/catalyst_expression_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "724fd9fb199357e1b0f0f9f440f126a562bf6b83c23f16dbd94b4e59fc1226ba"
+        "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "d001ce254038d71d5043cabfdb6b175a499cd23f",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_duckdb/core_builtin_least_export",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::core_builtin_least_export",
+            "conclusion": "固定 Least builtin 工厂独立绑定，callbacks/properties 对照；INTEGER/NULL/变参固定结果及 snapshot restore。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          },
+          {
+            "id": "catalyst_duckdb/native_compilation",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_compilation",
+            "conclusion": "ExprId 而非同名绑定、固定 NULL/42/Coalesce 行值、原生逐行短路及被选错误；未绑定、越界/错类型/外引用拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          },
+          {
+            "id": "catalyst_duckdb/native_dynamic_pruning_marker",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_dynamic_pruning_marker",
+            "conclusion": "DPP transparent marker 的 true/false/NULL 固定值和输入 ordinal 描述，不声称分布式 pruning 执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          },
+          {
+            "id": "catalyst_duckdb/native_conditionals",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_conditionals",
+            "conclusion": "12 类 scalar/nested If/CaseWhen 固定 type/value/typed NULL；六行先匹配/顺序、原生 CAST 分支及条件错误选择边界。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CONDITIONAL-NATIVE-TYPED-NULL",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "If/CaseWhen 的 scalar/nested 结果对照独立输入类型及值，包含typed NULL。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_duckdb/native_struct_fields",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_struct_fields",
+            "conclusion": "按位置而非显示名抽字段，独立 struct_extract_at SQL 全四行；嵌套 NULL、tuple 固定值及 ordinal 拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          },
+          {
+            "id": "catalyst_duckdb/native_array_struct_fields",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_array_struct_fields",
+            "conclusion": "独立 list_transform SQL，空/NULL list、NULL 元素/字段、5000 元素及选择向量重复；固定 ARRAY 和注解/type 失配拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          },
+          {
+            "id": "catalyst_duckdb/native_map_values",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_map_values",
+            "conclusion": "独立 map_extract_value SQL 六行完整值与切片重复，大小写 key 区别，list/tuple/NaN/nested keys 固定 SQL expected。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          },
+          {
+            "id": "catalyst_duckdb/native_order_descriptions",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_order_descriptions",
+            "conclusion": "四种显式方向/NULL 修饰，nocase 对照 lower 的排序 key 与 SQL ORDER BY；缺主键/未解析拒绝，非完整 Sort 迁移声明。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          },
+          {
+            "id": "catalyst_duckdb/native_collection_boundary",
+            "location": "modules/engine/duckdb/tests/catalyst_expression_test.cpp::native_collection_boundary",
+            "conclusion": "跨 owner frame/GC 保留 bound SortOrder 图/修饰和 Coalesce 固定17，最终 roots reset。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_expression_test.cpp": "7dfa6c4a5c773cda56b0d1ad829321319b347a95b1c419062e4ab2d47bc7eba5"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation or runtime proof. Metadata/controlled capability and actual native execution scopes are distinguished per scenario.",
+        "fixture_reuse_recheck": "仅补完整结果/类型/shape断言与独立SQL oracle；既有复用决策和engine/owner/producer边界不变。"
       }
     },
     {
@@ -3278,14 +3412,96 @@
         "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "bca8952eecd218d11ac4fe8bc784bcb931f7cbc0596752975b5ea380f08aa256"
+        "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "5c16718a89ca3dc584c811091813b013fdad1ef341e40c2d0f1e865c2cd11b80"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "d001ce254038d71d5043cabfdb6b175a499cd23f",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "5c16718a89ca3dc584c811091813b013fdad1ef341e40c2d0f1e865c2cd11b80"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_eliminate_aggregate_filter/structural_contracts",
+            "location": "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp::structural_contracts",
+            "conclusion": "mode/distinct/grouped TRUE 只移除 FILTER，FALSE 空值保留关系/身份/tag；计数、NULL/缺service/非literal guard。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "5c16718a89ca3dc584c811091813b013fdad1ef341e40c2d0f1e865c2cd11b80"
+              }
+            }
+          },
+          {
+            "id": "catalyst_eliminate_aggregate_filter/native_results_and_combinations",
+            "location": "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp::native_results_and_combinations",
+            "conclusion": "七类真实 native empty aggregate 与独立 FILTER FALSE SQL、固定 COUNT0/其他NULL；folding组合、held subquery、argument资格、optimizer exclusion及provider错误。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "5c16718a89ca3dc584c811091813b013fdad1ef341e40c2d0f1e865c2cd11b80"
+              }
+            }
+          },
+          {
+            "id": "catalyst_eliminate_aggregate_filter/native_relation_cardinality",
+            "location": "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp::native_relation_cardinality",
+            "conclusion": "完整 global/grouped COUNT 固定 row bag：TRUE 三行非空输入计数3/分组2和1，FALSE为0；空输入仍保留global单行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "5c16718a89ca3dc584c811091813b013fdad1ef341e40c2d0f1e865c2cd11b80"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-ELIMINATE-FILTER-FIXED-COUNT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "原始/改写均对照固定global/grouped COUNT完整结果，包含NULL/重复与空输入。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_eliminate_aggregate_filter/original_task_error_boundary",
+            "location": "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp::original_task_error_boundary",
+            "conclusion": "真实 native aggregate phase 中坏参数在 FALSE FILTER 前产生 conversion；优化拒绝消除该错误边界。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "5c16718a89ca3dc584c811091813b013fdad1ef341e40c2d0f1e865c2cd11b80"
+              }
+            }
+          },
+          {
+            "id": "catalyst_eliminate_aggregate_filter/independent_instance",
+            "location": "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp::independent_instance",
+            "conclusion": "producer 销毁后 fresh native SUM 空结果恢复，精确 NULL/结果类型。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/eliminate_aggregate_filter_test.cpp": "5c16718a89ca3dc584c811091813b013fdad1ef341e40c2d0f1e865c2cd11b80"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation or runtime proof. Metadata/controlled capability and actual native execution scopes are distinguished per scenario.",
+        "fixture_reuse_recheck": "仅补完整结果/类型/shape断言与独立SQL oracle；既有复用决策和engine/owner/producer边界不变。"
       }
     },
     {
@@ -3305,13 +3521,69 @@
         "modules/engine/duckdb/tests/equi_join_native_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/equi_join_native_test.cpp": "2a7a38f2e205a6c65dac01075c57df6f17fd7a0aec05e725cd3b23db35ca6012"
+        "modules/engine/duckdb/tests/equi_join_native_test.cpp": "32aa18e79e8927b0c0205b48390629af8afe0315a63c30ffae950257fecde2f3"
       },
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "d001ce254038d71d5043cabfdb6b175a499cd23f",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/equi_join_native_test.cpp": "32aa18e79e8927b0c0205b48390629af8afe0315a63c30ffae950257fecde2f3"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_equi_join_native/integer_domain",
+            "location": "modules/engine/duckdb/tests/equi_join_native_test.cpp::domain",
+            "conclusion": "16 对 INTEGER NULL/sentinel0/-1/1：生产 NULL-safe extractor 左右均两个key，真实 key+guard 执行对照独立 IS NOT DISTINCT FROM SQL。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/equi_join_native_test.cpp": "32aa18e79e8927b0c0205b48390629af8afe0315a63c30ffae950257fecde2f3"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-EQUI-NULLSAFE-BOTH-KEY-ARITIES",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "明确同时检查左右2-key NULL-safe展开，而非仅左侧。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_equi_join_native/varchar_domain",
+            "location": "modules/engine/duckdb/tests/equi_join_native_test.cpp::domain",
+            "conclusion": "9 对 VARCHAR NULL/空串/x，独立 SQL 校验 sentinel 与 NULL 区分；不是完整 Join 执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/equi_join_native_test.cpp": "32aa18e79e8927b0c0205b48390629af8afe0315a63c30ffae950257fecde2f3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_equi_join_native/floating_domain",
+            "location": "modules/engine/duckdb/tests/equi_join_native_test.cpp::domain",
+            "conclusion": "25 对 DOUBLE NULL/正负零/NaN/Inf，完整键与 NULL guard 合取匹配独立 native NULL-safe SQL。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/equi_join_native_test.cpp": "32aa18e79e8927b0c0205b48390629af8afe0315a63c30ffae950257fecde2f3"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation or runtime proof. Metadata/controlled capability and actual native execution scopes are distinguished per scenario.",
+        "fixture_reuse_recheck": "仅补完整结果/类型/shape断言与独立SQL oracle；既有复用决策和engine/owner/producer边界不变。"
       }
     },
     {
@@ -3493,14 +3765,127 @@
         "modules/engine/duckdb/tests/foldable_propagation_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "dc8cddbc08df946e1613cf5a1f01d7399a0a5bb8e425b06a459e26897e9486c6"
+        "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "d001ce254038d71d5043cabfdb6b175a499cd23f",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_foldable_propagation/source_shapes",
+            "location": "modules/engine/duckdb/tests/foldable_propagation_test.cpp::source_shapes",
+            "conclusion": "输出拼写/ExprId、Filter/Sort/rebalance/aggregate、Union/Expand barrier 与固定点；独立结构预期。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
+              }
+            }
+          },
+          {
+            "id": "catalyst_foldable_propagation/join_and_streaming",
+            "location": "modules/engine/duckdb/tests/foldable_propagation_test.cpp::join_and_streaming",
+            "conclusion": "九 Join 类型 NULL-producing side 常量不逃逸、ON 可替换；重复ExprId仅metadata adversarial，hidden alias及streaming guards不声称流执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
+              }
+            }
+          },
+          {
+            "id": "catalyst_foldable_propagation/native_join",
+            "location": "modules/engine/duckdb/tests/foldable_propagation_test.cpp::native_join",
+            "conclusion": "七 Join 类型及左右空输入；原始/优化实际 planner/Task 各自对照独立 SQL 完整 row bag，含NULL/重复。LeftSingle固定右键唯一，oracle适用LEFT JOIN。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-FOLDABLE-JOIN-INDEPENDENT-SQL",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "七类Join及左右空输入，原始/优化分别对照独立native SQL完整row bag；LeftSingle右键唯一前提明确。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_foldable_propagation/union_composition",
+            "location": "modules/engine/duckdb/tests/foldable_propagation_test.cpp::union_composition",
+            "conclusion": "SPARK25450 真实组合及不同分支身份；左分支固定 left/NULL/left，右分支固定 bar/bar/bar。只验分支，不代替完整 Union transport。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-FOLDABLE-UNION-FIXED-BRANCHES",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "左分支固定left/NULL/left，右分支固定bar*3。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_foldable_propagation/native_projection_filter",
+            "location": "modules/engine/duckdb/tests/foldable_propagation_test.cpp::native_projection_filter",
+            "conclusion": "常量7/NULL/Coalesce7，Filter与纯Project、空/重复输入；原始/优化分别核对固定完整输出。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-FOLDABLE-PROJECTION-FIXED-VALUES",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "纯Project/Filter常量7/NULL/Coalesce7及空/重复行，各自对照固定完整结果。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_foldable_propagation/error_qualification",
+            "location": "modules/engine/duckdb/tests/foldable_propagation_test.cpp::error_qualification",
+            "conclusion": "throwable foldable别名不传播到直接/条件消费者（含Limit），仅CleanupAliases的独立结构归一化。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/foldable_propagation_test.cpp": "b7f57e39bd2267708504abbb94d10569c834cb51269ff827291005bb60302a02"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation or runtime proof. Metadata/controlled capability and actual native execution scopes are distinguished per scenario.",
+        "fixture_reuse_recheck": "仅补完整结果/类型/shape断言与独立SQL oracle；既有复用决策和engine/owner/producer边界不变。"
       }
     },
     {
@@ -3525,8 +3910,55 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "d001ce254038d71d5043cabfdb6b175a499cd23f",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/function_argument_type_coercion_test.cpp": "9d9d7867454645ed87f0ad17b99a00883c60c2850856148c4bb5d951e49f63d1"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_function_argument_type_coercion/native_results_and_source_gates",
+            "location": "modules/engine/duckdb/tests/function_argument_type_coercion_test.cpp::native_results_and_source_gates",
+            "conclusion": "array/map/Coalesce 与独立 SQL type/value、same-type/未就绪/odd arity、lazy错误及重复key；Least/Greatest真实三行列执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_function_argument_type_coercion/map_independent_groups_and_failures",
+            "location": "modules/engine/duckdb/tests/function_argument_type_coercion_test.cpp::map_independent_groups_and_failures",
+            "conclusion": "key/value 服务与cast次序、None不抑制另一组、失败传播、独立wider角色、annotations同schema、collation拒绝及helper寿命。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_function_argument_type_coercion/array_concat_source_structure",
+            "location": "modules/engine/duckdb/tests/function_argument_type_coercion_test.cpp::array_concat_source_structure",
+            "conclusion": "显式qualified LIST common capability、Operator/Function stale binding与显式native重绑定NULL语义；不将受控provider视为默认支持。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_function_argument_type_coercion/producer_lifetime",
+            "location": "modules/engine/duckdb/tests/function_argument_type_coercion_test.cpp::producer_lifetime",
+            "conclusion": "owner frame后producer Connection释放，native descriptor跨实例恢复固定[1,2::DOUBLE]。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation or runtime proof. Metadata/controlled capability and actual native execution scopes are distinguished per scenario."
       }
     },
     {
@@ -3552,8 +3984,55 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "d001ce254038d71d5043cabfdb6b175a499cd23f",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/generate_optimization_test.cpp": "4749dc99bc640ac9b9770b55f6c8017b733c94a2eef3314d707b05cef4d422e0"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_generate_optimization/rule_contracts",
+            "location": "modules/query/catalyst/tests/generate_optimization_test.cpp::rule_contracts",
+            "conclusion": "Explode/PosExplode/outer/NULL annotations结构矩阵、最窄field及稳定tie、output身份/metadata、引用阻止裁剪、不支持形状和optimizer exclusion。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_generate_optimization/source_combination",
+            "location": "modules/query/catalyst/tests/generate_optimization_test.cpp::source_combination",
+            "conclusion": "ColumnPruning+CollapseProject+GenerateOptimization组合，真实native COUNT只需cardinality，真实 First消费struct时保留。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_generate_optimization/native_cardinality",
+            "location": "modules/query/catalyst/tests/generate_optimization_test.cpp::native_cardinality",
+            "conclusion": "真实DuckDB UNNEST与constant Project全值1，对照固定0/0/3/2行；NULL元素、LIST/ARRAY。未声称PosExplode/outer完整执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_generate_optimization/retained_root",
+            "location": "modules/query/catalyst/tests/generate_optimization_test.cpp::main",
+            "conclusion": "source组合aggregate跨root/frame/GC保留resolved、单行上界、输出arity与clone。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation or runtime proof. Metadata/controlled capability and actual native execution scopes are distinguished per scenario."
       }
     },
     {
@@ -15989,17 +16468,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_duckdb, catalyst_eliminate_aggregate_filter and catalyst_equi_join_native by actual selected cases.",
+      "Continue catalyst_generators, catalyst_implicit_type_coercion, catalyst_in and subsequent pending entries.",
       "保持逐入口/内部场景双计数，集中修复并独立静态复审。"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 308,
+    "pending": 302,
     "partial": 0,
-    "static_reviewed": 55,
+    "static_reviewed": 61,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 288
+    "distinct_reviewed_scenarios": 319
   }
 }

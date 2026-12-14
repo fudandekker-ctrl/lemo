@@ -193,9 +193,9 @@ void native_conditionals() {
         for (size_t i = 0; i < conditions.size(); ++i) {
             auto expected = i == 0 ? value : d::Value(value.type());
             auto actual = constants.evaluate_constant(planning_node<c::If>(conditions[i], literal, null));
-            check(d::Value::NotDistinctFrom(actual, expected), "If native scalar/nested result and NULL condition");
+            check(actual.type().EqualsIncludingCollation(expected.type()) && d::Value::NotDistinctFrom(actual, expected), "If native scalar/nested result type and NULL condition");
             actual = constants.evaluate_constant(planning_node<c::CaseWhen>(c::CaseWhen::Branches{{conditions[i], literal}}));
-            check(d::Value::NotDistinctFrom(actual, expected), "CaseWhen implicit ELSE native typed NULL");
+            check(actual.type().EqualsIncludingCollation(expected.type()) && d::Value::NotDistinctFrom(actual, expected), "CaseWhen implicit ELSE native typed NULL");
         }
     }
     auto first = planning_node<c::AttributeReference>("c1", d::LogicalType::BOOLEAN);

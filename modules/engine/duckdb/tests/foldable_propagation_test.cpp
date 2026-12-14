@@ -188,9 +188,8 @@ void union_composition(Fixture &f){
     check(dynamic_cast<const c::AttributeReference *>((&*lp->project_list()[0])),"left Union branch retains its own dynamic n reference");
     auto constant=planning_cast<const c::Alias>(rp->project_list()[0]);check(constant&&constant->child()->fast_equals(*literal(d::Value("bar")))&&constant->expr_id()!=n->expr_id(),"SPARK25450 independent right Alias receives only right branch constant");
     Rows rows{{d::Value("left")},{d::Value(d::LogicalType::VARCHAR)},{d::Value("left")}};
-    auto left_answer=named_project({a},left),right_answer=named_project({bar},right);
-    check(execute_branch(f,named_project({lp->output()[0]},lp),left,rows)==execute_branch(f,left_answer,left,rows),"source Union batch left branch native Task values");
-    check(execute_branch(f,named_project({rp->output()[0]},rp),right,rows)==execute_branch(f,right_answer,right,rows),"source Union batch right branch native Task constants including NULL input");
+    check(execute_branch(f,named_project({lp->output()[0]},lp),left,rows)==std::vector<std::string>{"left","NULL","left"},"source Union batch left branch fixed native Task values");
+    check(execute_branch(f,named_project({rp->output()[0]},rp),right,rows)==std::vector<std::string>{"bar","bar","bar"},"source Union batch right branch fixed constants including NULL input");
 }
 void source_shapes(Fixture &f){
     auto one=planning_node<c::Alias>(number(1),"Y");auto lower=named_project({f.a,one,f.b},f.leaf);
@@ -281,13 +280,20 @@ void error_qualification(Fixture &f) {
 }
 void native_projection_filter(Fixture &f){
     Rows rows{{d::Value(d::LogicalType::INTEGER),1},{2,3},{2,3},{4,5}};
-    for(const auto &constant:c::Expression::Children{number(7),null(),planning_node<c::Coalesce>(c::Expression::Children{null(),number(7)})}){
-        auto named=planning_node<c::Alias>(constant,"constant");auto base=named_project({f.a,named},f.leaf);
+    const std::vector<std::pair<Expr,std::string>> cases{{number(7),"7"},{null(),"NULL"},
+        {planning_node<c::Coalesce>(c::Expression::Children{null(),number(7)}),"7"}};
+    for(const auto &item:cases){
+        auto named=planning_node<c::Alias>(item.first,"constant");auto base=named_project({f.a,named},f.leaf);
         auto filter=planning_node<c::Filter>(planning_node<c::IsNotNull>(named->to_attribute()),base);
         for(const Plan &child:std::vector<Plan>{base,filter}){
             auto original=named_project({named->to_attribute()},child);auto optimized=planning_node<Executor>()->execute(original);
             check(dynamic_cast<const c::Alias *>((&*static_cast<const c::Project &>(*optimized).project_list()[0])),"native projection case actually propagates foldable Alias");
-            for(bool empty:{false,true})check(execute_branch(f,original,f.leaf,empty?Rows{}:rows)==execute_branch(f,optimized,f.leaf,empty?Rows{}:rows),"foldable projection/filter native Task preserves NULL/duplicates/empty input");
+            for(bool empty:{false,true}){
+                const std::vector<std::string> expected(empty || (child==filter && item.second=="NULL") ? 0 : rows.size(),item.second);
+                check(execute_branch(f,original,f.leaf,empty?Rows{}:rows)==expected &&
+                      execute_branch(f,optimized,f.leaf,empty?Rows{}:rows)==expected,
+                      "foldable projection/filter matches fixed values, NULL/duplicates/empty input");
+            }
         }
     }
 }
@@ -299,7 +305,26 @@ void native_join(Fixture &f){
         auto joined=planning_node<c::Join>(lp,rp,type,equal(f,a,b),c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});c::Project::ProjectList outputs;for(auto &out:joined->output())outputs.push_back(out);auto original=named_project(outputs,joined);
         auto optimized=planning_node<Executor>()->execute(original);
         for(int mode=0;mode<3;++mode){const auto &ls=mode==1?Rows{}:lrows;const auto &rs=mode==2?Rows{}:rrows;
-            check(execute_task(f,original,left,right,ls,rs)==execute_task(f,optimized,left,right,ls,rs),"foldable propagation changed native Join NULL/duplicate/empty result bag");}
+            const auto left_sql=std::string("SELECT a,1::INTEGER AS lc FROM (VALUES (1::INTEGER),(2),(2),(NULL)) t(a)")+(mode==1?" WHERE false":"");
+            const auto right_sql=std::string("SELECT b,2::INTEGER AS rc FROM (VALUES (2::INTEGER),(3),(NULL)) t(b)")+(mode==2?" WHERE false":"");
+            const bool left_only=dynamic_cast<const c::LeftSemi *>(&*type) || dynamic_cast<const c::LeftAnti *>(&*type);
+            const std::string join_sql=dynamic_cast<const c::Inner *>(&*type)?"INNER JOIN":
+                dynamic_cast<const c::RightOuter *>(&*type)?"RIGHT JOIN":
+                dynamic_cast<const c::FullOuter *>(&*type)?"FULL OUTER JOIN":
+                dynamic_cast<const c::LeftSemi *>(&*type)?"SEMI JOIN":
+                dynamic_cast<const c::LeftAnti *>(&*type)?"ANTI JOIN":"LEFT JOIN";
+            // The fixed right fixture has at most one match per non-NULL key,
+            // so LEFT JOIN is also the independent oracle for LeftSingle here.
+            auto oracle=f.connection.Query("SELECT l.a,l.lc"+std::string(left_only?"":",r.b,r.rc")+
+                " FROM ("+left_sql+") l "+join_sql+" ("+right_sql+") r ON l.a=r.b");
+            oracle->Complete();if(oracle->HasError())oracle->ThrowError();
+            std::vector<std::string> expected;
+            for(d::idx_t row=0;row<oracle->RowCount();++row){std::string text;
+                for(d::idx_t col=0;col<oracle->ColumnCount();++col){if(col)text+='|';const auto cell=oracle->Collection().GetValue(col,row);text+=cell.IsNull()?"NULL":cell.ToString();}
+                expected.push_back(std::move(text));}
+            std::sort(expected.begin(),expected.end());
+            check(execute_task(f,original,left,right,ls,rs)==expected && execute_task(f,optimized,left,right,ls,rs)==expected,
+                "original and propagated native Join match independent SQL NULL/duplicate/empty result bag");}
 
     }
 }

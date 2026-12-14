@@ -300,8 +300,12 @@ void native_relation_cardinality() {
         const auto input=empty?"SELECT NULL::INTEGER a,NULL::INTEGER k WHERE FALSE":
             "SELECT * FROM (VALUES (1::INTEGER,1::INTEGER),(1,1),(NULL,2),(2,2)) t(a,k)";
         auto before=execute_phase(f,plan,input),after=execute_phase(f,rewritten,input);
-        check(before==after,"original and rewritten native phase rows agree including empty/global/grouped cardinality");
-        check(after.size()==(grouped?(empty?0U:2U):1U),"independent global/grouped empty cardinality expected");
+        const std::vector<std::string> expected = grouped
+            ? (empty ? std::vector<std::string>{} : filter
+                ? std::vector<std::string>{"1|2|", "2|1|"} : std::vector<std::string>{"1|0|", "2|0|"})
+            : std::vector<std::string>{!empty && filter ? "3|" : "0|"};
+        check(before==expected && after==expected,
+            "original and rewritten native phases independently match complete global/grouped COUNT results");
     }
 }
 void original_task_error_boundary() {

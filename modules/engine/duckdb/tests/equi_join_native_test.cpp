@@ -17,7 +17,7 @@ void domain(d::Connection&connection,const d::Value&sentinel,const std::vector<d
  auto access=c::CurrentAccess::get();using Native=c::QualifiedNative<d::Value>;
  auto defaults=c::DefaultLiteralFactory::make(access,c::qualify_native(sentinel),[](c::PlanningOwnerAccess &,const Native &value,const c::Expression::Ptr &e)->c::PlanningBorrow<const c::Literal>{return planning_node<c::Literal>(value.get(),e->type_annotations());});
  auto extracted=c::ExtractEquiJoinKeys::unapply(*logical,defaults);
- check(extracted && extracted->left_keys.size()==2,"actual extractor produces NULL-safe two-key shape");
+ check(extracted && extracted->left_keys.size()==2 && extracted->right_keys.size()==2,"actual extractor produces NULL-safe two-key shape");
  lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
  for(const auto&lv:values)for(const auto&rv:values){
   auto replace=[&](const c::Expression::Ptr&expression){return expression->transform_down([&](const c::Expression::Ptr&node)->std::optional<c::Expression::Ptr>{
