@@ -168,8 +168,8 @@ static int run_contract() {
             auto validator=make_node<ResolutionValidator>();
             validator->validate_plan(result->child());
             check(!result->analyzed(), "relation lookup must not certify analyzed status");
-            const auto hit = *rule->resolve_relation(input("t"));
-            check(tables->loads() == 1 && !(hit->output()[0]->expr_id() == result->child()->output()[0]->expr_id()), "rule helper retains source cache fresh IDs");
+            const auto hit = rule->resolve_relation(input("t")).value();
+            check(tables->loads() == 1 && !(hit->output().at(0)->expr_id() == result->child()->output().at(0)->expr_id()), "rule helper retains source cache fresh IDs");
             check(rule->apply(result) == result, "rule fixed point identity");
             // Spark 4.0.1 DataSourceResolver handles LogicalRelation, not DSv2.
             auto single_pass=make_node<Resolver>(manager);
@@ -194,8 +194,8 @@ static int run_contract() {
             const ColumnResolutionSettings columns{exact_names(), true};
             auto references=make_node<ResolveReferences>(manager,columns,PlanningBorrow<const CollationRulesRunner>{},false);
             const auto resolved_project = references->apply(result);
-            check(resolved_project->resolved() && resolved_project->output()[0]->data_type() == duckdb::LogicalType::INTEGER &&
-                  !resolved_project->output()[0]->nullable() && !resolved_project->analyzed(), "real table relation output binds Project in fixed-point rule components");
+            check(resolved_project->resolved() && resolved_project->output().at(0)->data_type() == duckdb::LogicalType::INTEGER &&
+                  !resolved_project->output().at(0)->nullable() && !resolved_project->analyzed(), "real table relation output binds Project in fixed-point rule components");
             auto project_validator=make_node<ResolutionValidator>();
             project_validator->validate_plan(resolved_project);
             auto access = CurrentAccess::get();
@@ -274,7 +274,7 @@ static int run_contract() {
             const auto view_alias = access.cast<const SubqueryAlias>(view_rule->apply(query_view));
             const auto expanded = view_alias ? access.cast<const View>(view_alias->child()) : PlanningBorrow<const View>{};
             check(bool(expanded) && expanded->resolved() && expanded->output().size() == 1 &&
-                expanded->output()[0]->name() == "saved_id", "expanded persistent view exposes its saved column name");
+                expanded->output().at(0)->name() == "saved_id", "expanded persistent view exposes its saved column name");
             check(AnalysisContext::get()->values().catalog_and_namespace.empty(), "view scope is restored");
             builtin->missing(false);
 

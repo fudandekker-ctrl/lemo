@@ -12,6 +12,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/transport/server.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/storage/hdfs_writer.hpp"
 #include "../../../../tests/rpc_fixture.hpp"
@@ -53,9 +54,18 @@ std::string diagnostic_line(const fs::path &root,const TaskIdentity &identity) {
     } while(std::chrono::steady_clock::now()<deadline);
     throw std::runtime_error("Worker terminal diagnostic missing");
 }
-template<class F> void rejects(F action) {
-    try {action();} catch(const std::exception &) {return;}
+template<class Error,class F> void rejects(F action,const char *expected) {
+    try {action();}
+    catch(const Error &error) {require(std::string(error.what())==expected,"action rejected for an unexpected reason");return;}
     throw std::runtime_error("invalid action accepted");
+}
+template<class F> void rejects_rpc(F action,const char *expected) {
+    try {action();}
+    catch(const RpcStatusError &error) {
+        require(error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT &&
+            error.status.error_message()==expected,"RPC rejected for an unexpected reason");return;
+    }
+    throw std::runtime_error("invalid RPC accepted");
 }
 Schema columns() {return {{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};}
 NativeTaskSource source(std::string identity="source@11") {return {1,std::move(identity),columns()};}
@@ -172,7 +182,44 @@ void native_writer_receipts(const fs::path &root, DuckDBExecutor &executor) {
         }
     }
 }
-void run(const fs::path &executable,const fs::path &root) {
+void cancel_before_launch_contract(NetworkClient &client,const Worker &worker,const RemoteTask &produce) {
+    auto pre_cancelled=produce;pre_cancelled.spec.identity.stage_id=31;
+    require(client.cancel(worker.incarnation,pre_cancelled.spec.identity),"early Task cancellation was dropped");
+    client.submit(worker.incarnation,pre_cancelled);
+    const auto cancelled_before_launch=await(worker,pre_cancelled.spec.identity);
+    require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
+        "cancel-before-launch executed or published the Attempt");
+}
+
+void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
+    if (cancel_only) {
+        Worker worker(executable,root/"worker");
+        NetworkClient client(worker.endpoint,1000);
+        auto fragment=compile("SELECT 42::BIGINT AS k",{},{{1,"k",{},false}});
+        auto request=task(root,"cancel-before-launch",31,std::move(fragment),{},{});
+        request.spec.input_ports.clear();
+        cancel_before_launch_contract(client,worker,request);
+        auto healthy=request;
+        healthy.spec.identity.stage_id=32;
+        client.submit(worker.incarnation,healthy);
+        const auto result=success(worker,healthy);
+        require(result.outputs.size()==1 && result.outputs.front().rows==1,
+            "pre-cancellation damaged an unrelated runnable Attempt");
+        const auto deadline=std::chrono::steady_clock::now()+5s;
+        while(!client.close_query(worker.incarnation,request.spec.identity.query_id)) {
+            require(std::chrono::steady_clock::now()<deadline,"pre-cancelled query did not close/drain");
+            std::this_thread::sleep_for(10ms);
+        }
+        bool closed=false;
+        try {client.submit(worker.incarnation,request);}
+        catch(const RpcStatusError &error) {
+            closed=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT &&
+                error.status.error_message()=="network protocol: query is closed";
+        }
+        require(closed,"closed query did not reject submission with its query fence");
+        require(client.health()==worker.incarnation,"Worker became unavailable after query close");
+        return;
+    }
     DuckDBExecutor oracle((root/"oracle-spill").string());
     native_writer_receipts(root,oracle);
     const auto a=root/"source-a.parquet",b=root/"source-b.parquet";
@@ -262,7 +309,7 @@ void run(const fs::path &executable,const fs::path &root) {
     auto produced=success(first,produce);
     require(produced.outputs[0].rows>2048,"native producer did not cross chunk boundaries");
     auto conflicting=produce;conflicting.spec.native_fragment->sources[0].identity="another-identity";
-    rejects([&]{left.submit(first.incarnation,conflicting);});
+    rejects_rpc([&]{left.submit(first.incarnation,conflicting);},"network protocol: same attempt submitted with different payload");
     {
         auto regional=produce;regional.spec.identity.stage_id=70;
         const auto leaf=*regional.spec.native_fragment;
@@ -302,9 +349,9 @@ void run(const fs::path &executable,const fs::path &root) {
         shared.spec.native_fragment.reset();
         left.submit(first.incarnation,shared);success(first,shared);
         auto changed=regional;changed.spec.inputs.front().uri="file://"+b.string();
-        rejects([&]{left.submit(first.incarnation,changed);});
+        rejects_rpc([&]{left.submit(first.incarnation,changed);},"network protocol: same attempt submitted with different payload");
         auto invalid=regional;invalid.spec.identity.stage_id=71;invalid.spec.input_ports[0].inputs.push_back(10000);
-        rejects([&]{left.submit(first.incarnation,invalid);});
+        rejects<std::runtime_error>([&]{left.submit(first.incarnation,invalid);},"task protocol: native input coverage/overlap");
         const auto replay=left.status(first.incarnation,regional.spec.identity);
         require(replay.state=="succeeded" && replay.executions==1,"region replay or rejection restarted the Attempt");
     }
@@ -328,7 +375,7 @@ void run(const fs::path &executable,const fs::path &root) {
     const auto local_file=root/"local-result.parquet";
     left.download(key(local_result),local_result.outputs[0].bytes,local_file);
     auto wrong=consumed;wrong.identity.attempt_id++;
-    rejects([&]{validate_result_layout(consume.spec,wrong);});
+    rejects<std::runtime_error>([&]{validate_result_layout(consume.spec,wrong);},"task protocol: result identity mismatch");
     const auto downloaded=root/"result.parquet";
     right.download(key(consumed),consumed.outputs[0].bytes,downloaded);
     const auto input="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
@@ -341,6 +388,12 @@ void run(const fs::path &executable,const fs::path &root) {
         ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
         sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(local_file.string())+"))) differences")==0,
         "local and remote memory Shuffle inputs changed row values");
+    for(const auto &path:{downloaded,local_file}) {
+        require(scalar(oracle,"SELECT count(*) FROM (SELECT renamed,lag(renamed) OVER(ORDER BY file_row_number) previous "
+            "FROM read_parquet("+sql_string(path.string())+",file_row_number=true)) ordered "
+            "WHERE previous IS NOT NULL AND (renamed IS NULL OR renamed<previous)")==0,
+            "native consumer lost ORDER BY renamed NULLS FIRST");
+    }
     {
         // Two distinct selected artifacts (plus a repeated logical input) pass
         // through actual multi-file binding, footer validation and native scan.
@@ -404,6 +457,12 @@ void run(const fs::path &executable,const fs::path &root) {
         const auto windowed_file=root/"windowed-result.parquet";
         disk.download(key(windowed_result),windowed_result.outputs[0].bytes,windowed_file);
         const auto repeated="read_parquet(["+sql_string(downloaded.string())+","+sql_string(downloaded.string())+","+sql_string(downloaded.string())+"])";
+        const auto memory_file=root/"memory-shared-result.parquet";
+        right.download(key(memory_shared_result),memory_shared_result.outputs[0].bytes,memory_file);
+        require(scalar(oracle,"SELECT count(*)::BIGINT FROM ((SELECT * FROM read_parquet("+sql_string(memory_file.string())+
+            ") EXCEPT ALL SELECT * FROM "+repeated+") UNION ALL (SELECT * FROM "+repeated+
+            " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(memory_file.string())+"))) differences")==0,
+            "memory aliases changed repeated values, NULLs or duplicates");
         require(scalar(oracle,"SELECT count(*)::BIGINT FROM ((SELECT * FROM read_parquet("+sql_string(windowed_file.string())+
             ") EXCEPT ALL SELECT * FROM "+repeated+") UNION ALL (SELECT * FROM "+repeated+
             " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(windowed_file.string())+"))) differences")==0,
@@ -420,7 +479,7 @@ void run(const fs::path &executable,const fs::path &root) {
     bad.registration="unmanaged-registration";
     right.submit(second.incarnation,bad);auto failed=await(second,bad.spec.identity);
     require(failed.state=="failed" && !failed.result,"bad native payload published a result");
-    rejects([&]{right.download(remote_task_key(bad.spec.identity)+"-port-0-part-0",1,root/"bad-result");});
+    rejects<NetworkError>([&]{right.download(remote_task_key(bad.spec.identity)+"-port-0-part-0",1,root/"bad-result");},"unknown or retired artifact");
     const auto failed_key=remote_task_key(bad.spec.identity);
     const auto session_root=second.root/("session-"+second.incarnation);
     const auto cleanup_deadline=std::chrono::steady_clock::now()+5s;
@@ -519,12 +578,7 @@ void run(const fs::path &executable,const fs::path &root) {
 
     // Like Spark killMarks, cancellation arriving before launch must survive
     // until the matching Attempt is admitted, without running its computation.
-    auto pre_cancelled=produce;pre_cancelled.spec.identity.stage_id=31;
-    require(right.cancel(second.incarnation,pre_cancelled.spec.identity),"early Task cancellation was dropped");
-    right.submit(second.incarnation,pre_cancelled);
-    const auto cancelled_before_launch=await(second,pre_cancelled.spec.identity);
-    require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
-        "cancel-before-launch executed or published the Attempt");
+    cancel_before_launch_contract(right,second,produce);
 
     // Completed receipts must not exhaust execution admission. Pre-cancelled
     // tasks exercise the real replay/status paths without executing thousands
@@ -547,7 +601,7 @@ void run(const fs::path &executable,const fs::path &root) {
     require(old_receipt.state=="cancelled" && old_receipt.executions==0 && !old_receipt.result,
         "artifact cleanup lost replay receipt or restarted an old Attempt");
     auto changed_receipt=receipt;changed_receipt.spec.output_directory=root/"changed-receipt";
-    rejects([&]{right.submit(second.incarnation,changed_receipt);});
+    rejects_rpc([&]{right.submit(second.incarnation,changed_receipt);},"network protocol: same attempt submitted with different payload");
     right.submit(second.incarnation,consume);
     const auto old_success=right.status(second.incarnation,consume.spec.identity);
     require(old_success.state=="succeeded" && old_success.executions==1 && old_success.result &&
@@ -562,8 +616,8 @@ void run(const fs::path &executable,const fs::path &root) {
         require(std::chrono::steady_clock::now()<receipt_close_deadline,"receipt query did not drain");
         std::this_thread::sleep_for(10ms);
     }
-    rejects([&]{right.status(second.incarnation,receipt.spec.identity);});
-    rejects([&]{right.submit(second.incarnation,receipt);});
+    rejects<NetworkError>([&]{right.status(second.incarnation,receipt.spec.identity);},"unknown task attempt");
+    rejects_rpc([&]{right.submit(second.incarnation,receipt);},"network protocol: query is closed");
 
     // Same port, different source identities, same shared Worker database and concurrent task connections.
     auto another_source=source("other-source@19");
@@ -573,6 +627,13 @@ void run(const fs::path &executable,const fs::path &root) {
     right.submit(second.incarnation,one);right.submit(second.incarnation,two);
     success(second,one);auto two_result=success(second,two);
     require(two_result.outputs[0].rows==12002,"concurrent connection source contracts interfered");
+    const auto second_source_file=root/"second-source-result.parquet";
+    right.download(key(two_result),two_result.outputs[0].bytes,second_source_file);
+    const auto second_source_actual="SELECT * FROM read_parquet("+sql_string(second_source_file.string())+")";
+    const auto second_source_expected="SELECT * FROM "+input;
+    require(scalar(oracle,"SELECT count(*)::BIGINT FROM (("+second_source_actual+" EXCEPT ALL "+second_source_expected+
+        ") UNION ALL ("+second_source_expected+" EXCEPT ALL "+second_source_actual+")) differences")==0,
+        "concurrent source identity changed complete values, NULLs or duplicates");
 
     // DuckDB 2.0.0 LambdaExecuteInfo reads the execution ClientContext: the
     // same input-dependent lambda index is zero in SPARK and one in NONE.
@@ -636,9 +697,11 @@ void run(const fs::path &executable,const fs::path &root) {
         require(std::chrono::steady_clock::now()<closing_deadline,"native query did not close/drain");
         std::this_thread::sleep_for(10ms);
     }
-    rejects([&]{left.submit(first.incarnation,produce);});
-    rejects([&]{right.download(key(consumed),consumed.outputs[0].bytes,root/"closed-result");});
-    rejects([&]{right.submit(second.incarnation,produce);});
+    rejects_rpc([&]{left.submit(first.incarnation,produce);},"network protocol: query is closed");
+    rejects<NetworkError>([&]{right.download(key(consumed),consumed.outputs[0].bytes,root/"closed-result");},"unknown or retired artifact");
+    rejects_rpc([&]{right.submit(second.incarnation,produce);},"network protocol: query is closed");
+    require(left.health()==first.incarnation && right.health()==second.incarnation,
+        "query rejection or cleanup made a Worker unavailable");
     std::cout<<"PASS two native Worker processes, exchange files, deduplication, failure/retry, connection isolation and cancel\n";
 }
 } // namespace
@@ -652,11 +715,15 @@ int main(int argc,char **argv) {
             server.wait();return 0;
         } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
     }
-    const auto root=fs::temp_directory_path()/("lemo-native-network-"+std::to_string(getpid()));
+    fs::path root;
     try {
-        require(fs::create_directory(root),"fresh native network directory required");
-        require(argc==1,"unknown native Worker contract arguments");
-        run(fs::canonical(argv[0]),root);
+        const bool cancel_only=argc==2 && std::string(argv[1])=="--cancel-before-launch";
+        require(argc==1 || cancel_only,"unknown native Worker contract arguments");
+        auto pattern=(fs::temp_directory_path()/"lemo-native-network-XXXXXX").string();
+        const auto created=::mkdtemp(pattern.data());
+        require(created!=nullptr,"cannot create native Worker contract directory");
+        root=created;
+        run(fs::canonical(argv[0]),root,cancel_only);
         fs::remove_all(root);return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<"; evidence: "<<root<<'\n';return 1;}
 }

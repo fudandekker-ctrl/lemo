@@ -126,6 +126,10 @@ void static_sources() {
     const auto &all = m::source::StaticSources::all_sources();
     auto codegen = m::source::CodegenMetrics::instance();
     auto hive = m::source::HiveCatalogMetrics::instance();
+    struct ResetHiveCounters {
+        std::shared_ptr<m::source::HiveCatalogMetrics> hive;
+        ~ResetHiveCounters() { hive->reset(); }
+    } reset_hive{hive};
     check(all.size() == 2 && all[0] == codegen && all[1] == hive &&
         &all == &m::source::StaticSources::all_sources(), "fixed source singleton order and identity");
     check(codegen->source_name() == "CodeGenerator" && hive->source_name() == "HiveExternalCatalog" &&
@@ -306,10 +310,11 @@ void callback_releases_last_external_system_owner() {
     auto conf = configuration(); add_sink(conf, "one", "one"); add_sink(conf, "two", "two");
     auto loader = std::make_shared<Loader>();
     bool destroyed = false, destroyed_after_clear = false, later_sink_while_alive = false;
+    std::shared_ptr<m::MetricRegistry> registry;
     auto system = std::make_shared<System>("worker", conf, loader);
     std::weak_ptr<System> weak = system;
     Probe::omit_servlet(*system); system->start(false);
-    auto registry = Probe::registry(*system);
+    registry = Probe::registry(*system);
     auto counter = registry->counter("owned.until.stop");
     system->on_destroy = [&] {
         destroyed = true;
@@ -343,8 +348,9 @@ struct ReleasingSource final : m::source::Source {
     const std::shared_ptr<m::MetricRegistry> registry = std::make_shared<m::MetricRegistry>();
 };
 void source_argument_owns_original_object_across_getter() {
-    System system("worker", configuration());
     bool destroyed = false;
+    bool removed_destroyed = false;
+    System system("worker", configuration());
     auto concrete = std::make_shared<ReleasingSource>(destroyed);
     std::shared_ptr<m::source::Source> source = concrete;
     std::weak_ptr<m::source::Source> weak = source;
@@ -359,7 +365,6 @@ void source_argument_owns_original_object_across_getter() {
     check(registry_name == "released" && !source && weak.expired() && destroyed,
         "naming parameter releases original source after the completed call expression");
 
-    bool removed_destroyed = false;
     auto removed_concrete = std::make_shared<ReleasingSource>(removed_destroyed);
     std::shared_ptr<m::source::Source> removed = removed_concrete;
     std::weak_ptr<m::source::Source> removed_weak = removed;

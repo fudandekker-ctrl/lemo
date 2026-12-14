@@ -72,7 +72,7 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Verification and delivery
 
-- 新增或迁移 UT、IT、E2E 时，按[测试新增与验收流程](docs/testing/README.md#test-contribution)完成分层、具名用例、注册、自检和评审。
+- 新增、修改或核查 UT、IT、E2E 时，遵循[三层验收标准](docs/testing/README.md#test-layer-standards)、[分层原则](docs/testing/README.md#按边界分层)及[通用用例要求](docs/testing/README.md#case-design-requirements)；新增或迁移再按[测试新增与验收流程](docs/testing/README.md#test-contribution)完成具名用例、注册、自检和评审。标准正文只在测试规范维护；静态符合性与运行验证分别报告。
 
 - 远端准备与测试沿用正式入口已有的 workspace、源码同步和容器生命周期管理。先核实已有复用能力；缺少模式时按授权扩展原入口，不为提速另写临时 SSH/Docker 编排。执行前说明使用的入口、复用依据和运行阶段。
 

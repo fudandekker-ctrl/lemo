@@ -61,8 +61,8 @@ void policy_and_output() {
     check(make<InlineCTE>()->apply(with(r,{d})) == d->child(), "equal outputSet uses source direct-child path");
     auto target = cast<const CTERelationRef>(r->new_instance());
     auto p = cast<const Project>(make<InlineCTE>()->apply(with(target,{d})));
-    check(p && p->output()[0]->expr_id()==target->output()[0]->expr_id(), "different outputSet projects target ExprId");
-    check(p->child()->output()[0]->expr_id()!=d->output()[0]->expr_id(), "different outputSet uses real self-join deduplication");
+    check(p && p->output().at(0)->expr_id()==target->output().at(0)->expr_id(), "different outputSet projects target ExprId");
+    check(p->child()->output().at(0)->expr_id()!=d->output().at(0)->expr_id(), "different outputSet uses real self-join deduplication");
     auto fenced=make<CTERelationDef>(d->child(),CTERelationDef::new_id(),
         std::optional<CTERelationDef::OriginalPlanWithPredicates>{},false,true);
     for(bool force:{false,true}) {
@@ -72,7 +72,7 @@ void policy_and_output() {
         check(make<InlineCTE>(force)->apply(multiple)->fast_equals(*multiple),"PG materialization fence survives deterministic multiple use");
     }
     const auto copied=cast<const CTERelationDef>(fenced->with_new_children({d->child()}));
-    check(copied->materialized() && copied->json_fields().back().second=="true","CTE copies and JSON retain the semantic fence");
+    check(copied->materialized() && !copied->json_fields().empty() && copied->json_fields().back().first=="materialized" && copied->json_fields().back().second=="true","CTE copies and JSON retain the semantic fence");
     auto random = definition(true);
     auto twice = with(make<Except>(cte_ref(random),cte_ref(random),true),{random});
     check(make<InlineCTE>()->apply(twice)->fast_equals(*twice), "multiply referenced nondeterministic CTE remains shared");
@@ -94,7 +94,7 @@ void reference_counts() {
     check(!contains_cte(make<InlineCTE>()->apply(repeated)), "SPARK-49816 repeated self-contained WithCTE clears container dependency");
     auto dangling = with(make<OneRowRelation>(),{r1,r2});
     auto kept = cast<const WithCTE>(make<InlineCTE>(true,true)->apply(dangling));
-    check(kept && kept->cte_defs()[0]==r1 && kept->cte_defs()[1]==r2, "keepDangling preserves original definitions without rewriting child");
+    check(kept && kept->cte_defs().at(0)==r1 && kept->cte_defs().at(1)==r2, "keepDangling preserves original definitions without rewriting child");
     check(!contains_cte(make<InlineCTE>()->apply(dangling)), "default removes dangling definition chain");
 }
 void subqueries_and_recursion() {
@@ -105,11 +105,11 @@ void subqueries_and_recursion() {
     check(exists && exists->plan()==d->child() && !contains_cte(result), "reference counts and rewrites traverse expression subplans");
     auto wrapped = make<Subquery>(with(cte_ref(d),{d}),true);
     check(make<InlineCTE>(true,true)->apply(wrapped)==wrapped, "root Subquery prevents independent CTE processing");
-    auto expression = make<Exists>(cte_ref(d),Expression::Children{d->output()[0]});
+    auto expression = make<Exists>(cte_ref(d),Expression::Children{d->output().at(0)});
     auto from = Subquery::from_expression(*expression);
     check(from->child()==expression->plan() && from->correlated(), "Subquery factory derives correlation from expression");
     check(from->output()==expression->plan()->output() && from->clone()->fast_equals(*from), "wrapper output and clone preserve contract");
-    auto a = d->output()[0]; auto id = CTERelationDef::new_id();
+    auto a = d->output().at(0); auto id = CTERelationDef::new_id();
     auto loop_ref = make<UnionLoopRef>(id,LogicalPlan::Attributes{a},false);
     auto recursive = make<CTERelationDef>(loop_ref,id);
     auto multiple = with(make<Union>(LogicalPlan::Children{cte_ref(recursive),cte_ref(recursive)}),{recursive});

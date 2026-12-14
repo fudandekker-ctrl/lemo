@@ -5,7 +5,7 @@ import subprocess
 from spark_sql_cluster_fixture import start
 
 
-def prepare_insert(binary, root, children):
+def prepare_insert(binary, root, children, *, shared_cases=()):
     warehouse = root / 'warehouse'
     warehouse.mkdir()
     catalog = start(binary, root, children, 'catalog', 'catalog-serve', '127.0.0.1:0', root/'catalog.sqlite', root/'catalog')
@@ -16,11 +16,21 @@ def prepare_insert(binary, root, children):
         'event_times': '2 11 "user_id" 5 0 0 0 29 "event_time" 13 0 0 1\n',
         'money': '2 11 "source_amount" 0 0 0 0 29 "rounded" 1 4 2 1\n',
     }
+    # Physical names are distinct; SQL uses the original names in a case namespace.
+    original_schemas = dict(table_schemas)
+    if shared_cases:
+        table_schemas = {}
+    for case in shared_cases:
+        for table, columns in original_schemas.items():
+            table_schemas[f'shared_{case}__{table}'] = columns
     for table, columns in table_schemas.items():
         schema.write_text(columns)
         subprocess.run([str(binary), 'internal-create', catalog, str(warehouse), table,
                         f'create-{table}', str(schema)], check=True, capture_output=True, text=True, timeout=15)
-    table_args = tuple(arg for table in table_schemas for arg in ('--internal-table', f'{table}={table}'))
+    aliases = {} if shared_cases else {table: table for table in original_schemas}
+    aliases.update({f'shared_{case}.{table}': f'shared_{case}__{table}'
+                    for case in shared_cases for table in original_schemas})
+    table_args = tuple(arg for alias, table in aliases.items() for arg in ('--internal-table', f'{alias}={table}'))
     extra_sources = ('--catalog', catalog, '--internal-warehouse', warehouse,
                      *table_args)
     return table_schemas, extra_sources

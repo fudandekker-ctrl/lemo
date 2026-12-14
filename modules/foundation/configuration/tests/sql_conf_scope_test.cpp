@@ -38,6 +38,9 @@ public:
     bool scheduler = false, testing = true;
     mutable int probes = 0, testing_probes = 0;
 };
+struct ResetGetter {
+    ~ResetGetter() { SQLConf::set_sql_conf_getter([] { return SQLConf::get_fallback_conf(); }); }
+};
 class Helper final : public lemo::catalyst::SQLConfHelper {
 public:
     using SQLConfHelper::with_sql_conf;
@@ -45,7 +48,7 @@ public:
 void task_contracts() {
     check(!SQLConf::testing_mode(), "missing host is an unknown testing fact, not false");
     rejects([] { SQLConf::get(); }, "observation host unavailable");
-    // The original first SQLConf::get above initializes the companion without a host.
+    // The executable fixture initializes the module without a host.
     // Its full-validation default must stay unverified for this process.
     auto unhosted = std::make_shared<SQLConf>();
     const auto &fields = SQLConfModule::get();
@@ -140,7 +143,7 @@ void readonly_batch_monitor() {
     struct Probe {
         std::mutex mutex;
         std::condition_variable changed;
-        bool entered = false, writer_ready = false, finished = false, completed_during_validation = false;
+        bool entered = false, writer_ready = false, finished = false, completed_during_validation = false, stopping = false;
         std::string observed;
     };
     auto probe = std::make_shared<Probe>();
@@ -150,7 +153,8 @@ void readonly_batch_monitor() {
         probe->observed = properties->get_property("held").value(); // Same-thread monitor reentry.
         std::unique_lock<std::mutex> lock(probe->mutex);
         probe->entered = true; probe->changed.notify_all();
-        probe->changed.wait(lock, [&] { return probe->writer_ready; });
+        check(probe->changed.wait_for(lock, std::chrono::seconds(2), [&] { return probe->writer_ready || probe->stopping; }) &&
+            probe->writer_ready, "readonly batch writer did not become ready before deadline");
         probe->completed_during_validation = probe->changed.wait_for(lock, std::chrono::milliseconds(50), [&] { return probe->finished; });
         return value;
     }).create_optional();
@@ -160,15 +164,25 @@ void readonly_batch_monitor() {
     std::thread writer([probe, properties] {
         {
             std::unique_lock<std::mutex> lock(probe->mutex);
-            probe->changed.wait(lock, [&] { return probe->entered; });
+            if (!probe->changed.wait_for(lock, std::chrono::seconds(2), [&] { return probe->entered || probe->stopping; }) ||
+                probe->stopping) return;
             probe->writer_ready = true; probe->changed.notify_all();
         }
         properties->set_property("held", "after");
         std::lock_guard<std::mutex> lock(probe->mutex);
         probe->finished = true; probe->changed.notify_all();
     });
+    struct StopWriter {
+        std::shared_ptr<Probe> probe;
+        std::thread &writer;
+        ~StopWriter() {
+            { std::lock_guard<std::mutex> lock(probe->mutex);probe->stopping = true;probe->changed.notify_all(); }
+            if (writer.joinable()) writer.join();
+        }
+    } stop_writer{probe, writer};
     std::exception_ptr error;
     try { conf.set_conf(SQLConf::Entries{{entry->key, "1"}}); } catch (...) { error = std::current_exception(); }
+    { std::lock_guard<std::mutex> lock(probe->mutex);probe->stopping = true;probe->changed.notify_all(); }
     writer.join();
     check(error && !probe->completed_during_validation && probe->observed == "before" &&
         properties->get_property("held") == "after", "readonly batch converter holds the actual Task properties monitor until rejection");
@@ -213,6 +227,7 @@ void scope_and_host_contracts(const std::shared_ptr<Runtime> &runtime) {
     if (thread_error) std::rethrow_exception(thread_error);
     check(fallback->get_conf_string("thread") == "main", "thread mutation does not leak");
     bool stopped = false;
+    ResetGetter reset_getter;
     SQLConf::set_sql_conf_getter([&] { return stopped ? SQLConf::get_fallback_conf() : outer; });
     check(SQLConf::get() == outer, "dynamic host getter consumes active query identity");
     stopped = true;
@@ -255,6 +270,7 @@ protected:
     }
 };
 void ownable_existing_scopes() {
+    SQLConf::set_runtime(std::make_shared<Runtime>());
     static_assert(!std::is_copy_constructible_v<SQLConf::ExistingScope> && !std::is_move_constructible_v<SQLConf::ExistingScope>);
     static_assert(!std::is_copy_assignable_v<SQLConf::ExistingScope> && !std::is_move_assignable_v<SQLConf::ExistingScope>);
     const auto prior = SQLConf::get();
@@ -292,6 +308,7 @@ void ownable_existing_scopes() {
     check(weak.expired(), "scope exit releases the query configuration without a cycle");
 }
 void helper_contracts() {
+    SQLConf::set_runtime(std::make_shared<Runtime>());
     Helper helper;
     auto conf = std::make_shared<SQLConf>();
     auto stat = SQLConf::build_static_conf("spark.sql.scope.static")->string_conf().create_with_default("default");
@@ -321,6 +338,7 @@ void helper_contracts() {
         rejects([&] { helper.with_sql_conf({{"restore", "new"}}, [&] { failing->fail = true; throw std::runtime_error("body-failure"); }); }, "restore-failure");
         check(failing->attempts == 1, "throwing finally runs once and replaces pending body exception");
     });
+    ResetGetter reset_getter;
     SQLConf::set_sql_conf_getter([] { return SQLConf::Ptr{}; });
     rejects([&] { helper.with_sql_conf({}, [] {}); }, "null SQLConf");
     SQLConf::set_sql_conf_getter([] { return SQLConf::get_fallback_conf(); });
@@ -383,5 +401,15 @@ TEST(SqlConfScope, HelperContracts) {
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
+    // Freeze the intentionally unknown module default before any case installs a host.
+    (void)SQLConfModule::get();
+    if (argc == 2 && std::string(argv[1]) == "--unhosted") {
+        testing::GTEST_FLAG(filter) = "SqlConfScope.TaskContracts";
+    } else if (argc != 1) {
+        return 1;
+    } else if (testing::GTEST_FLAG(filter) == "*") {
+        // This case needs process-initial host absence, unlike the hosted cases.
+        testing::GTEST_FLAG(filter) = "*-SqlConfScope.TaskContracts";
+    }
     return RUN_ALL_TESTS();
 }

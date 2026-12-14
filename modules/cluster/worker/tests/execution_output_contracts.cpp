@@ -3,6 +3,7 @@
 #include <atomic>
 #include <array>
 #include <thread>
+#include <duckdb/common/exception.hpp>
 
 namespace lemo::test::worker_contracts {
 namespace {
@@ -74,9 +75,9 @@ void text_partition_footer_contract(lemo::DuckDBExecutor &executor, const std::f
 }
 
 void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path &directory,
-    lemo::PartitionWriteMode mode) {
+    lemo::PartitionWriteMode mode, bool routing_only) {
     using namespace lemo;
-    if (mode == PartitionWriteMode::Immediate) text_partition_footer_contract(executor, directory);
+    if (!routing_only && mode == PartitionWriteMode::Immediate) text_partition_footer_contract(executor, directory);
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
         {5,"b",{TypeKind::Boolean},true}, {6,"i",{TypeKind::Integer},true},{7,"small",{TypeKind::SmallInt},true},{8,"f",{TypeKind::Float},true},{9,"uuid",{TypeKind::Uuid},true},{10,"blob",{TypeKind::Blob},true},{11,"ts",{TypeKind::Timestamp},true},{12,"tm",{TypeKind::Time},true},{13,"tz",{TypeKind::TimestampTz},true},{14,"i8",{TypeKind::TinyInt},true},{15,"u8",{TypeKind::UTinyInt},true},{16,"u16",{TypeKind::USmallInt},true},{17,"u32",{TypeKind::UInteger},true},{18,"u64",{TypeKind::UBigInt},true},{19,"dbl",{TypeKind::Double},true}};
@@ -94,6 +95,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key),false,false,mode,{},std::nullopt,false,{},count>1);
         executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         const auto outputs=writer.finish();
+        require(outputs.size()==count,"writer returned an incomplete bucket manifest");
         uint64_t total=0;
         for (size_t bucket=0;bucket<count;++bucket) {
             const auto actual="SELECT * FROM read_parquet("+sql_string(paths[bucket].string())+")";
@@ -108,6 +110,7 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
         }
         require(total==6000,"writer lost or duplicated rows across batches");
     }
+    if (routing_only) return;
     // The identical DuckDB typed batches must remain valid Parquet payloads
     // when the producer stores bytes without creating any bucket files.
     {
@@ -307,7 +310,10 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
                 ParquetOutputWriter bad(executor,{{1,"p",{},true}},{path,directory/"invalid-range-1.parquet"},0,false,true);
                 executor.query("SELECT p FROM (VALUES (0::BIGINT),("+std::string(invalid)+")) t(p)",
                     [&](duckdb_data_chunk chunk) {bad.append(chunk);return true;});
-            } catch (const std::invalid_argument &) {failed=true;}
+            } catch (const std::invalid_argument &error) {
+                failed=std::string(error.what())==(std::string(invalid)=="NULL::BIGINT" ?
+                    "range bucket must be non-NULL BIGINT" : "partition ID outside layout");
+            }
             require(failed && !std::filesystem::exists(path),"invalid Range batch wrote a partial bucket");
         }
     }
@@ -318,8 +324,10 @@ void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path
             {directory/"partial-writer.parquet",directory/"absent"/"failure.parquet"},0);
         executor.query("SELECT i::BIGINT k FROM range(100) t(i)",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
         writer.finish();
-    } catch (const std::exception &) {rejected=true;}
-    require(rejected && executor.query("SELECT 42").rows==1,"writer I/O failure damaged compute connection");
+    } catch (const duckdb::IOException &error) {
+        rejected=std::string(error.what()).find((directory/"absent"/"failure.parquet").string())!=std::string::npos;
+    }
+    require(rejected && executor.query("SELECT 42").rows==1,"writer I/O failure lost its path or damaged compute connection");
     DuckDBExecutor stopped((directory/"cancel-spill").string());
     {
         ParquetOutputWriter writer(stopped,{{1,"k",{},true}},{directory/"cancelled-writer.parquet"});
@@ -353,7 +361,7 @@ void block_store_contract(const std::filesystem::path &directory) {
         auto sink=store.create("test");sink->append(payload.data(),payload.size());
         require(store.memory_used()==2*65536 && store.disk_used()==0,"memory append did not reserve physical pages");
         auto block=sink->seal();require(contents(block)==payload,"sealed memory bytes changed");
-        bool invalid=false;try{sink->append("x",1);}catch(const std::exception &){invalid=true;}
+        bool invalid=false;try{sink->append("x",1);}catch(const std::invalid_argument &error){invalid=std::string(error.what())=="invalid Shuffle block append";}
         require(invalid,"sealed Shuffle block accepted mutation");
         store.request_spill();store.wait_idle();
         require(contents(block)==payload && store.memory_used()==0 && store.disk_used()==payload.size(),
@@ -372,12 +380,12 @@ void block_store_contract(const std::filesystem::path &directory) {
         ShuffleBlockStore store(directory/"limited",0,10);
         bool rejected=false;
         try{auto sink=store.create("oversize");sink->append(payload.data(),payload.size());}
-        catch(const std::exception &){rejected=true;}
+        catch(const std::runtime_error &error){rejected=std::string(error.what())=="Shuffle spill budget exhausted or sealed";}
         require(rejected && store.disk_used()==0,"failed spill exceeded or leaked disk budget");
         auto sink=store.create("failed-output");sink->append("ok",2);
-        rejected=false;try{sink->append(payload.data(),payload.size());}catch(const std::exception &){rejected=true;}
+        rejected=false;try{sink->append(payload.data(),payload.size());}catch(const std::runtime_error &error){rejected=std::string(error.what())=="Shuffle spill budget exhausted or sealed";}
         require(rejected,"disk pressure did not reject the append");
-        rejected=false;try{sink->seal();}catch(const std::exception &){rejected=true;}
+        rejected=false;try{sink->seal();}catch(const std::logic_error &error){rejected=std::string(error.what())=="Shuffle sink sealed or failed";}
         require(rejected,"failed output could publish partial encoded bytes");
         sink.reset();require(store.disk_used()==0,"failed unsealed output retained disk quota");
     }
@@ -396,11 +404,10 @@ void block_store_contract(const std::filesystem::path &directory) {
     {
         ShuffleBlockStore store(directory/"readers",1024*1024,8*1024*1024);
         auto sink=store.create("concurrent");sink->append(payload.data(),payload.size());auto block=sink->seal();
-        std::atomic<bool> failed{false};
-        std::thread reader([&] {try{for(unsigned i=0;i<100;++i)if(contents(block)!=payload)failed=true;}
-            catch(...){failed=true;}});
-        store.request_spill();store.wait_idle();reader.join();
-        require(!failed && contents(block)==payload,"reader raced with memory-to-disk migration");
+        auto reader=std::async(std::launch::async,[&] {for(unsigned i=0;i<100;++i)
+            require(contents(block)==payload,"concurrent Shuffle reader changed payload");});
+        store.request_spill();store.wait_idle();reader.get();
+        require(contents(block)==payload,"reader raced with memory-to-disk migration");
     }
     {
         const auto root=directory/"delete-retry";
@@ -470,7 +477,7 @@ void block_store_contract(const std::filesystem::path &directory) {
         ShuffleBlockStore store(root,0,1024*1024);
         auto sink=store.create("truncated");sink->append(payload.data(),payload.size());auto block=sink->seal();
         const auto path=fs::directory_iterator(root)->path();fs::resize_file(path,payload.size()-1);
-        char value='k';bool rejected=false;try{block->read(0,&value,1);}catch(const std::exception &){rejected=true;}
+        char value='k';bool rejected=false;try{block->read(0,&value,1);}catch(const std::runtime_error &error){rejected=std::string(error.what())=="immutable Shuffle spill identity or size changed";}
         require(rejected && value=='k',"truncated spill returned bytes before identity validation");
         block.reset();require(store.disk_used()==0,"truncated spill retained quota after final reader");
     }
@@ -484,7 +491,8 @@ void block_store_contract(const std::filesystem::path &directory) {
             {std::ofstream output(replacement,std::ios::binary);output<<std::string(payload.size(),'z');}
             fs::rename(replacement,path);
         } else {std::fstream output(path,std::ios::binary|std::ios::in|std::ios::out);output.put('z');}
-        bool rejected=false;try{contents(block);}catch(const std::exception &){rejected=true;}
+        bool rejected=false;try{contents(block);}catch(const std::runtime_error &error){rejected=std::string(error.what())==
+            (replace ? "immutable Shuffle spill identity or size changed" : "Shuffle spill checksum differs");}
         require(rejected,"managed spill accepted replacement or equal-length mutation");
     }
     {
@@ -496,7 +504,7 @@ void block_store_contract(const std::filesystem::path &directory) {
             stale=store.create("unpublished");stale->append("u",1);store.request_spill();
         }
         require(contents(block)==payload,"store shutdown invalidated a retained immutable reader");
-        bool rejected=false;try{stale->append("x",1);}catch(const std::exception &){rejected=true;}
+        bool rejected=false;try{stale->append("x",1);}catch(const std::runtime_error &error){rejected=std::string(error.what())=="Shuffle store stopping";}
         require(rejected,"store shutdown accepted a new output append");
     }
 }

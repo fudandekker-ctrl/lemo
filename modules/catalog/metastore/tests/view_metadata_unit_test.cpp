@@ -89,19 +89,23 @@ TEST(ViewMetadataUnit, ReadFailuresPropagateAndAlwaysCloseAfterReadAttempt) {
     for (const auto &stage : {"input", "size", "open", "read", "input-close"}) {
         SCOPED_TRACE(stage); lemo::test::IcebergMemoryIO io; io.state->files["/fixed"] = take(view().Serialize()); io.state->failures.insert(stage);
         const auto result = ViewMetadata::Read(io, "/fixed"); ASSERT_FALSE(result); EXPECT_EQ(result.error().message, stage);
-        if (std::string(stage) == "read") EXPECT_EQ(io.state->events.back(), "input-close");
+        if (std::string(stage) == "read") { ASSERT_FALSE(io.state->events.empty()); EXPECT_EQ(io.state->events.back(), "input-close"); }
     }
-    lemo::test::IcebergMemoryIO io; io.state->files["/fixed"] = take(view().Serialize()); io.state->failures = {"read", "input-close"}; EXPECT_EQ(ViewMetadata::Read(io, "/fixed").error().message, "read");
+    lemo::test::IcebergMemoryIO io; io.state->files["/fixed"] = take(view().Serialize()); io.state->failures = {"read", "input-close"};
+    const auto failed_read = ViewMetadata::Read(io, "/fixed");
+    ASSERT_FALSE(failed_read); EXPECT_EQ(failed_read.error().message, "read");
     for (int64_t size : {-1LL, 8LL * 1024 * 1024 + 1}) { io.state->events.clear(); io.state->failures.clear(); io.state->declared_size = size; EXPECT_FALSE(ViewMetadata::Read(io, "/fixed")); EXPECT_EQ(io.state->events, (std::vector<std::string>{"input", "size"})); }
 }
 TEST(ViewMetadataUnit, WriteFailuresSkipUnsafeLaterStepsButAlwaysCloseOpenedStream) {
     for (const auto &stage : {"output", "create", "write", "flush", "output-close"}) {
         SCOPED_TRACE(stage); lemo::test::IcebergMemoryIO io; io.state->failures.insert(stage);
         const auto result = view().Write(io, "/fixed"); ASSERT_FALSE(result); EXPECT_EQ(result.error().message, stage);
-        if (std::string(stage) == "write" || std::string(stage) == "flush") EXPECT_EQ(io.state->events.back(), "output-close");
+        if (std::string(stage) == "write" || std::string(stage) == "flush") { ASSERT_FALSE(io.state->events.empty()); EXPECT_EQ(io.state->events.back(), "output-close"); }
         if (std::string(stage) == "write") EXPECT_EQ(io.state->events, (std::vector<std::string>{"output", "create", "write", "output-close"}));
     }
-    lemo::test::IcebergMemoryIO io; io.state->failures = {"write", "output-close"}; EXPECT_EQ(view().Write(io, "/fixed").error().message, "write");
+    lemo::test::IcebergMemoryIO io; io.state->failures = {"write", "output-close"};
+    const auto failed_write = view().Write(io, "/fixed");
+    ASSERT_FALSE(failed_write); EXPECT_EQ(failed_write.error().message, "write");
 }
 } // namespace
 int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

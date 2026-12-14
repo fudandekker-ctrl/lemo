@@ -66,11 +66,11 @@ inline lemo::Expression native_window_reference(const lemo::DataType &type,uint3
 }
 
 void multi_file_input_contract(const std::filesystem::path &directory);
-void result_store_contract(const std::filesystem::path &directory);
+void result_store_contract(const std::filesystem::path &directory, bool release_only = false);
 void native_execution_contract(const std::filesystem::path &directory);
 void native_input_contract(const std::filesystem::path &directory);
 void block_store_contract(const std::filesystem::path &directory);
 void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path &directory,
-    lemo::PartitionWriteMode mode);
+    lemo::PartitionWriteMode mode, bool routing_only = false);
 void shuffle_contract(const std::filesystem::path &directory);
 }

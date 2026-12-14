@@ -191,6 +191,7 @@ TEST(PgAdapterContract, InsertPartitionModesAndDecodedResultSchema) {
         ASSERT_TRUE(plan) << error.message;
         const auto statement = lemo::decode_statement(lemo_pg_plan_wire(plan.get()));
         ASSERT_TRUE(statement.insert_target);
+        ASSERT_TRUE(statement.insert_target->snapshot);
         EXPECT_EQ(statement.insert_target->snapshot->table_id, "table-orders");
         EXPECT_EQ(statement.overwrite_partitions, partitions ? std::vector<int64_t>({-7, 0, 99}) : std::vector<int64_t>{});
         EXPECT_EQ(lemo_pg_field_count(plan.get()), 0u);

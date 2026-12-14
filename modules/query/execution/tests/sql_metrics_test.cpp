@@ -116,7 +116,12 @@ void factories_and_driver(Context &context) {
     auto event=std::dynamic_pointer_cast<const execution::ui::SparkListenerDriverAccumUpdates>(queued.back());
     check(event && event->execution_id==17 && event->accum_updates.size()==6,"driver updates go to original bus as typed source event");
     metrics.at("numFiles")->add(2);
-    for (const auto &item:event->accum_updates) if (item.first==metrics.at("numFiles")->id()) check(item.second==3,"event contains value snapshot not mutable metric alias");
+    const auto files_id=metrics.at("numFiles")->id();
+    check(std::count_if(event->accum_updates.begin(),event->accum_updates.end(),
+        [&](const auto &item) { return item.first==files_id && item.second==3; })==1 &&
+        std::count_if(event->accum_updates.begin(),event->accum_updates.end(),
+        [&](const auto &item) { return item.first==files_id; })==1,
+        "event contains exactly one original file metric with its captured value, not a mutable metric alias");
     for (const auto &id:{std::string(""),std::string(" 1"),std::string("1x"),std::string("9223372036854775808")})
         fails([&] { m::SQLMetrics::post_driver_metric_updates(context,id,metrics); });
     fails([&] { (void)m::SQLMetricMapLease::acquire({{"bad",{}}}); });

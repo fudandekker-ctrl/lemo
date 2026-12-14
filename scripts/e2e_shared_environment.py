@@ -10,9 +10,10 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
+
+from shared_test_environment import SharedEnvironment as SharedFixtureEnvironment
 
 from iceberg_shared_cases import (SHARED_CREATE_REJECTIONS, SHARED_ADD_COLUMN_ADMISSION,
                                   SHARED_ICEBERG_CASES, SHARED_CONDITIONAL_CREATE)
@@ -88,15 +89,19 @@ def shared_command(command):
             return None
         return tuple(args[:-2]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident_catalog.py').resolve():
-        from resident_shared_cases import SHARED_CATALOG_CASES
+        from resident_shared_cases import SHARED_CATALOG_CASES, SHARED_CATALOG_SEEDS
         if len(args) != 8 or args[6] != '--case' or args[7] not in SHARED_CATALOG_CASES:
             return None
-        return tuple(args[:-2]), args[-1]
+        return tuple([*args[:-2], '--shared-seed', SHARED_CATALOG_SEEDS[args[-1]]]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident.py').resolve():
-        from resident_shared_cases import can_share_native_case
+        from resident_shared_cases import can_share_native_case, SHARED_SESSION_GUCS, SHARED_CHAIN_CASES
+        if len(args) == 7 and args[5] == '--subcase' and args[6] in SHARED_SESSION_GUCS:
+            return tuple([*args[:5], '--shared-session-gucs']), args[6]
         if (len(args) != 9 or args[5] != '--case' or args[7] != '--subcase'
                 or not can_share_native_case(args[6], args[8])):
             return None
+        if args[6] == 'resident-lifecycle' and args[-1] in SHARED_CHAIN_CASES:
+            return tuple([*args[:-2], '--shared-chain-oracle']), args[-1]
         return tuple(args[:-2]), args[-1]
     if len(args) < 8 or script != Path(__file__).with_name('test_pg_iceberg.py').resolve():
         return None
@@ -107,6 +112,16 @@ def shared_command(command):
         flags = base[6:]
         if group == 'cow':
             if flags:
+                return None
+        elif group.startswith('ddl:'):
+            if (flags.count('--sql-ddl-only') != 1
+                    or any(flag not in ('--sql-ddl-only', '--hdfs', '--real-hdfs', '--webhdfs-read') for flag in flags)
+                    or len(set(flags)) != len(flags)):
+                return None
+        elif group.startswith('basic:'):
+            if (any(flag not in ('--hdfs', '--real-hdfs', '--webhdfs-read') for flag in flags)
+                    or len(set(flags)) != len(flags)
+                    or '--webhdfs-read' in flags and not any(flag in flags for flag in ('--hdfs', '--real-hdfs'))):
                 return None
         else:
             # Consume the extension path as a value; all other tokens are fixed flags.
@@ -134,142 +149,24 @@ def shared_command(command):
     return tuple([*base, '--shared-family', family]), case
 
 
-class SharedEnvironment:
+class SharedEnvironment(SharedFixtureEnvironment):
+    """E2E configuration adapter; lifecycle belongs to the common host."""
+
     def __init__(self, command):
-        self.command = list(command)
-        self.process = None
-        self.peer = self.stream = self.log = None
-        self.closed = False
-        self.cleanup_confirmed = False
-        self.case_seconds = float(os.environ.get('LEMO_E2E_CASE_TIMEOUT', '0'))
-        self.wait_seconds = self.case_seconds or None
-        directory = Path(os.environ.get('LEMO_PYTEST_REPORT_DIR', Path(__file__).resolve().parents[1] / 'runs'))
-        directory.mkdir(parents=True, exist_ok=True)
-        self.directory = Path(tempfile.mkdtemp(prefix='e2e-shared-', dir=directory))
-        self.history = []
-        self.started = time.monotonic()
-        self.shutdown_seconds = None
-        parent, child = socket.socketpair()
-        self.peer = parent
-        parent.settimeout(self.wait_seconds)
-        self.stream = parent.makefile('rb')
-        self.log = (self.directory / 'worker.log').open('w')
-        try:
-            env = dict(os.environ, LEMO_E2E_SHARED_FD=str(child.fileno()))
-            mode = {'test_pg_resident.py': '--shared-native-cases',
-                    'test_pg_resident_catalog.py': '--shared-read-cases',
-                    'test_pg_internal.py': '--shared-read-cases',
-                    'test_console_resident.py': '--shared-read-cases'}.get(Path(command[1]).name, '--shared-ddl-admission')
-            if Path(command[1]).name == 'test_pg_iceberg.py' and '--shared-family' in command:
-                family = command[list(command).index('--shared-family') + 1]
-                if family not in ('create', 'add-column'):
-                    mode = '--shared-read-cases'
-            self.process = subprocess.Popen([*command, mode],
-                stdout=self.log, stderr=self.log, env=env, pass_fds=(child.fileno(),), start_new_session=True)
-            child.close()
-            print('Starting shared E2E fixture; log=' + str(self.directory / 'worker.log'), flush=True)
-            ready = self.receive()
-            if ready.get('status') == 'preparing':
-                self.root = ready['root']
-                ready = self.receive()
-            if ready.get('status') != 'ready':
-                raise RuntimeError('Shared fixture did not become ready: ' + repr(ready))
-            self.root = ready['root']
-            self.startup_seconds = time.monotonic() - self.started
-            self.save('ready')
-        except BaseException:
-            child.close()
-            self.abort()
-            raise
-
-    def receive(self):
-        line = self.stream.readline(1024 * 1024)
-        if not line or not line.endswith(b'\n'):
-            raise RuntimeError('Shared fixture exited or returned an incomplete response; see ' + str(self.directory))
-        return json.loads(line)
-
-    def send(self, request):
-        self.peer.sendall((json.dumps(request) + '\n').encode())
-
-    def save(self, status):
-        (self.directory / 'environment.json').write_text(json.dumps({
-            'version': 1, 'status': status, 'command': self.command, 'root': getattr(self, 'root', None),
-            'startup_seconds': getattr(self, 'startup_seconds', None),
-            'shutdown_seconds': self.shutdown_seconds, 'cases': self.history,
-            'cleanup_confirmed': self.cleanup_confirmed,
-            'elapsed_seconds': time.monotonic() - self.started,
-        }, indent=2) + '\n')
-
-    def run(self, case):
-        try:
-            if self.closed or self.process.poll() is not None:
-                raise RuntimeError('Shared fixture is no longer alive')
-            self.send({'case': case})
-            response = self.receive()
-            self.history.append(response)
-            self.save(response.get('status', 'invalid'))
-            if response.get('case') != case or response.get('status') != 'passed':
-                raise AssertionError('Shared case failed: ' + repr(response) + '; logs=' + str(self.directory))
-            print('Shared E2E case: ' + json.dumps(response), flush=True)
-            return response
-        except BaseException:
-            self.abort()
-            raise
-
-    def release_handles(self):
-        if self.stream:
-            self.stream.close()
-        if self.peer:
-            self.peer.close()
-        if self.log:
-            self.log.close()
-
-    def abort(self):
-        if self.closed:
-            return
-        self.closed = True
-        try:
-            if self.process:
-                try:
-                    os.killpg(self.process.pid, signal.SIGINT)
-                except ProcessLookupError:
-                    pass
-                try:
-                    self.process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
-                finally:
-                    try:
-                        os.killpg(self.process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    self.process.wait(timeout=5)
-            receipt = Path(self.root) / 'environment-cleanup.json' if hasattr(self, 'root') else None
-            if receipt and receipt.is_file():
-                self.cleanup_confirmed = json.loads(receipt.read_text()).get('cleanup_confirmed') is True
-            self.save('discarded' if self.cleanup_confirmed else 'cleanup-unconfirmed')
-        finally:
-            self.release_handles()
-
-    def close(self):
-        if self.closed:
-            if not self.cleanup_confirmed:
-                raise RuntimeError('Shared fixture cleanup is unconfirmed: ' + str(self.directory))
-            return
-        started = time.monotonic()
-        try:
-            self.send({'shutdown': True})
-            self.process.wait(timeout=max(90, self.wait_seconds or 180))
-            if self.process.returncode:
-                raise RuntimeError('Shared fixture cleanup failed; see ' + str(self.directory))
-            self.shutdown_seconds = time.monotonic() - started
-            self.closed = True
-            self.cleanup_confirmed = True
-            self.save('closed')
-            self.release_handles()
-        except BaseException:
-            self.abort()
-            raise
+        mode = {'test_pg_resident.py': '--shared-native-cases',
+                'test_pg_resident_catalog.py': '--shared-read-cases',
+                'test_pg_internal.py': '--shared-read-cases',
+                'test_console_resident.py': '--shared-read-cases'}.get(
+                    Path(command[1]).name, '--shared-ddl-admission')
+        if Path(command[1]).name == 'test_pg_iceberg.py' and '--shared-family' in command:
+            family = command[list(command).index('--shared-family') + 1]
+            if family not in ('create', 'add-column'):
+                mode = '--shared-read-cases'
+        directory = Path(os.environ.get('LEMO_PYTEST_REPORT_DIR',
+            Path(__file__).resolve().parents[1] / 'runs'))
+        super().__init__(command, mode=mode, directory=directory,
+            case_seconds=float(os.environ.get('LEMO_E2E_CASE_TIMEOUT', '0')),
+            directory_prefix='e2e-shared-')
 
 
 class SharedEnvironmentPool:

@@ -162,9 +162,9 @@ static int run_contract() {
         auto tracker=make<QueryPlanningTracker>();
         const auto result = cast<const Aggregate>(host->execute_and_track(input,*tracker));
         const auto projection = result ? cast<const Project>(result->child()) : nullptr;
-        check(projection && projection->output().size()==2 && result->grouping_expressions()[0]->deterministic(),
+        check(projection && projection->output().size()==2 && result->grouping_expressions().at(0)->deterministic(),
               "actual nondeterministic batch extracts grouping into a child projection");
-        const auto cleaned = cast<const Alias>(result->aggregate_expressions()[0]);
+        const auto cleaned = cast<const Alias>(result->aggregate_expressions().at(0));
         check(cleaned && cleaned->expr_id()==output->expr_id() && dynamic_cast<const AttributeReference *>(cleaned->child().operator->()),
               "actual cleanup batch removes nested aliases and retains public output identity");
         check(!result->analyzed() && host->execute(result)->fast_equals(*result), "post-resolution batches are stable and do not accept analysis");

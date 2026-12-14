@@ -64,7 +64,7 @@ void regular_references() {
     auto host=make<Host>();auto chained=cast<const WithCTE>(host->execute(chain));
     auto chained_ref=cast<const CTERelationRef>(chained->plan());
     check(chained->resolved() && chained_ref && chained_ref->cte_id()==12 && chained_ref->output().size()==source->output().size() &&
-        chained_ref->output()[0]->data_type()==source->output()[0]->data_type(),"definition dependency resolves through real deduplication and fixed-point propagation");
+        chained_ref->output().at(0)->data_type()==source->output().at(0)->data_type(),"definition dependency resolves through real deduplication and fixed-point propagation");
     auto scalar=make<ScalarSubquery>(ref(11));
     auto subquery=make<Project>(Project::ProjectList{make<Alias>(scalar,"sub")},source);
     auto embedded=cast<const WithCTE>(rule->apply(make<WithCTE>(subquery,WithCTE::Definitions{definition})));
@@ -84,13 +84,13 @@ void recursive_shapes() {
         auto definition=make<CTERelationDef>(alias(body),23,original,true);
         auto input=make<WithCTE>(ref(23),WithCTE::Definitions{definition});
         auto first=cast<const WithCTE>(rule->apply(input));
-        auto rewritten_def=first->cte_defs()[0];
+        auto rewritten_def=first->cte_defs().at(0);
         auto outer=cast<const SubqueryAlias>(rewritten_def->child());
         Plan loop_plan=outer->child();
         if(names)loop_plan=cast<const UnresolvedSubqueryColumnAliases>(loop_plan)->child();
         auto loop=cast<const UnionLoop>(loop_plan);
         check(loop && loop->id()==23 && !rewritten_def->has_self_reference_as_cte_ref() && rewritten_def->has_self_reference_as_union_loop_ref(),"four source shapes replace self reference with loop");
-        check(rewritten_def->under_subquery() && rewritten_def->original_plan_with_predicates()->first==anchor,"definition copy retains side metadata");
+        check(rewritten_def->under_subquery() && rewritten_def->original_plan_with_predicates().value().first==anchor,"definition copy retains side metadata");
         Plan term=loop->recursion();
         if(distinct) {
             auto except=cast<const Except>(term);
@@ -106,7 +106,7 @@ void recursive_shapes() {
         if (!final->resolved() || !final->plan()->resolved() || final->output().size()!=1) {
             throw std::runtime_error("recursive fixed point unresolved: distinct="+std::to_string(distinct)+", names="+std::to_string(names)+"\n"+final->tree_string());
         }
-        check(final->output()[0]->name()==(names?"renamed":"a"),"recursive column aliases recovered after loop rewrite");
+        check(final->output().at(0)->name()==(names?"renamed":"a"),"recursive column aliases recovered after loop rewrite");
     }
 }
 void rejects_and_waits() {

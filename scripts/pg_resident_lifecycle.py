@@ -532,7 +532,7 @@ def check_session_behavior(*, subcase, sockets, client, query, failed, literal, 
 def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                   frontend, db, file, typed, client, clients, children,
                   worker_process, master_process, postmaster, query, failed,
-                  literal, replace_client, subcase=None, prepare_oracle=True, fixture_root=None):
+                  literal, replace_client, subcase=None, prepare_oracle=True, fixture_root=None, chain_reference=None):
     # The SQL operator group formerly prepared this oracle view implicitly.
     if prepare_oracle:
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
@@ -2395,50 +2395,37 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             partition_setting = 'SHOW lemo.query_partitions'
             original_partitions = query(partition_setting)
         chain_statements = ('COMMIT AND CHAIN', 'END AND CHAIN')
-        oracle_data = root / 'chain-oracle'
-        run([install/'bin/initdb', '-D', oracle_data, '-A', 'trust', '--no-locale', '--encoding=UTF8'])
-        with (root/'chain-oracle.log').open('w') as log:
-            oracle_process = subprocess.Popen(
-                [str(install/'bin/postgres'), '-D', str(oracle_data), '-k', str(sockets), '-p', '55440', '-h', ''],
-                stdout=log, stderr=log)
-        children.append(oracle_process)
-        deadline = time.monotonic() + 15
-        oracle_client = None
-        while oracle_client is None:
-            try:
-                oracle_client = Client(sockets/'.s.PGSQL.55440')
-            except OSError:
-                assert oracle_process.poll() is None and time.monotonic() < deadline, (root/'chain-oracle.log').read_text()
-                time.sleep(.02)
-        clients.append(oracle_client)
-        def oracle_query(sql):
-            rows, errors, _, _ = oracle_client.query(sql)
-            assert not errors, (sql, errors)
-            return rows
-        try:
-            assert oracle_query('SHOW shared_preload_libraries') == [['']]
-            chain_settings = {}
-            for statement in chain_statements:
-                oracle_query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        if chain_reference is not None:
+            chain_settings = chain_reference(root)
+        else:
+            oracle_data = root / 'chain-oracle'
+            run([install/'bin/initdb', '-D', oracle_data, '-A', 'trust', '--no-locale', '--encoding=UTF8'])
+            with (root/'chain-oracle.log').open('w') as log:
+                oracle_process = subprocess.Popen(
+                    [str(install/'bin/postgres'), '-D', str(oracle_data), '-k', str(sockets), '-p', '55440', '-h', ''],
+                    stdout=log, stderr=log)
+            children.append(oracle_process)
+            deadline = time.monotonic() + 15
+            oracle_client = None
+            while oracle_client is None:
                 try:
-                    _, errors, _, _ = oracle_client.query('ROLLBACK TO SAVEPOINT missing_chain_point')
-                    assert errors and errors[0]['C'] == '3B001', (statement, errors)
-                    oracle_tags = []
-                    rows, errors, description, _ = oracle_client.query(statement, command_tags=oracle_tags)
-                    assert not rows and not errors and description is None and oracle_tags == ['ROLLBACK'], (
-                        statement, rows, errors, description, oracle_tags
-                    )
-                    chain_settings[statement] = tuple(oracle_query('SHOW '+setting)
-                        for setting in ('transaction_read_only', 'transaction_isolation'))
-                finally:
-                    oracle_query('ROLLBACK')
-            (root/'aborted-chain-oracle.json').write_text(json.dumps(chain_settings, indent=2))
-        finally:
-            oracle_client.close()
-            clients.remove(oracle_client)
-            oracle_process.terminate()
-            oracle_process.wait(timeout=15)
-            children.remove(oracle_process)
+                    oracle_client = Client(sockets/'.s.PGSQL.55440')
+                except OSError:
+                    assert oracle_process.poll() is None and time.monotonic() < deadline, (root/'chain-oracle.log').read_text()
+                    time.sleep(.02)
+            clients.append(oracle_client)
+            def oracle_query(sql):
+                rows, errors, _, _ = oracle_client.query(sql)
+                assert not errors, (sql, errors)
+                return rows
+            try:
+                chain_settings = check_chain_reference(oracle_client, root)
+            finally:
+                oracle_client.close()
+                clients.remove(oracle_client)
+                oracle_process.terminate()
+                oracle_process.wait(timeout=15)
+                children.remove(oracle_process)
         for statement in chain_statements:
             variant = statement.split()[0].lower()
             if subcase not in (None, f'aborted_transaction_chain_{variant}'):
@@ -3557,3 +3544,29 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     if subcase is None:
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_query_restart_unsupported':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
+
+
+def check_chain_reference(oracle_client, root):
+    chain_statements = ('COMMIT AND CHAIN', 'END AND CHAIN')
+    def oracle_query(sql):
+        rows, errors, _, _ = oracle_client.query(sql)
+        assert not errors, (sql, errors)
+        return rows
+    assert oracle_query('SHOW shared_preload_libraries') == [['']]
+    chain_settings = {}
+    for statement in chain_statements:
+        oracle_query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        try:
+            _, errors, _, _ = oracle_client.query('ROLLBACK TO SAVEPOINT missing_chain_point')
+            assert errors and errors[0]['C'] == '3B001', (statement, errors)
+            oracle_tags = []
+            rows, errors, description, _ = oracle_client.query(statement, command_tags=oracle_tags)
+            assert not rows and not errors and description is None and oracle_tags == ['ROLLBACK'], (
+                statement, rows, errors, description, oracle_tags
+            )
+            chain_settings[statement] = tuple(oracle_query('SHOW '+setting)
+                for setting in ('transaction_read_only', 'transaction_isolation'))
+        finally:
+            oracle_query('ROLLBACK')
+    (root/'aborted-chain-oracle.json').write_text(json.dumps(chain_settings, indent=2))
+    return chain_settings

@@ -79,7 +79,7 @@ static int run_contract() {
         auto data = make_node<LocalRelation>(LogicalPlan::Attributes{a,b,flag});
         auto project = make_node<Project>(Project::ProjectList{unresolved("a")}, data);
         const auto resolved = CurrentAccess::get().cast<const Project>(rule->apply(project));
-        check(resolved->resolved() && resolved->output()[0]->expr_id() == a->expr_id() && !resolved->analyzed(), "Project basic attributes resolve without analysis certification");
+        check(resolved->resolved() && resolved->output().at(0)->expr_id() == a->expr_id() && !resolved->analyzed(), "Project basic attributes resolve without analysis certification");
         check(rule->apply(resolved)->fast_equals(*resolved), "Project rule stable at fixed point");
         auto pending = make_node<Project>(Project::ProjectList{unresolved("a")},
             make_node<UnresolvedRelation>(std::vector<std::string>{"t"}));
@@ -94,30 +94,30 @@ static int run_contract() {
         check(!rule->has_conflicting_attrs(union_plan), "duplicates inside one child are not inter-child conflicts");
         const auto rewritten_union = CurrentAccess::get().cast<const Union>(rule->apply(union_plan));
         const auto duplicate_project = CurrentAccess::get().cast<const Project>(rewritten_union->children()[0]);
-        check(duplicate_project && duplicate_project->output()[0]->expr_id() == a->expr_id() &&
-              !(duplicate_project->output()[1]->expr_id() == a->expr_id()) && duplicate_project->output()[1]->metadata().contains("__is_duplicate"),
+        check(duplicate_project && duplicate_project->output().at(0)->expr_id() == a->expr_id() &&
+              !(duplicate_project->output().at(1)->expr_id() == a->expr_id()) && duplicate_project->output().at(1)->metadata().contains("__is_duplicate"),
               "Union aliases only later duplicates and marks metadata");
         auto resolved_aggregate = make_node<Aggregate>(LogicalPlan::Expressions{make_node<Alias>(a, "group")}, Aggregate::AggregateList{a}, data);
         check(resolved_aggregate->resolved(), "Aggregate counterexample is already resolved");
         const auto cleaned_aggregate = CurrentAccess::get().cast<const Aggregate>(rule->apply(resolved_aggregate));
-        check(cleaned_aggregate && cleaned_aggregate->grouping_expressions()[0] == a, "resolved Aggregate delegates grouping alias cleanup");
+        check(cleaned_aggregate && cleaned_aggregate->grouping_expressions().at(0) == a, "resolved Aggregate delegates grouping alias cleanup");
         auto selected = make_node<Project>(Project::ProjectList{a}, data);
         auto filter = make_node<Filter>(unresolved("flag"), selected);
         const auto filtered = CurrentAccess::get().cast<const Project>(rule->apply(filter));
-        check(filtered && filtered->output().size() == 1 && filtered->output()[0]->expr_id() == a->expr_id(), "Filter restores original output projection");
+        check(filtered && filtered->output().size() == 1 && filtered->output().at(0)->expr_id() == a->expr_id(), "Filter restores original output projection");
         const auto new_filter = CurrentAccess::get().cast<const Filter>(filtered->child());
         check(new_filter && new_filter->condition()->resolved() && new_filter->input_set().contains(*flag), "Filter recovers descendant missing attribute before last resort");
         auto repartition = make_node<RepartitionByExpression>(LogicalPlan::Expressions{unresolved("b")}, selected, 7);
         const auto partitioned = CurrentAccess::get().cast<const Project>(rule->apply(repartition));
         const auto new_repartition = CurrentAccess::get().cast<const RepartitionByExpression>(partitioned->child());
         check(new_repartition && new_repartition->num_partitions() == 7 && !new_repartition->opt_advisory_partition_size() &&
-              new_repartition->partition_expressions()[0]->resolved() && partitioned->output().size() == 1, "Repartition binds missing field without changing parallelism or output contract");
+              new_repartition->partition_expressions().at(0)->resolved() && partitioned->output().size() == 1, "Repartition binds missing field without changing parallelism or output contract");
         auto advisory_input = make_node<RepartitionByExpression>(LogicalPlan::Expressions{unresolved("b")}, selected,
             std::nullopt, 4096, PartitionExpressionOptions{11});
         const auto advisory_project = CurrentAccess::get().cast<const Project>(rule->apply(advisory_input));
         const auto advisory = CurrentAccess::get().cast<const RepartitionByExpression>(advisory_project->child());
         check(advisory && !advisory->opt_num_partitions() && advisory->num_partitions() == 11 &&
-              advisory->opt_advisory_partition_size() == 4096 && advisory->partition_expressions()[0]->resolved(),
+              advisory->opt_advisory_partition_size() == 4096 && advisory->partition_expressions().at(0)->resolved(),
               "Repartition preserves query default count separately from advisory size");
         auto xs = make_node<AttributeReference>("xs", duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER));
         auto generator_data = make_node<LocalRelation>(LogicalPlan::Attributes{xs});
@@ -131,7 +131,7 @@ static int run_contract() {
         rejects<std::logic_error>([&] { star->data_type(); }, "Star unresolved accessors reject");
         auto star_project = make_node<Project>(Project::ProjectList{star}, data);
         const auto expanded = CurrentAccess::get().cast<const Project>(rule->apply(star_project));
-        check(expanded->project_list().size() == 2 && expanded->output()[0]->expr_id() == a->expr_id(), "ResolvedStar expands without computing rows");
+        check(expanded->project_list().size() == 2 && expanded->output().at(0)->expr_id() == a->expr_id(), "ResolvedStar expands without computing rows");
         auto count = make_node<UnresolvedFunction>(std::vector<std::string>{"COUNT"}, Expression::Children{star}, false,
             Literal::true_literal(), true, SortOrder::Ordering{}, true);
         const auto expanded_count = CurrentAccess::get().cast<const UnresolvedFunction>(rule->expand_star_expression(count, data));
@@ -145,7 +145,7 @@ static int run_contract() {
         check(rule->apply(aggregate)->resolved(), "Aggregate binds group/select through dedicated source resolver");
         auto sort = make_node<Sort>(SortOrder::Ordering{make_node<SortOrder>(unresolved("a"), SortDirection::ascending())}, true, data);
         const auto resolved_sort = CurrentAccess::get().cast<const Sort>(rule->apply(sort));
-        check(resolved_sort && resolved_sort->order()[0]->child()->fast_equals(*a), "Sort delegates source reference resolution");
+        check(resolved_sort && resolved_sort->order().at(0)->child()->fast_equals(*a), "Sort delegates source reference resolution");
         auto empty_star = make_node<ResolvedStar>(ResolvedStar::Expressions{});
         const auto empty_projection = CurrentAccess::get().cast<const Project>(
             rule->apply(make_node<Project>(Project::ProjectList{empty_star}, data)));

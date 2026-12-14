@@ -429,10 +429,10 @@ struct JoinCase {
     bool partition_pruning=false;
 };
 Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
-        JoinCase options_join={},bool owner_call=false) {
+        JoinCase options_join={},bool owner_call=false,bool named_origin=false) {
     if (!owner_call) {
         e::PlanningHeapHost host;std::optional<Built> result;
-        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_join(left,right,projected,options_join,true));});
+        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_join(left,right,projected,options_join,true,named_origin));});
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
     const bool broadcast_build_left=options_join.build_left || options_join.right_outer;
@@ -440,6 +440,10 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    // Semantic matrices use explicit origins; retain stack capture for other entries.
+    if (named_origin || (options_join.full_outer && options_join.nested))
+        context->set_call_site(util::CallSite{
+            named_origin ? "compile_join inner sort merge" : "compile_join nested full outer", __FILE__});
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_owner.get();
@@ -1186,6 +1190,8 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    // This helper is used only by the inner SMJ composition/replay matrix.
+    context->set_call_site(util::CallSite{"compile_computed_merge fixture", __FILE__});
     auto services = Services::create(runtime, context);
     auto connection_owner = NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection = connection_owner.get();
@@ -1702,7 +1708,8 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
     for(size_t index=0;index<scenarios.size();++index) {
         const auto &scenario=scenarios[index];
         auto plan=compile_join(scenario.nonnull_left?nonnull_right:scenario.empty_left?empty_left:left,scenario.nonnull_right?nonnull_right:scenario.empty_right?empty_right:right,
-            scenario.projected,scenario.join);
+            scenario.projected,scenario.join,false,
+            merge && !existence && !broadcast_outer && !right_outer && !full_outer);
         check(plan.owner_closed && plan.runtime.expired(),"LeftOuter EP retained the compilation graph/runtime");
         if(broadcast && !full_outer && !computed_only && index==0)check_broadcast_job_lifecycle(plan.execution,directory.path/"build-lifecycle");
         std::string condition=scenario.join.nested==6?"(l.key<r.key AND l.value>r.value)":scenario.join.nested==2?"l.key>r.key":scenario.join.nested==3?"l.key<=r.key":

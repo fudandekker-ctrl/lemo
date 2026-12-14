@@ -26,7 +26,8 @@ from test_pg_custom_scan import Client, packet
 from test_pg_resident_catalog import Proxy
 from test_worker_resources import rpc
 from pg_internal_read_cases import (run_grouped_source_reads, run_read_only_explain,
-    run_unsupported_write_syntax, run_explicit_transaction_rejection)
+    run_unsupported_write_syntax, run_explicit_transaction_rejection,
+    run_probe_and_describe, run_constraint_and_trigger_rejection)
 from resident_shared_cases import SHARED_INTERNAL_CASES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -323,6 +324,10 @@ def main():
                         time.sleep(.02)
                 drained()
                 baseline=catalog_fixture_snapshot(root/'catalog.sqlite',warehouse)
+                from resident_fixture_state import snapshot as pg_snapshot
+                observer=connect_client()
+                try:pg_baseline=pg_snapshot(observer)
+                finally:observer.close()
                 def execute_read(case):
                     nonlocal client
                     peer=None;passed=False;phases={};phase='case_preparation';began=time.monotonic()
@@ -334,8 +339,15 @@ def main():
                         assert catalog_fixture_snapshot(root/'catalog.sqlite',warehouse)==baseline, 'Internal fixture changed'
                         peer=connect_client();client=peer
                         query('SET lemo.query_result_batch_rows=1')
+                        assert pg_snapshot(peer)==pg_baseline, 'Internal PG state changed'
                         mark('case_execution')
-                        if case=='grouped_source_reads':run_grouped_source_reads(query=query,source=source,source_second=source_second)
+                        if case=='write_probe_and_describe':
+                            case_root=root/'shared-cases'/case;case_root.mkdir(parents=True,exist_ok=False)
+                            run_probe_and_describe(root=case_root, ROOT=ROOT, run=run, deps=deps, query=query, head=head,
+                                failed=failed, insert=insert, empty_registry=empty_registry, client=peer, show_write_operation=show_write_operation)
+                        elif case=='constraint_and_trigger_rejection':
+                            run_constraint_and_trigger_rejection(case=case, head=head, query=query, failed=failed, insert=insert, revision=None)
+                        elif case=='grouped_source_reads':run_grouped_source_reads(query=query,source=source,source_second=source_second)
                         elif case=='explain_is_read_only':run_read_only_explain(query=query,show_write_operation=show_write_operation,head=head,insert=insert,empty_registry=empty_registry,failed=failed)
                         elif case=='unsupported_write_syntax':run_unsupported_write_syntax(case=case,head=head,failed=failed,insert=insert,oracle=oracle,expected=Counter(),client=peer)
                         elif case=='explicit_transaction_rejection':run_explicit_transaction_rejection(case=case,head=head,query=query,failed=failed,insert=insert,revision=None)
@@ -346,6 +358,7 @@ def main():
                         assert 'executor_entries=0' in stats and 'custom_scan_plans=0' in stats,stats
                         assert not master_proxy.errors,master_proxy.errors
                         mark('case_cleanup')
+                        assert pg_snapshot(peer)==pg_baseline, 'Case changed Internal PG state'
                         peer.close();peer=None
                         drained()
                         assert catalog_fixture_snapshot(root/'catalog.sqlite',warehouse)==baseline, 'Read/rejection changed Catalog or warehouse'
@@ -367,32 +380,8 @@ def main():
                 run_read_only_explain(query=query, show_write_operation=show_write_operation, head=head, insert=insert, empty_registry=empty_registry, failed=failed)
 
             if a.case in (None, 'write_probe_and_describe'):
-                probe = root / 'portal-probe'
-                probe.mkdir()
-                shutil.copy2(ROOT / 'modules/frontend/postgres/tests/pg_portal_probe.c', probe / 'lemo_portal_probe.c')
-                (probe / 'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
-                run(['make', '-C', probe, 'PG_CONFIG=' + str(deps / 'install/bin/pg_config')])
-                quote = lambda value: "'" + str(value).replace("'", "''") + "'"
-                query('CREATE FUNCTION pg_catalog.lemo_insert_probe(text,boolean) RETURNS boolean AS ' +
-                      quote(probe / 'lemo_portal_probe') + ",'lemo_portal_probe' LANGUAGE C STRICT")
-                assert query('SELECT pg_catalog.lemo_insert_probe(' + quote(insert) + ',false)') == [['t']]
-                query('DROP FUNCTION pg_catalog.lemo_insert_probe(text,boolean)')
-                assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
-                revision = head()
-                query('EXPLAIN ' + insert)
-                assert head() == revision
-                failed('EXPLAIN ANALYZE ' + insert, '0A000')
-                # Bind/Describe a write Portal, then close it: no Task or transaction.
-                client.socket.sendall(packet(b'P', b'pending\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
-                                      packet(b'B', b'pending_portal\0pending\0' + struct.pack('!HHH', 0, 0, 0)) +
-                                      packet(b'D', b'Ppending_portal\0') + packet(b'S'))
-                rows, errors, description, _ = client.read_until(b'Z')
-                assert not errors and not rows and description is None, errors
-                assert head() == revision
-                empty_registry()
-                client.socket.sendall(packet(b'C', b'Ppending_portal\0') + packet(b'S'))
-                client.read_until(b'Z')
-                assert query(show_write_operation) == [['']]
+                run_probe_and_describe(root=root, ROOT=ROOT, run=run, deps=deps, query=query, head=head,
+                    failed=failed, insert=insert, empty_registry=empty_registry, client=client, show_write_operation=show_write_operation)
 
             if a.case in (None, 'publish_and_readback'):
                 if a.case:
@@ -549,16 +538,8 @@ def main():
                 revision = run_unsupported_write_syntax(case=a.case, head=head, failed=failed, insert=insert, oracle=oracle, expected=expected, client=client)
 
             if a.case in (None, 'constraint_and_trigger_rejection'):
-                if a.case:
-                    revision = head()
-                query('ALTER FOREIGN TABLE business.orders ADD CONSTRAINT positive_amount CHECK (amount>0)')
-                failed(insert, '0A000')
-                query('ALTER FOREIGN TABLE business.orders DROP CONSTRAINT positive_amount')
-                query("CREATE FUNCTION public.reject_native_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'must never run'; END $$")
-                query('CREATE TRIGGER native_guard BEFORE INSERT ON business.orders FOR EACH ROW EXECUTE FUNCTION public.reject_native_trigger()')
-                failed(insert, '0A000')
-                query('DROP TRIGGER native_guard ON business.orders; DROP FUNCTION public.reject_native_trigger()')
-                assert head() == revision
+                run_constraint_and_trigger_rejection(case=a.case, head=head, query=query, failed=failed,
+                    insert=insert, revision=(None if a.case else revision))
 
             if a.case in (None, 'explicit_transaction_rejection'):
                 run_explicit_transaction_rejection(case=a.case, head=head, query=query, failed=failed, insert=insert, revision=(None if a.case else revision))

@@ -76,11 +76,15 @@ TEST(MetadataAlgorithmsUnit, PublicTypesMapToNamedIcebergTypesAndRetainSchemaCoo
         {{TypeKind::Double}, iceberg::TypeId::kDouble}, {{TypeKind::Blob}, iceberg::TypeId::kBinary},
         {{TypeKind::Timestamp}, iceberg::TypeId::kTimestamp}, {{TypeKind::TimestampTz}, iceberg::TypeId::kTimestampTz},
         {{TypeKind::Time}, iceberg::TypeId::kTime}, {{TypeKind::Uuid}, iceberg::TypeId::kUuid}, {{TypeKind::Decimal, 18, 3}, iceberg::TypeId::kDecimal}};
-    for (const auto &entry : kinds) EXPECT_EQ(algorithm::ice_type(entry.first)->type_id(), entry.second);
-    const auto decimal = std::static_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({TypeKind::Decimal, 18, 3})); EXPECT_EQ(decimal->precision(), 18); EXPECT_EQ(decimal->scale(), 3);
+    for (const auto &entry : kinds) {
+        const auto type = algorithm::ice_type(entry.first); ASSERT_TRUE(type);
+        EXPECT_EQ(type->type_id(), entry.second);
+    }
+    const auto decimal = std::dynamic_pointer_cast<iceberg::DecimalType>(algorithm::ice_type({TypeKind::Decimal, 18, 3}));
+    ASSERT_TRUE(decimal); EXPECT_EQ(decimal->precision(), 18); EXPECT_EQ(decimal->scale(), 3);
     for (auto kind : {TypeKind::TinyInt, TypeKind::UTinyInt, TypeKind::SmallInt, TypeKind::USmallInt, TypeKind::UInteger, TypeKind::UBigInt}) EXPECT_THROW(algorithm::ice_type({kind}), MetadataError);
     const auto schema = algorithm::ice_schema({{9, "id", {TypeKind::BigInt}, false}, {2, "name", {TypeKind::Varchar}, true}});
-    ASSERT_EQ(schema->fields().size(), 2u); EXPECT_EQ(schema->fields()[0].field_id(), 9); EXPECT_EQ(schema->fields()[0].name(), "id"); EXPECT_FALSE(schema->fields()[0].optional()); EXPECT_EQ(schema->fields()[1].field_id(), 2); EXPECT_TRUE(schema->fields()[1].optional());
+    ASSERT_TRUE(schema); ASSERT_EQ(schema->fields().size(), 2u); EXPECT_EQ(schema->fields()[0].field_id(), 9); EXPECT_EQ(schema->fields()[0].name(), "id"); EXPECT_FALSE(schema->fields()[0].optional()); EXPECT_EQ(schema->fields()[1].field_id(), 2); EXPECT_TRUE(schema->fields()[1].optional());
 }
 TEST(MetadataAlgorithmsUnit, SealSummariesUseIndependentMarkersAndRejectMalformedOrTrailingContent) {
     const std::string digest(64, 'a');
@@ -142,6 +146,7 @@ protected:
 };
 TEST_F(MetadataAlgorithmsFiles, LocalParquetValidationBindsFingerprintRowsStableFieldIdsAndNativeStatistics) {
     parquet(); const auto result = algorithm::validate_parquet(file.path, file, schema, *iceberg::PartitionSpec::Unpartitioned());
+    ASSERT_TRUE(result);
     EXPECT_EQ(result->record_count, 2); EXPECT_EQ(result->file_size_in_bytes, static_cast<int64_t>(file.bytes)); EXPECT_EQ(result->value_counts.at(9), 2); EXPECT_EQ(result->null_value_counts.at(9), 0);
     auto bad = file; bad.sha256.assign(64, 'b'); EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);
     bad = file; bad.rows = 3; EXPECT_THROW(algorithm::validate_parquet(bad.path, bad, schema, *iceberg::PartitionSpec::Unpartitioned()), std::runtime_error);

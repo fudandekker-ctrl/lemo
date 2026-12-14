@@ -16,6 +16,19 @@ from pyiceberg.table import StaticTable
 from test_iceberg_partition_overwrite_hdfs import rpc
 
 
+def prepare_master_read_seed(query, reads_drained, location):
+    assert query('SELECT count(*) FROM business.orders') == [['0']]
+    for _ in range(3):
+        query('INSERT INTO business.orders SELECT user_id,amount FROM business.input')
+    reads_drained()
+    return StaticTable.from_metadata(location())
+
+
+def check_legacy_master_read(query, faults):
+    faults['legacy_master_read'] = True
+    assert query('SELECT count(*) FROM business.orders') == [['9']] and 'legacy_master_read' not in faults
+
+
 def exercise(root, endpoint, new_client, query, reads_drained, location, object_path, faults, *, case=None):
     def exists(uri):
         try:
@@ -26,19 +39,14 @@ def exercise(root, endpoint, new_client, query, reads_drained, location, object_
             raise
 
     select = 'SELECT count(*) FROM business.orders'
-    assert query(select) == [['0']]
-    for _ in range(3):
-        query('INSERT INTO business.orders SELECT user_id,amount FROM business.input')
-    reads_drained()
-    original = StaticTable.from_metadata(location())
+    original = prepare_master_read_seed(query, reads_drained, location)
     old_snapshot = original.current_snapshot()
     old_files = {task.file.file_path for task in original.scan().plan_files()}
     old_metadata = {old_snapshot.manifest_list}
     old_metadata.update(m.manifest_path for m in old_snapshot.manifests(original.io))
     assert len(old_files) == 3
     if case in (None, 'legacy_master_read_fallback'):
-        faults['legacy_master_read'] = True
-        assert query(select) == [['9']] and 'legacy_master_read' not in faults
+        check_legacy_master_read(query, faults)
         if case is not None:
             reads_drained()
             return

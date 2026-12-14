@@ -96,9 +96,10 @@ void join_contract() {
     auto blocked = make_node<ResolvedHint>(union_plan, HintInfo{BROADCAST});
     check(rule->apply(hint("MERGE", {attr("t")}, blocked)) == blocked, "non-relation ResolvedHint is barrier");
     for (const Plan &target : {Plan(child), Plan(alias)}) {
+        const auto previous_overrides = handler->overridden().size();
         auto existing = make_node<ResolvedHint>(target, HintInfo{SHUFFLE_MERGE});
         auto merged = CurrentAccess::get().cast<const ResolvedHint>(rule->apply(hint("MAPJOIN", {attr(target == child ? "TaBlE" : "alias")}, existing)));
-        check(merged && merged->child() == target && merged->hints().strategy == BROADCAST && handler->overridden().back().strategy == SHUFFLE_MERGE,
+        check(merged && merged->child() == target && merged->hints().strategy == BROADCAST && handler->overridden().size() == previous_overrides + 1 && handler->overridden().back().strategy == SHUFFLE_MERGE,
               "existing relation/alias hint merged; outer wins and reports overridden inner");
     }
     rule->apply(hint("MAPJOIN", {attr("TaBlE"), string("db.TaBlE")}, child));
@@ -134,9 +135,9 @@ void partition_contract() {
     }
     auto column = attr();
     auto hash = CurrentAccess::get().cast<const RepartitionByExpression>(rule->apply(hint("REPARTITION", {column})));
-    check(hash && !hash->opt_num_partitions() && hash->num_partitions() == 7 && hash->partition_expressions()[0] == column, "query shuffle count and native unresolved column retained");
+    check(hash && !hash->opt_num_partitions() && hash->num_partitions() == 7 && hash->partition_expressions().at(0) == column, "query shuffle count and native unresolved column retained");
     auto range = CurrentAccess::get().cast<const RepartitionByExpression>(rule->apply(hint("REPARTITION_BY_RANGE", {integer(4), column})));
-    const auto order = CurrentAccess::get().cast<const SortOrder>(range->partition_expressions()[0]);
+    const auto order = CurrentAccess::get().cast<const SortOrder>(range->partition_expressions().at(0));
     check(range->opt_num_partitions() == 4 && order && order->child() == column && order->direction() == SortDirection::ascending() && !order->native_binding(),
           "range constructs unbound ascending sort with default null ordering");
     for (const auto &name : {"REPARTITION", "REPARTITION_BY_RANGE"}) {
@@ -169,7 +170,7 @@ void partition_contract() {
         return std::vector<std::string>{"a", "b.c"};
     });
     auto parsed = CurrentAccess::get().cast<const RepartitionByExpression>(make_node<ResolveHints::ResolveCoalesceHints>(settings)->apply(hint("REPARTITION", {string(" a . `b.c` ")})));
-    auto parsed_attr = CurrentAccess::get().cast<const UnresolvedAttribute>(parsed->partition_expressions()[0]);
+    auto parsed_attr = CurrentAccess::get().cast<const UnresolvedAttribute>(parsed->partition_expressions().at(0));
     check(calls->value() == 1 && parsed_attr->name_parts() == std::vector<std::string>({"a", "b.c"}), "owned SQL parser boundary result retained without ad hoc split");
 }
 class Extension final : public Rule<LogicalPlan> {

@@ -6,7 +6,8 @@
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
-#include <thread>
+#include <future>
+#include <limits>
 #include <set>
 
 namespace {
@@ -26,10 +27,21 @@ void run() {
     rejects([&] { unbound->expr_id(); }); rejects([&] { unbound->data_type(); }); rejects([&] { unbound->nullable(); });
     rejects([&] { unbound->qualifier(); }); rejects([&] { unbound->to_attribute(); }); rejects([&] { unbound->new_instance(); });
     check(unbound->clone()->fast_equals(*unbound) && unbound->clone()->hash_code() == unbound->hash_code(), "unresolved variable copy");
-    check(UnresolvedNamedLambdaVariable::fresh_var_name("x") == "x_0" && UnresolvedNamedLambdaVariable::fresh_var_name("x") == "x_1", "source global name counter");
+    const auto first_name = UnresolvedNamedLambdaVariable::fresh_var_name("x");
+    check(first_name.rfind("x_", 0) == 0, "fresh name preserves its prefix");
+    const auto first_id = std::stoll(first_name.substr(2));
+    check(first_name == "x_" + std::to_string(first_id) &&
+        first_id >= std::numeric_limits<int32_t>::min() && first_id <= std::numeric_limits<int32_t>::max(),
+        "fresh name counter stays in the signed Int domain");
+    const auto next_id = first_id == std::numeric_limits<int32_t>::max()
+        ? int64_t(std::numeric_limits<int32_t>::min()) : first_id + 1;
+    check(UnresolvedNamedLambdaVariable::fresh_var_name("x") == "x_" + std::to_string(next_id),
+        "source global name counter advances independently of earlier test invocations");
     std::vector<std::string> a, b;
     auto names = [](std::vector<std::string> &target) { for (int i = 0; i < 100; ++i) target.push_back(UnresolvedNamedLambdaVariable::fresh_var_name("p")); };
-    std::thread first(names, std::ref(a)), second(names, std::ref(b)); first.join(); second.join();
+    auto first = std::async(std::launch::async, names, std::ref(a));
+    auto second = std::async(std::launch::async, names, std::ref(b));
+    first.get(); second.get();
     std::set<std::string> unique(a.begin(), a.end()); unique.insert(b.begin(), b.end()); check(unique.size() == 200, "concurrent fresh names are distinct");
     auto local = planning_node<NamedLambdaVariable>("x", d::LogicalType::INTEGER, true);
     auto local_attribute = local->to_attribute();

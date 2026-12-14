@@ -15,8 +15,32 @@ template<class E, class F> E intercept(F f) {
 }
 std::exception_ptr error(const std::string &s) { return std::make_exception_ptr(std::runtime_error(s)); }
 std::string message(std::exception_ptr e) {
+    check(static_cast<bool>(e), "expected non-null exception");
     try { std::rethrow_exception(e); } catch (const std::exception &x) { return x.what(); } catch (...) { return "non-std"; }
 }
+// Return worker failures to the case thread and join during exception cleanup.
+class CheckedThread {
+public:
+    template<class F> explicit CheckedThread(F action)
+        : thread_([this, action = std::move(action)]() mutable {
+            try { action(); } catch (...) { failure_ = std::current_exception(); }
+        }) {}
+    ~CheckedThread() { if (thread_.joinable()) thread_.join(); }
+    void join() {
+        thread_.join();
+        if (failure_) std::rethrow_exception(failure_);
+    }
+private:
+    std::exception_ptr failure_;
+    std::thread thread_;
+};
+class RestoreTaskContext {
+public:
+    RestoreTaskContext() : previous_(TaskContext::get()) {}
+    ~RestoreTaskContext() { TaskContext::set_task_context(previous_); }
+private:
+    TaskContext *previous_;
+};
 // These collaborators are deliberately unavailable, not fake metrics/memory.
 // This fixture omits MetricsSystem on purpose. Real concrete-context source
 // delegation is covered by metrics_system_test.
@@ -33,16 +57,17 @@ public:
 void identity_and_thread_local() {
     static_assert(!std::is_abstract_v<TaskContextImpl>);
     Context c;
+    RestoreTaskContext restore_context;
     check(c.stage_id() == 4 && c.stage_attempt_number() == 2 && c.partition_id() == 7, "stage identity");
     check(c.task_attempt_id() == 1234567890123LL && c.attempt_number() == 3 && c.num_partitions() == 11 && c.cpus() == 2, "attempt is not task id");
     check(!c.is_failed() && !c.is_completed() && !c.is_interrupted() && c.interruptible(), "initial state");
     check(c.resources().empty() && !c.fetch_failed() && !c.task_metrics() && !c.task_memory_manager(), "opaque dependencies not fabricated");
     check(!c.get_local_property("missing"), "missing property distinct from empty");
-    auto properties = c.get_local_properties(); properties->set_property("empty", ""); properties->set_property("job", "17");
+    auto properties = c.get_local_properties(); check(static_cast<bool>(properties), "local properties available"); properties->set_property("empty", ""); properties->set_property("job", "17");
     check(c.get_local_property("empty") == "" && c.get_local_property("job") == "17", "shared local properties");
     TaskContext::unset(); check(!TaskContext::get() && TaskContext::get_partition_id() == 0, "local non-task fallback");
     TaskContext::set_task_context(&c);
-    std::thread child([&] { check(!TaskContext::get(), "not inheritable thread local"); TaskContext::set_task_context(&c); check(TaskContext::get_partition_id() == 7, "child task"); TaskContext::unset(); }); child.join();
+    CheckedThread child([&] { check(!TaskContext::get(), "not inheritable thread local"); TaskContext::set_task_context(&c); check(TaskContext::get_partition_id() == 7, "child task"); TaskContext::unset(); }); child.join();
     check(TaskContext::get() == &c && TaskContext::get_partition_id() == 7, "thread isolation");
     TaskContext::unset();
 }
@@ -82,11 +107,11 @@ void callback_failures() {
     auto aggregate = intercept<util::TaskCompletionListenerException>([&] { c.mark_task_completed(); });
     check(calls == std::vector<std::string>({"bad completion", "failure", "last completion"}), "failure runs before remaining completion");
     check(c.is_completed() && c.is_failed() && aggregate.listener_errors().size() == 2 && !aggregate.previous_error(), "aggregate retains all callbacks");
-    const auto &first = aggregate.listener_errors()[0];
+    const auto &first = aggregate.listener_errors().at(0);
     check(message(first.error) == "completion error" && first.suppressed.size() == 1, "nested failure listener retained");
-    auto nested = intercept<util::TaskCompletionListenerException>([&] { std::rethrow_exception(first.suppressed[0]); });
-    check(nested.previous_error() == first.error && message(nested.listener_errors()[0].error) == "failure error", "nested original and suppressed identity");
-    check(message(aggregate.listener_errors()[1].error) == "non-std", "catch Throwable equivalent");
+    auto nested = intercept<util::TaskCompletionListenerException>([&] { std::rethrow_exception(first.suppressed.at(0)); });
+    check(nested.previous_error() == first.error && message(nested.listener_errors().at(0).error) == "failure error", "nested original and suppressed identity");
+    check(message(aggregate.listener_errors().at(1).error) == "non-std", "catch Throwable equivalent");
     check(std::string(aggregate.what()).find("Exception 1: non-std") != std::string::npos, "multiple error messages");
     c.mark_task_completed(); // listeners are popped even when they fail
     Context body_failed;
@@ -109,14 +134,14 @@ void callback_concurrency() {
         std::this_thread::yield();
         check(running.fetch_sub(1) == 1, "sequential callback exit");
     };
-    std::thread a([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
-    std::thread b([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
+    CheckedThread a([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
+    CheckedThread b([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
     a.join(); b.join(); check(calls == 0, "not complete yet");
-    std::thread completer([&] { c.mark_task_completed(); });
-    std::thread late([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
+    CheckedThread completer([&] { c.mark_task_completed(); });
+    CheckedThread late([&] { for (int i = 0; i < 30; ++i) c.add_task_completion_listener(listener); });
     completer.join(); late.join(); check(calls == 90 && running == 0, "concurrent registration drained");
     c.add_task_completion_listener([&](TaskContext &ctx) {
-        std::thread child([&] { ctx.add_task_completion_listener(listener); }); child.join();
+        CheckedThread child([&] { ctx.add_task_completion_listener(listener); }); child.join();
     });
     check(calls == 91, "callback can join a registering thread without deadlock");
 }
@@ -139,7 +164,7 @@ void cancellation_and_resources() {
     Context deferred; int signals = 0; bool built = false;
     auto cancel = intercept<TaskKilledException>([&] {
         deferred.create_resource_uninterruptibly([&] {
-            std::thread killer([&] {
+            CheckedThread killer([&] {
                 std::lock_guard<std::recursive_mutex> guard(TaskContext::interruption_mutex());
                 check(!deferred.interruptible(), "same source global monitor is recursive");
                 deferred.pending_interrupt([&] { ++signals; }, "deferred");
@@ -157,12 +182,12 @@ void cancellation_and_resources() {
     Context close_failure;
     close_failure.create_resource_uninterruptibly([] { return std::make_shared<BadClose>(); });
     auto close_error = intercept<util::TaskCompletionListenerException>([&] { close_failure.mark_task_completed(); });
-    check(close_failure.is_failed() && message(close_error.listener_errors()[0].error) == "resource close failed", "resource close failure marks task failed");
+    check(close_failure.is_failed() && message(close_error.listener_errors().at(0).error) == "resource close failed", "resource close failure marks task failed");
     Context late_bad_close; late_bad_close.mark_task_completed();
     intercept<util::TaskCompletionListenerException>([&] { late_bad_close.create_resource_uninterruptibly([] { return std::make_shared<BadClose>(); }); });
     check(late_bad_close.interruptible() && late_bad_close.is_failed(), "late close error still restores interruptibility");
     Context before_start; bool unexpected_build = false;
-    std::thread cancel_before([&] { before_start.mark_interrupted("before start"); }); cancel_before.join();
+    CheckedThread cancel_before([&] { before_start.mark_interrupted("before start"); }); cancel_before.join();
     intercept<TaskKilledException>([&] { before_start.create_resource_uninterruptibly([&] { unexpected_build = true; return std::make_shared<Resource>(closes); }); });
     check(!unexpected_build && before_start.interruptible(), "pre-cancel prevents builder across threads");
     Context throwing;
@@ -206,17 +231,20 @@ void native_execution_and_body() {
     intercept<UnsupportedTaskContextPath>([&] { context->set_fetch_failed({}); });
     intercept<UnsupportedTaskContextPath>([&] { context->mark_interrupted("second authority"); });
     intercept<UnsupportedTaskContextPath>([&] { context->pending_interrupt({}, "second authority"); });
+    RestoreTaskContext restore_context;
     TaskContext::set_task_context(&source);
     { TaskContextScope scope(context); check(TaskContext::get() == context.get(), "native scope installed");
-      std::thread other([&] { check(!TaskContext::get(), "native TLS not inherited"); }); other.join(); }
+      CheckedThread other([&] { check(!TaskContext::get(), "native TLS not inherited"); }); other.join(); }
     check(TaskContext::get() == &source, "prior source scope restored"); TaskContext::unset();
     TaskExecutionErrors errors;
     std::vector<int> order;
     auto primary = std::make_exception_ptr(std::range_error("body-original"));
     context->add_task_completion_listener([&](TaskContext &) { order.push_back(3); throw std::runtime_error("close failure"); });
     context->add_task_failure_listener([&](TaskContext &, std::exception_ptr e) { check(e == primary, "body original pointer"); order.push_back(2); throw std::runtime_error("failure listener"); });
+    bool body_rethrown = false;
     try { context->run_task_with_listeners([&] { order.push_back(1); std::rethrow_exception(primary); }, errors); }
-    catch (const std::range_error &) { check(std::current_exception() == primary, "body catch identity unchanged"); }
+    catch (const std::range_error &) { body_rethrown = true; check(std::current_exception() == primary, "body catch identity unchanged"); }
+    check(body_rethrown, "body failure must propagate to caller");
     check(errors.primary == primary && errors.listener_errors.size() == 2 && order == std::vector<int>({1,2,3}), "all body cleanup retained");
     context.reset();
     const auto diagnostic = format_task_execution_errors(errors);

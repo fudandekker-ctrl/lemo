@@ -37,7 +37,7 @@ using Expr = Expression::Ptr;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *message) {
-    bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
+    bool rejected = false; try { action(); } catch (const std::invalid_argument &) { rejected = true; }
     check(rejected, message);
 }
 auto attribute(std::string name) { return make<AttributeReference>(std::move(name), d::LogicalType::INTEGER, true); }
@@ -112,7 +112,7 @@ auto aggregate_plan(Plan child, Expression::Children groups, const PlanningBorro
 }
 PlanningBorrow<const AggregateExpression> selected_call(const Plan &plan) {
     const auto aggregate = cast<const Aggregate>(plan); check(bool(aggregate), "expected Aggregate");
-    const auto output = cast<const Alias>(aggregate->aggregate_expressions().front()); check(bool(output), "expected aggregate Alias");
+    const auto output = cast<const Alias>(aggregate->aggregate_expressions().at(0)); check(bool(output), "expected aggregate Alias");
     auto call = cast<const AggregateExpression>(output->child()); check(bool(call), "expected AggregateExpression"); return call;
 }
 void distinct_native_facts(d::Connection &connection) {
@@ -149,7 +149,7 @@ void distinct_native_facts(d::Connection &connection) {
     auto stale = cast<const NativeAggregateFunction>(maximum->with_new_children({bigint}));
     check(stale && !stale->resolved() && !stale->duplicate_agnostic(), "stale native binding cannot publish semantic proof");
     auto inner = aggregate_plan(input, {}, aggregate_call(maximum));
-    auto parent = make<Project>(Project::ProjectList{inner->output()[0]}, inner);
+    auto parent = make<Project>(Project::ProjectList{inner->output().at(0)}, inner);
     auto rewritten = cast<const Project>(rule->apply(parent));
     check(!selected_call(rewritten->child())->is_distinct() && same_output(rewritten, parent), "non-root Aggregate is rewritten with parent identity retained");
     auto scalar = make<ScalarSubquery>(inner);
@@ -161,7 +161,7 @@ void distinct_native_facts(d::Connection &connection) {
         exported = lemo::bind_native_max(producer_connection, a);
     }
     auto restored = lemo::restore_native_aggregate_function(connection, *exported);
-    check(exported->duplicate_agnostic() && restored->Function().GetDistinctDependent() == d::AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT,
+    check(exported->duplicate_agnostic() && restored && restored->Function().GetDistinctDependent() == d::AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT,
         "frozen native duplicate fact survives independent producer destruction and restore");
 }
 void distinct_child_keys(d::Connection &connection) {
@@ -182,7 +182,7 @@ void distinct_child_keys(d::Connection &connection) {
     }
     auto count = lemo::bind_native_count(connection, a);
     auto loses_key = make<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{make<Alias>(count->to_aggregate_expression(), "n")}, input);
-    auto unknown = aggregate_plan(loses_key, {}, aggregate_call(lemo::bind_native_sum(connection, loses_key->output()[0])));
+    auto unknown = aggregate_plan(loses_key, {}, aggregate_call(lemo::bind_native_sum(connection, loses_key->output().at(0))));
     check(make<EliminateDistinct>()->apply(unknown) == unknown, "child grouping key missing from output yields no uniqueness proof");
 }
 void grouping_cleanup(d::Connection &connection) {

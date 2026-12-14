@@ -7,6 +7,7 @@ class CatalogManagement : public lemo::test::CatalogSqliteFixture {
 protected:
     void SetUp() override {
         CatalogSqliteFixture::SetUp();
+        if (HasFatalFailure()) return;
         // Controlled Store schema collaborator; no Iceberg/transaction service.
         sql("CREATE TABLE ice_namespaces(catalog TEXT,ns TEXT,key TEXT,value TEXT,PRIMARY KEY(catalog,ns,key));"
             "CREATE TABLE ice_tables(catalog TEXT,ns TEXT); CREATE TABLE ice_views(catalog TEXT,ns TEXT);"

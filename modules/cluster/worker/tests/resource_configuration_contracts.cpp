@@ -41,9 +41,9 @@ struct Fixture {
     }
 };
 }
-void resource_configuration_contracts(const fs::path &root) {
+void resource_configuration_contracts(const fs::path &root,const std::string &scenario) {
     using worker_detail::ResourceConfiguration;
-    {
+    if(scenario=="drain") {
         Fixture fixture(root/"drain");
         auto target=fixture.controller->snapshot().effective;++target.threads;
         auto pending=fixture.controller->update(1,"resize",target);
@@ -71,16 +71,19 @@ void resource_configuration_contracts(const fs::path &root) {
             fixture.controller->registration_cleared_locked();
             check(fixture.controller->status_locked().confirmed_revision==0,"registration clear retained resource confirmation");
         }
+        return;
     }
-    {
+    if(scenario=="standalone") {
         Fixture fixture(root/"standalone");fixture.managed=false;fixture.drained=true;
         auto target=fixture.controller->snapshot().effective;++target.threads;
         fixture.controller->update(1,"local",target);
         fixture.wait([&] {return fixture.controller->status_locked().state=="applied";});
         const auto status=fixture.controller->snapshot();
         check(status.revision==2 && status.confirmed_revision==2,"standalone update waited for or lost Master confirmation");
+        return;
     }
-    for(bool restore_fails:{false,true}) {
+    if(scenario=="rollback" || scenario=="unavailable") {
+        const bool restore_fails=scenario=="unavailable";
         Fixture fixture(root/(restore_fails?"unavailable":"rollback"));
         fixture.fail_apply=true;fixture.fail_restore=restore_fails;
         auto target=fixture.controller->snapshot().effective;++target.slots;
@@ -91,8 +94,9 @@ void resource_configuration_contracts(const fs::path &root) {
         check(status.revision==1 && status.effective.slots!=target.slots && fixture.calls==2,"failed apply lost prior configuration");
         std::lock_guard<std::mutex> lock(fixture.state);
         check(fixture.controller->ready_locked()==!restore_fails,"rollback changed admission availability");
+        return;
     }
-    {
+    if(scenario=="persistence") {
         const auto directory=root/"persistence";
         Fixture fixture(directory);
         auto target=fixture.controller->snapshot().effective;++target.slots;
@@ -102,15 +106,17 @@ void resource_configuration_contracts(const fs::path &root) {
         const auto status=fixture.controller->snapshot();
         check(status.state=="unavailable" && status.revision==1 && status.effective.slots!=target.slots && fixture.calls==0,
             "persistence failure applied or published a new configuration");
+        return;
     }
-    {
+    if(scenario=="shutdown") {
         Fixture fixture(root/"shutdown");
         auto target=fixture.controller->snapshot().effective;++target.threads;
         fixture.controller->update(1,"pending",target);
         fixture.wait([&] {return fixture.managed_checks>0;});
         // Destructor signals stop and joins a thread waiting for Master/drain.
+        return;
     }
-    {
+    if(scenario=="restart") {
         const auto directory=root/"restart";fs::create_directories(directory);
         WorkerResourceStatus status;status.request_id="recover";status.state="draining";
         status.target=status.effective;++status.target.threads;status.target_revision=status.revision+1;
@@ -119,6 +125,8 @@ void resource_configuration_contracts(const fs::path &root) {
         const auto recovered=fixture.controller->snapshot();
         check(recovered.state=="applied" && recovered.effective==status.target && recovered.revision==status.target_revision,
             "restart changed pending configuration recovery");
+        return;
     }
+    throw std::runtime_error("unknown resource configuration scenario");
 }
 } // namespace lemo::test

@@ -111,7 +111,8 @@ void check_grouping_bit(const Fixture &fixture, const Expression::Ptr &column, i
     const auto result = access.cast<const Aggregate>(fixture.rule->apply(
         fixture.plan(fixture.cube(), {alias(make_node<Grouping>(column), "g")})));
     check(result && result->aggregate_expressions().size() == 1, "Grouping preserves the public projection");
-    const auto output = access.cast<const Alias>(result->aggregate_expressions()[0]);
+    const auto output = access.cast<const Alias>(result->aggregate_expressions().at(0));
+    check(!result->grouping_expressions().empty(), "Grouping requires a grouping ID key");
     const auto grouping = output ? access.cast<const Alias>(output->child()) : nullptr;
     const auto cast = grouping ? access.cast<const Cast>(grouping->child()) : nullptr;
     const auto masked = cast ? access.cast<const BitwiseAnd>(cast->child()) : nullptr;
@@ -137,27 +138,28 @@ void expansion_and_identity() {
     const auto &projections=expand->projections();
     check(projections.size()==4,"cube cardinality");
     for(size_t i=0;i<4;++i) {
-        auto mask=CurrentAccess::get().cast<const Literal>(projections[i].back());
+        check(!projections.at(i).empty(), "cube option contains a grouping ID");
+        auto mask=CurrentAccess::get().cast<const Literal>(projections.at(i).back());
         check(mask && mask->value().GetValue<int64_t>()==int64_t(i),"cube source mask order");
     }
-    check(out->grouping_expressions()[0]->nullable() && out->grouping_expressions()[1]->nullable(),"expanded attrs nullable");
-    check(out->aggregate_expressions()[0]->expr_id()!=f.a->expr_id(),"group select uses fresh expand identity");
-    check(out->aggregate_expressions()[2]==sum && sum->child()==ae && ae->aggregate_function()->children()[0]==f.a,"aggregate args read original input");
-    check(out->aggregate_expressions()[3]->expr_id()==gid->expr_id(),"outer alias identity preserved");
-    auto inner=CurrentAccess::get().cast<const Alias>(CurrentAccess::get().cast<const Alias>(out->aggregate_expressions()[3])->child());
+    check(out->grouping_expressions().at(0)->nullable() && out->grouping_expressions().at(1)->nullable(),"expanded attrs nullable");
+    check(out->aggregate_expressions().at(0)->expr_id()!=f.a->expr_id(),"group select uses fresh expand identity");
+    check(out->aggregate_expressions().at(2)==sum && sum->child()==ae && ae->aggregate_function()->children()[0]==f.a,"aggregate args read original input");
+    check(out->aggregate_expressions().at(3)->expr_id()==gid->expr_id(),"outer alias identity preserved");
+    auto inner=CurrentAccess::get().cast<const Alias>(CurrentAccess::get().cast<const Alias>(out->aggregate_expressions().at(3))->child());
     check(inner && inner->child()==out->grouping_expressions().back(),"grouping_id becomes gid alias");
     check(out->get_tag_value(tag)==7 && f.rule->apply(out)==out && !out->analyzed(),"tags and stable reanalysis");
     check(out->missing_input().empty() && expand->missing_input().empty(),"input references closed");
 
     auto sets=make_node<GroupingSets>(BaseGroupingSets::Groups{{f.a,f.b},{f.a}});
     auto partial=CurrentAccess::get().cast<const Aggregate>(f.rule->apply(f.plan(sets,{f.a,f.b})));
-    check(!partial->grouping_expressions()[0]->nullable() && partial->grouping_expressions()[1]->nullable(),"nullability only for structurally absent keys");
+    check(!partial->grouping_expressions().at(0)->nullable() && partial->grouping_expressions().at(1)->nullable(),"nullability only for structurally absent keys");
     auto duplicates=make_node<GroupingSets>(BaseGroupingSets::Groups{{f.a},{f.a}});
     auto dup=CurrentAccess::get().cast<const Aggregate>(f.rule->apply(f.plan(duplicates,{f.a})));
     check(dup->grouping_expressions().size()==3 && CurrentAccess::get().cast<const Attribute>(dup->grouping_expressions().back())->name()=="_gen_grouping_pos","duplicate position remains aggregate key");
     auto empty=make_node<GroupingSets>(BaseGroupingSets::Groups{},Expression::Children{f.a});
     auto zero=CurrentAccess::get().cast<const Aggregate>(f.rule->apply(f.plan(empty,{f.a})));
-    check(CurrentAccess::get().cast<const Expand>(zero->child())->projections().empty() && !zero->grouping_expressions()[0]->nullable(),"zero selections distinct from empty set");
+    check(CurrentAccess::get().cast<const Expand>(zero->child())->projections().empty() && !zero->grouping_expressions().at(0)->nullable(),"zero selections distinct from empty set");
     auto roll=CurrentAccess::get().cast<const Aggregate>(f.rule->apply(f.plan(make_node<Rollup>(BaseGroupingSets::Groups{}),{sum})));
     check(roll->grouping_expressions().size()==1 && CurrentAccess::get().cast<const Expand>(roll->child())->projections().size()==1,"empty rollup has gid-only key and one option");
     check_grouping_bit(f, f.a, 1);
@@ -188,7 +190,7 @@ void grouping_id_and_filters() {
     error([&]{f.rule->apply(make_node<Filter>(condition,f.data));},"UNSUPPORTED_GROUPING_EXPRESSION","42K0E");
     auto order=make_node<SortOrder>(empty_gid,SortDirection::descending(),NullOrdering::nulls_first(),Expression::Children{},NativeOrderingBinding{duckdb::LogicalType::BIGINT,duckdb::LogicalType::BIGINT});
     auto sorted=CurrentAccess::get().cast<const Sort>(f.rule->apply(make_node<Sort>(SortOrder::Ordering{order},false,base)));
-    check(sorted && !sorted->global() && !sorted->order()[0]->child()->resolved() && !sorted->order()[0]->native_binding(),"sort rewrites and clears stale native proof");
+    check(sorted && !sorted->global() && !sorted->order().at(0)->child()->resolved() && !sorted->order().at(0)->native_binding(),"sort rewrites and clears stale native proof");
 }
 void having_and_limits() {
     Fixture f;
@@ -196,12 +198,12 @@ void having_and_limits() {
     auto result=CurrentAccess::get().cast<const Filter>(f.rule->apply(make_node<UnresolvedHaving>(name("a"),p)));
     check(result && result->resolved() && result->output().size()==1,"HAVING resolved before unresolved child guard");
     auto child=CurrentAccess::get().cast<const Aggregate>(result->child());
-    check(CurrentAccess::get().cast<const Attribute>(result->condition())->expr_id()==child->output()[0]->expr_id(),"HAVING condition remapped to fresh group output");
+    check(CurrentAccess::get().cast<const Attribute>(result->condition())->expr_id()==child->output().at(0)->expr_id(),"HAVING condition remapped to fresh group output");
     auto extra=CurrentAccess::get().cast<const Project>(f.rule->apply(make_node<UnresolvedHaving>(aggregate(f.b),p)));
     check(extra && extra->output().size()==1 && extra->resolved(),"HAVING hidden extra aggregate output restored");
     auto filtered=CurrentAccess::get().cast<const Filter>(extra->child());
     auto expanded=CurrentAccess::get().cast<const Aggregate>(filtered->child());
-    check(expanded->output().size()==2 && CurrentAccess::get().cast<const Attribute>(filtered->condition())->expr_id()==expanded->output()[1]->expr_id(),"extra aggregate condition rebound");
+    check(expanded->output().size()==2 && CurrentAccess::get().cast<const Attribute>(filtered->condition())->expr_id()==expanded->output().at(1)->expr_id(),"extra aggregate condition rebound");
     auto pending=make_node<UnresolvedHaving>(name("unknown"),p);
     auto wait=CurrentAccess::get().cast<const UnresolvedHaving>(f.rule->apply(pending));
     check(wait && !wait->having_condition()->resolved(),"HAVING unresolved remains available for fixed point");
@@ -209,7 +211,7 @@ void having_and_limits() {
     unsupported([&]{f.rule->apply(make_node<UnresolvedHaving>(subquery,p));},"ResolveSubquery");
     auto legacy=make_node<ResolveGroupingAnalytics>(f.manager,f.settings,f.aggs,true);
     auto integer=CurrentAccess::get().cast<const Aggregate>(legacy->apply(f.plan(f.cube(),{f.a})));
-    check(integer->grouping_expressions().back()->data_type()==duckdb::LogicalType::INTEGER,"legacy gid type snapshot");
+    check(!integer->grouping_expressions().empty() && integer->grouping_expressions().back()->data_type()==duckdb::LogicalType::INTEGER,"legacy gid type snapshot");
     Expression::Children keys; for(int i=0;i<33;++i)keys.push_back(make_node<Literal>(duckdb::Value::INTEGER(i)));
     auto too_wide=make_node<GroupingSets>(BaseGroupingSets::Groups{},keys);
     error([&]{legacy->apply(f.plan(too_wide,{f.a}));},"GROUPING_SIZE_LIMIT_EXCEEDED","54000");

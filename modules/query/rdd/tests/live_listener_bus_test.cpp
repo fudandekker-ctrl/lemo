@@ -85,7 +85,21 @@ struct Fixture {
     std::shared_ptr<LiveListenerBus> bus = std::make_shared<LiveListenerBus>(conf);
     std::shared_ptr<Context> context = std::make_shared<Context>();
     std::shared_ptr<MetricsSystem> system = std::make_shared<MetricsSystem>(conf);
-    void start() { bus->start(context, system); }
+    bool start_attempted = false;
+    ~Fixture() {
+        if (!bus || !start_attempted) return;
+        try {
+            // Callback gates unwind first; do not leave an ordinary assertion
+            // failure holding a running queue's native ownership lease.
+            conf->set("spark.scheduler.listenerbus.exitTimeout", "0ms");
+            bus->stop();
+        } catch (const std::exception &error) {
+            ADD_FAILURE() << "bus fixture cleanup: " << error.what();
+        } catch (...) {
+            ADD_FAILURE() << "bus fixture cleanup raised a non-standard exception";
+        }
+    }
+    void start() { start_attempted = true;bus->start(context, system); }
     std::shared_ptr<metrics::Gauge<int32_t>> size(const std::string &queue) const {
         auto gauge = std::dynamic_pointer_cast<metrics::Gauge<int32_t>>(
             bus->metrics()->metric_registry()->get_gauges().get("queue." + queue + ".size"));

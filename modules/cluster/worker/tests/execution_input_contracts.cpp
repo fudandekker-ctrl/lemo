@@ -1,4 +1,8 @@
 #include "execution_fixture.hpp"
+#include <duckdb/common/types/data_chunk.hpp>
+#include <algorithm>
+#include <optional>
+#include <vector>
 
 namespace lemo::test::worker_contracts {
 void multi_file_input_contract(const std::filesystem::path &directory) {
@@ -63,14 +67,28 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
                 executor.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(source.string())+")) TO "+sql_string(bad.string())+" (FORMAT PARQUET)");
             }
             auto invalid=binding;invalid.locations.back()=bad.string();bool rejected=false;
-            try {executor.query(bind_input(fragment,invalid));}catch(const std::exception &){rejected=true;}
-            require(rejected,"multi-file input silently cast or hid a later file's schema mismatch");
+            uint64_t delivered=0;
+            try {
+                executor.query(bind_input(fragment,invalid),[&](duckdb_data_chunk chunk) {
+                    delivered+=duckdb_data_chunk_get_size(chunk);return true;
+                });
+            } catch(const DuckDBQueryError &error) {
+                const auto expected=mismatch==2 ? "native file physical schema width mismatch" :
+                    "native file physical schema mismatch";
+                rejected=error.phase()==DuckDBQueryPhase::Prepare && std::string(error.what()).find(expected)!=std::string::npos;
+            }
+            require(rejected && delivered==0,"later file schema mismatch did not reject preparation before delivery");
         }
         auto missing=binding;missing.locations.back()=(directory/"missing-input.parquet").string();
         uint64_t delivered=0;bool rejected=false;
         try {executor.query(bind_input(fragment,missing),[&](duckdb_data_chunk chunk){delivered+=duckdb_data_chunk_get_size(chunk);return true;});}
-        catch(const std::exception &){rejected=true;}
-        require(rejected && !delivered,"missing later file delivered a partial result");
+        catch(const DuckDBQueryError &error) {
+            rejected=error.phase()==DuckDBQueryPhase::Prepare && error.type()==DUCKDB_ERROR_IO &&
+                std::string(error.what()).find(missing.locations.back())!=std::string::npos;
+        }
+        require(rejected && !delivered,"missing later file did not report its I/O failure before delivery");
+        require(executor.query(bind_input(fragment,binding)).rows>0,
+            "input rejection damaged a subsequent valid native binding");
     }
     // Real columns with virtual-column names remain ordinary whole-file data.
     const Schema auxiliary{{1,"file_row_number",{},false},{2,"filename",{TypeKind::Varchar},true}};
@@ -84,8 +102,12 @@ void multi_file_input_contract(const std::filesystem::path &directory) {
     NativeFileInput named{fragment.sources.at(0).port,{collision.string(),collision.string()}};
     require(executor.query(bind_input(fragment,named)).rows==2,"whole-file scan hid an auxiliary-name source column");
     named.ranges={ParquetReadRange{0,1},std::nullopt};bool rejected=false;
-    try {executor.query(bind_input(fragment,named));}catch(const std::exception &){rejected=true;}
-    require(rejected,"range ordinal collision silently hid a physical column");
+    try {executor.query(bind_input(fragment,named));}
+    catch(const DuckDBQueryError &error) {
+        rejected=error.phase()==DuckDBQueryPhase::Prepare &&
+            std::string(error.what()).find("native range ordinal name collision")!=std::string::npos;
+    }
+    require(rejected,"range ordinal collision did not reject preparation for the physical name conflict");
     require(executor.query("SELECT 42").rows==1,"multi-file input failure damaged the connection");
     std::cout<<"PASS multi-file input: odd fan-in, duplicate/NULL/empty bags, mixed ranges and late schema rejection\n";
 }
@@ -116,12 +138,27 @@ void native_input_contract(const std::filesystem::path &directory) {
                     return restore_native_task(connection,fragment,{input});
                 }};
             };
+            const auto check_bag=[&](const NativeFileInput &input,std::vector<std::optional<int64_t>> expected,
+                                     const char *message) {
+                std::vector<std::optional<int64_t>> actual;
+                range_executor.query(bind_input(input),[&](duckdb_data_chunk chunk) {
+                    const auto &batch=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+                    require(batch.ColumnCount()==1,"range result schema width changed");
+                    for(size_t row=0;row<batch.size();++row) {
+                        const auto value=batch.GetValue(0,row);
+                        actual.push_back(value.IsNull()?std::nullopt:std::optional<int64_t>{value.GetValue<int64_t>()});
+                    }
+                    return true;
+                });
+                std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+                require(actual==expected,message);
+            };
             NativeFileInput first{port, {left_file}, false, {ParquetReadRange{0, 2}}};
-            require(range_executor.query(bind_input(first)).rows == 2, "range reads outside assigned rows");
+            check_bag(first,{1,1},"range values differ from its assigned rows");
             NativeFileInput all{port, {left_file, left_file}, false, {ParquetReadRange{0, 2}, ParquetReadRange{2, 4}}};
-            require(range_executor.query(bind_input(all)).rows == 4, "range union lost duplicates or NULL rows");
+            check_bag(all,{1,1,2,std::nullopt},"range union changed values, duplicates or NULL rows");
             NativeFileInput mixed{port, {left_file, right_file}, false, {ParquetReadRange{0, 2}, {}}};
-            require(range_executor.query(bind_input(mixed)).rows == 6, "mixed whole/range binding changed bag semantics");
+            check_bag(mixed,{1,1,1,1,3,std::nullopt},"mixed whole/range binding changed its complete bag");
         }
 }
 

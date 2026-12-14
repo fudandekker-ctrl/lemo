@@ -30,15 +30,15 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include <iostream>
 #include <set>
-#include <thread>
+#include <future>
 namespace {
 using namespace lemo::catalyst;
 namespace d = duckdb;
 using Expr = Expression::Ptr;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F action, const char *message) {
-    bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
+template<class Error=std::invalid_argument, class F> void rejects(F action, const char *message) {
+    bool rejected = false; try { action(); } catch (const Error &) { rejected = true; }
     check(rejected, message);
 }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -51,7 +51,7 @@ Expr selected(const Plan &p) {
     auto named = cast<const Alias>(projection->project_list()[0]); check(bool(named), "expected named result"); return named->child();
 }
 auto repeated(Expr value) {
-    return With::make({std::move(value)}, [](const Expression::Children &refs) { return make<And>(refs[0], refs[0]); });
+    return With::make({std::move(value)}, [](const Expression::Children &refs) { return make<And>(refs.at(0), refs.at(0)); });
 }
 class RewriteBatch final:public RuleExecutor<LogicalPlan> {
     struct GCArgs{std::tuple<>fields;};friend struct NodeFactory<RewriteBatch>;
@@ -97,9 +97,9 @@ protected:
 private:PlanningFields<>fields_;
 };
 void expression_contracts(d::Connection &connection) {
-    std::vector<std::vector<int64_t>> ids(4); std::vector<std::thread> threads;
-    for (size_t i = 0; i < ids.size(); ++i) threads.emplace_back([&, i] { for (int j = 0; j < 32; ++j) ids[i].push_back(CommonExpressionId{}.id); });
-    for (auto &thread : threads) thread.join();
+    std::vector<std::vector<int64_t>> ids(4); std::vector<std::future<void>> threads;
+    for (size_t i = 0; i < ids.size(); ++i) threads.emplace_back(std::async(std::launch::async, [&, i] { for (int j = 0; j < 32; ++j) ids.at(i).push_back(CommonExpressionId{}.id); }));
+    for (auto &thread : threads) thread.get();
     std::set<int64_t> unique; for (const auto &part : ids) unique.insert(part.begin(), part.end());
     check(unique.size() == 128, "common expression IDs remain unique across threads");
     CommonExpressionId outer(999999); check(outer.canonicalize({{1, 2}}) == outer, "outer-scope ID absent from map remains unchanged");
@@ -127,7 +127,7 @@ void expression_contracts(d::Connection &connection) {
     auto b = attribute("b");
     auto nested = With::make({make<IsNull>(a)}, [&](const Expression::Children &outer_refs) {
         return With::make({make<IsNull>(b)}, [&](const Expression::Children &inner_refs) {
-            return make<And>(outer_refs[0], inner_refs[0]);
+            return make<And>(outer_refs.at(0), inner_refs.at(0));
         });
     });
     auto canonical = cast<const With>(nested->canonicalized());
@@ -154,8 +154,8 @@ void simple_and_projection(const RewriteBatch &batch) {
     auto left = cast<const Attribute>(expression->left()), right = cast<const Attribute>(expression->right());
     check(common && common->child() == expensive && common->name() == "_common_expr_0" && left && right &&
         left->expr_id() == common->expr_id() && right->expr_id() == common->expr_id(), "both refs share one computed Alias identity");
-    check(result->output()[0]->expr_id() == original->output()[0]->expr_id(), "rewritten Project keeps public output ExprId");
-    auto once = With::make({expensive}, [](const Expression::Children &refs) { return make<Not>(refs[0]); });
+    check(result->output().at(0)->expr_id() == original->output().at(0)->expr_id(), "rewritten Project keeps public output ExprId");
+    auto once = With::make({expensive}, [](const Expression::Children &refs) { return make<Not>(refs.at(0)); });
     auto once_result = cast<const Project>(batch.execute(project(once, input)));
     check(once_result->child() == input && cast<const Not>(selected(once_result))->child() == expensive, "noncheap expression used once is inlined");
     auto filter = make<Filter>(repeated(expensive), input);
@@ -183,7 +183,7 @@ void joins_conditionals_and_nested(const RewriteBatch &batch) {
     auto cross = make<And>(make<IsNull>(a), make<IsNull>(b));
     auto cross_result = cast<const Join>(batch.execute(make<Join>(left, right, make<Inner>(), repeated(cross))));
     check(cross_result && cross_result->left() == left && cross_result->right() == right &&
-        cast<const And>(*cross_result->condition())->left() == cross, "deterministic common expression spanning both Join inputs is inlined");
+        cast<const And>(cross_result->condition().value())->left() == cross, "deterministic common expression spanning both Join inputs is inlined");
     auto condition = make<If>(Literal::false_literal(), repeated(make<IsNull>(a)), Literal::false_literal());
     auto conditional = cast<const Project>(batch.execute(project(condition, left)));
     check(conditional->child() == left && cast<const If>(selected(conditional)), "conditional branch With is not hoisted into always-evaluated input Project");
@@ -191,7 +191,7 @@ void joins_conditionals_and_nested(const RewriteBatch &batch) {
     auto predicate_result = cast<const Project>(batch.execute(project(predicate, left)));
     check(bool(cast<const Project>(predicate_result->child())), "always-evaluated conditional predicate may use input Project");
     auto nested = With::make({make<IsNull>(a)}, [&](const Expression::Children &outer) {
-        return With::make({make<Not>(outer[0])}, [&](const Expression::Children &inner) { return make<And>(inner[0], outer[0]); });
+        return With::make({make<Not>(outer.at(0))}, [&](const Expression::Children &inner) { return make<And>(inner.at(0), outer.at(0)); });
     });
     auto nested_result = batch.execute(project(nested, left)); no_with(nested_result);
     auto scalar = make<ScalarSubquery>(project(repeated(make<IsNull>(a)), left));
@@ -206,7 +206,7 @@ void joins_conditionals_and_nested(const RewriteBatch &batch) {
     auto correlated_branch = With::make({make<IsNull>(a)}, [&](const Expression::Children &outer) {
         return make<If>(Literal::false_literal(),
             With::make({make<IsNull>(b)}, [&](const Expression::Children &inner) {
-                return make<And>(outer[0], inner[0]);
+                return make<And>(outer.at(0), inner.at(0));
             }), Literal::false_literal());
     });
     auto correlated_result = cast<const Project>(batch.execute(project(correlated_branch, both_inputs)));
@@ -240,15 +240,15 @@ auto duplicates_and_aggregate(const RewriteBatch &batch, d::Connection &connecti
     auto wrong_definition = make<CommonExpressionDef>(make<IsNull>(b), definition->id());
     auto wrong_ref = make<CommonExpressionRef>(*wrong_definition);
     auto wrong = make<With>(make<And>(wrong_ref, wrong_ref), With::Definitions{wrong_definition});
-    rejects([&] { batch.execute(make<Project>(Project::ProjectList{alias(first), alias(wrong)}, input)); }, "testing detects reused common ID with different noncheap definition");
+    rejects<std::logic_error>([&] { batch.execute(make<Project>(Project::ProjectList{alias(first), alias(wrong)}, input)); }, "testing detects reused common ID with different noncheap definition");
     auto canonical = first->canonicalized();
-    rejects([&] { batch.execute(project(canonical, input)); }, "canonicalized common definitions cannot be rewritten");
+    rejects<std::logic_error>([&] { batch.execute(project(canonical, input)); }, "canonicalized common definitions cannot be rewritten");
     auto maximum = lemo::bind_native_max(connection, a)->to_aggregate_expression();
-    auto aggregate_common = With::make({maximum}, [](const Expression::Children &refs) { return make<IsNull>(refs[0]); });
+    auto aggregate_common = With::make({maximum}, [](const Expression::Children &refs) { return make<IsNull>(refs.at(0)); });
     auto aggregate_output = alias(aggregate_common);
     auto aggregate = make<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{aggregate_output}, input);
     auto aggregate_result = cast<const Project>(batch.execute(aggregate));
-    check(aggregate_result && aggregate_result->output()[0]->expr_id() == aggregate_output->expr_id(), "aggregate result computation separated into Project retaining output identity");
+    check(aggregate_result && aggregate_result->output().at(0)->expr_id() == aggregate_output->expr_id(), "aggregate result computation separated into Project retaining output identity");
     auto lower_aggregate = cast<const Aggregate>(aggregate_result->child());
     check(lower_aggregate && lower_aggregate->aggregate_expressions().size() == 2 && lower_aggregate->child() == input,
         "source PhysicalAggregation extracts grouping key and real native aggregate before final expression");
@@ -259,19 +259,64 @@ auto duplicates_and_aggregate(const RewriteBatch &batch, d::Connection &connecti
 }
 }
 
-static int run_contract() {
+static int run_contract(int scenario) {
     try {
-        d::DuckDB database(nullptr);d::Connection connection(database);lemo::execution::PlanningHeapHost heap;
-        auto root=heap.export_root([&](PlanningOwnerAccess &){auto batch=make<RewriteBatch>();expression_contracts(connection);simple_and_projection(*batch);joins_conditionals_and_nested(*batch);return duplicates_and_aggregate(*batch,connection);});
-        heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto result=access.borrow(root);no_with(result);check(result->output().size()==1 && cast<const Aggregate>(result->child())->aggregate_expressions().size()==2 && result->clone()->fast_equals(*result),"Root retains lowered common-expression aggregate and public identity across frames");});
-        std::cout << "With expression and rewrite contracts passed (native evaluator only for aggregate binding)\n";
+        d::DuckDB database(nullptr);
+        d::Connection connection(database);
+        lemo::execution::PlanningHeapHost heap;
+        if (scenario == 3) {
+            auto root = heap.export_root([&](PlanningOwnerAccess &) {
+                auto batch = make<RewriteBatch>();
+                return duplicates_and_aggregate(*batch, connection);
+            });
+            heap.collect();
+            heap.invoke([&](PlanningOwnerAccess &access) {
+                auto result = access.borrow(root);
+                no_with(result);
+                check(result->output().size() == 1 &&
+                    cast<const Aggregate>(result->child())->aggregate_expressions().size() == 2 &&
+                    result->clone()->fast_equals(*result),
+                    "Root retains lowered common-expression aggregate and public identity across frames");
+            });
+        } else {
+            heap.invoke([&](PlanningOwnerAccess &) {
+                auto batch = make<RewriteBatch>();
+                switch (scenario) {
+                case 0: expression_contracts(connection); break;
+                case 1: simple_and_projection(*batch); break;
+                case 2: joins_conditionals_and_nested(*batch); break;
+                default: throw std::invalid_argument("unknown With rewrite scenario");
+                }
+            });
+        }
+        heap.close();
         return 0;
     } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
-    return 0;
+}
+
+TEST(CatalystRewriteWith, ExpressionContracts) {
+    const int status = run_contract(0);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystRewriteWith, SimpleAndProjection) {
+    const int status = run_contract(1);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystRewriteWith, JoinsConditionalsAndNested) {
+    const int status = run_contract(2);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
 }
 
 TEST(CatalystRewriteWith, WithExpressionScopingAndRetainedRewrite) {
-    const int status = run_contract();
+    const int status = run_contract(3);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

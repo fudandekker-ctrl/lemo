@@ -289,9 +289,13 @@ void live_conversion_and_clone() {
     check(!snapshot.empty() && conf.get_all_confs().empty() && conf.get_conf(*number) == 3, "explicit snapshot is owned and clear restores defaults");
 }
 void static_merge_and_lifecycle() {
-    auto stat = SQLConf::get_config_entry("spark.sql.fixture.static");
-    auto base = SQLConf::get_config_entry("spark.sql.fixture.base");
-    check(stat && base, "earlier registered entries remain strongly held");
+    {
+        auto stat = SQLConf::build_static_conf("spark.sql.fixture.merge.static")->int_conf().create_with_default(4);
+        auto base = SQLConf::build_conf("spark.sql.fixture.merge.base")->int_conf().create_with_default(7);
+    }
+    auto stat = SQLConf::get_config_entry("spark.sql.fixture.merge.static");
+    auto base = SQLConf::get_config_entry("spark.sql.fixture.merge.base");
+    check(stat && base, "case-owned registered entries remain strongly held after local owners leave");
     std::vector<std::string> warnings;
     SQLConf conf([&](const std::string &message) { warnings.push_back(message); });
     const auto removed = "spark.sql.fromJsonForceNullableSchema";
@@ -338,7 +342,7 @@ void deprecated_removed_and_concurrency() {
     });
     for (auto &thread : threads) thread.join();
     check(okay, "concurrent publication, live reading and owned snapshots");
-    auto entry = SQLConf::get_config_entry("spark.sql.fixture.static");
+    auto entry = SQLConf::build_static_conf("spark.sql.fixture.concurrent.static")->int_conf().create_with_default(4);
     SQLConf::unregister(*entry);
     check(!SQLConf::contains_config_entry(*entry) && SQLConf::is_static_config_key(entry->key) &&
         c::ConfigEntryNode::find_entry(entry->key) == entry, "test-only unregister affects SQL entries, not global entries or static classification");

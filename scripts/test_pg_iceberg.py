@@ -564,15 +564,19 @@ def main():
         nonlocal client
         from iceberg_read_environment import shared_read_cases, close_connection
         from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
-        from iceberg_read_cases import prepare_typed_pruning, check_cow_case
+        from iceberg_read_cases import prepare_typed_pruning, check_cow_case, check_basic_read_case, check_read_fault_case
         from metadata_master_scan_cases import (exercise_partition_key_operations, seed_partition_cases,
                                                partition_cases, typed_partition_cases)
         from metadata_partition_sql_cases import exercise_multi_partition
         from test_worker_resources import rpc as fixture_rpc
         allowed = frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items() if group == shared_family)
         representative = min(allowed)
-        if shared_family == 'cow':
-            assert not master_scan and not hdfs_mode and not sql_only
+        local_head = None
+        if shared_family.startswith('ddl:'):
+            assert sql_only and not master_scan and not schema_recovery_only
+        elif shared_family == 'cow' or shared_family.startswith('basic:'):
+            assert not master_scan and not sql_only
+            assert shared_family != 'cow' or not hdfs_mode
         else:
             assert master_scan and not benchmark_source and not tpcds_nightly and not sql_only
             assert partition_key_operations == shared_family.startswith('keys:')
@@ -580,8 +584,10 @@ def main():
             assert all(process.poll() is None for process in children), 'Shared Iceberg service exited'
             assert len(shared_workers) == len(workers) == 2, 'Shared Iceberg Worker identities missing'
             assert not any(faults.get(name) for name in ('drop','lost','fail','drop_read_begin','drop_read_end',
-                'block_read_end','read_end_blocked','ddl_before','ddl_after','ddl_block_ack','ddl_block_recover')), 'Fault remains armed'
-            if real_hdfs and not webhdfs_read:
+                'block_read_end','read_end_blocked','ddl_before','ddl_after','ddl_block_ack','ddl_block_recover',
+                'legacy_master_read')), 'Fault remains armed'
+            assert 'scan_counts' not in faults, 'Scan observation remains armed'
+            if master_scan and real_hdfs and not webhdfs_read:
                 assert not any(q.get('user.name') == ['metadata-user'] for _, _, q in fixture.requests)
         def drained():
             reads_drained()
@@ -598,9 +604,30 @@ def main():
                 assert time.monotonic() < deadline, (pins, diagnostic, capacities)
                 time.sleep(.02)
         def prepare(peer):
-            nonlocal client
+            nonlocal client, local_head
             client = peer
-            if shared_family.startswith('keys:'):
+            if shared_family == 'ddl:drop':
+                from metadata_drop_sql_cases import exercise as drop_case
+                drop_case(binary, endpoint, store, root, schema, run, object_path, query, peer,
+                          frontend, reads_drained, new_ddl_client, faults, restart_ddl_frontend,
+                          fixture, case='drop_reject_transaction', prepare_only=True)
+            elif shared_family in ('ddl:add-reader', 'ddl:add-portal'):
+                from metadata_schema_cases import prepare_add_column_environment
+                local_head = prepare_add_column_environment(binary, endpoint, store, root, schema,
+                    run, query, frontend, reads_drained)
+                if shared_family == 'ddl:add-portal':
+                    query('INSERT INTO business.schema_orders SELECT user_id,amount FROM business.input')
+            elif shared_family in ('ddl:privilege', 'ddl:inherits'):
+                query('CREATE SCHEMA created')
+                if shared_family == 'ddl:inherits':
+                    query('CREATE TABLE created.lifecycle (user_id bigint NOT NULL, amount numeric(38,6))')
+            elif shared_family.startswith('basic:'):
+                assert query('SELECT COUNT(*) FROM business.orders') == [['0' if shared_family == 'basic:empty' else '3']]
+            elif shared_family == 'legacy-read':
+                from metadata_master_scan_cases import prepare_master_read_seed
+                original = prepare_master_read_seed(query, reads_drained, location)
+                assert len({task.file.file_path for task in original.scan().plan_files()}) == 3
+            elif shared_family.startswith('keys:'):
                 exercise_partition_key_operations(root, query, location, peer, case=representative, prepare_only=True)
             elif shared_family.startswith('typed:'):
                 prepare_typed_pruning(query, location, peer, case=representative)
@@ -614,7 +641,40 @@ def main():
         def execute(case, peer, case_root):
             nonlocal client
             client = peer
-            if shared_family.startswith('keys:'):
+            if shared_family == 'ddl:drop':
+                from metadata_drop_sql_cases import exercise as drop_case
+                drop_case(binary, endpoint, store, root, schema, run, object_path, query, peer,
+                          frontend, reads_drained, new_ddl_client, faults, restart_ddl_frontend,
+                          fixture, case=case, prepared=True)
+                if case == 'drop_reject_not_owner':
+                    query('DROP OWNED BY drop_denied; DROP ROLE drop_denied')
+            elif shared_family in ('ddl:add-reader', 'ddl:add-portal'):
+                from metadata_schema_cases import check_add_column_session
+                check_add_column_session(case, store, query, peer, local_head, new_ddl_client)
+                if case == 'add_column_reject_reader':
+                    query('DROP OWNED BY ddl_reader; DROP ROLE ddl_reader')
+            elif shared_family == 'ddl:privilege':
+                from metadata_create_sql_cases import check_create_privileges
+                check_create_privileges(case, query, failed)
+                query('DROP OWNED BY ddl_owner; DROP ROLE ddl_owner')
+            elif shared_family == 'ddl:inherits':
+                from metadata_create_sql_cases import check_create_rejections
+                def catalog_rows(sql, args=()):
+                    with sqlite3.connect(store/'catalog.db') as db:
+                        return db.execute(sql, args).fetchall()
+                def table(name):
+                    return catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
+                check_create_rejections(case, query, peer, failed, table, catalog_rows, prepared=True)
+            elif shared_family == 'basic:seeded' and case in ('read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
+                check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
+                                      store=store, faults=faults, expected=bag)
+            elif shared_family == 'legacy-read':
+                from metadata_master_scan_cases import check_legacy_master_read
+                check_legacy_master_read(query, faults)
+            elif shared_family.startswith('basic:'):
+                check_basic_read_case(case, query=query, failed=failed, location=location,
+                                      first=first, faults=faults)
+            elif shared_family.startswith('keys:'):
                 exercise_partition_key_operations(case_root, query, location, peer, case=case,
                                                   prepared=True, fixture_root=root)
             elif shared_family.startswith('typed:'):
@@ -1020,7 +1080,7 @@ def main():
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = new_ddl_client()
         timings.switch('scenario_execution')
-        if shared_reads and shared_family != 'cow':
+        if shared_reads and shared_family not in ('cow', 'basic:seeded'):
             run_shared_reads()
             return
         if shared_rejections:
@@ -2381,12 +2441,12 @@ def main():
         insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
         assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
         if read_write_case in (None, 'insert_explain_admission'):
-            query('EXPLAIN ' + insert)
-            assert location() == first
-            failed('EXPLAIN ANALYZE ' + insert, '0A000')
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('insert_explain_admission', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case is not None:
                 return
-        losing_attempt = real_hdfs and read_write_case in (
+        losing_attempt = not shared_reads and real_hdfs and read_write_case in (
             None, 'losing_attempt_cleanup_after_restart',
         )
         if read_write_case == 'losing_attempt_cleanup_after_restart' and not real_hdfs:
@@ -2441,7 +2501,7 @@ def main():
         reads_drained()
         after_first = location()
         if shared_reads:
-            assert shared_family == 'cow'
+            assert shared_family in ('cow', 'basic:seeded')
             run_shared_reads()
             return
         if read_write_case in (None, 'initial_append_and_snapshot'):
@@ -2453,14 +2513,15 @@ def main():
             if read_write_case is not None:
                 return
         if read_write_case in (None, 'out_of_range_pruning'):
-            faults['scan_counts'] = []
-            assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 999::bigint') == [['0']]
-            scan_counts = faults.pop('scan_counts')
-            assert scan_counts == [(True, 0)], ('Iceberg planned a file outside its BIGINT bounds', scan_counts)
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('out_of_range_pruning', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case is not None:
                 return
         if read_write_case in (None, 'matching_key_read'):
-            assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 1::bigint') == [['1']]
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('matching_key_read', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case is not None:
                 return
         expected = bag.copy()
@@ -2694,8 +2755,9 @@ def main():
             if read_write_case == 'historical_snapshot_after_self_append':
                 return
         if read_write_case in (None, 'read_write_transaction_rejection'):
-            failed('BEGIN; ' + insert, '25006')
-            query('ROLLBACK')
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('read_write_transaction_rejection', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case == 'read_write_transaction_rejection':
                 return
         if read_write_case in (None, 'repeat_portal_execute'):
@@ -2959,30 +3021,23 @@ def main():
                 return
 
         if read_write_case in (None, 'read_execution_abort'):
-            reads_drained()
-            with sqlite3.connect(store / 'catalog.db') as db:
-                aborted_before = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0]
-            _, errors, _, _ = client.query("SELECT user_id + 9223372036854775807 FROM business.orders")
-            assert errors, 'source-dependent integer overflow unexpectedly succeeded'
-            reads_drained()
-            with sqlite3.connect(store / 'catalog.db') as db:
-                assert db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0] > aborted_before, 'failed source execution did not abort its acquired read'
+            from iceberg_read_cases import check_read_fault_case
+            check_read_fault_case('read_execution_abort', client=client, query=query, reads_drained=reads_drained,
+                                  store=store, faults=faults, expected=expected)
             if read_write_case is not None:
                 return
 
         if read_write_case in (None, 'read_begin_response_loss'):
-            faults['drop_read_begin'] = True
-            rows, errors, _, _ = client.query('SELECT COUNT(*) FROM business.orders')
-            assert errors and not rows and not faults['drop_read_begin'], 'lost acquisition did not fail planning'
-            reads_drained()
+            from iceberg_read_cases import check_read_fault_case
+            check_read_fault_case('read_begin_response_loss', client=client, query=query, reads_drained=reads_drained,
+                                  store=store, faults=faults, expected=expected)
             if read_write_case is not None:
                 return
 
         if read_write_case in (None, 'read_end_response_loss'):
-            faults['drop_read_end'] = True
-            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
-            reads_drained()
-            assert not faults['drop_read_end'], 'read end response loss not injected'
+            from iceberg_read_cases import check_read_fault_case
+            check_read_fault_case('read_end_response_loss', client=client, query=query, reads_drained=reads_drained,
+                                  store=store, faults=faults, expected=expected)
 
             if read_write_case is not None:
                 return

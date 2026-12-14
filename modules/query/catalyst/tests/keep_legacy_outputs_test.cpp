@@ -68,12 +68,12 @@ void descriptors() {
     auto properties = make<ShowTableProperties>(child, "owner");
     names(tables, {"namespace", "tableName", "isTemporary"}); names(namespaces, {"namespace"});
     names(describe, {"info_name", "info_value"}); names(properties, {"key", "value"});
-    check(tables->output()[2]->data_type() == duckdb::LogicalType::BOOLEAN && !tables->output()[2]->nullable(), "native bool descriptor");
-    check(!describe->output()[0]->nullable() && describe->output()[1]->nullable() &&
-          describe->output()[0]->metadata().get<std::string>("comment") == "name of the namespace info" &&
-          describe->output()[1]->metadata().get<std::string>("comment") == "value of the namespace info", "native strings, source nullability and comments");
+    check(tables->output().at(2)->data_type() == duckdb::LogicalType::BOOLEAN && !tables->output().at(2)->nullable(), "native bool descriptor");
+    check(!describe->output().at(0)->nullable() && describe->output().at(1)->nullable() &&
+          describe->output().at(0)->metadata().get<std::string>("comment") == "name of the namespace info" &&
+          describe->output().at(1)->metadata().get<std::string>("comment") == "value of the namespace info", "native strings, source nullability and comments");
     auto fresh = make<ShowTables>(child, "tbl*");
-    check(tables->output()[0]->expr_id() != fresh->output()[0]->expr_id(), "source default outputs get fresh IDs per construction");
+    check(tables->output().at(0)->expr_id() != fresh->output().at(0)->expr_id(), "source default outputs get fresh IDs per construction");
     for (const Plan &plan : {Plan(tables), Plan(namespaces), Plan(describe), Plan(properties)}) {
         check(plan->tree_pattern_bits().contains_pattern(TreePattern::COMMAND) && plan->produced_attributes().size() == plan->output().size(), "command output authority and pattern");
         check(plan->expressions().size() == plan->output().size(), "case-class output fields participate in expression traversal");
@@ -108,11 +108,11 @@ void rewrite_contract() {
     names(rule->apply(describe), {"database_description_item", "database_description_value"});
     check(rule->apply(all_properties) == all_properties, "without key source properties untouched");
     auto one_property = rule->apply(property); names(one_property, {"value"});
-    check(one_property->output()[0] == property->output().back(), "defined empty key still selects exact last output object");
+    check(!property->output().empty() && one_property->output().at(0) == property->output().back(), "defined empty key still selects exact last output object");
     auto custom = make<AttributeReference>("custom", duckdb::LogicalType::VARCHAR, false,
         MetadataBuilder().put("comment", std::string("retained")).build(), ExprId::new_expr_id(), std::vector<std::string>{"cat", "ns"});
     auto qualified = namespace_plan->with_output({custom});
-    auto renamed = rule->apply(qualified); names(renamed, {"databaseName"}); preserved(custom, renamed->output()[0]);
+    auto renamed = rule->apply(qualified); names(renamed, {"databaseName"}); preserved(custom, renamed->output().at(0));
     check(rule->apply(renamed)->fast_equals(*renamed), "repeated rename structurally stable");
     auto nested = make<DescribeNamespace>(tables, true);
     auto rewritten = rule->apply(nested); names(rewritten, {"database_description_item", "database_description_value"});

@@ -1,8 +1,8 @@
-"""Explicitly reviewed Iceberg CREATE cases with no persistent mutation.
+"""Reviewed Iceberg admission/read cases, grouped by fixed durable seed.
 
-Inheritance, permissions, concurrency and recovery remain isolated.
-Transaction rejection cases explicitly roll back and use a new session.
-Adding a case requires checking its setup, state effects and cleanup contract.
+Only explicit IDs enter sharing. Owned local DDL/roles must be retired before
+PG and Catalog state fences match; publication/recovery remain independent.
+Adding a case requires checking setup, state effects and cleanup.
 """
 
 SHARED_CREATE_REJECTIONS = frozenset({
@@ -90,6 +90,14 @@ SHARED_CONDITIONAL_CREATE = frozenset({
 
 # Seeded read/admission groups. Topology, extension path and flags stay in the full identity.
 SHARED_ICEBERG_READ_GROUPS = {
+    'insert_explain_admission': 'basic:empty',
+    'read_execution_abort': 'basic:seeded',
+    'read_begin_response_loss': 'basic:seeded',
+    'read_end_response_loss': 'basic:seeded',
+    'legacy_master_read_fallback': 'legacy-read',
+    'out_of_range_pruning': 'basic:seeded',
+    'matching_key_read': 'basic:seeded',
+    'read_write_transaction_rejection': 'basic:seeded',
     'bigints_expression': 'keys:bigints',
     'bigints_group': 'keys:bigints',
     'bigints_join': 'keys:bigints',
@@ -359,3 +367,19 @@ SHARED_ICEBERG_READ_GROUPS = {
     'uuids_join_keys': 'keys:time-uuid-smallint',
     'uuids_join_plan': 'keys:time-uuid-smallint',
 }
+
+
+# Local DDL effects are retired before the complete PG/Catalog fence is compared.
+SHARED_LOCAL_DDL_GROUPS = {
+    **{case: 'ddl:drop' for case in (
+        'drop_suspended_portal_lock', 'drop_reject_view_dependency', 'drop_reject_event_trigger',
+        'drop_reject_not_owner', 'drop_reject_transaction', 'drop_reject_cascade',
+        'drop_reject_if_exists', 'drop_reject_managed_then_local', 'drop_reject_local_then_managed')},
+    'add_column_reject_reader': 'ddl:add-reader',
+    'add_column_suspended_portal_lock': 'ddl:add-portal',
+    **{case: 'ddl:privilege' for case in (
+        'create_without_schema_privilege', 'create_status_without_privilege',
+        'create_recover_without_privilege', 'create_initialize_without_privilege')},
+    'create_reject_inherits': 'ddl:inherits',
+}
+SHARED_ICEBERG_READ_GROUPS.update(SHARED_LOCAL_DDL_GROUPS)

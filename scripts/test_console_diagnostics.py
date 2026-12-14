@@ -38,22 +38,26 @@ class DiagnosticContracts(unittest.TestCase):
         console.pg.connect.return_value.query.return_value=[['plan']]
         console.pg.connect.return_value.execute.return_value=[([{'name':'n'}],[['1']])]
         console._associate=lambda job:None
+        console.sampler=threading.Thread(target=lambda:None);console.sampler.start()
         return console
 
     def test_completed_query_threads_do_not_accumulate(self):
         with tempfile.TemporaryDirectory() as directory:
             console=self.query_console(directory)
-            for _ in range(24):
-                result=console.submit({'sql':'SELECT 1','mode':'execute'})
-                thread=console.query_threads[-1];thread.join(timeout=5)
-                self.assertFalse(thread.is_alive())
-                self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
-                self.assertEqual(len(console.query_threads),1)
-                with console.result_file(result['id']) as (stream,size):
-                    self.assertGreater(size,0);self.assertTrue(stream.read())
-            self.assertEqual(len(console.jobs),24)
-            self.assertEqual(len(list(console.root.glob('*/query.json'))),24)
-            self.assertEqual(len(list(console.root.glob('*/result.csv'))),24)
+            try:
+                for _ in range(24):
+                    result=console.submit({'sql':'SELECT 1','mode':'execute'})
+                    thread=console.query_threads[-1];thread.join(timeout=5)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
+                    self.assertEqual(len(console.query_threads),1)
+                    with console.result_file(result['id']) as (stream,size):
+                        self.assertGreater(size,0);self.assertTrue(stream.read())
+                self.assertEqual(len(console.jobs),24)
+                self.assertEqual(len(list(console.root.glob('*/query.json'))),24)
+                self.assertEqual(len(list(console.root.glob('*/result.csv'))),24)
+            finally:
+                console.close()
 
     def test_thread_reaping_preserves_active_query_and_shutdown(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -65,8 +69,7 @@ class DiagnosticContracts(unittest.TestCase):
                     entered.set();release.wait(5)
                 run(job)
             console._run=blocked
-            console.sampler=threading.Thread(target=lambda:None);console.sampler.start()
-            closer=None;threads=[]
+            closer=None;threads=[];errors=[]
             try:
                 result=console.submit({'sql':'SELECT 1 /* blocked */','mode':'explain'})
                 active=console.query_threads[-1];threads.append(active)
@@ -80,12 +83,15 @@ class DiagnosticContracts(unittest.TestCase):
                 self.assertIn(active,console.query_threads)
                 self.assertNotIn(completed,console.query_threads)
                 def close():
-                    console.close();finished.set()
+                    try:console.close()
+                    except BaseException as error:errors.append(error)
+                    finally:finished.set()
                 closer=threading.Thread(target=close);closer.start()
                 self.assertTrue(console.closed.wait(5))
                 self.assertFalse(finished.wait(.05))
                 release.set();closer.join(timeout=5)
                 self.assertTrue(finished.is_set())
+                self.assertFalse(errors)
                 self.assertFalse(active.is_alive())
                 self.assertEqual(console.jobs[result['id']]['status'],'interrupted')
                 with self.assertRaisesRegex(ValueError,'Web 已停止'):
@@ -93,8 +99,8 @@ class DiagnosticContracts(unittest.TestCase):
             finally:
                 release.set()
                 for thread in threads:thread.join(timeout=5)
-                if closer:closer.join(timeout=5)
-                console.sampler.join(timeout=5)
+                if closer and closer.ident is not None:closer.join(timeout=5)
+                console.close()
 
     def test_completion_waits_for_execution_association(self):
         for failed in (False,True):

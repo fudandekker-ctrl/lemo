@@ -164,7 +164,7 @@ void catalog_contract() {
     catch (const AnalysisException &e) { check(e.condition == "_LEGACY_ERROR_TEMP_1184" && e.sql_state.empty() && e.parameters.at("ability") == "functions", "source capability error"); }
     PlanSchema schema; schema.fields.push_back({"arg", duckdb::LogicalType::INTEGER, false, {}, {}});
     const auto bound = f.function->bind(schema);
-    check(bound->input_types()[0].native_type == duckdb::LogicalType::INTEGER && bound->result_type().native_type == duckdb::LogicalType::INTEGER &&
+    check(bound->input_types().at(0).native_type == duckdb::LogicalType::INTEGER && bound->result_type().native_type == duckdb::LogicalType::INTEGER &&
           bound->is_result_nullable() && bound->is_deterministic(), "native type schema interface and source defaults");
     const auto first = bound->canonical_name(), second = bound->canonical_name();
     check(first != second && first.size() == 36 && first[14] == '4', "default canonical UUID is fresh even for the same object");
@@ -181,7 +181,7 @@ void cache_and_metadata() {
     for (bool sensitive : {false, true}) {
         Fixture names; names.add({"db1", "F"}); names.add({"DB1", "f"});
         auto q = project({{"db1", "F"}, {"DB1", "f"}}); auto r = names.rule(sensitive); r->apply(q);
-        check(names.catalog->loads() == (sensitive ? 2 : 1) && names.catalog->requests()[0] == std::vector<std::string>({"db1", "F"}), "case policy only normalizes full cache key, never actual Identifier");
+        check(names.catalog->loads() == (sensitive ? 2 : 1) && names.catalog->requests().at(0) == std::vector<std::string>({"db1", "F"}), "case policy only normalizes full cache key, never actual Identifier");
         check(r->normalize_func_name({"Catalog", "DB", "Func"}) == (sensitive ? std::vector<std::string>{"Catalog", "DB", "Func"} : std::vector<std::string>{"catalog", "db", "func"}), "all key segments participate in normalization");
     }
     Fixture namespaces; namespaces.add({"db1", "f"}); namespaces.add({"db2", "f"}); namespaces.rule()->apply(project({{"db1", "f"}, {"db2", "f"}}));
@@ -238,7 +238,7 @@ void errors_and_batch() {
     auto host=make_node<EarlyHost>(f); auto batches = host->actual_early_batches();
     std::vector<std::string> names; for (const auto &batch : batches) names.push_back(batch.name);
     check(names == std::vector<std::string>({"Substitution", "Disable Hints", "Hints", "Simple Sanity Check", "Keep Legacy Outputs"}) &&
-        batches[3].strategy.kind == EarlyHost::Strategy::Kind::Once && batches[3].rules[0]->rule_name() == "org.apache.spark.sql.catalyst.analysis.Analyzer$LookupFunctions", "all five source early batches in original order");
+        batches.at(3).strategy.kind == EarlyHost::Strategy::Kind::Once && batches.at(3).rules.at(0)->rule_name() == "org.apache.spark.sql.catalyst.analysis.Analyzer$LookupFunctions", "all five source early batches in original order");
     auto input = project({{"reg"}}); auto result = AnalysisHelperContext::mark_in_analyzer([&] { return host->execute(input); });
     check(result == input && !result->analyzed() && !AnalysisHelperContext::in_analyzer(), "real early batch chain preserves unresolved function, does not accept SQL and restores scope");
 }

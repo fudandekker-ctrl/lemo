@@ -411,27 +411,46 @@ def main():
                 return [(str(path.relative_to(fixture.root)),hashlib.sha256(path.read_bytes()).hexdigest())
                         for path in sorted((fixture.root/'catalog').rglob('*.avro'))]
             manifests=manifest_state()
+            from iceberg_read_environment import catalog_state, validate_catalog_transition, object_digests
+            from urllib.parse import unquote, urlsplit
+            def local_object(uri):
+                parsed=urlsplit(uri)
+                assert parsed.scheme in ('','file'), ('Unexpected Console fixture object',uri)
+                return Path(unquote(parsed.path) if parsed.scheme else uri)
+            catalog_baseline=catalog_state(fixture.root/'catalog')
+            object_baseline=object_digests(catalog_baseline,local_object)
             def clean_read_state():
                 assert fixture.server.poll() is None and all(p.poll() is None for p in fixture.processes), 'Console shared service exited'
-                assert fixture.read_transactions()==fixture.seed_reads, 'Console read scope changed'
                 assert manifest_state()==manifests, 'Console manifest fixture was not restored'
                 assert len(fixture.shared_workers)==2, 'Shared Worker identities missing'
                 deadline=time.monotonic()+10
                 while True:
                     diagnostic=fixture_rpc(fixture.master,6,'LEMO_CLUSTER 1 diagnostics')
                     capacities=[list(map(int,fixture_rpc(address,7,json.dumps(incarnation)).split())) for address,incarnation in fixture.shared_workers]
-                    if 'LEMO_QUERIES 1 0' in diagnostic and all(running==queued==0 for _,running,queued in capacities):break
+                    current=catalog_state(fixture.root/'catalog')
+                    reads_done=all(row[5] in ('committed','aborted') for row in current['ice_read_transactions'])
+                    pins_done=all(row[5]==1 for row in current['ice_reads'])
+                    if reads_done and pins_done and 'LEMO_QUERIES 1 0' in diagnostic and all(running==queued==0 for _,running,queued in capacities):break
                     assert time.monotonic()<deadline,(diagnostic,capacities)
                     time.sleep(.02)
+                validate_catalog_transition(catalog_baseline,current)
+                assert object_digests(current,local_object)==object_baseline, 'Console fixed objects changed'
+                assert manifest_state()==manifests, 'Console manifests changed during drain'
             def execute_read(case):
+                nonlocal catalog_baseline
                 phases={};phase='case_preparation';began=time.monotonic();passed_case=False
                 def mark(next_phase):
                     nonlocal phase,began
                     now=time.monotonic();phases[phase]=phases.get(phase,0.0)+now-began;phase,began=next_phase,now
                 try:
-                    clean_read_state();mark('case_execution')
+                    clean_read_state()
+                    fixture.seed_reads=fixture.read_transactions()
+                    mark('case_execution')
                     CONSOLE_CASES[case](fixture)
-                    mark('case_cleanup');clean_read_state();passed_case=True
+                    mark('case_cleanup');clean_read_state()
+                    if case!='observe_external_pg_execution':
+                        assert fixture.read_transactions()==fixture.seed_reads, 'Read-free Console case acquired a read transaction'
+                    catalog_baseline=catalog_state(fixture.root/'catalog');passed_case=True
                     return phases
                 finally:
                     mark('finished')

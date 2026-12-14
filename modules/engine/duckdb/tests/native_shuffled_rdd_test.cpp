@@ -22,6 +22,8 @@
 #include <duckdb.hpp>
 #include <unistd.h>
 #include <atomic>
+#include <cstdlib>
+#include <exception>
 #include <iostream>
 namespace {
 using namespace lemo;
@@ -37,6 +39,23 @@ template<class F> void rejects(F action, const std::string &text) {
     }
     throw std::runtime_error("expected rejection: " + text);
 }
+struct Directory {
+    fs::path path;
+    Directory() {
+        auto pattern=(fs::temp_directory_path()/"lemo-native-gather-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("fixture directory");
+        path=created;
+    }
+    ~Directory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"retained Shuffle metadata fixture: "<<path<<'\n';return;
+        }
+        std::error_code error;fs::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove Shuffle metadata fixture "<<path<<": "<<error.message();
+    }
+};
 class Compile final : public NativeRDDCompileSession {
 public:
     Compile() : database_(nullptr), connection_(database_) {}
@@ -115,6 +134,7 @@ void exercise_hash(const TableDefinition &fixed) {
         auto hash=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{attrs[0],attrs[1],attrs[0]},4);
         auto plan=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(hash,scan);
         auto wide=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(plan,source));
+        check(wide && wide->dependency() && wide->handle(),"Hash has actual dependency and handle");
         const auto binding=wide->hash_binding();
         check(binding && binding->input_ordinals()==std::vector<uint32_t>{0,1,0} &&
             binding->key_expr_ids()==std::vector<c::ExprId>{attrs[0]->expr_id(),attrs[1]->expr_id(),attrs[0]->expr_id()},
@@ -134,8 +154,9 @@ void exercise_hash(const TableDefinition &fixed) {
         const auto parts=wide->partitions();check(parts->size()==4,"Hash reducer domain differs");
         for(int32_t i=0;i<4;++i) {
             auto part=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(size_t(i)));
+            check(bool(part),"Hash retains typed reader partition");
             auto spec=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec());
-            check(part->index()==i && spec->start_reducer_index==i && spec->end_reducer_index==i+1 &&
+            check(spec && part->index()==i && spec->start_reducer_index==i && spec->end_reducer_index==i+1 &&
                 coalesced->get_partition(std::any(i))==i,"Hash reader is not the original ordinary reducer spec");
         }
         // Original FinishAnalysis may leave a removed SubqueryAlias qualifier on
@@ -159,7 +180,7 @@ void exercise_hash(const TableDefinition &fixed) {
             if(change==0) family.engine_version="another-version";
             if(change==1) family.algorithm="another-hash";
             if(change==2) family.bucket_mapping="signed-modulo";
-            if(change==3) family.comparisons[0].collation="another-collation";
+            if(change==3) family.comparisons.at(0).collation="another-collation";
             check(!physical::same_hash_contract(binding->hash().physical_contract(),family),"Hash family mismatch accepted by shared proof");
         }
         auto bad_key=attrs[0]->with_expr_id(c::ExprId::new_expr_id());
@@ -249,6 +270,7 @@ void exercise(const TableDefinition &fixed) {
         auto wide_plan = test::native_rdd::make<e::exchange::ShuffleExchangeExec>(test::native_rdd::make<c::SinglePartition>(),scan);
         auto wide = test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(wide_plan,source));
         check(wide && !wide->hash_binding() && wide->parent() == source && wide->boundary_rdd() == wide,"real wide boundary differs");
+        check(wide->dependency() && wide->handle(),"Gather has actual dependency and handle");
         check(wide->dependencies()->size() == 1 && wide->dependencies()->at(0).get() == wide->dependency().get(),
             "wide dependency was replaced with narrow metadata");
         check(wide->dependency()->rdd() == source->core() && !wide->dependency()->map_side_combine() &&
@@ -283,7 +305,9 @@ void exercise(const TableDefinition &fixed) {
         auto narrow_core=test::native_rdd::export_core<NativeNarrowRDD>(narrow);
         check(services->compilations==2,"Shuffle export compiled a new direct-compute domain");
         native_actions.push_back([wide_core,narrow_core,services] {
-            auto partition=wide_core->partitions()->front();
+            const auto partitions=wide_core->partitions();
+            check(partitions && partitions->size()==1 && partitions->at(0),"exported Gather has its one reducer partition");
+            auto partition=partitions->at(0);
             const auto compiled_count=services->compilations;
             auto context=std::make_shared<Context>();
             rejects([&]{wide_core->compute(*partition,*context);},"actual local Shuffle IO");
@@ -329,32 +353,30 @@ void exercise(const TableDefinition &fixed) {
 }
 }
 
-static int run_contract() {
-    fs::path directory;
-    try {
-        auto binding = lemo::util::ThreadContext::bind_root();
-        auto pattern = (fs::temp_directory_path()/"lemo-native-gather-XXXXXX").string();
-        if (!mkdtemp(pattern.data())) throw std::runtime_error("fixture directory"); directory = pattern;
-        DuckDBExecutor writer((directory/"writer").string());
-        auto a = directory/"a.parquet", b = directory/"b.parquet";
-        writer.query("COPY (SELECT 1::BIGINT key, NULL::VARCHAR value) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
-        writer.query("COPY (SELECT 2::BIGINT key, 'b'::VARCHAR value) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
-        exercise(discover_parquet_table({a,b}));
-        exercise_hash(discover_parquet_table({a,b}));
-        exercise_partition_hash();
-        fs::remove_all(directory);
-        std::cout << "native Gather RDD metadata and boundary contracts passed\n"; return 0;
-    } catch (const std::exception &error) {
-        ADD_FAILURE() << error.what() << " fixture retained: " << directory << '\n'; return 1;
-    }
-    return 0;
+static void run_contract(int scenario) {
+    auto binding=lemo::util::ThreadContext::bind_root();
+    if(scenario==2){exercise_partition_hash();return;}
+    Directory directory;
+    DuckDBExecutor writer((directory.path/"writer").string());
+    const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+    writer.query("COPY (SELECT 1::BIGINT key, NULL::VARCHAR value) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
+    writer.query("COPY (SELECT 2::BIGINT key, 'b'::VARCHAR value) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({a,b});
+    if(scenario==0)exercise(fixed);
+    else if(scenario==1)exercise_hash(fixed);
+    else throw std::invalid_argument("unknown Shuffle metadata scenario");
 }
 
 TEST(NativeShuffledRdd, GatherAndHashPartitionLineage) {
-    const int status = run_contract();
-    if (!HasFailure()) {
-        EXPECT_EQ(status, 0);
-    }
+    EXPECT_NO_THROW(run_contract(0));
+}
+
+TEST(NativeShuffledRdd, HashBindingAndReducerIdentity) {
+    EXPECT_NO_THROW(run_contract(1));
+}
+
+TEST(NativeShuffledRdd, PartitionHashMapAndReducerDomains) {
+    EXPECT_NO_THROW(run_contract(2));
 }
 
 int main(int argc, char **argv) {

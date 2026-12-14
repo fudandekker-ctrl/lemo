@@ -67,20 +67,20 @@ static int run_contract() {
         auto order = make_node<SortOrder>(attr("a"), SortDirection::descending(), NullOrdering::nulls_first(), Expression::Children{b});
         auto basic = make_node<Sort>(SortOrder::Ordering{order}, true, data, hint);
         auto bound = sorted(helper->apply(basic));
-        check(bound->order()[0]->child()->fast_equals(*a) && bound->child() == data && bound->global() && bound->hint() == hint,
+        check(bound->order().at(0)->child()->fast_equals(*a) && bound->child() == data && bound->global() && bound->hint() == hint,
               "basic reference binding retains child/global/hint");
-        check(bound->order()[0]->same_order_expressions()[0] == b && !bound->order()[0]->native_binding(),
+        check(bound->order().at(0)->same_order_expressions().at(0) == b && !bound->order().at(0)->native_binding(),
               "reference binding retains same-order keys and does not forge native capability");
         auto project = make_node<Project>(Project::ProjectList{a}, data);
         auto missing = make_node<Sort>(SortOrder::Ordering{make_node<SortOrder>(attr("b"), SortDirection::ascending())}, true, project, hint);
         auto recovered = CurrentAccess::get().cast<const Project>(helper->apply(missing));
-        check(recovered && recovered->output().size() == 1 && recovered->output()[0]->fast_equals(*a), "missing sort key is projected away from public output");
+        check(recovered && recovered->output().size() == 1 && recovered->output().at(0)->fast_equals(*a), "missing sort key is projected away from public output");
         auto inner = sorted(recovered->child());
-        check(inner->child()->output().size() == 2 && inner->order()[0]->child()->fast_equals(*b) && inner->hint() == hint,
+        check(inner->child()->output().size() == 2 && inner->order().at(0)->child()->fast_equals(*b) && inner->hint() == hint,
               "descendant key propagated only through the sort child");
         check(helper->apply(inner)->fast_equals(*inner), "reanalysis preserves recovered sort");
         auto frontend_bound = make_node<Sort>(SortOrder::Ordering{make_node<SortOrder>(b, SortDirection::ascending())}, true, project, hint);
-        check(b->resolved() && !frontend_bound->order()[0]->resolved(),
+        check(b->resolved() && !frontend_bound->order().at(0)->resolved(),
               "frontend value identity is resolved before a native ordering certificate exists");
         const auto bound_recovered = CurrentAccess::get().cast<const Project>(ResolveReferencesInSort::apply_bound(frontend_bound));
         check(bound_recovered && bound_recovered->fast_equals(*recovered),
@@ -98,43 +98,43 @@ static int run_contract() {
             auto all = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order}, true, data, hint)));
             check(all->order().size() == 2 && all->hint() == hint, "global ALL expands every output column");
             const auto output = data->output();
-            for (size_t i=0; i<2; ++i) check(all->order()[i]->child()->fast_equals(*output[i]) &&
-                all->order()[i]->direction() == direction && all->order()[i]->null_ordering() == nulls &&
-                all->order()[i]->same_order_expressions()[0] == b && !all->order()[i]->native_binding(),
+            for (size_t i=0; i<2; ++i) check(all->order().at(i)->child()->fast_equals(*output.at(i)) &&
+                all->order().at(i)->direction() == direction && all->order().at(i)->null_ordering() == nulls &&
+                all->order().at(i)->same_order_expressions().at(0) == b && !all->order().at(i)->native_binding(),
                 "ALL preserves direction/nulls/same-order fields without native binding");
         }
         auto all_order = make_node<SortOrder>(attr("ALL"), SortDirection::ascending());
         auto local = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order}, false, data)));
-        check(!local->order()[0]->child()->resolved(), "local SORT BY ALL is not expanded");
+        check(!local->order().at(0)->child()->resolved(), "local SORT BY ALL is not expanded");
         auto multi = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order,order}, true, data)));
-        check(multi->order().size()==2 && !multi->order()[0]->child()->resolved(), "ALL with multiple keys is not expanded");
+        check(multi->order().size()==2 && !multi->order().at(0)->child()->resolved(), "ALL with multiple keys is not expanded");
         auto qualified = make_node<SortOrder>(make_node<UnresolvedAttribute>(std::vector<std::string>{"x","ALL"}), SortDirection::ascending());
-        check(!sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{qualified}, true, data)))->order()[0]->child()->resolved(),
+        check(!sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{qualified}, true, data)))->order().at(0)->child()->resolved(),
               "qualified ALL is an ordinary unresolved attribute");
         auto real_all = make_node<AttributeReference>("ALL", duckdb::LogicalType::INTEGER);
         auto all_data = make_node<LocalRelation>(LogicalPlan::Attributes{a,real_all});
         auto shadowed = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order}, true, all_data)));
-        check(shadowed->order().size()==1 && shadowed->order()[0]->child()->fast_equals(*real_all), "real ALL column shadows expansion");
+        check(shadowed->order().size()==1 && shadowed->order().at(0)->child()->fast_equals(*real_all), "real ALL column shadows expansion");
         auto hidden = make_node<Project>(Project::ProjectList{a},all_data);
         auto hidden_result = CurrentAccess::get().cast<const Project>(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order},true,hidden)));
-        check(hidden_result && sorted(hidden_result->child())->order()[0]->child()->fast_equals(*real_all), "descendant ALL resolves before syntax expansion");
+        check(hidden_result && sorted(hidden_result->child())->order().at(0)->child()->fast_equals(*real_all), "descendant ALL resolves before syntax expansion");
         AnalysisContext::with_outer_plan(make_node<Project>(Project::ProjectList{real_all}, all_data), [&] {
             auto all = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order},true,data)));
-            check(all->order().size()==2 && all->order()[0]->child()->fast_equals(*a), "ALL expansion precedes outer reference lookup");
+            check(all->order().size()==2 && all->order().at(0)->child()->fast_equals(*a), "ALL expansion precedes outer reference lookup");
         });
         auto key = make_node<Alias>(a,"key");
         auto aggregate = make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{key},data);
         auto alias_order = make_node<SortOrder>(attr("key"),SortDirection::ascending());
-        check(sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{alias_order},true,aggregate)))->order()[0]->child()->fast_equals(*key->to_attribute()),
+        check(sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{alias_order},true,aggregate)))->order().at(0)->child()->fast_equals(*key->to_attribute()),
               "aggregate output alias resolves before aggregate input candidates");
         auto having = make_node<Filter>(make_node<Literal>(duckdb::Value::BOOLEAN(true)),aggregate);
         for (const LogicalPlan::Ptr child : {LogicalPlan::Ptr(aggregate), LogicalPlan::Ptr(having)}) {
             const auto candidate=sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{order},true,child)));
-            const auto temp=CurrentAccess::get().cast<const TempResolvedColumn>(candidate->order()[0]->child());
+            const auto temp=CurrentAccess::get().cast<const TempResolvedColumn>(candidate->order().at(0)->child());
             check(temp && temp->child()->fast_equals(*a) && temp->resolved(),"Aggregate and Filter(Aggregate) probe input names as temporary columns");
         }
         auto parent=make_node<ResolveReferences>(manager,settings,PlanningBorrow<const CollationRulesRunner>{},false);
-        check(sorted(parent->apply(basic))->order()[0]->child()->fast_equals(*a), "parent dispatches to source Sort helper");
+        check(sorted(parent->apply(basic))->order().at(0)->child()->fast_equals(*a), "parent dispatches to source Sort helper");
         });
         std::cout << "ResolveReferencesInSort contracts passed\n";
         return 0;

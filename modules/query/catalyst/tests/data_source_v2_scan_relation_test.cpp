@@ -26,8 +26,11 @@
 namespace {
 namespace c = lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class Error, class F> void rejects(F action) {
-    try { action(); } catch (const Error &) { return; }
+template<class Error, class F> void rejects(F action,const std::string &message={}) {
+    try { action(); } catch (const Error &error) {
+        if(message.empty() || std::string(error.what()).find(message)!=std::string::npos)return;
+        throw;
+    }
     throw std::runtime_error("required scan error was not preserved");
 }
 template<class T,class... Args>auto make(Args &&...args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -158,9 +161,9 @@ void metadata_and_identity() {
     const auto plan = make<c::DataSourceV2ScanRelation>(relation, scan, relation->output());
     check(plan->resolved() && plan->children().empty() && !plan->is_streaming(), "scan relation is a resolved batch leaf");
     check(plan->relation() == relation && plan->scan() == scan && plan->name() == relation->name(), "source and scan ownership retained");
-    check(plan->output() == relation->output() && plan->output()[0]->expr_id() != plan->output()[1]->expr_id(),
+    check(plan->output() == relation->output() && plan->output().at(0)->expr_id() != plan->output().at(1)->expr_id(),
         "duplicate displayed column names keep independent attribute identities");
-    check(plan->schema().fields == source->schema().fields && plan->output()[0]->metadata() == source->schema().fields[0].metadata,
+    check(plan->schema().fields == source->schema().fields && plan->output().at(0)->metadata() == source->schema().fields.at(0).metadata,
         "scan/output type nullability annotations and metadata preserved");
     check(scan->batch_calls() == 0 && batch->plans() == 0, "logical construction never materializes batch or partitions");
     auto clone = cast<const c::DataSourceV2ScanRelation>(plan->clone());
@@ -169,7 +172,7 @@ void metadata_and_identity() {
     auto renamed = cast<const c::DataSourceV2ScanRelation>(plan->map_expressions([](const c::Expression::Ptr &expression) {
         return cast<const c::Attribute>(expression)->with_name("renamed");
     }));
-    check(renamed && renamed->output()[0]->name() == "renamed" && renamed->output()[0]->expr_id() == plan->output()[0]->expr_id() &&
+    check(renamed && renamed->output().at(0)->name() == "renamed" && renamed->output().at(0)->expr_id() == plan->output().at(0)->expr_id() &&
         renamed->scan() == scan, "output rename does not create a different scan or identity");
     c::StatisticsOptions statistics; statistics.default_size_in_bytes = 123456;
     const auto unknown = plan->compute_stats(statistics);
@@ -235,7 +238,7 @@ void reported_statistics() {
     check(stats.row_count == std::optional<c::BigInt>(7) && stats.size_in_bytes == c::BigInt(111),
         "known rows cannot manufacture a logical byte estimate");
     scan->fail() = true;
-    rejects<std::runtime_error>([&] { plan->compute_stats(first); });
+    rejects<std::runtime_error>([&] { plan->compute_stats(first); },"statistics provider failure");
 }
 void statistics_without_schema() {
     auto access = c::CurrentAccess::get();
@@ -255,40 +258,41 @@ void statistics_without_schema() {
     const auto named = make<c::DataSourceV2ScanRelation>(relation, scan,
         c::LogicalPlan::Attributes{make<c::AttributeReference>("same", duckdb::LogicalType::VARCHAR)});
     const auto matched = named->compute_stats(options);
-    const auto facts = matched.attribute_stats.get(*named->output().front());
+    const auto facts = matched.attribute_stats.get(*named->output().at(0));
     check(facts && facts->distinct_count == c::BigInt(4) && scan->reports() == 3,
         "source reported column facts attach by current output name/ExprId without consulting scan read schema");
-    rejects<std::runtime_error>([&] { c::validate_scan_output(*scan, named->output()); });
+    rejects<std::runtime_error>([&] { c::validate_scan_output(*scan, named->output()); },"scan schema failure");
 }
 void invalid_schemas_and_properties() {
     auto access=c::CurrentAccess::get();
     auto source = table(); auto scan = make<Scan>(source->schema());
     auto relation = c::DataSourceV2Relation::create(access,source);
     auto output = relation->output();
+    check(output.size()==2,"schema rejection fixture requires both source columns");
     rejects<std::invalid_argument>([&] { make<c::DataSourceV2ScanRelation>(c::PlanningBorrow<const c::DataSourceV2Relation>{},scan,output); });
     rejects<std::invalid_argument>([&] { make<c::DataSourceV2ScanRelation>(relation,c::Scan::Ptr{},output); });
     auto short_output = output; short_output.pop_back();
     const auto short_plan = make<c::DataSourceV2ScanRelation>(relation, scan, short_output);
     rejects<std::invalid_argument>([&] { c::validate_scan_output(*scan, short_plan->output()); });
-    auto null_output = output; null_output[0] = {};
+    auto null_output = output; null_output.at(0) = {};
     rejects<std::invalid_argument>([&] { make<c::DataSourceV2ScanRelation>(relation, scan, null_output); });
-    auto wrong_type = output; wrong_type[0] = make<c::AttributeReference>("same", duckdb::LogicalType::BIGINT);
+    auto wrong_type = output; wrong_type.at(0) = make<c::AttributeReference>("same", duckdb::LogicalType::BIGINT);
     const auto wrong_plan = make<c::DataSourceV2ScanRelation>(relation, scan, wrong_type);
     rejects<std::invalid_argument>([&] { c::validate_scan_output(*scan, wrong_plan->output()); });
-    auto unsafe_null = output; unsafe_null[0] = unsafe_null[0]->with_nullability(false);
+    auto unsafe_null = output; unsafe_null.at(0) = unsafe_null.at(0)->with_nullability(false);
     const auto unsafe_plan = make<c::DataSourceV2ScanRelation>(relation, scan, unsafe_null);
     rejects<std::invalid_argument>([&] { c::validate_scan_output(*scan, unsafe_plan->output()); });
-    auto conservative_null = output; conservative_null[1] = conservative_null[1]->with_nullability(true);
-    check(make<c::DataSourceV2ScanRelation>(relation, scan, conservative_null)->output()[1]->nullable(),
+    auto conservative_null = output; conservative_null.at(1) = conservative_null.at(1)->with_nullability(true);
+    check(make<c::DataSourceV2ScanRelation>(relation, scan, conservative_null)->output().at(1)->nullable(),
         "logical output may conservatively widen scan nullability");
     const auto key = make<c::Literal>(duckdb::Value::INTEGER(5));
-    const auto order = make<c::SortOrder>(output[0], c::SortDirection::ascending());
+    const auto order = make<c::SortOrder>(output.at(0), c::SortDirection::ascending());
     const auto properties = make<c::DataSourceV2ScanRelation>(relation, scan, output, c::LogicalPlan::Expressions{key}, c::SortOrder::Ordering{order});
-    check(properties->key_grouped_partitioning()->front() == key && properties->ordering()->front() == order && properties->expressions().size() == output.size() + 2 &&
-        properties->expressions()[output.size()] == key && properties->expressions()[output.size() + 1] == order, "source output/key/order expression fields preserve nonempty reported metadata");
+    check(properties->key_grouped_partitioning().value().at(0) == key && properties->ordering().value().at(0) == order && properties->expressions().size() == output.size() + 2 &&
+        properties->expressions().at(output.size()) == key && properties->expressions().at(output.size() + 1) == order, "source output/key/order expression fields preserve nonempty reported metadata");
     const auto changed_key = make<c::Literal>(duckdb::Value::INTEGER(6));
     const auto rewritten = cast<const c::DataSourceV2ScanRelation>(properties->map_expressions([&](const c::Expression::Ptr &expression) { return expression == key ? c::Expression::Ptr(changed_key) : expression; }));
-    check(rewritten && rewritten->key_grouped_partitioning()->front() == changed_key && rewritten->ordering()->front() == order && !rewritten->fast_equals(*properties), "key expression rewriting and Product equality include reported expressions");
+    check(rewritten && rewritten->key_grouped_partitioning().value().at(0) == changed_key && rewritten->ordering().value().at(0) == order && !rewritten->fast_equals(*properties), "key expression rewriting and Product equality include reported expressions");
     const auto clone = cast<const c::DataSourceV2ScanRelation>(properties->clone());
     check(clone && clone->fast_equals(*properties) && clone->hash_code() == properties->hash_code() && clone->scan() == scan && clone->relation() == relation &&
         properties->as_code().find("Some([") != std::string::npos && properties->to_json().find("keyGroupedPartitioning") != std::string::npos,
@@ -300,7 +304,7 @@ void invalid_schemas_and_properties() {
     scan->fail_schema() = true;
     const auto description = make<c::DataSourceV2ScanRelation>(relation, scan, output);
     check(description->scan() == scan && bool(description->clone()), "source construction and clone do not call provider readSchema");
-    rejects<std::runtime_error>([&] { c::validate_scan_output(*scan, description->output()); });
+    rejects<std::runtime_error>([&] { c::validate_scan_output(*scan, description->output()); },"scan schema failure");
 }
 } // namespace
 

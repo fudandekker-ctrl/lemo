@@ -130,24 +130,24 @@ auto project_propagation_and_fixed_point() {
     missing_input_rejected(query);
     auto result = project_of(make<MetadataExecutor>()->execute(query));
     make<Checker>()->check_analysis0(result);
-    check(result->project_list().size() == 1 && result->output()[0]->expr_id() == f.index->expr_id(),
+    check(result->project_list().size() == 1 && result->output().at(0)->expr_id() == f.index->expr_id(),
         "unchanged original Project schema requires no new top wrapper");
     check(result->origin().line == 23, "outer operator rewrite retains its source Origin");
     const auto appended = project_of(result->child());
     check(appended->output().size() == 3 && source_of(appended->child())->exposed(),
         "one required metadata id appends ALL metadata and dispatches custom PlanBase trait");
-    check(appended->output()[1]->expr_id() == f.index->expr_id() &&
-        appended->output()[2]->expr_id() == f.partition->expr_id(), "appended metadata retains source order and identity");
+    check(appended->output().at(1)->expr_id() == f.index->expr_id() &&
+        appended->output().at(2)->expr_id() == f.partition->expr_id(), "appended metadata retains source order and identity");
     for (size_t i = 1; i < appended->output().size(); ++i) {
-        check(!MetadataColumnHelper(appended->output()[i]).qualified_access_only() &&
-            MetadataColumnHelper(appended->output()[i]).is_metadata_col(),
+        check(!MetadataColumnHelper(appended->output().at(i)).qualified_access_only() &&
+            MetadataColumnHelper(appended->output().at(i)).is_metadata_col(),
             "normal outputs remove qualified-only restriction but retain metadata annotation");
     }
     check(appended->get_tag_value(LogicalPlan::plan_id_tag) == int64_t(91) &&
         appended->metadata_output().size() == 2 &&
-        MetadataColumnHelper(appended->metadata_output()[0]).qualified_access_only(),
+        MetadataColumnHelper(appended->metadata_output().at(0)).qualified_access_only(),
         "Project copy preserves tags and qualified-only hidden output");
-    check(MetadataColumnHelper(middle->metadata_output()[0]).qualified_access_only() && !f.source->exposed(),
+    check(MetadataColumnHelper(middle->metadata_output().at(0)).qualified_access_only() && !f.source->exposed(),
         "source and intermediate snapshots remain unchanged");
     check(make<AddMetadataColumns>()->apply(result) == result && make<MetadataExecutor>()->execute(result) == result,
         "actual fixed-point executor converges and reexecution is idempotent");
@@ -213,7 +213,7 @@ void using_hidden_keys_do_not_expose_scan_metadata() {
     auto join = cast<const Join>(lowered->child());
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
     lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{left_key, right_key}));
-    auto equality = compiler.bind_equality(cast<const BinaryComparison>(*join->condition()));
+    auto equality = compiler.bind_equality(cast<const BinaryComparison>(join->condition().value()));
     auto bound_join = make<Join>(left, right, join->join_type(), equality, join->hint());
     auto bound = make<Project>(lowered->project_list().to_vector(),bound_join);
     bound->set_tag_value(Project::hidden_output_tag, lowered->metadata_output());
@@ -225,7 +225,7 @@ void using_hidden_keys_do_not_expose_scan_metadata() {
     auto inner = project_of(result->child());
     auto final_join = cast<const Join>(inner->child());
     check(result->project_list().size() == 1 && inner->output().size() == 2 &&
-        inner->output()[1]->expr_id() == right_key->expr_id() && !MetadataColumnHelper(inner->output()[1]).qualified_access_only(),
+        inner->output().at(1)->expr_id() == right_key->expr_id() && !MetadataColumnHelper(inner->output().at(1)).qualified_access_only(),
         "qualified hidden USING key becomes normal output with no extra Project wrapper");
     check(final_join && final_join->left() == left && final_join->right() == right && !left->exposed() && !right->exposed(),
         "hidden join-key request does not expose either scan's unrelated metadata");

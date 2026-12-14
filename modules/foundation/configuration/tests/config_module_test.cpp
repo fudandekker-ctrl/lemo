@@ -6,15 +6,16 @@
 #include "lemo/configuration/config_builder.hpp"
 #include "lemo/configuration/spark_conf.hpp"
 #include <exception>
-#include <thread>
+#include <future>
 #include <vector>
 namespace c = lemo::internal::config;
 void check(bool value, const char *text) { if (!value) throw std::runtime_error(text); }
 void normal() {
     std::vector<const c::Package *> values(16);
-    std::vector<std::thread> threads;
-    for (size_t i = 0; i < values.size(); ++i) threads.emplace_back([&values, i] { values[i] = &c::Package::get(); });
-    for (auto &thread : threads) thread.join();
+    std::vector<std::future<void>> callers;
+    for (size_t i = 0; i < values.size(); ++i) callers.emplace_back(std::async(std::launch::async,
+        [&values, i] { values[i] = &c::Package::get(); }));
+    for (auto &caller : callers) caller.get();
     const auto &config = c::Package::get();
     for (auto *value : values) check(value == &config, "one stable module identity under concurrent initialization");
     for (const auto &entry : std::vector<c::ConfigEntryNode::Ptr>{config.executor_cores, config.executor_memory,

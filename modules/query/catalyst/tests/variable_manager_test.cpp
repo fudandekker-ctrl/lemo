@@ -21,6 +21,7 @@
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/sql_scripting_local_variable_manager.hpp"
+#include <chrono>
 #include <future>
 #include <iostream>
 #include <utility>
@@ -60,7 +61,7 @@ void state_and_errors() {
     auto saved = manager->get({"system", "session", "v"});
     check(saved && saved->identifier!=first.identifier && saved->identifier->equals(*first.identifier) &&
           saved->identifier->name()=="v" && saved->identifier->name_space()==std::vector<std::string>{"session"} &&
-          manager->get({"v"})->identifier==saved->identifier && CurrentAccess::get().same_identity(saved->current_value,first.current_value) &&
+          manager->get({"v"}).value().identifier==saved->identifier && CurrentAccess::get().same_identity(saved->current_value,first.current_value) &&
           saved->default_value_sql == "DEFAULT 1", "qualified lookup snapshots native identifier metadata, keeps its internal payload identity and preserves the exact managed Literal");
     try {
         manager->create({"session", "v"}, replacement, false);
@@ -69,14 +70,14 @@ void state_and_errors() {
         check(e.condition == "VARIABLE_ALREADY_EXISTS" && e.sql_state == "42723" &&
               e.parameters.at("variableName") == "`system`.`session`.`v`", "source duplicate identity and qualified diagnostic");
     }
-    check(manager->get({"v"})->current_value == first.current_value, "duplicate rejection leaves original value");
+    check(manager->get({"v"}).value().current_value == first.current_value, "duplicate rejection leaves original value");
     manager->create({"system", "session", "v"}, replacement, true);
-    check(manager->get({"v"})->current_value == replacement.current_value && saved->current_value == first.current_value,
+    check(manager->get({"v"}).value().current_value == replacement.current_value && saved->current_value == first.current_value,
           "replace publishes new definition without changing previously returned snapshot");
     manager->set({"session", "v"}, first);
-    check(manager->get({"v"})->current_value == first.current_value, "set existing variable");
+    check(manager->get({"v"}).value().current_value == first.current_value, "set existing variable");
     manager->create({"V"}, replacement, false);
-    check(manager->get({"V"})->current_value == replacement.current_value, "manager names remain case sensitive");
+    check(manager->get({"V"}).value().current_value == replacement.current_value, "manager names remain case sensitive");
     try {
         manager->set({"other", "absent"}, replacement);
         throw std::runtime_error("set absent accepted");
@@ -170,12 +171,17 @@ void lexical_dispatch_and_host_isolation(lemo::execution::PlanningHeapHost &host
         bool announced=false;
         try { host.invoke([&](PlanningOwnerAccess &access){access.borrow(handle_root)->run_with([&]{
             const auto outer=Context::get();outer_active.set_value();announced=true;
-            other_finished.wait();
+            // A two-host handshake needs no simulated elapsed time; five seconds
+            // bounds scheduler progress inside the unchanged 30-second CTest limit.
+            check(other_finished.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                "independent host did not finish while original lexical context was active (5s)");
             check(Context::get()==outer,"another host cannot alter the active original manager");
         });check(!Context::get(),"original host also restores absence");}); }
         catch (...) {if(!announced)outer_active.set_exception(std::current_exception());throw;}
     });
     try {
+        check(outer_ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "original host did not announce active lexical context (5s)");
         outer_ready.get();
         independent.invoke([](PlanningOwnerAccess &other){check(!Context::get(),"another host does not inherit current lexical context");auto local=NodeFactory<TempVariableManager>::make(other);Context::create(local)->run_with([&]{check(Context::get()==local,"another host owns its independent current manager");});check(!Context::get(),"another host restores its absent context");});
         independent_done.set_value();

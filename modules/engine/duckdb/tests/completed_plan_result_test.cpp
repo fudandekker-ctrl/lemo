@@ -126,20 +126,50 @@ public:
 private:
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const e::SparkPlanRDDBackend>> fields_;
 };
+// Expected values come directly from the fixed SQL input, without calling slice().
+void check_row_values(e::CollectedPlanResult::Ptr result,int64_t start,uint64_t count) {
+    check(result && result->row_count()==count,"fixed expected row domain");
+    const auto cursor=result->to_iterator();
+    uint64_t seen=0;
+    while(cursor->has_next()) {
+        const auto batch=cursor->next();
+        check(batch && batch->ColumnCount()==4 && batch->size()>0 && batch->size()<=count-seen,"fixed expected batch domain");
+        for(d::idx_t row=0;row<batch->size();++row) {
+            check(seen<count,"iterator emitted rows beyond its fixed expected domain");
+            const auto id=start+int64_t(seen++);
+            const auto actual_id=batch->GetValue(0,row),text=batch->GetValue(1,row);
+            check(actual_id.type()==d::LogicalType::BIGINT && actual_id.GetValue<int64_t>()==id,
+                "completed rows retain exact independently expected IDs and order");
+            check(text.type()==d::LogicalType::VARCHAR && (id%7==0 ? text.IsNull() :
+                !text.IsNull() && text.GetValue<std::string>()=="v"+std::to_string(id)),
+                "completed rows retain independently expected NULL and string values");
+            const auto list=batch->GetValue(2,row),record=batch->GetValue(3,row);
+            check(!list.IsNull() && !record.IsNull(),"completed containers retain non-NULL identity");
+            const auto &elements=d::ListValue::GetChildren(list);
+            const auto &fields=d::StructValue::GetChildren(record);
+            check(elements.size()==2 && elements[0]==d::Value::BIGINT(id) && elements[1].IsNull(),
+                "completed LIST retains its expected value and NULL element");
+            check(fields.size()==2 && fields[0]==d::Value::BIGINT(id) &&
+                fields[1]==d::Value("x"+std::to_string(id)),"completed STRUCT retains its expected fields");
+        }
+    }
+    check(seen==count,"completed iterator omitted independently expected rows");
+}
 void data_contract() {
     static_assert(std::is_same_v<e::CollectedPlanResult, e::CollectedSubqueryResult>, "subquery compatibility must retain the exact same completed-result role");
     d::DuckDB database(nullptr);
     const auto connection = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     const auto data = native_rows(connection,
-        "SELECT i::BIGINT id, CASE WHEN i%7=0 THEN NULL ELSE 'v'||i END txt,[i,NULL] xs,{'n':i,'s':'x'||i} st FROM range(5003) t(i)");
+        "SELECT i::BIGINT id, CASE WHEN i%7=0 THEN NULL ELSE 'v'||i END txt,[i,NULL] xs,{'n':i,'s':'x'||i} st FROM range(5003) t(i) ORDER BY i");
     const auto result = lemo::collected_native_plan_result(data);
-    check(result->row_count() == 5003 && result->types().size() == 4, "actual native completed collection retains row and column counts");
+    check(result && result->row_count() == 5003 && result->types().size() == 4, "actual native completed collection retains row and column counts");
     check(result->slice(0, result->row_count()) == result, "full slice reuses the completed result identity");
-    auto copied_batches = result->take(2051)->to_iterator();
+    const auto prefix=result->take(2051);check(bool(prefix),"take returns a completed result");
+    auto copied_batches = prefix->to_iterator();
     data->for_each_chunk([&](const d::DataChunk &expected) {
         check(copied_batches->has_next(), "native result iterator preserves each bounded scan batch");
         const auto actual = copied_batches->next();
-        check(actual->size() == expected.size() && actual->ColumnCount() == expected.ColumnCount(), "native batch copy preserves its row and column domain");
+        check(actual && actual->size() == expected.size() && actual->ColumnCount() == expected.ColumnCount(), "native batch copy preserves its row and column domain");
         for (d::idx_t column = 0; column < expected.ColumnCount(); ++column)
             check(d::VectorOperations::NotDistinctFrom(actual->data[column], expected.data[column], nullptr,
                 expected.size(), nullptr, nullptr) == expected.size(), "native copy preserves NULL/string/LIST/STRUCT values exactly");
@@ -148,18 +178,22 @@ void data_contract() {
     for (const int32_t count : {-1, 0, 1, 2051, 6000}) {
         const auto size = uint64_t(std::max(0, std::min(5003, count)));
         const auto take = result->take(count), tail = result->tail(count);
-        check(take->row_count() == size && tail->row_count() == size, "take/tail preserve source negative/zero/truncated counts");
+        check(take && tail && take->row_count() == size && tail->row_count() == size, "take/tail preserve source negative/zero/truncated counts");
         check(lemo::native_plan_result_data(*take)->shares_backing(*data) &&
             lemo::native_plan_result_data(*tail)->shares_backing(*data), "result slices share immutable native collection backing without a new result store");
+        check_row_values(take,0,size);
+        check_row_values(tail,int64_t(5003-size),size);
         auto expected = data->slice(0, size);
         check(lemo::native_plan_result_data(*take)->equals(*expected), "native prefix slice preserves every value and type");
         expected = data->slice(5003 - size, size);
         check(lemo::native_plan_result_data(*tail)->equals(*expected), "native suffix slice preserves order across batch boundaries");
     }
     auto middle = result->slice(2045, 30);
+    check_row_values(middle,2045,30);
     auto cursor = middle->to_iterator();
     check(cursor->has_next() && cursor->has_next(), "hasNext does not advance the native batch cursor");
     auto retained = cursor->next();
+    check(retained && retained->size()>0 && retained->ColumnCount()==4,"middle cursor returns a nonempty typed batch");
     check(retained->GetValue(0, 0).GetValue<int64_t>() == 2045, "middle slice starts at its exact row offset");
     uint64_t seen = retained->size();
     while (cursor->has_next()) { const auto batch = cursor->next(); seen += batch->size(); }
@@ -169,6 +203,7 @@ void data_contract() {
     rejects([&] { result->slice(5004, 0); }, "exceeds");
     rejects([&] { result->slice(1, std::numeric_limits<uint64_t>::max()); }, "exceeds");
     auto nested = result->slice(2000, 100)->slice(45, 30);
+    check_row_values(nested,2045,30);
     check(lemo::native_plan_result_data(*nested)->equals(*lemo::native_plan_result_data(*middle)), "nested read-only slices compose offsets without copying data");
     auto head = result->take(30);
     check(!lemo::native_plan_result_data(*head)->equals(*lemo::native_plan_result_data(*middle)), "sharing a backing does not make different row ranges equal");
@@ -176,7 +211,7 @@ void data_contract() {
 void base_and_rdd_contract() {
     d::DuckDB database(nullptr);
     auto connection = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-    auto result = lemo::collected_native_plan_result(native_rows(connection, "SELECT i::BIGINT id FROM range(9) t(i)"));
+    auto result = lemo::collected_native_plan_result(native_rows(connection, "SELECT i::BIGINT id FROM range(9) t(i) ORDER BY i"));
     auto services = Services::create();
     auto backend = make<lemo::NativeSparkPlanRDDBackend>(lemo::NativePlanningServicesAttachment::from(c::qualify_native(services)));
     auto input = make<Input>(result, backend);
@@ -242,7 +277,7 @@ void native_lifetime() {
     lemo::NativeBatchIteratorPtr cursor;
     host.invoke([&](e::PlanningOwnerAccess &access) {
         auto connection = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); native = connection.get();
-        auto rows = lemo::collected_native_plan_result(native_rows(connection, "SELECT i::BIGINT id FROM range(3000) t(i)"));
+        auto rows = lemo::collected_native_plan_result(native_rows(connection, "SELECT i::BIGINT id FROM range(3000) t(i) ORDER BY i"));
         root = access.export_root(rows->slice(2040, 32)); cursor = access.borrow(root)->to_iterator();
     });
     host.collect(); check(!native.expired(), "managed result slices retain their actual immutable native backing across frame and GC");
@@ -250,27 +285,30 @@ void native_lifetime() {
     check(cursor->has_next(), "external native cursor remains usable after its planning graph and owner close");
     auto batch = cursor->next();
     cursor->close(); cursor.reset();
-    check(!native.expired() && batch->GetValue(0, 0).GetValue<int64_t>() == 2040,
+    check(!native.expired() && batch && batch->size()>0 && batch->ColumnCount()==1 && batch->GetValue(0, 0).GetValue<int64_t>() == 2040,
         "returned native batch owns its allocator lifetime independently of the closed cursor");
     batch.reset(); check(native.expired(), "last returned batch releases the exact native Connection without a graph lease");
 }
 } // namespace completed_fixture
 
-static int run_contract() {
-    try {
-        lemo::test::initialize_planner_conf();
-        lemo::test::physical::owner_run([] { completed_fixture::data_contract(); completed_fixture::base_and_rdd_contract(); });
-        completed_fixture::native_lifetime();
-        std::cout << "completed_plan_result_test passed\n"; return 0;
-    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
-    return 0;
+static void run_contract(int scenario) {
+    lemo::test::initialize_planner_conf();
+    if(scenario==0)lemo::test::physical::owner_run([] {completed_fixture::data_contract();});
+    else if(scenario==1)lemo::test::physical::owner_run([] {completed_fixture::base_and_rdd_contract();});
+    else if(scenario==2)completed_fixture::native_lifetime();
+    else throw std::invalid_argument("unknown completed result case");
 }
 
 TEST(CompletedPlanResult, CompletedRowsAndRetainedNativeResult) {
-    const int status = run_contract();
-    if (!HasFailure()) {
-        EXPECT_EQ(status, 0);
-    }
+    EXPECT_NO_THROW(run_contract(0));
+}
+
+TEST(CompletedPlanResult, BaseCollectionAndSourceRdd) {
+    EXPECT_NO_THROW(run_contract(1));
+}
+
+TEST(CompletedPlanResult, NativeBackingLifetime) {
+    EXPECT_NO_THROW(run_contract(2));
 }
 
 int main(int argc, char **argv) {

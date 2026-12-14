@@ -153,19 +153,19 @@ void source_lookup_rules() {
     auto prod = fixture->add("prod"), reserved = fixture->add("global_temp");
     auto lookup=NodeFactory<Lookup>::make(access,fixture->manager());
     auto one = lookup->catalog_and_identifier({"prod"});
-    check(one->first == fixture->builtin() && one->second->name() == "prod" && prod->initializations() == 0,
+    check(one.value().first == fixture->builtin() && one.value().second->name() == "prod" && prod->initializations() == 0,
           "one-part object name wins over registered catalog name");
     auto explicit_catalog = lookup->catalog_and_identifier({"prod", "db", "table"});
-    check(explicit_catalog->first == prod && explicit_catalog->second->name_space() == std::vector<std::string>{"db"},
+    check(explicit_catalog.value().first == prod && explicit_catalog.value().second->name_space() == std::vector<std::string>{"db"},
           "registered catalog prefix wins over namespace");
     auto implicit_catalog = lookup->catalog_and_identifier({"db", "nested", "table"});
-    check(implicit_catalog->first == fixture->builtin() && implicit_catalog->second->name_space() == std::vector<std::string>{"db", "nested"},
+    check(implicit_catalog.value().first == fixture->builtin() && implicit_catalog.value().second->name_space() == std::vector<std::string>{"db", "nested"},
           "catalog-not-found falls back to full current-catalog namespace");
     auto path = lookup->catalog_and_identifier({"org.apache.spark.sql.json", "s3://bucket/file.json"});
-    check(path->first == fixture->builtin() && path->second->name_space() == std::vector<std::string>{"org.apache.spark.sql.json"},
+    check(path.value().first == fixture->builtin() && path.value().second->name_space() == std::vector<std::string>{"org.apache.spark.sql.json"},
           "unregistered dotted prefix is not rejected before lookup fallback");
     auto temporary = lookup->catalog_and_identifier({"GLOBAL_TEMP", "nested", "v"});
-    check(temporary->first == fixture->builtin() && temporary->second->name_space() == std::vector<std::string>{"GLOBAL_TEMP", "nested"} &&
+    check(temporary.value().first == fixture->builtin() && temporary.value().second->name_space() == std::vector<std::string>{"GLOBAL_TEMP", "nested"} &&
           reserved->initializations() == 0, "reserved global-temp identifier uses session catalog without custom catalog lookup");
     auto name_space = lookup->catalog_and_namespace({"global_temp", "ns"});
     check(name_space.first == reserved && name_space.second == std::vector<std::string>{"ns"},

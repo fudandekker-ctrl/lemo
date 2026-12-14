@@ -112,6 +112,23 @@ struct Fixture {
     std::shared_ptr<SparkConf> conf = std::make_shared<SparkConf>(false);
     std::shared_ptr<RemovalBus> bus = std::make_shared<RemovalBus>(conf);
     std::shared_ptr<LiveListenerBusMetrics> metrics = std::make_shared<LiveListenerBusMetrics>(conf);
+    ~Fixture() {
+        if (!bus) return;
+        for (const auto &weak : bus->queues) if (auto queue = weak.lock()) {
+            try {
+                // NEW and failed/finished dispatchers need no poison pill.
+                // ReleaseGate/StopTask locals unwind before this fixture.
+                if (queue->await_termination(1)) continue;
+                conf->set("spark.scheduler.listenerbus.exitTimeout", "0ms");
+                queue->stop();
+                if (!queue->await_termination(2000)) ADD_FAILURE() << "queue fixture failed to terminate";
+            } catch (const std::exception &error) {
+                ADD_FAILURE() << "queue fixture cleanup: " << error.what();
+            } catch (...) {
+                ADD_FAILURE() << "queue fixture cleanup raised a non-standard exception";
+            }
+        }
+    }
     std::shared_ptr<AsyncEventQueue> make(const std::string &name = "test") {
         auto queue = std::make_shared<AsyncEventQueue>(name, conf, metrics, bus);
         bus->queues.push_back(queue);return queue;

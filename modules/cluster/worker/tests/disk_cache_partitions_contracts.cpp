@@ -28,14 +28,14 @@ void disk_cache_partitions_contract(const std::filesystem::path &root) {
     check(!other.publish_selected(*first, attempt, file, digest), "ticket leaked across cache generations");
     bool rejected = false;
     try { cache.publish_selected(*first, attempt, file, {digest.bytes, std::string(64, '0')}); }
-    catch (const std::invalid_argument &) { rejected = true; }
+    catch (const std::invalid_argument &error) { rejected = std::string(error.what()) == "selected cache file fingerprint differs"; }
     check(rejected && !cache.read(0) && cache.charged_bytes() == 0,
         "fingerprint failure became visible or retained quota");
     const MemoryManagedBuffer buffer("closed native file fixture");
     const MemoryManagedBuffer corrupt("Closed native file fixture");
     rejected = false;
     try { cache.publish_selected(*first, attempt, corrupt, digest); }
-    catch (const std::runtime_error &) { rejected = true; }
+    catch (const std::runtime_error &error) { rejected = std::string(error.what()) == "published cache file fingerprint differs"; }
     check(rejected && !cache.read(0) && cache.charged_bytes() == 0,
         "equal-length buffer with a different digest became visible or retained quota");
 

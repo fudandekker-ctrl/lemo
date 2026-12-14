@@ -60,11 +60,11 @@ void metadata_and_source_delay() {
     check(!attrs[1]->metadata().contains(c::EventTimeWatermark::delay_key)&&attrs[1]->metadata().get<bool>("keep")&&attrs[2]==f.plain,"old watermark removed and ordinary columns shared");
     auto equivalent=f.event->with_name("renamed");
     auto semantic=c::EventTimeWatermark::update_event_time_column(f.attrs,42,equivalent);
-    check(semantic[0]->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==42,"new event-time identification uses semantic equality");
+    check(semantic.at(0)->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==42,"new event-time identification uses semantic equality");
     auto none=make<c::UpdateEventTimeWatermarkColumn>(f.event,std::nullopt,leaf);
     check(none->output()==f.attrs,"None delay forwards original metadata");
     auto zero=make<c::UpdateEventTimeWatermarkColumn>(f.event,interval(),leaf);
-    check(zero->output()[0]->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==0&&!none->fast_equals(*zero),"Some zero differs from absent delay");
+    check(zero->output().at(0)->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==0&&!none->fast_equals(*zero),"Some zero differs from absent delay");
     auto clone=as<c::EventTimeWatermark>(node->clone());
     check(clone->fast_equals(*node)&&clone->node_id()==f.id&&clone->delay().micros==10000000,"ordinary clone preserves permanent node identity and delay");
     auto another=f.id;another[1]=3;
@@ -75,7 +75,7 @@ void metadata_and_source_delay() {
         return expression==f.event?std::optional<c::Expression::Ptr>(f.old):std::nullopt;
     });
     auto changed_node=as<c::EventTimeWatermark>(changed);
-    check(changed_node&&changed_node->event_time()==f.old&&changed_node->output()[1]->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==10000&&!changed_node->output()[0]->metadata().contains(c::EventTimeWatermark::delay_key),"expression rewrite switches target attribute and recomputes metadata");
+    check(changed_node&&changed_node->event_time()==f.old&&changed_node->output().at(1)->metadata().get<int64_t>(c::EventTimeWatermark::delay_key)==10000&&!changed_node->output().at(0)->metadata().contains(c::EventTimeWatermark::delay_key),"expression rewrite switches target attribute and recomputes metadata");
     auto months=make<c::EventTimeWatermark>(f.id,f.event,interval(1),leaf);
     auto days=make<c::EventTimeWatermark>(f.id,f.event,interval(0,31),leaf);
     check(!months->fast_equals(*days),"equal watermark duration does not replace component-based interval identity");

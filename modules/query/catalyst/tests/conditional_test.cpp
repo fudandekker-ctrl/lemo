@@ -104,7 +104,7 @@ void if_case_contracts() {
     auto singleton = planning_node<CaseWhen>(CaseWhen::Branches{{condition, one}});
     check(singleton->branch_groups() == std::vector<Expression::Children>{{}, {}}, "one condition/no ELSE produces two empty groups");
     auto case_replaced = planning_cast<const CaseWhen>(case_when->with_new_always_evaluated_inputs({f}));
-    check(case_replaced->branches()[0].first == f && case_replaced->else_value() == null && case_replaced->children().size() == 7,
+    check(case_replaced->branches().at(0).first == f && case_replaced->else_value() == null && case_replaced->children().size() == 7,
         "CaseWhen replaces first condition preserving pair layout and ELSE");
     auto even = CaseWhen::create_from_parser({condition, one, t, two});
     auto odd = CaseWhen::create_from_parser({condition, one, null});

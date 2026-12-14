@@ -187,7 +187,7 @@ void having_and_outputs(){
     const auto filter=result?CurrentAccess::get().cast<const Filter>(result->child()):nullptr;
     auto lower=filter?CurrentAccess::get().cast<const Aggregate>(filter->child()):nullptr;
     check(lower && lower->aggregate_expressions().size()==2 && filter->condition()->fast_equals(*f.b),"grouping input is added as hidden aggregate output");
-    check(result->output().size()==1 && result->output()[0]->expr_id()==selected->expr_id() && !result->analyzed(),"outer Project restores original aggregate output identity without acceptance");
+    check(result->output().size()==1 && result->output().at(0)->expr_id()==selected->expr_id() && !result->analyzed(),"outer Project restores original aggregate output identity without acceptance");
     auto key=alias(f.b,"key");
     auto already=make_node<Aggregate>(LogicalPlan::Expressions{f.b},Aggregate::AggregateList{key},f.data);
     auto reused=CurrentAccess::get().cast<const Filter>(executor->execute(make_node<UnresolvedHaving>(name("b"),already)));
@@ -201,13 +201,13 @@ void having_and_outputs(){
     check(rejected && dynamic_cast<const UnresolvedAttribute *>(&*rejected->having_condition()) && !rejected->analyzed(),"unresolvable HAVING returns original name after cleanup");
     auto fallback=make_node<Aggregate>(LogicalPlan::Expressions{f.a},Aggregate::AggregateList{alias(yes(),"b")},f.data);
     auto retried=CurrentAccess::get().cast<const Filter>(executor->execute(make_node<UnresolvedHaving>(name("b"),fallback)));
-    check(retried && retried->condition()->fast_equals(*fallback->output()[0]),"failed input candidate can resolve to output alias on a later iteration");
+    check(retried && retried->condition()->fast_equals(*fallback->output().at(0)),"failed input candidate can resolve to output alias on a later iteration");
     auto hidden=make_node<UnresolvedHaving>(aggregate(name("a")),make_node<Aggregate>(LogicalPlan::Expressions{f.b},Aggregate::AggregateList{f.b},f.data));
     auto extracted=CurrentAccess::get().cast<const Project>(executor->execute(hidden));
     check(extracted && extracted->output().size()==1 && !extracted->tree_pattern_bits().contains_pattern(TreePattern::TEMP_RESOLVED_COLUMN),"aggregate function candidate is trimmed, appended and hidden by output recovery");
     auto factory=executor->cleanup();
     check(factory.name=="Remove TempResolvedColumn" && factory.strategy.kind==Executor::Strategy::Kind::Once &&
-          factory.rules.size()==1 && dynamic_cast<const RemoveTempResolvedColumn *>(&*factory.rules[0]),"Analyzer uses the actual source cleanup batch");
+          factory.rules.size()==1 && dynamic_cast<const RemoveTempResolvedColumn *>(&*factory.rules.at(0)),"Analyzer uses the actual source cleanup batch");
 }
 void nested_and_sort(){
     Fixture f;duckdb::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));auto connection=owner.get();lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
@@ -216,7 +216,7 @@ void nested_and_sort(){
     auto nested_agg=make_node<Aggregate>(LogicalPlan::Expressions{structure},Aggregate::AggregateList{},struct_data);
     auto field=make_node<GetStructField>(structure,0,"field");
     auto [extra,expressions]=f.rule->resolve_exprs_with_aggregate({make_node<TempResolvedColumn>(field,std::vector<std::string>{"s","field"})},nested_agg);
-    check(extra.size()==1 && extra[0]->fast_equals(*structure) && !expressions[0]->tree_pattern_bits().contains_pattern(TreePattern::TEMP_RESOLVED_COLUMN),"nested field retries via grouped root attribute");
+    check(extra.size()==1 && extra.at(0)->fast_equals(*structure) && !expressions.at(0)->tree_pattern_bits().contains_pattern(TreePattern::TEMP_RESOLVED_COLUMN),"nested field retries via grouped root attribute");
     auto selected=alias(aggregate(f.a),"total");
     auto agg=make_node<Aggregate>(LogicalPlan::Expressions{f.b},Aggregate::AggregateList{selected},f.data);
     auto temp=make_node<TempResolvedColumn>(f.b,std::vector<std::string>{"b"});
@@ -229,10 +229,10 @@ void nested_and_sort(){
         auto sorted=make_node<Sort>(SortOrder::Ordering{order},true,child,hint);
         auto result=CurrentAccess::get().cast<const Project>(f.rule->apply(sorted));
         auto sort=result?CurrentAccess::get().cast<const Sort>(result->child()):nullptr;
-        check(sort && sort->global() && sort->hint()==hint && sort->order()[0]->direction()==order->direction() &&
-              sort->order()[0]->null_ordering()==order->null_ordering() && sort->order()[0]->native_binding()==order->native_binding() &&
-              sort->order()[0]->same_order_expressions()[0]==temp,"both Sort shapes retain native binding and all ordering metadata");
-        check(sort->order()[0]->child()->fast_equals(*f.b) && result->output().size()==1 && result->output()[0]->expr_id()==selected->expr_id(),"sort hidden grouping output is restored at public boundary");
+        check(sort && sort->global() && sort->hint()==hint && sort->order().at(0)->direction()==order->direction() &&
+              sort->order().at(0)->null_ordering()==order->null_ordering() && sort->order().at(0)->native_binding()==order->native_binding() &&
+              sort->order().at(0)->same_order_expressions().at(0)==temp,"both Sort shapes retain native binding and all ordering metadata");
+        check(sort->order().at(0)->child()->fast_equals(*f.b) && result->output().size()==1 && result->output().at(0)->expr_id()==selected->expr_id(),"sort hidden grouping output is restored at public boundary");
         check(bool(dynamic_cast<const Filter *>(&*sort->child()))==having,"Sort(Filter(Aggregate)) retains intervening filter");
     }
 }

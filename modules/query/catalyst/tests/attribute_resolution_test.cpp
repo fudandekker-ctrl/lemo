@@ -25,9 +25,8 @@
 #include "lemo/catalyst/analysis/name_resolution_error.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include <iostream>
-#include <thread>
+#include <future>
 #include <atomic>
-#include <exception>
 
 namespace {
 using namespace lemo::catalyst;
@@ -138,12 +137,11 @@ lemo::execution::PlanningRoot<const AttributeSeqOwner> candidate_contracts(Plann
 void concurrent_candidate_contracts(lemo::execution::PlanningHeapHost &host,
     const lemo::execution::PlanningRoot<const AttributeSeqOwner> &retained) {
     std::atomic<bool> consistent{true};
-    std::vector<std::thread> threads;
-    std::vector<std::exception_ptr> errors(12);
+    std::vector<std::future<void>> readers;
+    readers.reserve(12);
     // Each caller re-enters the actual owner. Only the opaque Root crosses
     // threads/frames; every AttributeSeq read is a fresh checked local envelope.
-    for (size_t i=0;i<12;++i) threads.emplace_back([&,i] {
-        try {
+    for (size_t i=0;i<12;++i) readers.push_back(std::async(std::launch::async, [&] {
             host.invoke([&](PlanningOwnerAccess &access) {
                 auto concurrent=access.borrow(retained)->attributes();
                 const auto id=concurrent[0]->expr_id();
@@ -152,10 +150,8 @@ void concurrent_candidate_contracts(lemo::execution::PlanningHeapHost &host,
                     if(found.first.size()!=1 || concurrent.index_of(id)!=0)consistent=false;
                 }
             });
-        } catch (...) { errors[i]=std::current_exception(); }
-    });
-    for(auto &thread:threads)thread.join();
-    for(const auto &error:errors)if(error)std::rethrow_exception(error);
+    }));
+    for(auto &reader:readers)reader.get();
     check(consistent,"name and ExprId caches publish immutable results for concurrent callers on the owner");
     host.invoke([&](PlanningOwnerAccess &access) {
         auto concurrent=access.borrow(retained)->attributes();

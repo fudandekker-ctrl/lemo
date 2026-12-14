@@ -73,7 +73,7 @@ void descriptor_contracts() {
     check(output.size()==4 && output[0]==f.lt && output[1]==f.lk && output[2]->expr_id()==f.rt->expr_id() && output[2]->nullable() &&
         !f.rt->nullable(),"LeftOuter output relaxes only right nullability and preserves identities");
     auto inner=create<AsOfJoin>(f.left,f.right,asof,std::nullopt,create<Inner>(),order,std::nullopt);
-    check(inner->output()[2]==f.rt && !inner->output()[2]->nullable() && inner->expressions().size()==2,"Inner retains original right attributes and optional field shape");
+    check(inner->output().at(2)==f.rt && !inner->output().at(2)->nullable() && inner->expressions().size()==2,"Inner retains original right attributes and optional field shape");
     auto copied=cast<const AsOfJoin>(node->with_new_children({create<OneRowRelation>(),f.right}));
     check(copied && copied->right()==f.right && copied->left()!=f.left && copied->as_of_condition()==asof && copied->condition()==node->condition() &&
         copied->join_type()==type && copied->order_expression()==order && copied->tolerance_assertion()==node->tolerance_assertion() && node->left()==f.left,"immutable child rebuild keeps every non-child field");
@@ -118,7 +118,7 @@ void factory_contracts(std::shared_ptr<d::Connection> connection,const PlanningB
         const bool expected=(limited?bounded:unlimited)[direction][exact].count(right)!=0;
         check(!value.IsNull() && value.GetValue<bool>()==expected,"source factory direction/exact/tolerance boundary truth table");
         check(compiler.evaluate_constant(prepared->order_expression()).GetValue<int32_t>()==distance[direction][right-7],"direction ordering expression is DuckDB-computed distance");
-        if(limited)check(cast<const Literal>(*prepared->tolerance_assertion()) && prepared!=raw,"native tolerance assertion folds without evaluator retained in LP");
+        if(limited)check(cast<const Literal>(prepared->tolerance_assertion().value()) && prepared!=raw,"native tolerance assertion folds without evaluator retained in LP");
     }
     for(const auto direction:directions)for(bool exact:{false,true}) {
         auto zero=backend->bind(AsOfJoin::create(f.left,f.right,integer(10),integer(10),std::nullopt,create<Inner>(),integer(0),exact,direction,*backend));
@@ -190,7 +190,7 @@ void analysis_contracts(lemo::NativePlanningConnection lease,const PlanningBorro
     auto self=create<AsOfJoin>(f.left,f.left,boolean(true),std::nullopt,create<Inner>(),integer(0),std::nullopt);
     auto deduplicated=cast<const AsOfJoin>(create<DeduplicateRelations>()->apply(self));
     check(deduplicated && deduplicated->duplicate_resolved() && deduplicated->resolved() &&
-        deduplicated->left()->output()[0]->expr_id()==f.lt->expr_id() && deduplicated->right()->output()[0]->expr_id()!=f.lt->expr_id() &&
+        deduplicated->left()->output().at(0)->expr_id()==f.lt->expr_id() && deduplicated->right()->output().at(0)->expr_id()!=f.lt->expr_id() &&
         !self->duplicate_resolved(),"source AsOf self-join consumer deduplicates only right relation and retains original");
 }
 void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &backend) {
@@ -201,7 +201,7 @@ void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &
         auto source=make(left_outer?JoinType::Ptr(create<LeftOuter>()):JoinType::Ptr(create<Inner>()));
         check(source->resolved(),"native-bound AsOf input resolves");source->set_analyzed();
         auto project=cast<const Project>(rule->apply(source));
-        check(project && project->project_list().size()==4 && project->output()[0]==f.lt && project->output()[1]==f.lk,"source final projection preserves left output");
+        check(project && project->project_list().size()==4 && project->output().at(0)==f.lt && project->output().at(1)==f.lk,"source final projection preserves left output");
         auto inner_filter=cast<const Filter>(project->child());
         check(bool(inner_filter)==!left_outer,"true LeftOuter branch omits the IsNotNull filter, Inner retains it");
         auto scalar_host=cast<const Project>(inner_filter?inner_filter->child():project->child());
@@ -211,12 +211,12 @@ void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &
         check(scalar && scalar_alias->name()=="__right__" && scalar->outer_attrs().size()==2 && scalar->outer_attrs()[0]==f.lt && scalar->outer_attrs()[1]==f.lk,"source scalar subquery carries all left attributes");
         auto aggregate=cast<const Aggregate>(scalar->plan());
         check(aggregate && aggregate->grouping_expressions().empty() && aggregate->aggregate_expressions().size()==1,"one global right-side nearest-row aggregate");
-        auto nearest_alias=cast<const Alias>(aggregate->aggregate_expressions()[0]);
+        auto nearest_alias=cast<const Alias>(aggregate->aggregate_expressions().at(0));
         auto aggregate_expression=nearest_alias?cast<const AggregateExpression>(nearest_alias->child()):nullptr;
         auto minimum=aggregate_expression?cast<const NativeAggregateFunction>(aggregate_expression->aggregate_function()):nullptr;
         check(minimum && nearest_alias->name()=="__nearest_right__" && minimum->definition()->name()=="arg_min_null" && minimum->children().size()==2,"source MinBy role is backed by existing DuckDB aggregate definition");
         auto right_struct=cast<const CreateNamedStruct>(minimum->children()[0]);
-        check(right_struct && right_struct->val_exprs().size()==2 && right_struct->val_exprs()[0]==f.rt && right_struct->val_exprs()[1]==f.rk,"nearest-row value is the complete right struct");
+        check(right_struct && right_struct->val_exprs().size()==2 && right_struct->val_exprs().at(0)==f.rt && right_struct->val_exprs().at(1)==f.rk,"nearest-row value is the complete right struct");
         auto correlated=cast<const Filter>(aggregate->child());
         check(correlated && correlated->child()==f.right && outer_ids(correlated->condition())==std::unordered_set<ExprId,ExprIdHash>{f.lt->expr_id(),f.lk->expr_id()} &&
             outer_ids(minimum->children()[1])==std::unordered_set<ExprId,ExprIdHash>{f.lt->expr_id()},"only left keys become OuterReference in predicate and distance");
@@ -226,7 +226,7 @@ void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &
         for(size_t i=0;i<2;++i) {
             auto field_alias=cast<const Alias>(project->project_list()[i+2]);
             auto field=field_alias?cast<const GetStructField>(field_alias->child()):nullptr;
-            check(field && field->ordinal()==int32_t(i) && field_alias->name()==f.right->output()[i]->name() && field_alias->expr_id()!=f.right->output()[i]->expr_id(),"source right field extraction has new output identity and original name");
+            check(field && field->ordinal()==int32_t(i) && field_alias->name()==f.right->output().at(i)->name() && field_alias->expr_id()!=f.right->output().at(i)->expr_id(),"source right field extraction has new output identity and original name");
         }
         check(rule->apply(project)==project,"ordinary rewritten plan is idempotent");
     }
@@ -234,7 +234,7 @@ void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &
     auto parent=create<Project>(Project::ProjectList{f.rk},source);
     auto mapped=cast<const Project>(rule->apply(parent));
     auto mapped_child=mapped?cast<const Project>(mapped->child()):nullptr;
-    check(mapped_child && mapped->project_list()[0]->to_attribute()->expr_id()==mapped_child->output().back()->expr_id() &&
+    check(mapped_child && mapped_child->output().size() == 4 && mapped->project_list()[0]->to_attribute()->expr_id()==mapped_child->output().at(3)->expr_id() &&
         mapped->project_list()[0]->to_attribute()->expr_id()!=f.rk->expr_id() && parent->project_list()[0]==f.rk,"transformUpWithNewOutput remaps original right reference in parent");
     auto one=create<Project>(Project::ProjectList{create<Alias>(integer(1),"one")},source);
     auto scalar=create<ScalarSubquery>(one);

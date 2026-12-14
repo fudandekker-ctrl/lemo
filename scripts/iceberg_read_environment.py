@@ -79,17 +79,8 @@ def validate_catalog_transition(before, after, *, allow_noop=False):
 
 
 def pg_objects(peer):
-    sql = ("SELECT n.nspname,c.oid,c.relname,c.relkind,c.relacl::text,c.reloptions::text,"
-           "a.attnum,a.attname,a.atttypid,a.atttypmod,a.attnotnull,a.attisdropped,a.attacl::text,f.ftoptions::text "
-           "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-           "LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 "
-           "LEFT JOIN pg_foreign_table f ON f.ftrelid=c.oid "
-           "WHERE n.nspname IN ('business','dates','prune') ORDER BY n.nspname,c.relname,a.attnum")
-    rows, errors, _, _ = peer.query(sql)
-    assert not errors, errors
-    schemas, errors, _, _ = peer.query("SELECT oid,nspname,nspacl::text FROM pg_namespace WHERE nspname IN ('business','dates','prune') ORDER BY nspname")
-    assert not errors, errors
-    return {'schemas': schemas, 'relations': rows}
+    from resident_fixture_state import snapshot
+    return snapshot(peer)
 
 
 def object_digests(state, object_path):

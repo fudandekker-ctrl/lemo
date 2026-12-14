@@ -91,8 +91,8 @@ protected:
 void descriptor_contracts() {
     const auto f = descriptor(), copy = descriptor();
     check(*f == *copy && f->hash_code() == copy->hash_code(), "full descriptor value equality/hash");
-    check(f->name() == FunctionIdentifier("area","db","cat") && f->input_param()->fields.size() == 1 &&
-        !f->input_param()->fields[0].nullable && f->get_scalar_func_return_type().native_type == d::LogicalType::INTEGER,
+    check(f->name() == FunctionIdentifier("area","db","cat") && f->input_param().value().fields.size() == 1 &&
+        !f->input_param().value().fields.at(0).nullable && f->get_scalar_func_return_type().native_type == d::LogicalType::INTEGER,
         "qualified identifier, full input schema and native scalar result retained");
     check(f->expr_text() == std::optional<std::string>("x * 2") && !f->query_text() &&
         f->comment() == std::optional<std::string>("area comment") && !f->deterministic() &&
@@ -104,7 +104,7 @@ void descriptor_contracts() {
     check(!(*f == *descriptor(false)) && !(*f == *descriptor({},124)) &&
         !(*f == *descriptor({},123,{{"other","changed"}})), "semantic metadata participates in descriptor identity");
     const auto table = table_descriptor();
-    check(table->is_table_func() && table->get_table_func_return_cols().fields[0].name == "v", "native table result schema retained");
+    check(table->is_table_func() && table->get_table_func_return_cols().fields.at(0).name == "v", "native table result schema retained");
     rejects<CatalystInternalError>([&] { f->get_table_func_return_cols(); }, "scalar cannot expose table result");
     rejects<CatalystInternalError>([&] { table->get_scalar_func_return_type(); }, "table cannot expose scalar result");
     rejects<std::logic_error>([&] { f->to_catalog_function(); }, "catalog persistence explicitly unsupported");
@@ -124,7 +124,7 @@ void expression_contracts() {
     auto display = make_node<AttributeReference>("display_only",d::LogicalType::VARCHAR);
     auto body = make_node<AttributeReference>("body",d::LogicalType::INTEGER,false);
     auto scalar = make_node<SQLScalarFunction>(f,Expression::Children{display},body);
-    check(scalar->function()!=f && *scalar->function()==*f && scalar->function()==scalar->function(),"native descriptor snapshot preserves full value and stable owned payload");
+    check(scalar->function() && scalar->function()!=f && *scalar->function()==*f && scalar->function()==scalar->function(),"native descriptor snapshot preserves full value and stable owned payload");
     check(scalar->children().size() == 1 && scalar->child() == body && scalar->inputs()[0] == display &&
         scalar->references().contains(*body) && !scalar->references().contains(*display), "display inputs excluded from executable child and references");
     check(scalar->data_type() == d::LogicalType::INTEGER && scalar->type_annotations() == body->type_annotations() &&
@@ -144,7 +144,7 @@ void expression_contracts() {
     check(replaced && replaced->function() == scalar->function() && replaced->inputs()[0] == display && replaced->child() != body && scalar->child() == body,
         "immutable child rebuild retains source metadata and display arguments");
     auto raw = make_node<SQLFunctionExpression>("display_name",f,Expression::Children{body},AnnotatedType(d::LogicalType::INTEGER));
-    check(raw->function()!=f && *raw->function()==*f && raw->function()==raw->function(),"native descriptor snapshot preserves full value and stable owned payload");
+    check(raw->function() && raw->function()!=f && *raw->function()==*f && raw->function()==raw->function(),"native descriptor snapshot preserves full value and stable owned payload");
     check(raw->children()[0] == body && raw->nullable() && !raw->foldable() && raw->pretty_name() == "display_name" &&
         raw->data_type() == d::LogicalType::INTEGER && raw->tree_pattern_bits().contains_pattern(TreePattern::SQL_FUNCTION_EXPRESSION), "unexpanded expression full fields and pattern");
     auto raw_copy = CurrentAccess::get().cast<const SQLFunctionExpression>(raw->with_new_children({integer(3)}));
@@ -157,19 +157,19 @@ void plan_and_cleanup_contracts() {
     auto output = make_node<AttributeReference>("v",d::LogicalType::INTEGER);
     auto relation = make_node<LocalRelation>(LogicalPlan::Attributes{output});
     auto node = make_node<SQLFunctionNode>(f,relation);
-    check(node->function()!=f && *node->function()==*f && node->function()==node->function(),"native descriptor snapshot preserves full value and stable owned payload");
-    check(node->output()[0] == output && node->expressions().empty() && !make_node<SQLFunctionNode>(f,row)->max_rows(), "plain SQL function container preserves output without new cardinality promise");
+    check(node->function() && node->function()!=f && *node->function()==*f && node->function()==node->function(),"native descriptor snapshot preserves full value and stable owned payload");
+    check(node->output().at(0) == output && node->expressions().empty() && !make_node<SQLFunctionNode>(f,row)->max_rows(), "plain SQL function container preserves output without new cardinality promise");
     auto rewritten = CurrentAccess::get().cast<const SQLFunctionNode>(node->with_new_children({row}));
     check(rewritten && rewritten->function() == node->function() && rewritten->child() == row && node->child() == relation, "plan container immutable child rebuild");
     auto table = make_node<SQLTableFunction>("table_display",table_descriptor(),LogicalPlan::Expressions{integer(7)},LogicalPlan::Attributes{output});
-    check(table->children().empty() && table->inputs().size() == 1 && table->output()[0] == output && table->expressions().size() == 2 &&
+    check(table->children().empty() && table->inputs().size() == 1 && table->output().at(0) == output && table->expressions().size() == 2 &&
         table->tree_pattern_bits().contains_pattern(TreePattern::SQL_TABLE_FUNCTION), "table placeholder retains inputs/output as expression fields and leaf pattern");
     auto table_rewrite = CurrentAccess::get().cast<const SQLTableFunction>(table->transform_expressions([](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
         if (CurrentAccess::get().cast<const Literal>(e)) return integer(8);
         return {};
     }));
     check(table_rewrite && table_rewrite->function() == table->function() && table_rewrite->name() == "table_display" &&
-        table_rewrite->output()[0] == output && table_rewrite->inputs()[0]->fast_equals(*integer(8)), "table placeholder ordinary expression rebuild retains all metadata");
+        table_rewrite->output().at(0) == output && table_rewrite->inputs().at(0)->fast_equals(*integer(8)), "table placeholder ordinary expression rebuild retains all metadata");
     auto pattern = make_node<TableArgumentPattern>();
     auto check_table_error = [&](auto action,const std::string &name) {
         bool rejected = false;

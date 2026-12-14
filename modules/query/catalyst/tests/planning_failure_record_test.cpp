@@ -76,6 +76,14 @@ private:
 namespace {
 using namespace lemo::catalyst;
 using namespace lemo::execution;
+class ScopedFlag {
+public:
+    explicit ScopedFlag(std::atomic<bool> &flag) : flag_(flag), previous_(flag.exchange(true)) {}
+    ~ScopedFlag() { flag_.store(previous_); }
+private:
+    std::atomic<bool> &flag_;
+    const bool previous_;
+};
 FailureTestFacts observed[2];
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
@@ -126,7 +134,10 @@ void retained_record_and_actual_plan() {
     PlanningFailureHandle first;
     uint64_t identity = 0;
     for (int attempt = 0; attempt != 2; ++attempt) {
-        try { host.invoke([&](PlanningOwnerAccess &access) { access.borrow(cache)->value(); }); }
+        try { host.invoke([&](PlanningOwnerAccess &access) {
+            access.borrow(cache)->value();
+            throw std::runtime_error("cached analysis failure unexpectedly returned a value");
+        }); }
         catch (const ExtendedAnalysisException &error) {
             check(error.condition == "CHECK_FAILED" && error.parameters.at("name") == "actual", "typed structured error retained");
             if (!first) { first = error.failure(); identity = first.identity(); }
@@ -333,15 +344,18 @@ void external_native_witness_preserves_original_object() {
     try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,other,witness);});}
     catch(...){received=std::current_exception();}
     check(received==other,"a witness for another exception allocation cannot certify this pointer/object");
-    reject_external_domain=true;
-    try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,original,witness);});}
-    catch(...){received=std::current_exception();}
-    reject_external_domain=false;
+    {
+        ScopedFlag rejected_domain(reject_external_domain);
+        try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,original,witness);});}
+        catch(...){received=std::current_exception();}
+    }
     check(received==original,"record publication must revalidate the original object's certified domain");
-    fail_external_validation_allocation=true;bool allocation_failed=false;
-    try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,original,witness);});}
-    catch(const std::bad_alloc &){allocation_failed=true;}
-    fail_external_validation_allocation=false;
+    bool allocation_failed=false;
+    {
+        ScopedFlag allocation_fault(fail_external_validation_allocation);
+        try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,original,witness);});}
+        catch(const std::bad_alloc &){allocation_failed=true;}
+    }
     check(allocation_failed,"qualification allocation failure must remain retryable rather than being replaced or cached");
     retained={};host.collect();host.close();
 }

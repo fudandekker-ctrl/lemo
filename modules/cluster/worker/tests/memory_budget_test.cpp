@@ -86,7 +86,7 @@ void cgroups(const fs::path &root) {
     Environment environment;environment.set("LEMO_WORKER_PROCESS_MEMORY_BYTES","1024");
     require(MemoryAdmission::environment_limit()<=1024,"explicit process limit was raised");
     environment.set("LEMO_WORKER_PROCESS_MEMORY_BYTES","0");bool invalid=false;
-    try {MemoryAdmission::environment_limit();}catch(const std::invalid_argument &){invalid=true;}
+    try {MemoryAdmission::environment_limit();}catch(const std::invalid_argument &error){invalid=std::string(error.what())=="Worker process memory limit requires a positive decimal byte count";}
     require(invalid,"zero process limit silently disabled protection");
 }
 void network_pressure(const fs::path &root) {
@@ -129,10 +129,10 @@ void network_pressure(const fs::path &root) {
     const auto hashes=client.output_hashes(server.incarnation(),*status.result);
     const auto held=client.retain_result(server.incarnation(),*status.result,0,hashes.at(0),30000);
     const auto output=root/"actual.parquet";client.download(held,status.result->outputs.at(0).bytes,output);
-    uint64_t count=0;db.query("SELECT id FROM read_parquet("+sql_string(output.string())+")",[&](duckdb_data_chunk raw) {
-        count+=duckdb_data_chunk_get_size(raw);
-        require(*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(raw,0)))==42,"resumed Task changed value");return true;
-    });require(count==1,"resumed Task changed multiplicity");
+    const auto actual="read_parquet("+sql_string(output.string())+")";
+    require(db.query("SELECT id FROM "+actual).rows==1 &&
+        db.query("SELECT id FROM "+actual+" WHERE id IS DISTINCT FROM 42").rows==0,
+        "resumed Task changed its complete row bag or returned NULL");
     require(client.release_result(server.incarnation(),held),"pressure fixture result release failed");
     while(!client.close_query(server.incarnation(),task.spec.identity.query_id)) {
         require(std::chrono::steady_clock::now()<deadline,"pressure fixture query close did not drain");
@@ -206,7 +206,15 @@ void independent_output_budget(const fs::path &root) {
     for(auto &task:tasks)task.get();
     std::atomic<bool> reading{false},stop_reader{false};
     auto reader=std::async(std::launch::async,[&]{reading=true;while(!stop_reader.load())verify(held,8*mib);});
-    while(!reading.load())std::this_thread::yield();
+    struct StopReader {
+        std::atomic<bool> &stop;
+        ~StopReader(){stop=true;}
+    } stop_on_exit{stop_reader};
+    const auto reader_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!reading.load()) {
+        require(std::chrono::steady_clock::now()<reader_deadline,"migration reader did not start");
+        std::this_thread::yield();
+    }
     store->request_spill();store->wait_idle();stop_reader=true;reader.get();
     require(store->memory_used()==0,"reader exit failed to return resident quota after migration");
     auto larger=fill(*store,80*mib);store->wait_idle();

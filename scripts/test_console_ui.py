@@ -143,4 +143,6 @@ function snapshot(queries){return {session:'same',queries,catalogs:[]};}
         result=subprocess.run([shutil.which('node') or 'node','-e',program,
                                str(ROOT/'modules/application/console/web/app.js')],capture_output=True,text=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS console UI async ordering, expiry and HTTP status; Node ', result.stdout,
+                      'Node exited before the asynchronous assertions completed: ' + result.stdout + result.stderr)
         print(result.stdout.strip())

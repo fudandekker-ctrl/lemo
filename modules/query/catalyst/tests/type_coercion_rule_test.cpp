@@ -27,6 +27,7 @@ template<class Function> void rejects(Function function) {
 // Distinct fixtures need distinct rule identities: a shared tree may retain
 // ineffective bits from earlier assertions. These names allocate registry IDs
 // only; fixtures do not implement the corresponding upstream type rules.
+size_t fixture_name_index = 0;
 std::string fixture_name() {
     static const std::vector<std::string> names{
         "org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$CaseWhenCoercion",
@@ -49,8 +50,7 @@ std::string fixture_name() {
         "org.apache.spark.sql.catalyst.analysis.AnsiTypeCoercion$GetDateFieldOperations",
         "org.apache.spark.sql.catalyst.analysis.AnsiTypeCoercion$PromoteStringLiterals",
         "org.apache.spark.sql.catalyst.analysis.DecimalPrecision"};
-    static size_t index = 0;
-    return names.at(index++);
+    return names.at(fixture_name_index++);
 }
 // Fixed structural substitutions only. No C++ cast/type-promotion kernel.
 class TransformRule final : public TypeCoercionRule {
@@ -98,6 +98,9 @@ private:mutable PlanningFields<size_t,std::vector<int>,std::vector<cppgc::Member
 using ProbePtr=PlanningBorrow<const Probe>;
 using Rules=CombinedTypeCoercionRule::Rules;
 void run() {
+    // Each invocation owns fresh trees; keep fixture identities distinct within
+    // this invocation without exhausting the finite registry on test repeats.
+    fixture_name_index = 0;
     auto leaf = make<OneRowRelation>();
     auto one = make<Literal>(d::Value(1));
     auto wide = make<Literal>(d::Value::BIGINT(1));

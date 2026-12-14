@@ -78,6 +78,31 @@ class SharedFixtureContracts(unittest.TestCase):
         self.assertIsNotNone(report['startup_seconds'])
         self.assertIsNotNone(report['shutdown_seconds'])
 
+    def test_it_and_e2e_share_lifecycle_code_but_own_separate_instances(self):
+        from e2e_shared_environment import SharedEnvironment as E2EEnvironment
+        it = self.host()
+        self.addCleanup(it.abort)
+        with patch.dict(os.environ, {**self.env, 'FIXTURE_ROOT': str(self.root/'e2e-fixture'),
+                'LEMO_PYTEST_REPORT_DIR': str(self.root/'e2e-reports'), 'LEMO_E2E_CASE_TIMEOUT': '3'}):
+            e2e = E2EEnvironment([sys.executable, str(self.worker)])
+        self.addCleanup(e2e.abort)
+        self.assertIsInstance(e2e, SharedEnvironment)
+        self.assertNotEqual(it.process.pid, e2e.process.pid)
+        self.assertNotEqual(it.root, e2e.root)
+        self.assertNotEqual(it.directory, e2e.directory)
+        it.run('it-case')
+        e2e.run('e2e-first')
+        it.close()
+        self.assertIsNone(e2e.process.poll())
+        e2e.run('e2e-second')
+        e2e.close()
+        self.assertEqual((Path(it.root)/'requests').read_text().splitlines(), ['it-case'])
+        self.assertEqual((Path(e2e.root)/'requests').read_text().splitlines(), ['e2e-first', 'e2e-second'])
+        for host in (it, e2e):
+            record = json.loads((host.directory/'environment.json').read_text())
+            self.assertEqual(record['status'], 'closed')
+            self.assertTrue(record['cleanup_confirmed'])
+
     def test_preparing_message_does_not_restart_startup_deadline(self):
         with self.assertRaises(socket.timeout):
             SharedEnvironment([str(self.worker)], mode='--shared-source-cases',

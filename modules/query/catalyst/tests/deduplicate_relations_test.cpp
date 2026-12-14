@@ -43,18 +43,18 @@ auto dedup(Plan p) { return make_node<DeduplicateRelations>()->apply(p); }
 void renewal() {
     auto a = attr(); auto input = relation(a);
     auto result = CurrentAccess::get().cast<const Join>(dedup(join(input, input)));
-    check(result->duplicate_resolved() && result->left() == input && result->right()->output()[0]->expr_id() != a->expr_id(),
+    check(result->duplicate_resolved() && result->left() == input && result->right()->output().at(0)->expr_id() != a->expr_id(),
           "self join renews right relation and retains left identity");
     auto alias = make_node<Alias>(a, "x");
     auto project = make_node<Project>(Names{alias, alias}, input);
     TreeNodeTag<int> tag{"dataset_id"}; project->set_tag_value(tag, 42);
     result = CurrentAccess::get().cast<const Join>(dedup(join(project, project)));
-    check(result->duplicate_resolved() && result->right()->output()[0]->expr_id() == result->right()->output()[1]->expr_id(),
+    check(result->duplicate_resolved() && result->right()->output().at(0)->expr_id() == result->right()->output().at(1)->expr_id(),
           "duplicate Project aliases map to one new identity");
     check(result->right()->get_tag_value(tag) == 42, "renewal retains source tags");
     auto aggregate = make_node<Aggregate>(Expression::Children{}, Names{alias, alias}, input);
     result = CurrentAccess::get().cast<const Join>(dedup(join(aggregate, aggregate)));
-    check(result->duplicate_resolved() && result->right()->output()[0]->expr_id() == result->right()->output()[1]->expr_id(),
+    check(result->duplicate_resolved() && result->right()->output().at(0)->expr_id() == result->right()->output().at(1)->expr_id(),
           "duplicate Aggregate aliases retain shared identity");
     // These named fields test LP identity only, not an executable window function.
     auto window = make_node<Window>(Names{alias, alias}, Expression::Children{}, SortOrder::Ordering{}, input);
@@ -81,7 +81,7 @@ void collector() {
         check(result->duplicate_resolved(), "collector renews conflicting output producer");
         check(result->right()->node_name() == right->node_name(), "collector preserves producer node kind");
         if (CurrentAccess::get().cast<const Expand>(right))
-            check(result->right()->output()[0]->expr_id() == a->expr_id(), "Expand collector preserves inherited output");
+            check(result->right()->output().at(0)->expr_id() == a->expr_id(), "Expand collector preserves inherited output");
     }
     auto outer = make_node<OuterReference>(a);
     auto generator = make_node<Explode>(make_node<Literal>(d::Value::LIST(d::LogicalType::INTEGER,{d::Value(1)})));
@@ -121,7 +121,7 @@ void complete_type_mapping() {
         auto target = make_node<AttributeReference>("new",type,true,Metadata{},ExprId::new_expr_id(),std::vector<std::string>{},facts);
         auto plan = make_node<Project>(Names{old},relation(old));
         auto mapped = plan->rewrite_attrs(AttributeMap<AttributePtr>({{old,target}}));
-        const auto output = mapped->output()[0];
+        const auto output = mapped->output().at(0);
         check(output->expr_id()==target->expr_id() && output->name()=="old" && !output->nullable() && output->metadata()==metadata && output->qualifier()==old->qualifier(),
               "rewrite uses target identity but retains old top-level properties");
         check(same_type_annotations(output->type_annotations(),facts), "rewrite preserves complete target nested type");
@@ -129,11 +129,11 @@ void complete_type_mapping() {
         auto filter = make_node<Filter>(make_node<Exists>(inner),relation(old));
         auto rewritten = CurrentAccess::get().cast<const Filter>(filter->rewrite_attrs(AttributeMap<AttributePtr>({{old,target}})));
         auto subquery = CurrentAccess::get().cast<const Exists>(rewritten->condition());
-        const auto out = subquery->plan()->output()[0];
+        const auto out = subquery->plan()->output().at(0);
         check(out->expr_id()==target->expr_id() && same_type_annotations(out->type_annotations(),facts), "subquery OuterReference retains full target type");
         auto annotated = relation(target);
         auto self = CurrentAccess::get().cast<const Join>(dedup(join(annotated,make_node<Project>(Names{target},annotated))));
-        check(self->duplicate_resolved() && same_type_annotations(self->right()->output()[0]->type_annotations(),facts),
+        check(self->duplicate_resolved() && same_type_annotations(self->right()->output().at(0)->type_annotations(),facts),
               "actual relation renewal propagates nested facts through Project");
     }
 }
@@ -143,8 +143,8 @@ void subqueries() {
     auto filter = make_node<Filter>(make_node<Exists>(inner),input);
     auto result = CurrentAccess::get().cast<const Filter>(dedup(filter));
     auto exists = CurrentAccess::get().cast<const Exists>(result->condition());
-    check(exists->plan()->children()[0]->output()[0]->expr_id()!=a->expr_id(), "embedded plan shares renewal map with outer child");
-    check(exists->plan()->output()[0]->expr_id()==a->expr_id(),
+    check(exists->plan()->children()[0]->output().at(0)->expr_id()!=a->expr_id(), "embedded plan shares renewal map with outer child");
+    check(exists->plan()->output().at(0)->expr_id()==a->expr_id(),
           "inner relation renewal leaves outer reference attached to outer scope");
 }
 void merge_source_renewal() {
@@ -158,7 +158,7 @@ void merge_source_renewal() {
 
     const auto renewed = CurrentAccess::get().cast<const MergeIntoTable>(dedup(merge));
     check(renewed->duplicate_resolved() && renewed->target_table() == target &&
-          renewed->source_table()->output().front()->expr_id() != a->expr_id(),
+          renewed->source_table()->output().at(0)->expr_id() != a->expr_id(),
           "second-pass MERGE deduplication refreshes only the source output identity");
     check(renewed->merge_condition() == condition && renewed->matched_actions() == matched,
           "MERGE deduplication preserves condition and actions");

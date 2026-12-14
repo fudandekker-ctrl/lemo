@@ -4,7 +4,9 @@
 #include "lemo/rdd/rdd.hpp"
 #include "lemo/configuration/spark_env_utils.hpp"
 #include "lemo/configuration/spark_exception.hpp"
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <functional>
@@ -178,13 +180,33 @@ void registration_and_failure() {
     manager.add_resource_profile(profile(8));
     auto pending = std::make_shared<BlockingProfile>();std::exception_ptr failure;
     std::thread writer([&] { try { manager.add_resource_profile(pending); } catch (...) { failure = std::current_exception(); } });
-    { std::unique_lock<std::mutex> lock(pending->mutex);pending->condition.wait(lock, [&] { return pending->entered; }); }
+    struct ReleaseWriter {
+        std::shared_ptr<BlockingProfile> profile;
+        std::thread &thread;
+        ~ReleaseWriter() {
+            { std::lock_guard<std::mutex> lock(profile->mutex);profile->released = true;profile->condition.notify_all(); }
+            if (thread.joinable()) thread.join();
+        }
+    } release_writer{pending, writer};
+    {
+        std::unique_lock<std::mutex> lock(pending->mutex);
+        check(pending->condition.wait_for(lock, std::chrono::seconds(2), [&] { return pending->entered; }),
+            "resource limiting callback did not enter before deadline");
+    }
     check(manager.resource_profile_from_id(pending->id()) == pending, "index visible while outside-lock limiting is still pending");
     { std::lock_guard<std::mutex> lock(pending->mutex);pending->released = true;pending->condition.notify_all(); }
     writer.join();if (failure) std::rethrow_exception(failure);
     auto racing = profile(11);const int calls_before_race = bus->calls;std::vector<std::thread> writers;
-    for (int i = 0; i < 12; ++i) writers.emplace_back([&] { manager.add_resource_profile(racing); });
+    std::array<std::exception_ptr, 12> failures{};
+    struct JoinWriters {
+        std::vector<std::thread> &threads;
+        ~JoinWriters() { for (auto &thread : threads) if (thread.joinable()) thread.join(); }
+    } join_writers{writers};
+    for (size_t i = 0; i < failures.size(); ++i) writers.emplace_back([&, i] {
+        try { manager.add_resource_profile(racing); } catch (...) { failures[i] = std::current_exception(); }
+    });
     for (auto &thread : writers) thread.join();
+    for (const auto &error : failures) if (error) std::rethrow_exception(error);
     check(bus->calls == calls_before_race + 1, "one source post for concurrent same-ID adds");
     rejects([&] { manager.can_be_scheduled(racing->id(), -1); }, "valid resource profile id");
     check(manager.can_be_scheduled(racing->id(), racing->id()) && !manager.can_be_scheduled(racing->id(), original->id()), "dynamic profiles require same registered ID");

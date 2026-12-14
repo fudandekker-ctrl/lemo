@@ -105,9 +105,10 @@ void unions_and_cte() {
 void scopes() {
     auto a=attr(),b=attr("b");auto stack=make<AttributeScopeStack>();
     stack->overwrite_top({a,a});check(stack->top().size()==1,"scope uses ExprId set semantics");
+    bool propagated = false;
     try { stack->with_new_scope([&] { check(stack->top().empty(),"fresh scope starts empty");stack->overwrite_top({b});throw std::runtime_error("failure"); }); }
-    catch (const std::runtime_error &) {}
-    check(stack->top().contains(*a) && !stack->top().contains(*b),"scope pop on exception restores outer attributes");
+    catch (const std::runtime_error &error) { propagated = std::string(error.what())=="failure"; }
+    check(propagated && stack->top().contains(*a) && !stack->top().contains(*b),"scope pop on exception restores outer attributes");
 }
 void mappings() {
     auto a=attr(),b=attr("b");auto assigner=make<ExpressionIdAssigner>();
@@ -127,8 +128,9 @@ void mappings() {
         try { assigner->create_mapping();throw std::runtime_error("mapping overwritten"); } catch (const CatalystInternalError &) {}
     });
     check(assigner->is_leftmost_branch() && assigner->map_expression(a)->expr_id()==a->expr_id(),"child scope restores parent mapping");
-    try { assigner->with_new_mapping(true,[&] { check(assigner->is_leftmost_branch(),"nested leftmost propagation");throw std::runtime_error("expected"); }); } catch (const std::runtime_error &) {}
-    check(assigner->is_leftmost_branch(),"exception restores mapping stack");
+    bool propagated = false;
+    try { assigner->with_new_mapping(true,[&] { check(assigner->is_leftmost_branch(),"nested leftmost propagation");throw std::runtime_error("expected"); }); } catch (const std::runtime_error &error) { propagated = std::string(error.what())=="expected"; }
+    check(propagated && assigner->is_leftmost_branch(),"exception propagates and restores mapping stack");
     auto positional=make<ExpressionIdAssigner>();
     positional->create_mapping({b},LogicalPlan::Attributes{a});
     auto renamed=a->with_name("reference_name");

@@ -41,7 +41,7 @@ template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
 void check(bool v,const char*m){if(!v)throw std::runtime_error(m);}
 template<class T,class U>auto as(const PlanningBorrow<U>&p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected decorrelation shape");return r;}
-template<class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const std::exception&){bad=true;}check(bad,m);}
+template<class Error=std::invalid_argument,class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const Error&){bad=true;}check(bad,m);}
 auto attr(const std::string &n){return make<AttributeReference>(n,duckdb::LogicalType::INTEGER,true);}
 auto lit(int n){return make<Literal>(duckdb::Value::INTEGER(n));}
 auto relation(LogicalPlan::Attributes a){return make<LocalRelation>(std::move(a));}
@@ -57,12 +57,12 @@ void filters_and_projects(const DecorrelateInnerQueryServices&s){
  auto condition=make<And>(eq(outer_ref(x),a,s),eq(b,lit(1),s));
  auto result=DecorrelateInnerQuery::apply(make<Project>(Names{b},make<Filter>(condition,input)),out,s);
  no_outer(result.first,result.second);check(domains(result.first)==0 && result.second.size()==1,"unaggregated equality lifts without domain");
- auto p=as<Project>(result.first);check(p->output().size()==2 && p->output()[0]->expr_id()==b->expr_id() && p->output()[1]->expr_id()==a->expr_id(),"Project preserves output and missing join key");
+ auto p=as<Project>(result.first);check(p->output().size()==2 && p->output().at(0)->expr_id()==b->expr_id() && p->output().at(1)->expr_id()==a->expr_id(),"Project preserves output and missing join key");
  check(as<Filter>(p->child())->condition()->semantic_equals(*eq(b,lit(1),s)),"local predicate retained");
  auto projected=make<Alias>(outer_ref(x),"correlated");auto projection=DecorrelateInnerQuery::apply(make<Project>(Names{projected},input),out,s);
- no_outer(projection.first,projection.second);check(domains(projection.first)==1 && projection.first->output()[0]->expr_id()==projected->expr_id(),"outer Project generates domain and retains alias ExprId");
+ no_outer(projection.first,projection.second);check(domains(projection.first)==1 && projection.first->output().at(0)->expr_id()==projected->expr_id(),"outer Project generates domain and retains alias ExprId");
  auto collision=DecorrelateInnerQuery::apply(make<Project>(Names{a},make<Filter>(eq(outer_ref(a),a,s),input)),outer(a),s);
- check(collision.first->output()[0]->expr_id()!=a->expr_id(),"final dedup uses outer inputSet collision");
+ check(collision.first->output().at(0)->expr_id()!=a->expr_id(),"final dedup uses outer inputSet collision");
  check(DecorrelateInnerQuery::apply(input,out,s).first==input,"uncorrelated input identity preserved");
  rejects([&]{DecorrelateInnerQuery::apply(nullptr,out,s);},"null input rejected");
 }
@@ -78,14 +78,14 @@ void aggregate_and_count(duckdb::Connection&connection,const DecorrelateInnerQue
  check(domains(domain.first)==1 && bool(planning_cast<const Filter>(as<Aggregate>(domain.first)->child())),"non-equi aggregation retains Filter over DomainJoin");
  auto corrected=DecorrelateInnerQuery::apply(aggregate,out,s,true);no_outer(corrected.first,corrected.second);
  auto projected=as<Project>(corrected.first);auto left_domain=as<DomainJoin>(projected->child());
- check(dynamic_cast<const LeftOuter*>(&*left_domain->join_type()) && projected->output()[0]->expr_id()==count->expr_id(),"COUNT bug inserts left domain and preserves public output identity");
+ check(dynamic_cast<const LeftOuter*>(&*left_domain->join_type()) && projected->output().at(0)->expr_id()==count->expr_id(),"COUNT bug inserts left domain and preserves public output identity");
  auto correction=as<If>(as<Alias>(projected->project_list()[0])->child());
  check(as<Literal>(correction->true_value())->value()==duckdb::Value::BIGINT(0),"default supplied by real native Count binding");
  const auto parent = make<Project>(Names{count->to_attribute()}, aggregate);
  const auto rebuilt = as<Project>(DecorrelateInnerQuery::apply(parent, out, s, true).first);
  check(!count->nullable() && rebuilt->project_list()[0]->nullable() &&
        rebuilt->project_list()[0]->expr_id() == count->expr_id() &&
-       rebuilt->child()->output()[0]->nullable(),
+       rebuilt->child()->output().at(0)->nullable(),
        "parent Project must keep the COUNT identity and use its corrected nullable input");
  auto lowered=DecorrelateInnerQuery::rewrite_domain_joins(out,corrected.first,corrected.second,s.domain);
  check(domains(lowered)==0,"generated COUNT domain lowered through original domain rewrite");
@@ -174,11 +174,11 @@ void zero_tuple_values(duckdb::Connection&connection,const DecorrelateInnerQuery
  auto count_plus=lemo::bind_native_binary_arithmetic(connection,make<Add>(count,make<Literal>(duckdb::Value::BIGINT(3))));
  auto plus=make<Alias>(count_plus,"plus");auto sum=make<Alias>(lemo::bind_native_sum(connection,a)->to_aggregate_expression(),"sum");auto seven=make<Alias>(lit(7),"seven");auto grouping=make<Alias>(a,"group");
  auto aggregate=make<Aggregate>(Expression::Children{},Names{plus,sum,seven,grouping},relation({a}));auto values=s.eval_aggregate_on_zero_tuples(*aggregate);
- check(as<Literal>(*values.get(*plus->to_attribute()))->value()==duckdb::Value::BIGINT(3),"count plus constant evaluated by DuckDB, no hardcoded COUNT correction");
- check(as<Literal>(*values.get(*sum->to_attribute()))->value().IsNull() && as<Literal>(*values.get(*grouping->to_attribute()))->value().IsNull(),"sum default and grouping alias become typed NULL");
- check(as<Literal>(*values.get(*seven->to_attribute()))->value()==duckdb::Value::INTEGER(7),"SPARK-43156 literal default retained");
+ check(as<Literal>(values.get(*plus->to_attribute()).value())->value()==duckdb::Value::BIGINT(3),"count plus constant evaluated by DuckDB, no hardcoded COUNT correction");
+ check(as<Literal>(values.get(*sum->to_attribute()).value())->value().IsNull() && as<Literal>(values.get(*grouping->to_attribute()).value())->value().IsNull(),"sum default and grouping alias become typed NULL");
+ check(as<Literal>(values.get(*seven->to_attribute()).value())->value()==duckdb::Value::INTEGER(7),"SPARK-43156 literal default retained");
  rejects([&]{RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate,{});},"missing evaluator cannot silently retain foldable default");
- auto invalid=closure<ConstantEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr&){return ConstantEvaluation::evaluated(duckdb::Value("wrong"));});rejects([&]{RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate,invalid);},"wrong native return type rejected");
+ auto invalid=closure<ConstantEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr&){return ConstantEvaluation::evaluated(duckdb::Value("wrong"));});rejects<std::logic_error>([&]{RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate,invalid);},"wrong native return type rejected");
 }
 }
 

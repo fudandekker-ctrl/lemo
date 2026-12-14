@@ -340,7 +340,7 @@ void comparison_and_timing() {
     const auto old_fixed = hybrid->get_fixed_point_resolution_duration(), old_single = hybrid->get_single_pass_resolution_duration();
     f.legacy->set_execution(closure<AnalyzerProbe::Execution>(std::tuple<>{},[](PlanningOwnerAccess &access,const std::tuple<> &captured,const Plan &, const QueryPlanningTracker &) -> Plan { throw FixedFailure(one_row()); }));
     f.resolver->set_body(closure<ResolverProbe::Body>(std::tuple<>{},[](PlanningOwnerAccess &access,const std::tuple<> &captured,const Plan &, Bridge) -> Plan { throw SingleFailure(); }));
-    try { hybrid->apply(one_row(), *f.tracker); } catch (const FixedFailure &) {}
+    try { hybrid->apply(one_row(), *f.tracker); throw std::runtime_error("repeated failed resolution returned normally"); } catch (const FixedFailure &) {}
     check(hybrid->get_fixed_point_resolution_duration() == old_fixed && hybrid->get_single_pass_resolution_duration() == old_single,
           "source timing fields are not reset or replaced by failed attempts");
 }

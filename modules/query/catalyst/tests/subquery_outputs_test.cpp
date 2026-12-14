@@ -74,8 +74,8 @@ void column_aliases() {
     auto project=CurrentAccess::get().cast<const Project>(rule->apply(pending));
     check(project && project->child()==data && project->resolved() && project->get_tag_value(tag)==11,"renaming projection and tag transfer");
     auto output=project->output();
-    check(output[0]->name()=="x" && output[1]->name()=="y" && output[0]->expr_id()!=a->expr_id() && output[1]->expr_id()!=b->expr_id(),"ordered fresh aliases");
-    check(output[0]->data_type()==a->data_type() && !output[0]->nullable() && output[1]->nullable(),"native type and nullability preserved");
+    check(output.at(0)->name()=="x" && output.at(1)->name()=="y" && output.at(0)->expr_id()!=a->expr_id() && output.at(1)->expr_id()!=b->expr_id(),"ordered fresh aliases");
+    check(output.at(0)->data_type()==a->data_type() && !output.at(0)->nullable() && output.at(1)->nullable(),"native type and nullability preserved");
     check(CurrentAccess::get().cast<const Alias>(project->project_list()[0])->child()==a && project->missing_input().empty(),"alias reads original output");
     check(rule->apply(project)==project,"descriptor eliminated once");
     auto duplicate=make_node<UnresolvedSubqueryColumnAliases>(std::vector<std::string>{"same","same"},data);

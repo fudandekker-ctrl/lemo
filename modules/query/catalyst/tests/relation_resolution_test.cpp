@@ -121,7 +121,7 @@ static int run_contract() {
             Fixture f; auto resolution = f.resolution();
             auto input = unresolved("MiXeD", CaseInsensitiveStringMap({{"PaTh", "one"}}));
             input->set_tag_value(LogicalPlan::plan_id_tag, int64_t(0));
-            const auto loaded = *resolution->resolve_relation(input);
+            const auto loaded = resolution->resolve_relation(input).value();
             const auto first = leaf(loaded);
             check(f.session->temp_reads() == 1 && f.tables->loads() == 1 && f.tables->names() == std::vector<std::string>({"Ns", "MiXeD"}),
                   "temp before exact catalog table load");
@@ -135,15 +135,15 @@ static int run_contract() {
             leaf(cached)->set_tag_value(marker, 17);
             auto second_input = unresolved("MiXeD", CaseInsensitiveStringMap({{"path", "two"}}));
             second_input->set_tag_value(LogicalPlan::plan_id_tag, int64_t(9));
-            const auto second = *resolution->resolve_relation(second_input);
+            const auto second = resolution->resolve_relation(second_input).value();
             check(f.tables->loads() == 1 && second->get_tag_value(LogicalPlan::plan_id_tag) == std::optional<int64_t>(9), "cache hit avoids table load and isolates Connect tag");
-            check(!(first->output()[0]->expr_id() == leaf(second)->output()[0]->expr_id()) &&
+            check(!(first->output().at(0)->expr_id() == leaf(second)->output().at(0)->expr_id()) &&
                   leaf(second)->get_tag_value(marker) == std::optional<int>(17), "cache hit newInstance refreshes IDs and copies tags");
             check(leaf(second)->options().get("path") == std::optional<std::string>("one"), "source cache key excludes operation options");
             check(cache->size()==1 && cache->lookup(cache_key).value()==cached, "full catalog cache identity");
-            check(loaded->output()[0]->qualifier() == std::vector<std::string>({"prod", "Ns", "MiXeD"}), "source qualifier applied");
+            check(loaded->output().at(0)->qualifier() == std::vector<std::string>({"prod", "Ns", "MiXeD"}), "source qualifier applied");
             auto write = unresolved("written")->require_write_privileges({TableWritePrivilege::INSERT, TableWritePrivilege::UPDATE});
-            auto write_plan = *resolution->resolve_relation(write);
+            auto write_plan = resolution->resolve_relation(write).value();
             check(f.tables->writes() == 1 && f.tables->privileges() == std::set<TableWritePrivilege>({TableWritePrivilege::INSERT, TableWritePrivilege::UPDATE}), "source shared write privilege enum and dispatch");
             check(!leaf(write_plan)->options().contains_key(UnresolvedRelation::required_write_privileges) &&
                   write->options().contains_key(UnresolvedRelation::required_write_privileges), "strip write privilege only from relation options");
@@ -163,8 +163,8 @@ static int run_contract() {
             f.tables->fail(false);
             f.tables->data()->columns({make_column("x", AnnotatedType(duckdb::LogicalType::INTEGER), true,
                 std::nullopt, std::string(R"({"owner":"catalog"})"))});
-            const auto metadata = *resolution->resolve_relation(unresolved("metadata"));
-            check(leaf(metadata)->output()[0]->metadata() == MetadataBuilder().put("owner", std::string("catalog")).build(),
+            const auto metadata = resolution->resolve_relation(unresolved("metadata")).value();
+            check(leaf(metadata)->output().at(0)->metadata() == MetadataBuilder().put("owner", std::string("catalog")).build(),
                 "valid column JSON is carried into the resolved relation");
             f.tables->data()->columns({make_column("x", AnnotatedType(duckdb::LogicalType::INTEGER), true,
                 std::nullopt, std::string("{"))});
@@ -225,7 +225,7 @@ static int run_contract() {
             f.session->present_temp(false);
             auto custom = f.resolution(RelationResolutionSettings{"at_time", "at_version", "UTC"});
             custom->resolve_relation(unresolved("custom", CaseInsensitiveStringMap({{"at_version", "V"}})));
-            check(f.tables->versions().back() == "V", "configured SQLConf key snapshot");
+            check(!f.tables->versions().empty() && f.tables->versions().back() == "V", "configured SQLConf key snapshot");
 
             RelationResolutionSettings timestamp_settings{"at_time", "at_version", "Asia/Shanghai"};
             timestamp_settings.parse_timestamp = make_closure<RelationResolutionSettings::ParseTimestamp>(
@@ -242,7 +242,7 @@ static int run_contract() {
                 "case-insensitive timestamp option reaches the timestamp-specific load overload");
             const auto second = timed->resolve_relation(unresolved("history"), TimeTravelSpec{AsOfTimestamp{1704038400000000LL}});
             check(second && f.tables->timestamps().size() == 1 &&
-                !(leaf(*first)->output()[0]->expr_id() == leaf(*second)->output()[0]->expr_id()),
+                !(leaf(*first)->output().at(0)->expr_id() == leaf(*second)->output().at(0)->expr_id()),
                 "explicit and option timestamps share one cache slot while yielding fresh output identities");
             const auto before_invalid_timestamp = f.tables->loads();
             rejects<AnalysisException>([&] {

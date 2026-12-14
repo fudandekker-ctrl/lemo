@@ -13,7 +13,7 @@ from test_worker_resources import rpc
 from rpc_fixture import observe_queries
 from plan_description import task_counts
 
-def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoint, execute_native, literal, observed_native_plan, query, subcase=None):
+def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoint, execute_native, literal, observed_native_plan, query, subcase=None, fixture_root=None):
     def check_main_path_aqe(aqe_sql,label,join=False):
         aqe_expected=[[None if v is None else str(v) for v in row] for row in db.execute(aqe_sql).fetchall()]
         before_queries=set(observe_queries(endpoint))
@@ -28,7 +28,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         assert len(active_queries)==1,active_queries
         query_id=next(iter(active_queries));original_text=observed[query_id].execution_plan
         assert original_text.startswith('LEMO_PLAN 1'),original_text
-        jobs=[path for path in (root/'master').rglob(query_id) if path.is_dir()]
+        jobs=[path for path in ((root if fixture_root is None else fixture_root)/'master').rglob(query_id) if path.is_dir()]
         assert len(jobs)==1,jobs
         job=jobs[0]
         assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists()

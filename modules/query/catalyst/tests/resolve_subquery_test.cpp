@@ -130,7 +130,7 @@ void recursive_resolution() {
     check(sub->outer_attrs().size()==1 && sub->outer_attrs()[0]==f.a && sub->references().contains(*f.a),"outer references exposed to pruning");
     auto inside=CurrentAccess::get().cast<const Project>(sub->plan());
     check(CurrentAccess::get().cast<const OuterReference>(CurrentAccess::get().cast<const Alias>(inside->project_list()[0])->child())!=nullptr,"actual column helper binds outer reference");
-    check(result->output()[0]->expr_id()==output_alias->expr_id() && AnalysisContext::get()==before,"outer output identity and context restored");
+    check(result->output().at(0)->expr_id()==output_alias->expr_id() && AnalysisContext::get()==before,"outer output identity and context restored");
     const auto calls=host->calls();
     const auto repeated=host->execute(result);
     check(host->calls()==calls,"resolved embedded plan does not rerun analyzer");
@@ -147,7 +147,7 @@ void recursive_resolution() {
     check(in_out->legacy_in_subquery_nullability() && in_out->query()->legacy_in_subquery_nullability() && !in_out->native_binding(),"IN preserves configuration and invalidates native proof");
     auto join=make_node<Join>(f.outer,f.inner,make_node<Inner>(),make_node<Exists>(f.pending()));
     auto joined=CurrentAccess::get().cast<const Join>(host->execute(join));
-    check(CurrentAccess::get().cast<const Exists>(*joined->condition())->resolved(),"join condition host resolves subquery");
+    check(CurrentAccess::get().cast<const Exists>(joined->condition().value())->resolved(),"join condition host resolves subquery");
     auto lateral=make_node<LateralSubquery>(f.pending());
     auto lateral_join=CurrentAccess::get().cast<const LateralJoin>(host->execute(make_node<LateralJoin>(f.outer,lateral,make_node<Inner>(),std::nullopt)));
     check(lateral_join && lateral_join->right()->plan()->resolved() && lateral_join->right()->outer_attrs().size()==1,"lateral resolves from left before right resolved");

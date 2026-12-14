@@ -2512,6 +2512,28 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
     // Independent SQL coalescing/network AQE switches, the real Session API,
     // and Spark's SQL adaptive-disabled branch retain original Tasks when disabled.
     for(int mode=0;mode<(loss_workers.empty()?5:1);++mode) {
+        // Opt-in fixture diagnostics; intervals do not overlap and include
+        // destruction after the last explicit checkpoint.
+        struct Timing {
+            bool enabled;
+            size_t cuts;
+            int mode;
+            bool earlier, partial, sorted;
+            const char *phase = "planning_and_contracts";
+            std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+            void next(const char *following) {
+                if (!enabled) return;
+                const auto now = std::chrono::steady_clock::now();
+                std::cerr << "AQE_CHAIN_TIMING cuts=" << cuts << " mode=" << mode
+                    << " earlier=" << earlier << " partial=" << partial << " sorted=" << sorted
+                    << " phase=" << phase << " seconds="
+                    << std::chrono::duration<double>(now - started).count() << '\n';
+                started = now;
+                phase = following;
+            }
+            ~Timing() { next("finished"); }
+        } timing{std::getenv("LEMO_AQE_CHAIN_TIMING") != nullptr, hash_cuts, mode,
+                 coalesce_earlier, partial_earlier, sort_final};
         auto facts=std::make_shared<CoalescedDriverFacts>();
         std::optional<NativeRDDExecution> execution;
         std::shared_ptr<const ResultActionFactory> factory;
@@ -2521,6 +2543,13 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             auto thread=util::ThreadContext::bind_root();
             auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
             auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+            // This fixture verifies AQE boundaries, not native stack capture.
+            // Supply both forms through the normal request-property contract so
+            // every derived RDD keeps a useful origin without symbolizing the
+            // same test executable repeatedly (especially costly on macOS).
+            const auto origin = "source_chained_result_driver cuts=" + std::to_string(hash_cuts)
+                + " mode=" + std::to_string(mode);
+            context->set_call_site(util::CallSite{origin, std::string(__FILE__) + ": " + origin});
             auto services=Services::create(runtime,context);
             auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
             auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
@@ -2608,6 +2637,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 e::validate_native_batch_preparation_output(prepared,options.preparations);
                 experimental->set_extra_strategies({make<SortedInnerStrategy>(*inner_value,prepared)});
             }
+            timing.next("initial_lowering");
             auto qe=session->execute_plan(logical);auto view=qe->to_rdd();
             execution=lower_native_rdd_execution(view,{p::PlanId(370+mode),0},p::SessionId(380+mode),{},access.dispatcher());
             if(shared_graph_loss && execution->query.stages.size()!=hash_cuts)
@@ -2617,6 +2647,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                     std::to_string(hash_dag) + " mode=" + std::to_string(mode) + " stages=" +
                     std::to_string(execution->query.stages.size()) + " expected=" + std::to_string(hash_cuts+1) +
                     "\n" + qe->executed_plan()->tree_string());
+            timing.next("boundary_contracts");
             if(hash_cuts==2 && coalesce_intermediate && mode==0 && loss_workers.empty())
                 for(int scenario=0;scenario<12;++scenario)source_intermediate_hash_boundaries(access,*execution,qe,scenario);
             if(!hash_dag && hash_cuts>2 && mode==0 && loss_workers.empty())
@@ -2700,6 +2731,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 }
                 check(finals==1,"nested aggregate fixture must expose its actual intermediate Final consumer");
             }
+            timing.next("result_factory_and_rejections");
             auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);
             job->registered=[facts](const auto &) { ++facts->jobs; };execution->query.native_job=std::move(job);
             auto request=PlanningRequestContext::capture(context,conf);
@@ -2720,6 +2752,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             rejects([&] { (void)session->make_source_chained_hash_result_action(*execution,other,request); });
             rejects([&] { (void)session->make_source_hash_result_action(*execution,other,request); });
         });
+        timing.next("coordinator_setup");
         NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;options.aqe_enabled=mode!=2;
         const bool before_result=!loss_workers.empty() && loss_mode>=4 && loss_mode<=6;
         const bool exhaust=!loss_workers.empty() && (loss_mode==2 || loss_mode==5);
@@ -2887,6 +2920,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         });
         auto definition=CompiledQuery(execution->query).bind_execution(coordinator.query_id());definition.result_action_factory={};
         auto action=factory->create();
+        timing.next("execution");
         if(exhaust || cancel) {
             std::exception_ptr failure;bool cancelled=false;
             try { (void)action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile); }
@@ -2917,6 +2951,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             check(runtime_probe.expired(),"failed chained recovery retained its Session Runtime");continue;
         }
         auto result=action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+        timing.next("oracle_and_assertions");
         const auto expected=hash_dag?"SELECT l.value,count(*) FROM "+source+" l JOIN "+source+" r ON l.key=r.key WHERE r.value IS NOT NULL GROUP BY l.value":
             std::string("SELECT key,")+(partial_earlier?"max(value)":"count(*)")+" FROM "+
             (partial_earlier?"(SELECT key,count(*) AS value FROM "+source+" GROUP BY key)":source)+" GROUP BY key";
@@ -2996,6 +3031,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             }
         }
         rejects([&] { (void)action->execute(coordinator,{},QueryResultDelivery::LocalFile); });
+        timing.next("cleanup");
         action.reset();factory={};execution.reset();heap.collect();
         check(runtime_probe.expired(),"chained Result action retained its Session Runtime after close");
     }

@@ -17,6 +17,12 @@ template<class F> void rejects(F &&action) {
     try { action(); } catch (const std::logic_error &) { return; }
     throw std::runtime_error("planning heap must reject this lifetime boundary");
 }
+struct ReleasePromise {
+    std::promise<void> &promise;
+    bool released = false;
+    void signal() { if (!released) { promise.set_value(); released = true; } }
+    ~ReleasePromise() { signal(); }
+};
 struct Facts {
     std::atomic<unsigned> created{0}, destroyed{0};
     std::atomic<bool> wrong_owner{false};
@@ -617,6 +623,8 @@ void opaque_object_identity_keys() {
         void signal() { if (!done) { release.set_value(); done = true; } }
         ~ReleaseForeign() { if (!done) release.set_value(); }
     } release_foreign{release};
+    check(entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+        "foreign owner callback did not enter before deadline");
     entered.get();
     host.invoke([&](PlanningOwnerAccess &access) {
         rejects([&] { (void)access.matches_identity(key, *foreign_borrow); });
@@ -941,13 +949,16 @@ void facade_and_admitted_lifetimes() {
     PlanningHeapHost host;
     std::promise<void> entered, resume;
     auto release = resume.get_future().share();
-    auto running = std::async(std::launch::async, [&] {
+    std::future<void> running;
+    ReleasePromise release_running{resume};
+    running = std::async(std::launch::async, [&] {
         host.invoke([&](PlanningOwnerAccess &) { entered.set_value(); release.wait(); });
     });
-    entered.get_future().wait();
+    check(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+        "admitted owner callback did not enter before deadline");
     bool rejected = false;
     try { host.close(); } catch (const std::logic_error &) { rejected = true; }
-    resume.set_value();
+    release_running.signal();
     running.get();
     check(rejected, "close rejects admitted callback without waiting on its caller");
     check(host.invoke([](PlanningOwnerAccess &) { return 9; }) == 9, "rejected close preserves open admission");
@@ -1041,13 +1052,16 @@ void dispatcher_cleanup_queues_after_collection() {
     auto entered = pause->entered.get_future();
     auto root = host.make_root<CollectionGate>(pause);
     root.reset();
-    auto collecting = std::async(std::launch::async, [&] { host.collect(); });
-    entered.wait();
-    auto cleaned = std::async(std::launch::async, [dispatcher] {
+    std::future<void> collecting, cleaned;
+    ReleasePromise release_collection{release};
+    collecting = std::async(std::launch::async, [&] { host.collect(); });
+    check(entered.wait_for(2s) == std::future_status::ready,
+        "collection finalizer did not enter before deadline");
+    cleaned = std::async(std::launch::async, [dispatcher] {
         dispatcher.release_native([] {});
     });
     const bool blocked = cleaned.wait_for(10ms) == std::future_status::timeout;
-    release.set_value();
+    release_collection.signal();
     collecting.get(); cleaned.get();
     check(blocked, "external native cleanup queues behind active atomic collection");
     dispatcher = {};
@@ -1079,6 +1093,8 @@ void dispatcher_invocation_queues_after_collection() {
         ~ReleaseGates() { release_collection(); release_callback(); }
     } releases{release_collection, release_callback};
     collecting = std::async(std::launch::async, [&] { host.collect(); });
+    check(collection_entered.wait_for(2s) == std::future_status::ready,
+        "collection finalizer did not enter before deadline");
     collection_entered.get();
     queued = std::async(std::launch::async, [&, dispatcher] {
         submitted.set_value();
@@ -1103,6 +1119,8 @@ void dispatcher_invocation_queues_after_collection() {
             throw;
         }
     });
+    check(submission_started.wait_for(2s) == std::future_status::ready,
+        "external dispatcher caller did not submit before deadline");
     submission_started.get();
     check(queued.wait_for(10ms) == std::future_status::timeout,
         "external dispatcher invocation during atomic GC must wait instead of throwing");
@@ -1110,6 +1128,8 @@ void dispatcher_invocation_queues_after_collection() {
         "external callback must not enter its owner frame during the collection pause");
     rejects([&] { host.close(); });
     releases.release_collection();
+    check(entered_callback.wait_for(2s) == std::future_status::ready,
+        "queued owner callback did not enter before deadline");
     entered_callback.get();
     check(!alive, "nested inline root reset must complete before the queued callback pauses");
     rejects([&] { host.close(); }); // Admitted callback, frame pin and native lease remain alive.

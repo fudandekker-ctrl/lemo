@@ -68,11 +68,11 @@ void declaration_order_and_identity() {
     check(lower_refs.size() == 1 && lower_refs[0]->cte_id() == defs[0]->id() &&
           main_refs.size() == 1 && main_refs[0]->cte_id() == defs[1]->id(),
           "later definition resolves earlier name before main query resolves later name");
-    check(defs[0]->output()[0]->expr_id() != defs[1]->output()[0]->expr_id() &&
-          defs[1]->output()[0]->expr_id() != result->output()[0]->expr_id() &&
-          defs[0]->output()[0]->expr_id() != first->output()[0]->expr_id(),
+    check(defs[0]->output().at(0)->expr_id() != defs[1]->output().at(0)->expr_id() &&
+          defs[1]->output().at(0)->expr_id() != result->output().at(0)->expr_id() &&
+          defs[0]->output().at(0)->expr_id() != first->output().at(0)->expr_id(),
           "definition mapping is isolated and each CTE reference obtains fresh output identity");
-    check(main_refs[0]->output()[0]->qualifier() == defs[1]->output()[0]->qualifier(),
+    check(main_refs[0]->output().at(0)->qualifier() == defs[1]->output().at(0)->qualifier(),
           "reference node preserves definition output qualification before reference alias wrapping");
     make_node<ResolutionValidator>()->validate_plan(result);
     auto inlined = make_node<InlineCTE>(true,true)->apply(result);

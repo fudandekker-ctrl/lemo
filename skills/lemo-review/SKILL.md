@@ -7,6 +7,8 @@ description: Use when reviewing lemo changes, commits, branch diffs, pull reques
 
 这是项目审查标准与独立审查方法，不替代内置 `/review`，也不证明内置入口已经加载本 skill。先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[总体设计](../../docs/design/README.md)及审阅范围相关 owner；用[模块归属](../../docs/reference/modules.md)追踪实现。范围与证据优先于检查项数量。
 
+审阅测试新增、修改或现状符合性时，先按[三层验收标准](../../docs/testing/README.md#test-layer-standards)、[分层原则](../../docs/testing/README.md#按边界分层)与[通用用例要求](../../docs/testing/README.md#case-design-requirements)定位所属边界，再沿实际调用与断言核对；新增和迁移另核对[验收流程](../../docs/testing/README.md#test-contribution)。标准正文由测试规范唯一维护；不因标签正确、用例存在或静态审查无 finding 推断已运行通过。
+
 ## 锁定审查对象
 
 先区分改动审查与现状审计。改动审查确定用户指定的 PR/revision、commit、base 或未提交范围；分支审查核对 merge base，未提交审查核对范围内的暂存区、工作区和未跟踪文件，并读取相关新增内容。用户指定的范围和当前 Git 状态共同决定审查对象。用户只指定个别文件时遵守边界，并说明必要但未审阅的消费者。

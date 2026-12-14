@@ -130,12 +130,12 @@ void grouping_structure(const lemo::NativePlanningConnection &lease) {
     auto other_alias = planning_cast<const Alias>(projected->project_list()[3]);
     check(key_alias && other_alias && key_alias->name() == "_groupingexpression" && key_alias->child() == key && other_alias->child() == other,
         "canonical duplicates reuse first expression and first-occurrence order");
-    auto key_attr = planning_cast<const Attribute>(result->grouping_expressions()[0]);
-    check(key_attr && result->grouping_expressions()[1]->fast_equals(*key_attr) && result->grouping_expressions()[3]->fast_equals(*integer(7)), "duplicate grouping positions share alias, foldable key remains");
-    auto output = planning_cast<const Alias>(result->aggregate_expressions()[0]);
+    auto key_attr = planning_cast<const Attribute>(result->grouping_expressions().at(0));
+    check(key_attr && result->grouping_expressions().at(1)->fast_equals(*key_attr) && result->grouping_expressions().at(3)->fast_equals(*integer(7)), "duplicate grouping positions share alias, foldable key remains");
+    auto output = planning_cast<const Alias>(result->aggregate_expressions().at(0));
     auto not_expr = planning_cast<const Not>(output->child());
     check(output->expr_id() == first->expr_id() && not_expr && not_expr->child()->fast_equals(*key_attr), "replace complete canonical expression recursively without changing output identity");
-    check(planning_cast<const Alias>(result->aggregate_expressions()[1])->child() == maximum &&
+    check(planning_cast<const Alias>(result->aggregate_expressions().at(1))->child() == maximum &&
         maximum->aggregate_function()->children()[0] == key, "AggregateExpression is a recursion barrier including its original arguments");
     lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({a, b}));
     using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr,AttributePtr>;

@@ -80,8 +80,8 @@ void factories() {
     auto unnamed_field = make<GetStructField>(parent, 0);
     auto structure = CreateStruct::apply({missing, extraction, alias, attr, unresolved, named_field, unnamed_field});
     auto names = structure->name_exprs();
-    check(name(names[0]) == "field" && names[1] == extraction->extraction() && name(names[2]) == "explicit" &&
-          name(names[3]) == "native" && names[4] == placeholder && name(names[5]) == "shown" && name(names[6]) == "col7", "source ordered factory cases and positional fallback");
+    check(name(names.at(0)) == "field" && names.at(1) == extraction->extraction() && name(names.at(2)) == "explicit" &&
+          name(names.at(3)) == "native" && names.at(4) == placeholder && name(names.at(5)) == "shown" && name(names.at(6)) == "col7", "source ordered factory cases and positional fallback");
     check(structure->val_exprs() == Expression::Children({missing, extraction, alias, attr, unresolved, named_field, unnamed_field}), "factory preserves exact value identities");
     auto pretty = CreateStruct::create({attr});
     check(pretty->pretty_name() == "struct" && pretty->get_tag_value(CreateNamedStruct::FUNC_ALIAS) == std::optional<std::string>("struct"), "source user-call alias tag");
@@ -105,7 +105,7 @@ void rule_and_composition() {
     auto analyzed = project(raw); analyzed->set_analyzed(); check(rule->apply(analyzed) == analyzed, "source AnalysisHelper analyzed protection");
     auto composed = make<Resolution>()->execute(project(CreateStruct::apply({unresolved})));
     auto structure = planning_cast<const CreateNamedStruct>(value(composed));
-    check(name(structure->children()[0]) == "7" && structure->val_exprs()[0]->resolved(), "real ResolveAliases then next fixed-point name resolution");
+    check(name(structure->children()[0]) == "7" && structure->val_exprs().at(0)->resolved(), "real ResolveAliases then next fixed-point name resolution");
     // A paired name is metadata for native binding, not a framework-evaluated value.
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
     lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
@@ -114,9 +114,9 @@ void rule_and_composition() {
     check(value(rule->apply(project(bound))) == bound, "already resolved native structure is not reconstructed or stripped of binding");
     auto actual = compiler.evaluate_constant(bound);
     auto expected = connection.Query("SELECT struct_pack(\"7\" := 7)");
-    check(!expected->HasError(), "independent native SQL result");
+    check(expected && !expected->HasError(), "independent native SQL result");
     auto expected_chunk = expected->Fetch();
-    check(expected_chunk && expected_chunk->size() == 1 && actual == expected_chunk->GetValue(0, 0), "name resolution to DuckDB binding and native result");
+    check(expected_chunk && expected_chunk->size() == 1 && expected_chunk->ColumnCount() == 1 && actual == expected_chunk->GetValue(0, 0), "name resolution to DuckDB binding and native result");
     bool rejected = false;
     try { (void)compiler.compile(placeholder); } catch (const std::exception &) { rejected = true; }
     check(rejected, "unresolved placeholder cannot execute in the native engine");

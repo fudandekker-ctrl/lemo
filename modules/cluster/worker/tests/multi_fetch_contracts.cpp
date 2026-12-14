@@ -163,7 +163,8 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
         std::atomic<unsigned> completed{0},healthy_done{0};
         auto work=std::async(std::launch::async,[&] {
             ShuffleReader{}.fetch_many({request,other},budget,[]{},[&](uint32_t input,bool success) {
-                check(success,"retry emitted a failed completion");++completed;if(input==18)++healthy_done;
+                check(success && (input==17 || input==18),"retry emitted a failed or foreign completion");
+                ++completed;if(input==18)++healthy_done;
             });
         });
         wait([&]{return healthy_done.load()==1 && service.count(key)==1;});
@@ -182,6 +183,10 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
             try {ShuffleReader{}.fetch_many({request},budget,CancellationContext{}.with(cancel.token()),[&](uint32_t,bool){++callbacks;});}
             catch(const Cancelled &){return true;}return false;
         });
+        struct CancelReadOnExit {
+            CancellationSource &source;
+            ~CancelReadOnExit(){source.cancel();}
+        } cancel_on_exit{cancel};
         // Observe the retry wait, rather than racing cancellation against the
         // first in-flight RPC and its completion callback.
         wait([&]{return service.count("always")==1 && budget.execution_stats().running==0;});
@@ -202,7 +207,8 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
     {
         ShuffleReadBudget budget(100,1,1);
         auto lease=ShuffleReader{}.fetch(51,{busy,"once-single",5},root/"single",[]{},budget,digest);
-        check(bool(lease) && budget.execution_stats().busy_retries==(transient_io?0u:1u) && service.count("once-single")==2,
+        check(bool(lease) && fingerprint_local_file(root/"single").sha256==digest &&
+            budget.execution_stats().busy_retries==(transient_io?0u:1u) && service.count("once-single")==2,
             "single window read did not preserve its successful read lease after busy retry");
         lease.reset();
     }
@@ -215,8 +221,14 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
     }
     for(const auto &key:{"missing","corrupt"}) {
         ShuffleReadBudget budget(100,1,1);ShuffleReadRequest request{41,{busy,key,5},root/key,digest};bool failed=false;
-        try {ShuffleReader{}.fetch_many({request},budget,[]{},{});}catch(const ShuffleFetchFailure &error){failed=error.input==41;}
-        check(failed && service.count(key)==1 && budget.execution_stats().busy_retries==0,"permanent fetch error entered busy retry");
+        try {ShuffleReader{}.fetch_many({request},budget,[]{},{});}
+        catch(const ShuffleFetchFailure &error) {
+            const auto expected=std::string(key)=="missing" ? "missing selected output" :
+                "Shuffle input digest differs from selected output";
+            failed=error.input==41 && std::string(error.what())==expected;
+        }
+        check(failed && service.count(key)==1 && budget.execution_stats().busy_retries==0 &&
+            !fs::exists(request.destination),"permanent fetch error lost its cause or published partial data");
     }
     if(transient_io) {
         ShuffleReadBudget budget(100,1,1);

@@ -477,11 +477,12 @@ void rdd_handoff() {
     session->configuration()->set_conf_string("query.capture", "after-wrapper");
     auto context = std::make_shared<lemo::TaskContextImpl>(1, 0, 0, 0, 0, 1, nullptr,
         std::make_shared<lemo::LocalProperties>(), nullptr, nullptr, 1);
-    lemo::TaskContext::set_task_context(context.get());
-    auto split = wrapper->partitions()->at(0);
-    rejects<std::runtime_error>([&] { wrapper->compute(*split, *context); });
-    check(parent->observed == "during-execute", "source execute-before-conf order and wrapper creation-time capture");
-    lemo::TaskContext::unset();
+    {
+        lemo::TaskContextScope scope(context);
+        auto split = wrapper->partitions()->at(0);
+        rejects<std::runtime_error>([&] { wrapper->compute(*split, *context); });
+        check(parent->observed == "during-execute", "source execute-before-conf order and wrapper creation-time capture");
+    }
     auto failed = make<Session>();
     failed->planning()->strategy()->execution()->set_parent(native);
     auto config_error = std::make_exception_ptr(std::runtime_error("config acquisition failed"));
