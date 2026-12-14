@@ -10191,7 +10191,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "默认GTest组排除专项；测试quota held/reset、local artifact reader lease、cache删除损坏和取消；每例fresh budget/cache生命周期为断言对象，无统一默认Worker部署可外提。",
       "evidence": [
@@ -10212,7 +10212,7 @@
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
         "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
-        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "3e42ca1321aaf125c655a0e6e5e61894fdbc05eaaa1adbfccc7e261baa2b9020",
+        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
@@ -10329,7 +10329,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "already_shared",
       "reason": "MultiFetchCost选择multi_fetch_contracts测量路径；单一server/输入在内部读者矩阵复用，batch-fetch关闭及测量统计基线必须保留。",
       "evidence": [
@@ -10350,15 +10350,37 @@
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
         "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
-        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "3e42ca1321aaf125c655a0e6e5e61894fdbc05eaaa1adbfccc7e261baa2b9020",
+        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
+        "source_sha256": {
+          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "7426b7aff1af3317ccb5a877ada5aae50020961a288b9e41ff12d489d884faf0",
+          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+          "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+          "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "worker_multi_fetch_cost/parallel-cost-matrix",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::multi_fetch_contracts(measure=true,shared=false)/parallel-cost-matrix",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          }
+        ],
+        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。"
       }
     },
     {
@@ -10815,7 +10837,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "ShuffleBusy选择专用busy admission和lease释放状态，与healthy服务对照；不能共用其他组服务资源改变busy条件。",
       "evidence": [
@@ -10836,15 +10858,119 @@
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
         "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
-        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "3e42ca1321aaf125c655a0e6e5e61894fdbc05eaaa1adbfccc7e261baa2b9020",
+        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
+        "source_sha256": {
+          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "7426b7aff1af3317ccb5a877ada5aae50020961a288b9e41ff12d489d884faf0",
+          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+          "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+          "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "worker_shuffle_busy/retry-file-memory",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=False)/retry-file-memory",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            },
+            "findings": [
+              {
+                "id": "IT-FETCH-RETRY-RESULTS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "回调拒绝foreign input；单读取成功直接核对完整文件摘要。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_shuffle_busy/retry-backoff-cancel",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=False)/retry-backoff-cancel",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            },
+            "findings": [
+              {
+                "id": "IT-FETCH-CANCEL-UNWIND",
+                "kind": "fixture_failure_cleanup",
+                "state": "implemented_static_reviewed",
+                "fix": "取消夹具退出先通知CancellationSource，再等待async future，原retry等待/取消断言保留。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_shuffle_busy/retry-exhaustion",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=False)/retry-exhaustion",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_busy/retry-single-payload",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=False)/retry-single-payload",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_busy/retry-fallback",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=False)/retry-fallback",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_busy/retry-permanent-causes",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=False)/retry-permanent-causes",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            },
+            "findings": [
+              {
+                "id": "IT-FETCH-PERMANENT-CAUSE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "永久错误核对缺失/摘要不符的具体原因、原input身份、一次请求/零busy重试及无部分文件。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。"
       }
     },
     {
@@ -11012,7 +11138,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "ShuffleIoRetry选择transient_io注入路径，专用失败/健康端点和重试计数是测试本体；保留独立服务状态。",
       "evidence": [
@@ -11033,15 +11159,103 @@
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
         "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
-        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "3e42ca1321aaf125c655a0e6e5e61894fdbc05eaaa1adbfccc7e261baa2b9020",
+        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
+        "source_sha256": {
+          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "7426b7aff1af3317ccb5a877ada5aae50020961a288b9e41ff12d489d884faf0",
+          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+          "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+          "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "worker_shuffle_io_retry/retry-file-memory",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=True)/retry-file-memory",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_io_retry/retry-backoff-cancel",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=True)/retry-backoff-cancel",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_io_retry/retry-exhaustion",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=True)/retry-exhaustion",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_io_retry/retry-single-payload",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=True)/retry-single-payload",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_io_retry/retry-fallback",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=True)/retry-fallback",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_io_retry/retry-permanent-causes",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=True)/retry-permanent-causes",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          },
+          {
+            "id": "worker_shuffle_io_retry/retry-idle-watchdog",
+            "location": "modules/cluster/worker/tests/multi_fetch_contracts.cpp::shuffle_busy_contracts(transient_io=True)/retry-idle-watchdog",
+            "conclusion": "已静态核对真实读取/回调及夹具边界；保留原数据、重试次数、并发lane及期限；未运行或量测收益。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "snapshot_identity": "lemo-fetch-it-review-6kv3juhh",
+              "reviewer": "/root/review_three_it"
+            }
+          }
+        ],
+        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。"
       }
     },
     {
@@ -12169,17 +12383,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "继续worker_execution完整合同入口",
-      "接续worker_resources、输入预算和其余cluster入口，再按模块推进pending清单"
+      "完成抓取成本/Busy/I/O retry三个入口的集中独立静态复审",
+      "继续worker_input_budget默认选择与worker_execution，不把共享cpp审查外推到未选择函数"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 351,
+    "pending": 348,
     "partial": 0,
-    "static_reviewed": 12,
+    "static_reviewed": 15,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 44
+    "distinct_reviewed_scenarios": 58
   }
 }
