@@ -68,9 +68,15 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 `native_region.*` 的 `startup_timing` 另覆盖 output layout 构造/校验，以及 Sort、CollectLimit、TopK、Aggregate、Window 绑定证书校验。它们是嵌套的本地墙钟区间，可能互相包含；先按 trace 及查询窗口关联，再核对重叠，不将累计校验耗时直接加到编译时间，也不据校验耗时判定可删除正确性检查。
 
+`rule_executor_timing` 沿用相同 trace 开关。原生读取编译入口在既有 captured request 作用域内安装词法观察回调；Catalyst 只产出标准库纯数据，不依赖日志、进程配置或服务。进入的每次 `RuleExecutor::execute` 结束仅输出一条汇总，不逐规则写日志。未安装观察回调的其他调用入口不输出该记录。`executor` 标识执行器；`begin_steady_ns`、`begin_unix_ns` 和 `duration_ns` 给出本次词法执行窗口（不含本条汇总组装/写出）。`apply_ns` / `apply_calls` 包括普通规则 apply 和 testing 模式 Once 幂等重放；`compare_ns` / `compare_calls` 包括有效改写判断、每轮收敛比较及幂等结果比较；`validate_ns` / `validate_calls` 包括启用的初始 full 校验及有效改写后的 full/lightweight 校验。PlanChangeLogger 自己的比较、规则批次准备、配置、计量记账和日志不归入这三项；剩余墙钟不能直接归某一项。
+
+各 `*_failed` 只计对应被测调用抛出异常的次数；校验正常返回拒绝理由、随后由执行器抛出的错误表现为 `completed=0`，不计作校验调用抛出。失败汇总保留已完成的部分计量，不能混入成功运行。现有 QueryPlanningTracker/QueryExecutionMetering 的规则耗时仍保持原先仅包住 apply 的口径，不被这份诊断统计替代。嵌套执行器可包含于外层 apply，按窗口区分外层和子执行器，不将全部汇总相加；trace 有计时及日志开销，诊断墙钟不用于宣称无观测性能收益。关闭 trace 时不采集新增时钟、不输出汇总，也不改变规则、固定点、验证、失败与重试顺序。
+
 ### Worker 片段与候选发布的附加诊断
 
 同一查询采样上下文下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。
+
+`native_read_validation` 沿用既有查询 trace 决定，每次原生读取准入结束输出一条汇总，失败时保留部分计数。`phase` 区分 analyzer、optimizer.before、optimizer.after；同名阶段可能由不同调用边界触发，须按查询窗口和事件顺序关联，不能推断每查询仅执行一次。`duration_ns` 覆盖该次准入，`compile_calls` / `compile_failed` 计局部表达式 compile 调用及抛出，`compile_ns` 只累计最外层 compile 区间以免递归重复相加；`bound_visit_calls` 是 compile_bound 访问次数，不是对象分配数。编译区间包含在准入区间内，不叠加求和。关闭 trace 不读取这些新增时钟；计数本身不能证明端到端稳定收益。
 
 `task_execution_timing` 的 `task_ns` 从 execute_task 进入到候选目录 rename 完成，`publication_ns` 只覆盖片段和连接退出后的布局校验、Manifest 写出与 rename；不包括 WorkerServer 后续 artifact 登记或 master 验收。关闭 trace 不读取这些诊断时钟；失败路径不补造成功计时。
 

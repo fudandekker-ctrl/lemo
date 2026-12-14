@@ -822,6 +822,56 @@ TEST(Rules, FailedExecutorCanRetry) {
     host.close();
 }
 
+namespace {
+thread_local std::vector<RuleExecutorTrace::Record> *rule_trace_records = nullptr;
+void collect_rule_trace(const RuleExecutorTrace::Record &record) noexcept {
+    try { if (rule_trace_records) rule_trace_records->push_back(record); } catch (...) {}
+}
+}
+TEST(Rules, TraceSeparatesExecutionComparisonAndValidationWithoutChangingFailures) {
+    std::vector<RuleExecutorTrace::Record> records;
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([&](PlanningOwnerAccess &) {
+        auto *previous = rule_trace_records;
+        rule_trace_records = &records;
+        struct Restore { std::vector<RuleExecutorTrace::Record> *previous;
+            ~Restore() { rule_trace_records = previous; } } restore{previous};
+        NativeObservations observations;
+        ResetMetrics metrics;
+        TestExecutor executor;
+        executor.configuration.full_validation = true;
+        executor.sequence = {{"one", Executor::once, {zero()}}};
+        EXPECT_EQ(value(executor.execute(number(1))), 0);
+        EXPECT_TRUE(records.empty());
+        RuleExecutorTrace::Scope tracing(&collect_rule_trace);
+        auto tracker = make_node<QueryPlanningTracker>();
+        EXPECT_EQ(value(executor.execute_and_track(number(1), *tracker)), 0);
+        EXPECT_EQ(tracker->rules().at("SetToZero").num_invocations, 1);
+        executor.full = [](const Ptr &before, const Ptr &after) -> std::optional<std::string> {
+            return before == after ? std::nullopt : std::optional<std::string>("reject changed plan");
+        };
+        rejects([&] { executor.execute(number(1)); }, "reject changed plan");
+        executor.full = {};
+        executor.sequence = {{"failure", Executor::once, {make_change("Throw", [](const Ptr &) -> Ptr {
+            throw std::runtime_error("rule body failure");
+        })}}};
+        rejects([&] { executor.execute(number(1)); }, "rule body failure");
+    });
+    ASSERT_EQ(records.size(), 3U);
+    EXPECT_TRUE(records[0].completed);
+    EXPECT_FALSE(records[1].completed);
+    EXPECT_FALSE(records[2].completed);
+    const auto expect_calls = [&](size_t index, uint64_t apply, uint64_t compare, uint64_t validate) {
+        EXPECT_EQ(records[index].counters[0].calls, apply);
+        EXPECT_EQ(records[index].counters[1].calls, compare);
+        EXPECT_EQ(records[index].counters[2].calls, validate);
+    };
+    expect_calls(0, 1, 2, 2); expect_calls(1, 1, 1, 2); expect_calls(2, 1, 0, 1);
+    EXPECT_EQ(records[1].counters[2].failed, 0U);
+    EXPECT_EQ(records[2].counters[0].failed, 1U);
+    for (const auto &record : records) EXPECT_EQ(record.executor, "TestExecutor");
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     // Every selected case starts with the same hosted, false-testing module default.

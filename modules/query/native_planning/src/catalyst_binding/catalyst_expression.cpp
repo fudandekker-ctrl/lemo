@@ -1,3 +1,4 @@
+#include "native_read_validation_trace.hpp"
 #include <limits>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
@@ -135,6 +136,7 @@ struct CatalystExpressionCompiler::CompilationScope {
     d::vector<d::unique_ptr<d::Expression>> native_captures;
 };
 d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile(const c::Expression::Ptr &expression) const {
+    native_read_detail::ValidationTrace::CompileScope trace;
     if (!expression) throw std::invalid_argument("Catalyst native compilation requires a resolved expression");
     if (!expression->resolved()) {
         std::string message = "Catalyst native compilation requires a resolved expression";
@@ -435,6 +437,7 @@ d::Value CatalystExpressionCompiler::evaluate_constant(const c::Expression::Ptr 
     return evaluate_native_constant(connection_, *native);
 }
 d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    native_read_detail::ValidationTrace::bound_visit();
     auto access = execution::CurrentAccess::get();
     struct RestoreBooleanContext {
         bool &slot;
