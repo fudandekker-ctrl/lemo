@@ -65,8 +65,8 @@ void source_cases() {
         {d::Value::INTEGER(2), d::Value::INTEGER(1)}, {d::Value::BIGINT(2), d::Value::BIGINT(1)},
         {d::Value::BIGINT(2), d::Value::TINYINT(1)}, {d::Value::SMALLINT(2), d::Value::BIGINT(1)},
         {d::Value::INTEGER(2), d::Value::BIGINT(1)}};
-    for (const auto &suite : {"ordinary", "ANSI"}) for (const auto &item : cases) {
-        (void)suite; order->clear(); auto left = lit(item.first), right = lit(item.second);
+    for (const auto &item : cases) {
+        order->clear(); auto left = lit(item.first), right = lit(item.second);
         auto raw = planning_node<IntegralDivide>(left, right); auto original = project(raw);
         const auto alias = as<Alias>(as<Project>(original)->project_list()[0]);
         raw->set_tag_value(TreeNodeTag<std::string>{"division-test"}, std::string("kept"));

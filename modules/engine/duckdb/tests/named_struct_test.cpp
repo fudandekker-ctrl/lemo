@@ -40,9 +40,17 @@ void run() {
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::INTEGER}); input.SetChildCardinality(3);
     input.data[0].SetValue(0, d::Value::INTEGER(11)); input.data[0].SetValue(1, d::Value(d::LogicalType::INTEGER)); input.data[0].SetValue(2, d::Value::INTEGER(33));
     d::Vector output(bound->data_type());
-    connection.context->RunFunctionInTransaction([&] { d::ExpressionExecutor executor(*connection.context, *native); executor.ExecuteExpression(input, output); });
-    check(!output.GetValue(1).IsNull() && d::StructValue::GetChildren(output.GetValue(1))[0].IsNull(), "native struct remains non-NULL with NULL field");
-    check(d::StructValue::GetChildren(output.GetValue(0))[0].GetValue<int>() == 11 && d::StructValue::GetChildren(output.GetValue(2))[1].GetValue<std::string>() == "text", "native row/constant fields execute together");
+    const std::vector<d::Value> expected_rows{
+        d::Value::STRUCT({{"A", d::Value::INTEGER(11)}, {"b", d::Value("text")}}),
+        d::Value::STRUCT({{"A", d::Value(d::LogicalType::INTEGER)}, {"b", d::Value("text")}}),
+        d::Value::STRUCT({{"A", d::Value::INTEGER(33)}, {"b", d::Value("text")}})};
+    connection.context->RunFunctionInTransaction([&] {
+        d::ExpressionExecutor executor(*connection.context, *native); executor.ExecuteExpression(input, output);
+        for(size_t i=0;i<expected_rows.size();++i)
+            check(output.GetValue(i).type().EqualsIncludingCollation(expected_rows[i].type()) &&
+                d::Value::NotDistinctFrom(output.GetValue(i), expected_rows[i]),
+                "native struct preserves every row/field, NULL field and constant text");
+    });
     auto constant = constants.bind_named_struct(planning_node<c::CreateNamedStruct>(c::Expression::Children{lit("x"), number(4)}));
     check(constant->foldable() && d::StructValue::GetChildren(constants.evaluate_constant(constant))[0].GetValue<int>() == 4, "native constant struct evaluation");
     auto empty = constants.bind_named_struct(planning_node<c::CreateNamedStruct>(c::Expression::Children{}));

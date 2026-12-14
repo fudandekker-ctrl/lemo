@@ -255,14 +255,16 @@ void native_and_batch() {
         check(execute(f,filter)==rows,"native BIGINT predicate retains independent SQL ranking result bags with NULL and duplicates");
     }
     c::OptimizerSettings settings;settings.rule_executor.testing=true;auto batch=make<SourceBatch>(f,c::InferWindowGroupLimitOptions{},settings);auto list=batch->default_batches();check(list.size()==1 && list[0].name=="Infer window group limit" && list[0].strategy.kind==SourceBatch::Strategy::Kind::Once && list[0].rules.size()==5,"full source SparkOptimizer five-rule Once group");
-    auto window=f.window();auto original=make<c::Filter>(condition(f,window,2,2,false,true),window);auto optimized=batch->execute(original);check(execute(f,original)==execute(f,optimized),"complete source batch accepts qualified native BIGINT filter without fabricating inference");
+    const std::vector<std::string> expected_prefix{"1|1|", "1|2|"};
+    auto window=f.window();auto original=make<c::Filter>(condition(f,window,2,2,false,true),window);auto optimized=batch->execute(original);
+    check(execute(f,original)==expected_prefix && execute(f,optimized)==expected_prefix,"complete source batch preserves fixed RowNumber prefix under native BIGINT filter");
     auto bounded=c::Limit::apply(number(2),f.window());auto reduced=batch->execute(bounded);
-    check(!reduced->fast_equals(*bounded) && execute(f,bounded)==execute(f,reduced),"complete source five-rule Once batch executes real limit-through-window native rewrite");
+    check(!reduced->fast_equals(*bounded) && execute(f,bounded)==expected_prefix && execute(f,reduced)==expected_prefix,"complete source five-rule Once batch executes real limit-through-window native rewrite");
     {
         auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
         lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
-            auto excluding=make<SourceBatch>(f,c::InferWindowGroupLimitOptions{},settings);auto effective=excluding->batches();check(effective.size()==1 && effective[0].rules.size()==4 && std::none_of(effective[0].rules.begin(),effective[0].rules.end(),[](const auto &rule){return rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}),"actual source batch removes optional inference rule");auto excluded=excluding->execute(original);check(excluded->fast_equals(*original) && execute(f,excluded)==execute(f,original),"optional exclusion keeps legal uninferred native plan");
+            auto excluding=make<SourceBatch>(f,c::InferWindowGroupLimitOptions{},settings);auto effective=excluding->batches();check(effective.size()==1 && effective[0].rules.size()==4 && std::none_of(effective[0].rules.begin(),effective[0].rules.end(),[](const auto &rule){return rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}),"actual source batch removes optional inference rule");auto excluded=excluding->execute(original);check(excluded->fast_equals(*original) && execute(f,excluded)==expected_prefix,"optional exclusion keeps legal uninferred native plan");
         });
     }
 }

@@ -125,6 +125,26 @@ void subquery_rewrite_and_consumers() {
     auto joined = planning_node<RewritePredicateSubquery>(options)->apply(planning_node<Filter>(bound, planning_node<LocalRelation>(LogicalPlan::Attributes{lhs})));
     auto joins = joined->collect<PlanningBorrow<const Join>>([](const P &p) -> std::optional<PlanningBorrow<const Join>> { if (auto j = planning_cast<const Join>(p)) return j; return {}; });
     check(joins.size() == 1 && joins[0]->join_type()->sql() == "LEFT SEMI" && joins[0]->condition(), "real predicate-subquery rewrite consumes analyzed coercion into semi join");
+    const auto comparison = as<EqualTo>(*joins[0]->condition());
+    const auto converted_rhs = alias->to_attribute();
+    check(comparison->resolved() && comparison->left()->fast_equals(*lhs) &&
+        comparison->right()->fast_equals(*converted_rhs) && joins[0]->right()->fast_equals(*projected),
+        "semi join consumes the original LHS and converted RHS output without losing its Cast projection");
+    lemo::CatalystExpressionCompiler join_compiler(connection, AttributeSeq({lhs, converted_rhs}));
+    const auto native_comparison = join_compiler.compile(comparison);
+    d::DataChunk comparison_rows;
+    comparison_rows.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::DOUBLE, d::LogicalType::DOUBLE});
+    comparison_rows.SetChildCardinality(4);
+    const std::vector<d::Value> left_values{d::Value::DOUBLE(2), d::Value::DOUBLE(2), d::Value(d::LogicalType::DOUBLE), d::Value::DOUBLE(2)};
+    const std::vector<d::Value> right_values{d::Value::DOUBLE(2), d::Value::DOUBLE(3), d::Value::DOUBLE(2), d::Value(d::LogicalType::DOUBLE)};
+    const std::vector<d::Value> expected{d::Value::BOOLEAN(true), d::Value::BOOLEAN(false), d::Value(d::LogicalType::BOOLEAN), d::Value(d::LogicalType::BOOLEAN)};
+    for(size_t i=0;i<expected.size();++i){comparison_rows.SetValue(0,i,left_values[i]);comparison_rows.SetValue(1,i,right_values[i]);}
+    connection.context->RunFunctionInTransaction([&] {
+        d::ExpressionExecutor executor(*connection.context, *native_comparison); d::Vector output(d::LogicalType::BOOLEAN);
+        executor.ExecuteExpression(comparison_rows, output);
+        for(size_t i=0;i<expected.size();++i)
+            check(same(output.GetValue(i), expected[i]), "rewritten semi-join equality preserves fixed match/miss and both NULL operands");
+    });
     auto small_lhs = attr("left_small", d::LogicalType::SMALLINT), large_rhs = attr("right_large", d::LogicalType::BIGINT);
     auto wide_right = planning_node<LocalRelation>(LogicalPlan::Attributes{large_rhs});
     auto outer = attr("correlated", d::LogicalType::INTEGER); auto join_condition = compiler.bind_comparison(planning_node<EqualTo>(outer, outer));

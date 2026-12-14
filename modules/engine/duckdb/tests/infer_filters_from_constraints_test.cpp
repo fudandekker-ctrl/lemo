@@ -259,17 +259,52 @@ std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Plan 
     std::sort(bag.begin(),bag.end());return bag;
 }
 
+std::vector<std::string> sql_join_rows(Fixture &f,const c::JoinType::Ptr &type,const std::string &condition,const Rows &left,const Rows &right){
+    const auto source=[](const Rows &rows){
+        if(rows.empty())return std::string("SELECT NULL::INTEGER AS k,NULL::INTEGER AS v WHERE false");
+        std::string sql="SELECT * FROM (VALUES ";
+        for(size_t i=0;i<rows.size();++i){if(i)sql+=',';sql+='('+rows[i][0].ToSQLString()+','+rows[i][1].ToSQLString()+')';}
+        return sql+") t(k,v)";
+    };
+    const auto lhs=source(left),rhs=source(right);
+    std::string sql;
+    if(dynamic_cast<const c::ExistenceJoin *>(&*type))
+        sql="SELECT l.k,l.v,EXISTS(SELECT 1 FROM ("+rhs+") r WHERE "+condition+") FROM ("+lhs+") l";
+    else{
+        const bool left_only=dynamic_cast<const c::LeftSemi *>(&*type)||dynamic_cast<const c::LeftAnti *>(&*type);
+        const std::string kind=dynamic_cast<const c::InnerLike *>(&*type)?"INNER JOIN":
+            dynamic_cast<const c::RightOuter *>(&*type)?"RIGHT JOIN":dynamic_cast<const c::FullOuter *>(&*type)?"FULL OUTER JOIN":
+            dynamic_cast<const c::LeftSemi *>(&*type)?"SEMI JOIN":dynamic_cast<const c::LeftAnti *>(&*type)?"ANTI JOIN":"LEFT JOIN";
+        // Cross has an explicit ON predicate here. LeftSingle's fixed RHS is
+        // unique on k, so its scalar-match contract agrees with LEFT JOIN.
+        sql="SELECT l.k,l.v"+std::string(left_only?"":",r.k,r.v")+" FROM ("+lhs+") l "+kind+" ("+rhs+") r ON "+condition;
+    }
+    auto result=f.connection.Query(sql);result->Complete();if(result->HasError())result->ThrowError();
+    std::vector<std::string> rows;
+    for(d::idx_t i=0;i<result->RowCount();++i){std::string row;
+        for(d::idx_t j=0;j<result->ColumnCount();++j){if(j)row+='|';const auto value=result->Collection().GetValue(j,i);row+=value.IsNull()?"NULL":value.ToString();}
+        rows.push_back(std::move(row));}
+    std::sort(rows.begin(),rows.end());return rows;
+}
+
 void native_equivalence(Fixture &f){
     const d::Value null(d::LogicalType::INTEGER);Rows left{{1,10},{1,-5},{2,30},{3,40},{null,50},{4,null}},right{{1,15},{2,-1},{2,25},{5,50},{null,10}};
     auto rule=planning_node<c::InferFiltersFromConstraints>(configured(f));int scenarios=0;
     for(const auto &type:f.types()){
         Rows rrows=right;if(dynamic_cast<const c::LeftSingle *>((&*type)))rrows={{1,15},{2,25},{5,50},{null,10}};
-        for(const auto &condition:std::vector<Expr>{f.on(),all({f.on(),f.compare(f.a,number(1),true)}),all({f.on(),f.both()})}){
-            auto original=join(f.left,f.right,type,condition,f.hint);auto optimized=rule->apply(original);
-            check(execute_task(f,original,f.left,f.right,left,rrows)==execute_task(f,optimized,f.left,f.right,left,rrows),"inference changed complete native join Task bag");++scenarios;
+        const std::vector<std::pair<Expr,std::string>> conditions{{f.on(),"l.k=r.k"},
+            {all({f.on(),f.compare(f.a,number(1),true)}),"l.k=r.k AND l.k=1"},
+            {all({f.on(),f.both()}),"l.k=r.k AND l.v>r.v"}};
+        for(const auto &condition:conditions){
+            auto original=join(f.left,f.right,type,condition.first,f.hint);auto optimized=rule->apply(original);
+            const auto expected=sql_join_rows(f,type,condition.second,left,rrows);
+            check(execute_task(f,original,f.left,f.right,left,rrows)==expected && execute_task(f,optimized,f.left,f.right,left,rrows)==expected,
+                "original and inferred join Tasks match independent SQL complete bags");++scenarios;
         }
         for(bool empty_left:{false,true}){auto original=join(f.left,f.right,type,f.on(),f.hint);auto optimized=rule->apply(original);auto lrows=empty_left?Rows{}:left;auto rr=empty_left?rrows:Rows{};
-            check(execute_task(f,original,f.left,f.right,lrows,rr)==execute_task(f,optimized,f.left,f.right,lrows,rr),"inference changed empty-side/unmatched native semantics");++scenarios;}
+            const auto expected=sql_join_rows(f,type,"l.k=r.k",lrows,rr);
+            check(execute_task(f,original,f.left,f.right,lrows,rr)==expected && execute_task(f,optimized,f.left,f.right,lrows,rr)==expected,
+                "original and inferred empty-side Tasks match independent SQL unmatched semantics");++scenarios;}
     }
     check(scenarios==45,"native inference scenario count");
 }
