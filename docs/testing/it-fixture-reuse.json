@@ -31719,8 +31719,8 @@
         "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "scripts/test_test_runner.py": "37c38e8564f8e8ed621ef5cb2fd13daef93ce445962dccc1f3c95955ebabc830",
-          "scripts/run_tests.py": "97765dc48b8ca9cd2163d40071a33efb7de588b53bbbc36345ae4c62c4dcea4a",
+          "scripts/test_test_runner.py": "7b55381bc1af1a6ba15b49aa9c114835955df7fd4b2ad6fa2041d960e73f7c8f",
+          "scripts/run_tests.py": "d84fe2c6ffea1d9a694f474bd81c642026733c7f0062316b42b96880be234f8f",
           "scripts/test_environment.py": "dd674ab3ec63b99f97b47e4b302d6dc39d7265d5a539ac4aa5914062af6d2203",
           "scripts/project_build.py": "7970532fb2f47f0bae635ce38d92f8e56a077023d6e74c6902b94705327b99d0",
           "scripts/check_module_boundaries.py": "d3987270c59729bd7e311a96b14e73b707fbea461e9802fc3e2535b6f3449c86",
@@ -31792,7 +31792,32 @@
           "Static review only; no runner, test, configure or build executed. Engine and dependency behavior in isolated RealDriver fixtures is deliberately substituted."
         ],
         "static_findings": [],
-        "validation": "No build or execution. Historical fixture hashes retained; current hashes identify actual command paths reviewed."
+        "validation": "No build or execution. Historical fixture hashes retained; current hashes identify actual command paths reviewed.",
+        "integration_rechecks": [
+          {
+            "revision": "17e880983",
+            "previous_source_sha256": {
+              "scripts/test_test_runner.py": "37c38e8564f8e8ed621ef5cb2fd13daef93ce445962dccc1f3c95955ebabc830",
+              "scripts/run_tests.py": "97765dc48b8ca9cd2163d40071a33efb7de588b53bbbc36345ae4c62c4dcea4a",
+              "scripts/test_environment.py": "dd674ab3ec63b99f97b47e4b302d6dc39d7265d5a539ac4aa5914062af6d2203",
+              "scripts/project_build.py": "7970532fb2f47f0bae635ce38d92f8e56a077023d6e74c6902b94705327b99d0",
+              "scripts/check_module_boundaries.py": "d3987270c59729bd7e311a96b14e73b707fbea461e9802fc3e2535b6f3449c86",
+              "scripts/html_test_report.py": "79f4fa13ca684afd102c0e7338ca547529205bccf58480411e74902fe7d6f25c"
+            },
+            "source_sha256": {
+              "scripts/test_test_runner.py": "7b55381bc1af1a6ba15b49aa9c114835955df7fd4b2ad6fa2041d960e73f7c8f",
+              "scripts/run_tests.py": "d84fe2c6ffea1d9a694f474bd81c642026733c7f0062316b42b96880be234f8f",
+              "scripts/test_environment.py": "dd674ab3ec63b99f97b47e4b302d6dc39d7265d5a539ac4aa5914062af6d2203",
+              "scripts/project_build.py": "7970532fb2f47f0bae635ce38d92f8e56a077023d6e74c6902b94705327b99d0",
+              "scripts/check_module_boundaries.py": "d3987270c59729bd7e311a96b14e73b707fbea461e9802fc3e2535b6f3449c86",
+              "scripts/html_test_report.py": "79f4fa13ca684afd102c0e7338ca547529205bccf58480411e74902fe7d6f25c"
+            },
+            "conclusion": "Remote integration adds pg_resident_tpcds_local as explicit-only selection; default all/e2e excludes it, named selection retains it subject to suite checks. New static contract assertions match implementation.",
+            "reviewer": "/root/delivery_integration_review",
+            "method": "independent_static_diff_and_direct_consumers_shared_checkout",
+            "validation": "No build/test/runner execution; unchanged scenarios not re-audited."
+          }
+        ]
       }
     },
     {
@@ -33806,7 +33831,7 @@
           "modules/engine/duckdb/tests/native_rdd_test.cpp": "a7bf649f5bb1e47d081d2c77294bf93e6a9a688a4b6d14b88d47be97a3cec7fd",
           "modules/query/spark_task/src/native_rdd_core.cpp": "274b33f2ddfadeb1ef4c551506d88f68680b4fdfcccf3f1eaff01528625c610b",
           "modules/query/spark_task/src/native_rdd_compute.cpp": "68462288e4f9b38d6a8a978f202821421fcd26f9f8912c3c4b6c35a4703a8f17",
-          "modules/query/spark_task/src/native_rdd_planning.cpp": "3a7e566b08b452522cd34f4668feb21b8f79a434dc0124d63e9b66326b66394a",
+          "modules/query/spark_task/src/native_rdd_planning.cpp": "6e93ef441b0a1da9c819371b4c982d7359acb211cce39bf129b2063ff0e5a3ee",
           "modules/query/spark_task/src/metrics.cpp": "daa9d9ddf653e3344c5cff20b67dd710dc9a0e1ca94e53a6336f96b467ea810a",
           "modules/query/spark_task/src/native_rdd.cpp": "8ca43d5ca597c025b2dc1e8892c07005a3bcfae3da19ad4cab73e6b185cda075",
           "modules/engine/duckdb/tests/native_rdd_fixture.hpp": "b536406aa094a8724531095b3ab76a17f917f3f3c0d1bf106c474288ffc00ef3"
@@ -33857,7 +33882,34 @@
           "Static audit only; no runtime execution. Text row oracles do not distinguish types with identical ToString, and rejection helper checks diagnostic substring in std::exception. Real local Task compute, not distributed scheduler publication."
         ],
         "static_findings": [],
-        "validation": "No build or execution. Historical fixture hashes retained; current hashes identify actual command paths reviewed."
+        "validation": "No build or execution. Historical fixture hashes retained; current hashes identify actual command paths reviewed.",
+        "integration_rechecks": [
+          {
+            "revision": "17e880983",
+            "previous_source_sha256": {
+              "modules/engine/duckdb/tests/native_rdd_test.cpp": "a7bf649f5bb1e47d081d2c77294bf93e6a9a688a4b6d14b88d47be97a3cec7fd",
+              "modules/query/spark_task/src/native_rdd_core.cpp": "274b33f2ddfadeb1ef4c551506d88f68680b4fdfcccf3f1eaff01528625c610b",
+              "modules/query/spark_task/src/native_rdd_compute.cpp": "68462288e4f9b38d6a8a978f202821421fcd26f9f8912c3c4b6c35a4703a8f17",
+              "modules/query/spark_task/src/native_rdd_planning.cpp": "3a7e566b08b452522cd34f4668feb21b8f79a434dc0124d63e9b66326b66394a",
+              "modules/query/spark_task/src/metrics.cpp": "daa9d9ddf653e3344c5cff20b67dd710dc9a0e1ca94e53a6336f96b467ea810a",
+              "modules/query/spark_task/src/native_rdd.cpp": "8ca43d5ca597c025b2dc1e8892c07005a3bcfae3da19ad4cab73e6b185cda075",
+              "modules/engine/duckdb/tests/native_rdd_fixture.hpp": "b536406aa094a8724531095b3ab76a17f917f3f3c0d1bf106c474288ffc00ef3"
+            },
+            "source_sha256": {
+              "modules/engine/duckdb/tests/native_rdd_test.cpp": "a7bf649f5bb1e47d081d2c77294bf93e6a9a688a4b6d14b88d47be97a3cec7fd",
+              "modules/query/spark_task/src/native_rdd_core.cpp": "274b33f2ddfadeb1ef4c551506d88f68680b4fdfcccf3f1eaff01528625c610b",
+              "modules/query/spark_task/src/native_rdd_compute.cpp": "68462288e4f9b38d6a8a978f202821421fcd26f9f8912c3c4b6c35a4703a8f17",
+              "modules/query/spark_task/src/native_rdd_planning.cpp": "6e93ef441b0a1da9c819371b4c982d7359acb211cce39bf129b2063ff0e5a3ee",
+              "modules/query/spark_task/src/metrics.cpp": "daa9d9ddf653e3344c5cff20b67dd710dc9a0e1ca94e53a6336f96b467ea810a",
+              "modules/query/spark_task/src/native_rdd.cpp": "8ca43d5ca597c025b2dc1e8892c07005a3bcfae3da19ad4cab73e6b185cda075",
+              "modules/engine/duckdb/tests/native_rdd_fixture.hpp": "b536406aa094a8724531095b3ab76a17f917f3f3c0d1bf106c474288ffc00ef3"
+            },
+            "conclusion": "Remote integration preserves native-region retained identities and recursive cloning; optional trace logs rethrow failures. Layout reuse is lexical, owner-identity keyed, rooted and nested-isolated, with explicit schema bypass and publish-after-success. No overlap with local fixture repairs.",
+            "reviewer": "/root/delivery_integration_review",
+            "method": "independent_static_diff_and_direct_consumers_shared_checkout",
+            "validation": "No build/test/runner execution; unchanged scenarios not re-audited."
+          }
+        ]
       }
     },
     {
