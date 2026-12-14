@@ -66,6 +66,8 @@ protected:
     std::atomic<unsigned> selected{0}, reads{0}, confirmations{0};
     std::atomic<unsigned> released_initial{0}, released_retry{0};
     std::atomic<bool> allow_selection{true}, invalid_hashes{false}, cancelled{false};
+    std::atomic<bool> cancel_admission{false};
+    const std::thread::id caller_thread = std::this_thread::get_id();
     std::promise<void> confirmed;
     std::future<void> confirmation = confirmed.get_future();
 
@@ -85,7 +87,9 @@ protected:
         hooks.accept = [](const auto &, const auto &action) { action(); return true; };
         hooks.finish_query = [](const auto &, const auto &, bool) {};
         NetworkSchedulingCallbacks callbacks;
-        callbacks.check_cancelled = [this] { if (cancelled) throw Cancelled(); };
+        callbacks.check_cancelled = [this] {
+            if (cancelled || (cancel_admission && std::this_thread::get_id() == caller_thread)) throw Cancelled();
+        };
         callbacks.submit_fenced = [](const auto &action) { action(); };
         callbacks.acquire_dispatch = [] { return std::make_shared<int>(1); };
         callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
@@ -291,10 +295,10 @@ TEST_F(SchedulerRetirementContracts, RetiredCandidateCannotSelectIntoReplacement
 }
 
 TEST_F(SchedulerRetirementContracts, PreCancelledAdmissionLeavesRoundAvailableForLegalSubmission) {
-    cancelled = true;
+    cancel_admission = true;
     EXPECT_THROW(query->submit_tasks({0, 1}, {request(0)}), Cancelled);
     EXPECT_EQ(query->last_stage_round(0), 0u); EXPECT_EQ(backend->sends, 0u);
-    cancelled = false;
+    cancel_admission = false;
     query->submit_tasks({0, 1}, {request(0)});
     const auto events = terminal(); ASSERT_EQ(events.size(), 1u);
     EXPECT_EQ(events[0].kind, TaskSetEventKind::Completed); EXPECT_EQ(events[0].execution.round, 1u);

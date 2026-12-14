@@ -273,10 +273,13 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             "consumer ordering requires");
         auto refined=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(test::native_rdd::make<e::FilterExec>(
             test::native_rdd::make<c::IsNotNull>(visible.at(1)),identity_final->region()),identity_final));
-        check(!native_ordered_local_input_mapping(*refined) && !refined->region()->output_ordering().empty(),
-            "nullable refinement refusal fixture lost its unqualified declared order");
+        check(bool(native_ordered_local_input_mapping(*refined)) && !refined->region()->output_ordering().empty() &&
+            !refined->region()->output().at(1)->nullable(),
+            "qualified Final cutoff filter retains ordering and proves non-null output");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{refined,{{refined->region()->children()[0],identity_final,{}}}});},
             "consumer ordering requires");
+        (void)compile_native_rdd_region(NativeRDDRegionSelection{refined,{{refined->region()->children()[0],identity_final,
+            native_rdd_task_output_schema(*identity_final),NativeRDDRegionInputRole::OrderedLocalInput}}});
         auto partial_order=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(
             e::ProjectExec::NamedList{visible.at(0)},identity_final->region()),identity_final));
         check(!native_ordered_local_input_mapping(*partial_order) && !partial_order->region()->output_ordering().empty(),

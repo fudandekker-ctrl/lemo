@@ -121,7 +121,7 @@ TEST(PhysicalDistribution, ExchangeReuseCannotAliasAnAncestorToItsDescendant) {
         p::validate_physical_exchange_reuse_analysis(prepared,partitioned,proof,accept);
         FAIL() << "effective reuse dependency cycle accepted";
     } catch (const p::InvalidPhysicalPlan &error) {
-        EXPECT_STREQ(error.what(),"cycle in selected Exchange reuse references");
+        EXPECT_STREQ(error.what(),"invalid_physical_plan: cycle in selected Exchange reuse references");
     }
     EXPECT_EQ(calls,1u);
 }

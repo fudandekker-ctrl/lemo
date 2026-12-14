@@ -9,8 +9,10 @@
 
 namespace lemo::test {
 // Bind one fixed task body for fragment and transport contract fixtures.
+// Exact pre-optimization metadata fixtures may opt out of Optimize; ordinary
+// callers retain the default optimizer path and its qualification checks.
 inline NativeLogicalPlan bind_fragment(duckdb::Connection &connection,
-        duckdb::unique_ptr<duckdb::SQLStatement> statement) {
+        duckdb::unique_ptr<duckdb::SQLStatement> statement, bool optimize = true) {
     if (!statement || statement->type != duckdb::StatementType::SELECT_STATEMENT)
         throw std::invalid_argument("fragment fixture accepts SELECT only");
     NativeLogicalPlan result;
@@ -20,7 +22,7 @@ inline NativeLogicalPlan bind_fragment(duckdb::Connection &connection,
         planner.CreatePlan(std::move(statement));
         if (!planner.properties.bound_all_parameters || !planner.plan)
             throw std::invalid_argument("fragment fixture has unresolved parameters");
-        planner.Optimize();
+        if (optimize) planner.Optimize();
         planner.plan->ResolveOperatorTypes();
         result.names = std::move(planner.names);
         result.types = std::move(planner.types);

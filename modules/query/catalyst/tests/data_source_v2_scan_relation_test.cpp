@@ -289,7 +289,7 @@ void invalid_schemas_and_properties() {
     const auto order = make<c::SortOrder>(output.at(0), c::SortDirection::ascending());
     const auto properties = make<c::DataSourceV2ScanRelation>(relation, scan, output, c::LogicalPlan::Expressions{key}, c::SortOrder::Ordering{order});
     check(properties->key_grouped_partitioning().value().at(0) == key && properties->ordering().value().at(0) == order && properties->expressions().size() == output.size() + 2 &&
-        properties->expressions().at(output.size()) == key && properties->expressions().at(output.size() + 1) == order, "source output/key/order expression fields preserve nonempty reported metadata");
+        properties->expressions()[output.size()] == key && properties->expressions()[output.size() + 1] == order, "source output/key/order expression fields preserve nonempty reported metadata");
     const auto changed_key = make<c::Literal>(duckdb::Value::INTEGER(6));
     const auto rewritten = cast<const c::DataSourceV2ScanRelation>(properties->map_expressions([&](const c::Expression::Ptr &expression) { return expression == key ? c::Expression::Ptr(changed_key) : expression; }));
     check(rewritten && rewritten->key_grouped_partitioning().value().at(0) == changed_key && rewritten->ordering().value().at(0) == order && !rewritten->fast_equals(*properties), "key expression rewriting and Product equality include reported expressions");

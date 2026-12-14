@@ -218,6 +218,7 @@ TEST(CatalystColumnResolutionHelper, ReferenceResolutionAcrossScopesAndOuterBind
 }
 
 TEST(CatalystColumnResolutionHelper, DataFrameCandidatesRespectDepthVisibilityAndUnionBoundary) {
+    lemo::test::initialize_planner_conf();
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) {
         const auto manager = make_node<CatalogManager>(make_node<Plugin>(), make_node<Session>());

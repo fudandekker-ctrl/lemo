@@ -223,9 +223,11 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
         ShuffleReadBudget budget(100,1,1);ShuffleReadRequest request{41,{busy,key,5},root/key,digest};bool failed=false;
         try {ShuffleReader{}.fetch_many({request},budget,[]{},{});}
         catch(const ShuffleFetchFailure &error) {
-            const auto expected=std::string(key)=="missing" ? "missing selected output" :
+            const std::string expected=std::string(key)=="missing" ? "missing selected output" :
                 "Shuffle input digest differs from selected output";
-            failed=error.input==41 && std::string(error.what())==expected;
+            const std::string message = error.what();
+            failed=error.input==41 && (message==expected || message.rfind(expected + " [artifact_download ", 0)==0);
+            if (!failed) std::cerr << "permanent fetch: expected=" << expected << " actual=" << error.what() << " input=" << error.input << '\n';
         }
         check(failed && service.count(key)==1 && budget.execution_stats().busy_retries==0 &&
             !fs::exists(request.destination),"permanent fetch error lost its cause or published partial data");

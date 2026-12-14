@@ -167,8 +167,8 @@ void expression_subqueries() {
     auto outer = with(make<Project>(Project::ProjectList{make<Alias>(scalar, "x")}, make<OneRowRelation>()), {{"a", value(1)}});
     auto result = grouped(rule->apply(outer)); auto subqueries = result->plan()->subqueries();
     check(subqueries.size() == 1, "exactly one expression subquery");
-    const auto inner_refs = refs(subqueries.at(0));
-    check(!inner_refs.empty() && grouped(subqueries.at(0))->cte_defs().size() == 1 &&
+    const auto inner_refs = refs(subqueries[0]);
+    check(!inner_refs.empty() && grouped(subqueries[0])->cte_defs().size() == 1 &&
           inner_refs.back()->cte_id() != result->cte_defs().at(0)->id(), "subquery owns separate WithCTE and inner name wins");
     auto inherited = make<ScalarSubquery>(table("a"));
     auto inherited_result = grouped(rule->apply(with(make<Project>(Project::ProjectList{make<Alias>(inherited, "x")},

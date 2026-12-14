@@ -1147,7 +1147,8 @@ public:
     MetadataWritableTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
     std::string name() const override { return "metadata-write"; }
     std::vector<c::Column::Ptr> columns() const override {
-        return {c::Column::create(c::CurrentAccess::get(), "key", c::AnnotatedType(d::LogicalType::INTEGER), true)};
+        auto access = c::CurrentAccess::get();
+        return {c::Column::create(access, "key", c::AnnotatedType(d::LogicalType::INTEGER), true)};
     }
     c::PlanSchema schema() const override { return {{{"key", d::LogicalType::INTEGER, true, {}, {}}}}; }
     std::set<c::TableCapability> capabilities() const override { return {c::TableCapability::BATCH_WRITE}; }
@@ -1307,7 +1308,7 @@ class DeltaMetadataOperation final : public c::connector::SupportsDelta {
 public:
     DeltaMetadataOperation(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SupportsDelta(access), deleting_(args.deleting) {}
     Command command() const override { return deleting_ ? Command::DELETE : Command::UPDATE; }
-    c::ScanBuilder::Ptr new_scan_builder(const c::CaseInsensitiveStringMap &) const override {
+    e::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override {
         throw std::logic_error("delta write preparation must not acquire a scan");
     }
     References row_id() const override { return {make<c::connector::FieldReference>(std::vector<std::string>{"key"})}; }
@@ -1340,7 +1341,7 @@ class GroupMetadataOperation final : public c::connector::RowLevelOperation {
 public:
     GroupMetadataOperation(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : RowLevelOperation(access) {}
     Command command() const override { return Command::UPDATE; }
-    c::ScanBuilder::Ptr new_scan_builder(const c::CaseInsensitiveStringMap &) const override {
+    e::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override {
         throw std::logic_error("metadata replacement must not acquire a scan");
     }
     References required_metadata_attributes() const override {
@@ -1600,7 +1601,7 @@ public:
     c::PlanSchema schema() const override { return source()->schema(); }
     std::vector<c::Column::Ptr> columns() const override { return source()->columns(); }
     std::set<c::TableCapability> capabilities() const override { return source()->capabilities(); }
-    c::ScanBuilder::Ptr new_scan_builder(const c::CaseInsensitiveStringMap &options) const override { return source()->new_scan_builder(options); }
+    e::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &options) const override { return source()->new_scan_builder(options); }
     void Trace(cppgc::Visitor *visitor) const override { c::Table::Trace(visitor); c::SupportsRead::Trace(visitor); visitor->Trace(source_); }
 private:
     cppgc::Member<const ScanPlanningSource> source_;

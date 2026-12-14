@@ -1449,13 +1449,14 @@ class Contracts(unittest.TestCase):
 
     def test_foundation_selection_has_only_its_real_dependency(self):
         commands, tiers = runner.source_tests(runner.ROOT)
-        for names in (['catalyst_trees'], ['planning_heap'], ['planning_collector'],
-                      ['catalyst_trees', 'planning_heap', 'module_boundaries']):
+        for names, expected_features in ((['catalyst_trees'], {'cppgc'}),
+                (['planning_heap'], {'cppgc'}), (['planning_collector'], {'cppgc'}),
+                (['catalyst_trees', 'planning_heap', 'module_boundaries'], {'cppgc', 'pytest'})):
             selection = runner.select_tests(commands, tiers, 'all', names)
             self.assertTrue(runner.foundation_only(selection))
-            self.assertEqual(runner.features_for(selection, commands), {'cppgc'})
+            self.assertEqual(runner.features_for(selection, commands), expected_features)
             self.assertFalse(runner.foundation_only(selection, ['lemo']))
-            self.assertEqual(runner.features_for(selection, commands, ['lemo']), {'native', 'cppgc'})
+            self.assertEqual(runner.features_for(selection, commands, ['lemo']), expected_features | {'native'})
         mixed = runner.select_tests(commands, tiers, 'all', ['catalyst_trees', 'native_read_session'])
         self.assertFalse(runner.foundation_only(mixed))
         self.assertEqual(runner.features_for(mixed, commands), {'native', 'cppgc'})
@@ -1533,6 +1534,30 @@ class Contracts(unittest.TestCase):
             self.assertNotEqual(results[0]['junit'], results[1]['junit'])
             for result in results:
                 self.assertIn('name="' + result['name'] + '"', Path(result['junit']).read_text())
+
+    def test_shared_ctest_preserves_explicit_charge_and_default_one_slot(self):
+        for charge, expected_slots in ((None, 1), (4, 4)):
+            with self.subTest(charge=charge), tempfile.TemporaryDirectory() as temporary:
+                runtime = runner.Runner(runner.ROOT, runner.parser().parse_args(['--jobs', '8']))
+                runtime.output = Path(temporary)
+                runtime.report['features'] = []
+                runtime.report['layers'] = {'first': 'it', 'second': 'it'}
+                runtime.report['main_registration'] = [
+                    {'name': 'first', 'properties': []},
+                    {'name': 'second', 'properties': ([] if charge is None else
+                        [{'name': 'PROCESSORS', 'value': charge}])},
+                ]
+                selection = {'main': ['first', 'second'], 'metadata': [], 'auxiliary': []}
+                def command(argv, **kwargs):
+                    self.assertEqual(argv[argv.index('-j') + 1], expected_slots)
+                    xml = Path(argv[argv.index('--output-junit') + 1])
+                    xml.write_text('<testsuite><testcase name="first" time="0"/>'
+                                   '<testcase name="second" time="0"/></testsuite>')
+                    return SimpleNamespace(returncode=0)
+                with patch.object(runtime, 'command', side_effect=command), contextlib.redirect_stdout(io.StringIO()):
+                    runtime._execute_stage(SimpleNamespace(metadata=Path('/metadata')), selection,
+                        {'LEMO_IT_SHARED_SOCKET': '/run-local/fixture'}, 'it', share_it=False)
+                self.assertEqual([r['status'] for r in runtime.report['results']], ['passed', 'passed'])
 
     def test_execution_stops_after_interruption_instead_of_starting_later_layers(self):
         runtime = runner.Runner(runner.ROOT, runner.parser().parse_args(['--suite', 'all']))
@@ -1613,7 +1638,7 @@ class Contracts(unittest.TestCase):
                      'properties': [{'name': 'LABELS', 'value': labels}]}
             with self.subTest(tier=tier), self.assertRaisesRegex(runner.EnvironmentError, framework):
                 runner.validate_registration([entry], ['new_contract'], 4)
-            if tier == 'e2e':
+            if tier in ('e2e', 'check'):
                 entry['command'].append(str(runner.ROOT / 'scripts/run_e2e_pytest.py'))
             else:
                 labels.append('googletest')

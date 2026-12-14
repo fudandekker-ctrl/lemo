@@ -1157,24 +1157,28 @@ void full_overwrite_contract(const fs::path &root) {
     };
     const auto [append, original] = prepare("append-original", false, 1);
     const auto base = client.commit(append);
+    const auto original_files = read_files("original-before-overwrite", base.revision);
+    check(original_files.size()==1 && fingerprint_local_file(original_files[0]).sha256==original.sha256,
+          "original snapshot must publish exactly the selected original bytes");
     const auto [stale, discarded] = prepare("stale-overwrite", true, 2);
     const auto [overwrite, replacement] = prepare("replace-table", true, 3);
     const auto replaced = client.commit(overwrite);
     check(replaced.revision == base.revision + 1, "full overwrite did not advance one revision");
-    check(read_files("replaced", 0) == std::vector{replacement.path},
+    const auto replaced_files = read_files("replaced", 0);
+    check(replaced_files.size()==1 && fingerprint_local_file(replaced_files[0]).sha256==replacement.sha256,
           "full overwrite did not replace the live files");
-    check(read_files("original-snapshot", base.revision) == std::vector{original.path},
+    check(read_files("original-snapshot", base.revision) == original_files,
           "full overwrite changed the old snapshot");
     rejects(MetadataErrorCode::Conflict, [&] { client.commit(stale); });
     client.abort(stale);
-    check(read_files("after-stale-overwrite", 0) == std::vector{replacement.path},
+    check(read_files("after-stale-overwrite", 0) == replaced_files,
           "stale full overwrite changed the published files");
 
     const auto [clear, empty_file] = prepare("clear-table", true, std::nullopt);
     const auto cleared = client.commit(clear);
     const auto live = read_files("cleared", 0);
     check(cleared.revision == replaced.revision + 1 &&
-          (live.empty() || (empty_file.rows == 0 && live == std::vector{empty_file.path})),
+          (live.empty() || (empty_file.rows == 0 && live.size()==1 && fingerprint_local_file(live[0]).sha256==empty_file.sha256)),
           "zero-row full overwrite retained live data");
     check(client.commit(overwrite).metadata == replaced.metadata &&
           client.commit(clear).metadata == cleared.metadata && client.describe_table(table).metadata == cleared.metadata,
@@ -1763,8 +1767,10 @@ int main(int argc, char **argv) {
             const Schema decimal_schema{{7, "amount", {TypeKind::Decimal, 38, 6}, true}};
             const MetadataTable decimal_table{"local", "types", "decimal"};
             const auto decimal_read = c.create(decimal_table, "create-decimal", decimal_schema);
-            check(decimal_read.schema == decimal_schema,
-                  "Iceberg DECIMAL precision/scale changed");
+            // Fixed Iceberg TableMetadata::Make assigns fresh column IDs from 1.
+            const Schema published_decimal_schema{{1, "amount", {TypeKind::Decimal, 38, 6}, true}};
+            check(decimal_read.schema == published_decimal_schema,
+                  "Iceberg fresh field identity changed DECIMAL precision/scale or nullability");
             check(c.describe_table_version(decimal_table, decimal_read.metadata).table.schema == decimal_read.schema,
                   "versioned DECIMAL description changed");
             const auto external_root = root / "external-source";

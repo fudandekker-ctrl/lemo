@@ -150,6 +150,7 @@ protected:
         for (size_t index = 0; index < task.inputs.size(); ++index) if (task.inputs[index].producer) {
             std::string hash;
             request.files[index] = outputs->input(*task.inputs[index].producer, &hash);
+            request.spec.inputs[index].bytes = request.files[index].bytes;
             request.input_sha256.emplace(static_cast<uint32_t>(index), std::move(hash));
         }
         return request;
@@ -170,7 +171,10 @@ protected:
         if (running.wait_for(5s) != std::future_status::ready)
             throw std::runtime_error("DAG UT event pump deadline");
         cancel.armed = false;
-        running.get();
+        try { running.get(); } catch (const std::exception &error) {
+            std::cerr << "DAG execution failure: " << error.what() << '\n';
+            throw;
+        }
     }
     const SelectedStageOutput &selection(uint32_t stage, uint32_t task) const {
         const auto *value = outputs->find(stage, task);

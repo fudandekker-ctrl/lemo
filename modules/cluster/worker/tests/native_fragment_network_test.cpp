@@ -56,7 +56,9 @@ std::string diagnostic_line(const fs::path &root,const TaskIdentity &identity) {
 }
 template<class Error,class F> void rejects(F action,const char *expected) {
     try {action();}
-    catch(const Error &error) {require(std::string(error.what())==expected,"action rejected for an unexpected reason");return;}
+    catch(const Error &error) {const std::string message = error.what();
+        if (message != expected && message.rfind(std::string(expected) + " [artifact_download ", 0) != 0)
+            throw std::runtime_error(std::string("expected: ") + expected + "; actual: " + error.what());return;}
     throw std::runtime_error("invalid action accepted");
 }
 template<class F> void rejects_rpc(F action,const char *expected) {

@@ -1,4 +1,6 @@
 #include "gtest_runner.hpp"
+#include "lemo/catalyst/plans/logical/data_frame_drop_columns.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with

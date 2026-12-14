@@ -121,7 +121,7 @@ void actual_string_collations(d::DuckDB &database) {
                 auto output=planning_node<c::Alias>(candidate,"matched");
                 auto project=planning_node<c::Project>(c::Project::ProjectList{output},input.relation);
                 auto prepared=planning_cast<const c::Project>(rule->apply(project));
-                auto alias=planning_cast<const c::Alias>(prepared->project_list().at(0));
+                auto alias=planning_cast<const c::Alias>(prepared->project_list()[0]);
                 auto bound=planning_cast<const c::BinaryComparison>(alias->child());
                 check(bound && bound->binding_matches_input() && bound->check_input_data_types().is_success(),"real CollationTypeCasts produces native comparison binding");
                 check(alias->expr_id()==output->expr_id() && bound->left()==input.left && bound->right()==input.right,

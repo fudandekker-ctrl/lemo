@@ -152,7 +152,7 @@ TEST(CatalystPartitioning, MissingConstructionInputsRejectBeforeMetadataPublicat
         EXPECT_THROW(make_partitionings({c::PartitioningPtr{}}), std::invalid_argument);
         EXPECT_THROW(make_hash({c::Expression::Ptr{}}, 2), std::invalid_argument);
         EXPECT_THROW(make_clustered({c::Expression::Ptr{}}), std::invalid_argument);
-        EXPECT_THROW(planning_node<c::RangePartitioning>(c::SortOrder::Ordering{c::SortOrder::Ptr{}}, 2),
+        EXPECT_THROW(planning_node<c::RangePartitioning>(c::SortOrder::Ordering{c::PlanningBorrow<const c::SortOrder>{}}, 2),
                      std::invalid_argument);
         EXPECT_EQ(make_spec(hash, clustered)->num_partitions(), 2);
         EXPECT_EQ(make_partitionings({hash})->num_partitions(), 2);

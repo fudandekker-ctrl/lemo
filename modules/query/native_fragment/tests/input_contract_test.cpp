@@ -42,7 +42,7 @@ protected:
 
     NativeFragmentInputs() { lemo::register_native_fragment_source(connection_,source_); }
     lemo::NativeLogicalPlan plan(bool repeated=false) {
-        d::Parser parser(connection_.context->GetParserOptions());
+        d::Parser parser(*connection_.context);
         parser.ParseQuery(repeated ?
             "SELECT k FROM lemo_fragment_input_1() UNION ALL SELECT k FROM lemo_fragment_input_1()" :
             "SELECT k FROM lemo_fragment_input_1()");
@@ -117,7 +117,7 @@ TEST_F(NativeFragmentInputs, RejectsMissingRootAndInconsistentOwnedSignature) {
 }
 
 TEST_F(NativeFragmentInputs, RestoreRejectsUnsupportedCapabilityClaimsBeforeRebinding) {
-    d::Parser parser(connection_.context->GetParserOptions());
+    d::Parser parser(*connection_.context);
     parser.ParseQuery("SELECT 42::BIGINT AS k");
     auto owned = lemo::test::bind_fragment(connection_, std::move(parser.statements.at(0)));
     const auto original = lemo::serialize_native_fragment(connection_, owned);
@@ -452,9 +452,9 @@ TEST_F(NativeFragmentInputs, RankFactoryRefusesMissingSourcesWidthsAndInvalidNti
     rejects([&] { (void)lemo::native_rank_plan(connection_, local, {data}); }, "global rank local data width");
 }
 
-lemo::NativeLogicalPlan bind_contract(d::Connection &connection, const std::string &sql) {
-    d::Parser parser(connection.context->GetParserOptions()); parser.ParseQuery(sql);
-    return lemo::test::bind_fragment(connection, std::move(parser.statements.at(0)));
+lemo::NativeLogicalPlan bind_contract(d::Connection &connection, const std::string &sql, bool optimize = true) {
+    d::Parser parser(*connection.context); parser.ParseQuery(sql);
+    return lemo::test::bind_fragment(connection, std::move(parser.statements.at(0)), optimize);
 }
 lemo::Schema contract_output(const lemo::NativeLogicalPlan &owned, const lemo::NativeFragment &compiled) {
     auto output = lemo::native_intermediate_schema(owned.types);
@@ -506,7 +506,7 @@ TEST_F(NativeFragmentInputs, RangeRouteSeparatesNativeBoundsFromStoredBucket) {
     auto contract = range_contract(lemo::NativeRangeRole::Route);
     contract.bounds_port = 7; contract.bucket_column = 1;
     auto owned = bind_contract(connection_,
-        "SELECT d.k,b.lo,b.hi FROM lemo_fragment_input_1() d CROSS JOIN lemo_fragment_input_7() b");
+        "SELECT d.k,b.lo,b.hi FROM lemo_fragment_input_1() d CROSS JOIN lemo_fragment_input_7() b", false);
     const auto compiled = lemo::serialize_native_range_fragment(connection_, owned, contract);
     const lemo::Schema storage{{1, "k", {lemo::TypeKind::BigInt}, true}, {2, "bucket", {lemo::TypeKind::BigInt}, false}};
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {task_source(), bounds}, storage);
@@ -518,7 +518,7 @@ TEST_F(NativeFragmentInputs, RangeRouteSeparatesNativeBoundsFromStoredBucket) {
     EXPECT_EQ(restored.types[1], d::LogicalType::BIGINT);
     EXPECT_EQ(restored.types[2], d::LogicalType::BIGINT);
     auto computed_bounds = bind_contract(connection_,
-        "SELECT d.k,b.lo+1 AS lo,b.hi FROM lemo_fragment_input_1() d CROSS JOIN lemo_fragment_input_7() b");
+        "SELECT d.k,b.lo+1 AS lo,b.hi FROM lemo_fragment_input_1() d CROSS JOIN lemo_fragment_input_7() b", false);
     rejects([&] { (void)lemo::serialize_native_range_fragment(connection_, computed_bounds, contract); },
         "native range direct bounds output");
 }
@@ -530,7 +530,7 @@ TEST_F(NativeFragmentInputs, RangeSortKeepsBucketInternalAndProvesOutputOrdering
     auto contract = range_contract(lemo::NativeRangeRole::Sort);
     contract.data_port = 10; contract.bucket_column = 1; contract.output_keys = contract.keys;
     auto owned = bind_contract(connection_,
-        "SELECT k FROM (SELECT * FROM lemo_fragment_input_10() ORDER BY k ASC NULLS LAST) q");
+        "SELECT k FROM (SELECT * FROM lemo_fragment_input_10() ORDER BY k ASC NULLS LAST) q", false);
     const auto compiled = lemo::serialize_native_range_fragment(connection_, owned, contract);
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {data}, contract_output(owned, compiled));
     ASSERT_TRUE(finalized);
@@ -698,7 +698,7 @@ TEST_F(NativeFragmentInputs, PartialAggregateClassificationRequiresOneCompleteNa
     ASSERT_EQ(aggregate->expressions.size(), 1U);
     EXPECT_TRUE(lemo::native_partial_aggregate(*aggregate));
     const auto original_sets = aggregate->grouping_sets;
-    aggregate->grouping_sets = {{}, {0}};
+    aggregate->grouping_sets = {{}, {d::ProjectionIndex(0)}};
     EXPECT_FALSE(lemo::native_partial_aggregate(*aggregate));
     aggregate->grouping_sets = {{}};
     EXPECT_FALSE(lemo::native_partial_aggregate(*aggregate));
@@ -783,7 +783,7 @@ TEST_F(NativeFragmentInputs, FullOuterNumberingRequiresCanonicalBuiltinAndComple
     auto output = contract_output(owned, compiled); output[1].nullable = false;
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {task_source()}, output);
     ASSERT_TRUE(finalized);
-    EXPECT_EQ(finalized->fragment().full_outer_stage, 1U);
+    EXPECT_EQ(finalized->fragment().format_version, 95U);
     EXPECT_EQ(finalized->fragment().partitioning.scope, lemo::NativePartitionScope::Single);
     for (unsigned replay = 0; replay != 2; ++replay) {
         auto restored = lemo::restore_native_task_plan(connection_, finalized->fragment());
@@ -817,7 +817,7 @@ TEST_F(NativeFragmentInputs, FullOuterMatchSetRequiresActualIdentityFilterAndSin
     auto output = contract_output(owned, compiled); output[0].nullable = false;
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {task_source()}, output);
     ASSERT_TRUE(finalized);
-    EXPECT_EQ(finalized->fragment().full_outer_stage, 2U);
+    EXPECT_EQ(finalized->fragment().format_version, 96U);
     EXPECT_EQ(finalized->fragment().partitioning.scope, lemo::NativePartitionScope::Single);
     EXPECT_NO_THROW(lemo::restore_native_task_plan(connection_, finalized->fragment()));
     rejects([&] { (void)lemo::serialize_native_full_outer_stage_fragment(connection_, owned, 1); },
@@ -866,7 +866,7 @@ TEST_F(NativeFragmentInputs, ExpandRequiresSealedOrdinalsAndActualPrivateBuiltin
     const auto compiled = lemo::serialize_native_expand_fragment(connection_, owned);
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {task_source()}, contract_output(owned, compiled));
     ASSERT_TRUE(finalized);
-    EXPECT_TRUE(finalized->fragment().expand);
+    EXPECT_EQ(finalized->fragment().format_version, 82U);
     EXPECT_EQ(finalized->fragment().partitioning.scope, lemo::NativePartitionScope::RowLocal);
     const auto restored = lemo::restore_native_task_plan(connection_, finalized->fragment());
     EXPECT_EQ(restored.types, owned.types);
@@ -922,7 +922,7 @@ TEST_F(NativeFragmentInputs, ReplicationRequiresNativeRangeEndpointsAndCapturedP
     const auto compiled = lemo::serialize_native_replicate_rows_fragment(connection_, owned);
     const auto finalized = lemo::finalize_native_task_fragment(compiled, {task_source()}, contract_output(owned, compiled));
     ASSERT_TRUE(finalized);
-    EXPECT_TRUE(finalized->fragment().replicate_rows);
+    EXPECT_EQ(finalized->fragment().format_version, 94U);
     EXPECT_EQ(finalized->fragment().partitioning.scope, lemo::NativePartitionScope::RowLocal);
     EXPECT_NO_THROW(lemo::restore_native_task_plan(connection_, finalized->fragment()));
     auto &seed = *owned.root->children[0]->children[0]->children[0];

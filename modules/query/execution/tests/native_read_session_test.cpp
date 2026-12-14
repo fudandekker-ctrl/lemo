@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/replace_table_exec.hpp"
@@ -17,6 +18,7 @@
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "gtest_runner.hpp"
+#include "lemo/catalyst/plans/logical/v2_control_commands.hpp"
 #include "lemo/cli/metadata_view_command_host.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
@@ -883,10 +885,12 @@ void registered_cache_and_write_callback(const Directory &directory) {
     check(cached_level && (*cached_level)->equals(*level) && manager->cached_data().size() == 1 &&
         manager->cached_data()[0] == replacement, "rename callback returns actual cached storage level and removes only matched table entry");
     const auto derived = make<c::Project>(c::Project::ProjectList{
-        make<c::Alias>(cached_source->output()[0], "derived_key")}, cached_source);
+        make<c::Alias>(bind_native_binary_arithmetic(*owner.connection.get(), make<c::Add>(
+            cached_source->output()[0], make<c::Literal>(d::Value::BIGINT(1)))), "derived_key")}, cached_source);
     manager->cache_query(session, derived, std::optional<std::string>{"derived-cache"}, level);
     check(manager->cached_data().size() == 2 && manager->lookup_cached_data(session, derived),
         "native derived plan is registered independently of its uncached source");
+    check(!manager->lookup_cached_data(session, cached_source), "computed derived cache is not a direct source cache entry");
     host->reset();
     const auto derived_level = cached_rename->invalidate_cache()->apply();
     check(!derived_level && manager->cached_data().size() == 1 && manager->cached_data()[0] == replacement,

@@ -19,7 +19,7 @@ protected:
     std::shared_ptr<const lemo::TaskComputationBase> computation() {
         const lemo::NativeTaskSource source{1, "sealed-compute-source@3", {{41, "k", {lemo::TypeKind::BigInt}, true}}};
         lemo::register_native_fragment_source(connection_, lemo::native_source_definition(source));
-        d::Parser parser(connection_.context->GetParserOptions());
+        d::Parser parser(*connection_.context);
         parser.ParseQuery("SELECT k FROM lemo_fragment_input_1()");
         auto plan = lemo::test::bind_fragment(connection_, std::move(parser.statements[0]));
         return lemo::finalize_native_task_fragment(lemo::serialize_native_fragment(connection_, plan), {source}, schema_);

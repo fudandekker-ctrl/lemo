@@ -29,7 +29,7 @@ CompletionInput completion_input(bool with_metrics=true) {
         d::Connection connection(database);
         NativeTaskSource source{1,"metrics-contract-input",{{1,"k",{TypeKind::BigInt},true}}};
         register_native_fragment_source(connection,native_source_definition(source));
-        d::Parser parser(connection.context->GetParserOptions());
+        d::Parser parser(*connection.context);
         parser.ParseQuery("SELECT k FROM lemo_fragment_input_1()");
         auto owned=test::bind_fragment(connection,std::move(parser.statements.at(0)));
         if (with_metrics) for (unsigned i=0;i<2;++i) {
@@ -60,9 +60,11 @@ TEST(MetricsCompletionContract, NoMetricsStillValidateTaskAndReceipt) {
     e::MetricsCompletion gate;
     EXPECT_FALSE(gate.prepare(input.spec,input.result,true));
     auto wrong=input.result; ++wrong.identity.attempt_id;
-    EXPECT_THROW(gate.prepare(input.spec,wrong,true),std::invalid_argument);
+    try { gate.prepare(input.spec,wrong,true); FAIL() << "foreign receipt accepted"; }
+    catch (const std::runtime_error &error) { EXPECT_STREQ(error.what(), "task protocol: result identity mismatch"); }
     wrong=input.result; wrong.outputs.clear();
-    EXPECT_THROW(gate.prepare(input.spec,wrong,false),std::invalid_argument);
+    try { gate.prepare(input.spec,wrong,false); FAIL() << "incomplete receipt accepted"; }
+    catch (const std::runtime_error &error) { EXPECT_STREQ(error.what(), "task protocol: incomplete result ports/partitions"); }
     EXPECT_FALSE(gate.prepare(input.spec,input.result,false));
 }
 

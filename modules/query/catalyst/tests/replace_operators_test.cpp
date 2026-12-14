@@ -286,11 +286,16 @@ void all_rules(const Backend &backend, d::Connection &connection) {
     auto distinct_e = make<Except>(l, r, false);
     auto distinct_i = make<Intersect>(l, r, false);
     check(make<RewriteExceptAll>(backend)->apply(distinct_e) == distinct_e && make<RewriteIntersectAll>(backend)->apply(distinct_i) == distinct_i, "ALL rules leave DISTINCT variants alone");
-    for (auto type : {d::LogicalType::LIST(d::LogicalType::INTEGER), d::LogicalType(d::LogicalType::UUID)}) {
+    for (auto type : {d::LogicalType::LIST(d::LogicalType::INTEGER), d::LogicalType(d::LogicalType::INTERVAL)}) {
         auto x = relation({attr("x", type)}), y = relation({attr("y", type)});
         rejects([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(x, y, true)); }, "unqualified ALL key domain explicitly rejected");
         rejects([&] { make<RewriteIntersectAll>(backend)->apply(make<Intersect>(x, y, true)); }, "unqualified INTERSECT ALL domain explicitly rejected");
     }
+    auto uuid_left = relation({attr("uuid_left", d::LogicalType::UUID)});
+    auto uuid_right = relation({attr("uuid_right", d::LogicalType::UUID)});
+    check(make<RewriteExceptAll>(backend)->apply(make<Except>(uuid_left, uuid_right, true))->resolved() &&
+          make<RewriteIntersectAll>(backend)->apply(make<Intersect>(uuid_left, uuid_right, true))->resolved(),
+          "qualified UUID keys use the native scalar grouping domain");
     rejects<std::logic_error>([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(l, relation({c}), true)); }, "ALL width mismatch rejected");
     rejects([&] { make<RewriteIntersectAll>(backend)->apply(make<Intersect>(l, l, true)); }, "ALL requires deduplicated input identities");
     rejects([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(l, relation({c, attr("big", d::LogicalType::BIGINT)}), true)); }, "ALL requires analyzed type alignment");

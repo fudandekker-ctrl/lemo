@@ -284,8 +284,11 @@ void basic_limit_planning(d::Connection &con) {
     fallback = planning_cast<const e::GlobalLimitExec>(one(planning_node<c::Offset>(integer(2), plain_global)));
     check(fallback && fallback->limit() == -1, "Offset over unpaired GlobalLimit remains an individual Offset");
     deferred_child(fallback->child(), plain_global);
+    auto pg_count = planning_node<c::Literal>(d::Value::BIGINT(3));
+    check(planning_cast<const e::LocalLimitExec>(one(planning_node<c::LocalLimit>(pg_count, relation)))->limit() == 3,
+        "in-range PG BIGINT count uses the existing physical count contract");
     const c::Expression::Children non_integer_literals{
-        planning_node<c::Literal>(d::Value::BIGINT(3)),
+        planning_node<c::Literal>(d::Value::BIGINT(std::numeric_limits<int64_t>::max())),
         planning_node<c::Literal>(d::Value::DOUBLE(3)),
         planning_node<c::Literal>(d::Value::SMALLINT(3)),
         planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER)),
@@ -294,7 +297,7 @@ void basic_limit_planning(d::Connection &con) {
         check(basic->apply(planning_node<c::LocalLimit>(expression, relation)).empty() &&
             basic->apply(planning_node<c::GlobalLimit>(expression, relation)).empty() &&
             basic->apply(planning_node<c::Offset>(expression, relation)).empty(),
-            "only non-NULL INTEGER Literal matches; no cast, fold/eval or implicit single-partition fallback");
+            "only qualified physical INTEGER or in-range nonnegative BIGINT literals match; no cast or implicit fallback");
         auto invalid_inner_offset = planning_node<c::Offset>(expression, planning_node<c::LocalLimit>(integer(5), relation));
         fallback = planning_cast<const e::GlobalLimitExec>(one(planning_node<c::GlobalLimit>(integer(3), invalid_inner_offset)));
         check(fallback && fallback->limit() == 3 && fallback->offset() == 0, "nonliteral composite field preserves single-node fallback");

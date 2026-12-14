@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "lemo/cli/native_shuffle_map_sizes.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "../../../../tests/native_task_plan_fixture.hpp"
 #include "../../../../tests/selected_output_fixture.hpp"
 #include <iostream>

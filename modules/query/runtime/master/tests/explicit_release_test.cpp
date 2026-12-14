@@ -116,21 +116,35 @@ public:
             "query did not enter cancellable planning");
     }
     Reply release(const std::string &id, int timeout_ms = 10000) {
-        grpc::ClientContext context;
-        context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(timeout_ms));
-        wire::QueryId request; request.set_request_id(id);
-        Reply reply;
-        reply.status = wire::Cluster::NewStub(channel)->ReleaseQuery(&context, request, &reply.ack);
-        return reply;
+        const auto deadline = std::chrono::system_clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            grpc::ClientContext context;
+            context.set_deadline(deadline);
+            wire::QueryId request; request.set_request_id(id);
+            Reply reply;
+            reply.status = wire::Cluster::NewStub(channel)->ReleaseQuery(&context, request, &reply.ack);
+            // Registry contention is independent of cleanup queue capacity. Retry
+            // only that pre-admission rejection, within the original RPC budget.
+            if (reply.status.error_code() != grpc::StatusCode::RESOURCE_EXHAUSTED ||
+                reply.status.error_message() != "query release registry busy; retry the same query" ||
+                std::chrono::system_clock::now() >= deadline) return reply;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
+
     size_t start(const std::string &id, int timeout_ms = 10000) {
         calls.push_back(std::async(std::launch::async, [this, id, timeout_ms] { return release(id, timeout_ms); }));
         return calls.size() - 1;
     }
     void block_release(const std::string &id, int timeout_ms = 10000) {
         gates.push_back(std::make_unique<FileGate>(session / id / "stage-statistics.txt"));
-        start(id, timeout_ms);
+        const auto call = start(id, timeout_ms);
         eventually([&] {
+            if (calls[call].wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+                const auto reply = calls[call].get();
+                throw std::runtime_error("release completed before FIFO gate: " +
+                    std::to_string(reply.status.error_code()) + " " + reply.status.error_message());
+            }
             try { (void)ClusterClient(endpoint, 1000).query_status(id); return false; }
             catch (const std::exception &error) {
                 return std::string(error.what()).find("query result release requested") != std::string::npos;
@@ -168,7 +182,9 @@ void isolation_and_admission(const fs::path &root) {
         "queued release did not retain its deferred reply");
     for (unsigned i = 0; i < 63; ++i) host.start(queued);
     eventually([&] {
-        return host.release(queued, 50).status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED;
+        const auto reply = host.release(queued, 50);
+        return reply.status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED &&
+            reply.status.error_message() == "query release cleanup queue full; retry the same query";
     }, "cleanup admission did not reject a full queue");
     check(host.release(queued, 200).status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED,
         "full cleanup queue did not preserve retryable rejection");

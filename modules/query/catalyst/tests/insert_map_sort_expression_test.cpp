@@ -232,7 +232,7 @@ void recursion_contracts(const MapSortBackend &backend) {
     check(keys && keys->child() == nested_map && values && planning_cast<const MapValues>(values->argument()), "nested MAP values rebuilt through MapKeys/MapValues and lexical array transform");
     auto lambda = planning_cast<const LambdaFunction>(values->function());
     auto body = planning_cast<const SortMarker>(lambda->function());
-    check(body && body->child() == lambda->arguments().at(0), "nested MAP sort references the declared lexical variable");
+    check(body && body->child() == lambda->arguments()[0], "nested MAP sort references the declared lexical variable");
     const auto structure_type = d::LogicalType::STRUCT({{"m", map_type()}, {"i", d::LogicalType::INTEGER}});
     auto structure = attribute(structure_type);
     auto guarded = planning_cast<const If>(InsertMapSortExpression::insert_map_sort_recursively(structure, backend));

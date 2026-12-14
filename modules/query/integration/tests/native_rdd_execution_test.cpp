@@ -539,7 +539,7 @@ void bad_external_contract(Borrow<e::SQLPlanningRDD> wrapper) {
 // A prepared-PP/EP contract fixture, deliberately bypassing Analyzer for the
 // Union and its consumers. Analyzer may renew duplicate ExprIds; this case must
 // exercise the real same-id common slots at the CLI cutoff itself.
-void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fixed) {
+void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fixed, const fs::path &input_root) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &access) {
@@ -569,8 +569,8 @@ void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fix
     auto common_ep=lower_native_rdd_execution(common_wrapper,{p::PlanId(280),0},p::SessionId(281));
     check(common_ep.result.columns.size()==2 && common_ep.result.columns[0].value!=common_ep.result.columns[1].value,
         "Union common positions collapsed before the upper consumer");
-    const auto input="read_parquet(["+sql_string((directory.path/"a.parquet").string())+","+
-        sql_string((directory.path/"b.parquet").string())+","+sql_string((directory.path/"a.parquet").string())+"])";
+    const auto input="read_parquet(["+sql_string((input_root/"a.parquet").string())+","+
+        sql_string((input_root/"b.parquet").string())+","+sql_string((input_root/"a.parquet").string())+"])";
     auto expected=[&](const std::string &sql) {
         auto result=session->connection()->Query(sql);if(result->HasError())result->ThrowError();
         Rows rows;
@@ -1847,7 +1847,7 @@ TableDefinition prepare_rdd_source_inputs(DuckDBExecutor &writer,const fs::path 
 void run_rdd_source_case(const Directory &work,const TableDefinition &fixed,const fs::path &inputs,const std::string &mode) {
     if(mode=="--sampling") sample_composition(work,fixed,inputs);
     else if(mode=="--composition") {
-        union_cutoff_ordinals(work,fixed);
+        union_cutoff_ordinals(work,fixed,inputs);
         basic_composition(work,fixed);
         cartesian_partition_pairs(work,fixed);
         cartesian_conditions(work);
@@ -1943,7 +1943,7 @@ int main(int argc, char **argv) {
             if (mode == "--sampling") {
                 sample_composition(directory,fixed,directory.path);
             } else if (mode == "--composition") {
-                union_cutoff_ordinals(directory,fixed);
+                union_cutoff_ordinals(directory,fixed,directory.path);
                 basic_composition(directory,fixed);
                 cartesian_partition_pairs(directory,fixed);
                 cartesian_conditions(directory);

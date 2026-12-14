@@ -56,7 +56,15 @@ TEST(NativeBoundaryBuffers, ReusedWrappersRetainBorrowedStructLeaves) {
 }
 
 TEST(NativeBoundaryBuffers, ParentNullMaskPreservesSourceLeavesAndPrivateVerification) {
-    auto input = struct_batch(11);
+    const auto type = d::LogicalType::STRUCT({{"k", d::LogicalType::BIGINT}, {"payload", d::LogicalType::BIGINT}});
+    auto input = d::make_uniq<d::DataChunk>();
+    input->Initialize(d::Allocator::DefaultAllocator(), {type});
+    input->SetChildCardinality(3);
+    for (d::idx_t row = 0; row < 3; ++row) {
+        auto &fields = d::StructVector::GetEntries(input->data[0]);
+        fields[0].SetValue(row, d::Value::BIGINT(11 + row));
+        fields[1].SetValue(row, d::Value::BIGINT(22 + row));
+    }
     auto &children = d::StructVector::GetEntries(input->data[0]);
     d::FlatVector::ValidityMutable(input->data[0]).SetInvalid(0);
     d::FlatVector::ValidityMutable(input->data[0]).SetInvalid(1);
@@ -67,17 +75,17 @@ TEST(NativeBoundaryBuffers, ParentNullMaskPreservesSourceLeavesAndPrivateVerific
     EXPECT_EQ(values[0], values[1]);
     EXPECT_EQ(children[0].GetValue(0).GetValue<int64_t>(), 11);
     EXPECT_EQ(children[0].GetValue(1).GetValue<int64_t>(), 12);
-    EXPECT_EQ(children[1].GetValue(1).GetValue<double>(), 11.5);
-    EXPECT_THROW(lemo::decode_native_boundary(*wire, {struct_type()}), std::invalid_argument);
-    lemo::NativeBoundaryDecoder unverified({struct_type()}, {0}, {});
+    EXPECT_EQ(children[1].GetValue(1).GetValue<int64_t>(), 23);
+    EXPECT_THROW(lemo::decode_native_boundary(*wire, {type}), std::invalid_argument);
+    lemo::NativeBoundaryDecoder unverified({type}, {0}, {});
     EXPECT_THROW(unverified.decode(*wire), std::invalid_argument);
-    lemo::NativeBoundaryDecoder verified({struct_type()}, {0}, {lemo::native_boundary_metadata({struct_type()})});
+    lemo::NativeBoundaryDecoder verified({type}, {0}, {lemo::native_boundary_metadata({type})});
     const auto decoded = verified.decode(*wire);
     EXPECT_TRUE(decoded->GetValue(0, 0).IsNull());
     EXPECT_TRUE(decoded->GetValue(0, 1).IsNull());
     EXPECT_FALSE(decoded->GetValue(0, 2).IsNull());
     EXPECT_EQ(d::StructVector::GetEntries(decoded->data[0])[0].GetValue(2).GetValue<int64_t>(), 13);
-    d::DataChunk empty; empty.Initialize(d::Allocator::DefaultAllocator(), {struct_type()}); empty.SetChildCardinality(0);
+    d::DataChunk empty; empty.Initialize(d::Allocator::DefaultAllocator(), {type}); empty.SetChildCardinality(0);
     const auto empty_wire = lemo::encode_native_boundary(empty);
     EXPECT_EQ(verified.decode(*empty_wire)->size(), 0U);
 }
