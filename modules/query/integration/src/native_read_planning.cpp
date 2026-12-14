@@ -53,6 +53,7 @@
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/common/cancelled.hpp"
+#include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/native_subquery_result.hpp"
@@ -143,8 +144,24 @@ void emit_rule_executor_trace(const catalyst::RuleExecutorTrace::Record &value) 
                 .field(failed_keys[i], value.counters[i].failed);
     });
 }
-catalyst::RuleExecutorTrace::Scope observe_rule_executor_trace() {
-    return catalyst::RuleExecutorTrace::Scope(lemo_query_trace_enabled() ? &emit_rule_executor_trace : nullptr);
+void emit_optimizer_assembly_trace(const catalyst::OptimizerAssemblyTrace::Record &value) noexcept {
+    log_planning_decision("catalyst", "optimizer_assembly_timing", [&](LogRecord &record) {
+        record.field("begin_steady_ns", value.begin_steady_ns).field("begin_unix_ns", value.begin_unix_ns)
+            .field("duration_ns", value.duration_ns).field("completed", uint64_t(value.completed))
+            .field("services_calls", value.services.calls).field("services_ns", value.services.ns)
+            .field("services_failed", value.services.failed)
+            .field("values_expression_calls", value.values_expression.calls)
+            .field("values_expression_ns", value.values_expression.ns)
+            .field("values_expression_failed", value.values_expression.failed);
+    });
+}
+struct NativeRuleTraceScope {
+    const bool enabled=lemo_query_trace_enabled();
+    catalyst::RuleExecutorTrace::Scope rules{enabled ? &emit_rule_executor_trace : nullptr};
+    catalyst::OptimizerAssemblyTrace::Scope assembly{enabled ? &emit_optimizer_assembly_trace : nullptr};
+};
+NativeRuleTraceScope observe_rule_executor_trace() {
+    return NativeRuleTraceScope{};
 }
 
 namespace c = catalyst;

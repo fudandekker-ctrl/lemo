@@ -1,3 +1,4 @@
+#include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
 #include "gtest_runner.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -870,6 +871,52 @@ TEST(Rules, TraceSeparatesExecutionComparisonAndValidationWithoutChangingFailure
     EXPECT_EQ(records[1].counters[2].failed, 0U);
     EXPECT_EQ(records[2].counters[0].failed, 1U);
     for (const auto &record : records) EXPECT_EQ(record.executor, "TestExecutor");
+}
+
+namespace {
+thread_local std::vector<OptimizerAssemblyTrace::Record> *assembly_records=nullptr;
+void collect_assembly(const OptimizerAssemblyTrace::Record &record) noexcept {
+    try { if (assembly_records) assembly_records->push_back(record); } catch (...) {}
+}
+}
+TEST(Rules, AssemblyTracePreservesDisabledNestedAndExceptionalCalls) {
+    std::vector<OptimizerAssemblyTrace::Record> records;
+    auto *previous=assembly_records;assembly_records=&records;
+    struct Restore {
+        std::vector<OptimizerAssemblyTrace::Record> *previous;
+        ~Restore() { assembly_records=previous; }
+    } restore{previous};
+    int calls=0;
+    EXPECT_EQ(OptimizerAssemblyTrace::services([&] { ++calls;return 1; }),1);
+    EXPECT_TRUE(records.empty());
+    {
+        OptimizerAssemblyTrace::Scope scope(&collect_assembly);
+        {
+            OptimizerAssemblyTrace outer;
+            EXPECT_EQ(OptimizerAssemblyTrace::services([&] {
+                ++calls;
+                return OptimizerAssemblyTrace::values_expression([] { return 2; });
+            }),2);
+            {
+                OptimizerAssemblyTrace::Scope disabled(nullptr);
+                OptimizerAssemblyTrace silent;
+                EXPECT_EQ(OptimizerAssemblyTrace::services([&] { ++calls;return 3; }),3);
+            }
+            EXPECT_THROW(( [&] {
+                OptimizerAssemblyTrace inner;
+                OptimizerAssemblyTrace::services([&]() -> int { ++calls;throw std::runtime_error("assembly failure"); });
+            }() ),std::runtime_error);
+            EXPECT_EQ(OptimizerAssemblyTrace::services([&] { ++calls;return 5; }),5);
+        }
+        EXPECT_EQ(OptimizerAssemblyTrace::services([&] { ++calls;return 6; }),6);
+    }
+    EXPECT_EQ(calls,6);
+    ASSERT_EQ(records.size(),2u);
+    EXPECT_FALSE(records[0].completed);
+    EXPECT_EQ(records[0].services.calls,1u);EXPECT_EQ(records[0].services.failed,1u);
+    EXPECT_TRUE(records[1].completed);
+    EXPECT_EQ(records[1].services.calls,2u);EXPECT_EQ(records[1].services.failed,0u);
+    EXPECT_EQ(records[1].values_expression.calls,1u);
 }
 
 int main(int argc, char **argv) {

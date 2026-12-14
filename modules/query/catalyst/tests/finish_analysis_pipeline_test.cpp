@@ -92,10 +92,11 @@ private:mutable PlanningFields<size_t,bool>fields_;
 };
 class Owner final : public Optimizer {
     struct GCArgs{BaseGCArgs base;std::tuple<>fields;};friend struct NodeFactory<Owner>;
-    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog){return {prepare_base(access,catalog),{}};}
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,OptimizerSettings settings={}){return {prepare_base(access,catalog,std::move(settings)),{}};}
 public:
     Owner(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
+    using Optimizer::finish_analysis_batch;
 private:PlanningFields<>fields_;
 };
 class FinishBatch final : public RuleExecutor<LogicalPlan> {
@@ -238,6 +239,66 @@ void handler_ownership(lemo::execution::PlanningHeapHost &heap,const lemo::Nativ
     root={};heap.collect();
     check(observed_destructions==destroyed+1,"hint collaborator released with owning FinishAnalysis");
 }
+void on_demand_batch_guards(const lemo::NativePlanningConnection &connection) {
+    auto manager = make<CatalogManager>(make<Plugin>(), make<Session>(), make<CatalogManagerSettings>());
+    auto unconfigured = make<Owner>(manager);
+    rejects<UnsupportedOptimizerPath>([&] { unconfigured->finish_analysis_batch(); },
+        "missing service context refuses actual Finish Analysis batch assembly");
+    const auto complete = services(connection);
+    const std::vector<std::function<void(FinishAnalysisServices &)>> omissions{
+        [](auto &x) { x.hint_errors={}; }, [](auto &x) { x.map_sort={}; }, [](auto &x) { x.current_time={}; },
+        [](auto &x) { x.special_datetime={}; }, [](auto &x) { x.as_of_join={}; },
+        [](auto &x) { x.inline_tables={}; }, [](auto &x) { x.collation_join={}; }};
+    for (const auto &omit : omissions) {
+        OptimizerServices::Arguments args;
+        args.finish_analysis = complete;
+        omit(args.finish_analysis);
+        OptimizerSettings settings;
+        settings.services = make<OptimizerServices>(std::move(args));
+        auto owner = make<Owner>(manager, std::move(settings));
+        rejects<std::invalid_argument>([&] { owner->finish_analysis_batch(); },
+            "on-demand batch cannot publish an incomplete semantic rule group");
+    }
+}
+void on_demand_batch_ownership(lemo::execution::PlanningHeapHost &heap,
+    const lemo::NativePlanningConnection &connection) {
+    const auto destroyed = observed_destructions.load(), warnings = observed_warnings.load();
+    auto owner_root = heap.export_root([&](PlanningOwnerAccess &) {
+        auto manager = make<CatalogManager>(make<Plugin>(), make<Session>(), make<CatalogManagerSettings>());
+        OptimizerServices::Arguments args;
+        args.finish_analysis = services(connection);
+        args.finish_analysis.hint_errors = make<Handler>(true);
+        OptimizerSettings settings;
+        settings.services = make<OptimizerServices>(std::move(args));
+        return make<Owner>(manager, std::move(settings));
+    });
+    heap.collect();
+    check(observed_destructions == destroyed, "optimizer retains its service context across owner frames");
+    auto rule_root = heap.export_root([&](PlanningOwnerAccess &access) {
+        const auto batch = access.borrow(owner_root)->finish_analysis_batch();
+        check(batch.name == "Finish Analysis" && batch.rules.size() == 1 &&
+            batch.strategy.kind == Optimizer::Strategy::Kind::FixedPoint && batch.strategy.max_iterations == 1,
+            "on-demand access preserves the actual Finish Analysis batch contract");
+        const auto rule = cast<const Optimizer::FinishAnalysis>(batch.rules.at(0));
+        check(bool(rule), "on-demand assembly constructs the complete concrete FinishAnalysis rule");
+        return rule;
+    });
+    owner_root = {};
+    heap.collect();
+    check(observed_destructions == destroyed, "assembled rule retains services after optimizer release");
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        const auto rule = access.borrow(rule_root);
+        nested_context(*rule);
+        FinishAnalysisServices oracle;
+        oracle.inline_tables = make<lemo::NativeInlineTableEvaluator>(connection);
+        time_and_inline(*rule, oracle);
+        rule->apply(make<ResolvedHint>(project({make<Literal>(d::Value::INTEGER(1))}), HintInfo{BROADCAST}));
+    });
+    check(observed_warnings > warnings, "assembled rule uses the retained hint collaborator after collection");
+    rule_root = {};
+    heap.collect();
+    check(observed_destructions == destroyed + 1, "on-demand services are released with their final rule root");
+}
 }
 
 static int run_contract(int scenario) {
@@ -248,6 +309,8 @@ static int run_contract(int scenario) {
         lemo::execution::PlanningHeapHost heap;
         if (scenario == 5) {
             handler_ownership(heap, connection);
+        } else if (scenario == 7) {
+            on_demand_batch_ownership(heap, connection);
         } else {
             heap.invoke([&](PlanningOwnerAccess &) {
                 auto manager = make<CatalogManager>(make<Plugin>(), make<Session>(), make<CatalogManagerSettings>());
@@ -261,6 +324,7 @@ static int run_contract(int scenario) {
                 case 1: introduced_subquery(*rule); break;
                 case 2: time_and_inline(*rule, s); break;
                 case 3: map_and_guards(*owner, s, *rule); break;
+                case 6: on_demand_batch_guards(connection); break;
                 case 4: {
                     auto wrapper = make<SubqueryAlias>("batch", project({make<Literal>(d::Value::INTEGER(1))}));
                     const auto result = make<FinishBatch>(rule)->execute(wrapper);
@@ -320,6 +384,16 @@ TEST(CatalystFinishAnalysisPipeline, HandlerOwnershipAcrossCollection) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(CatalystFinishAnalysisPipeline, OnDemandBatchRejectsMissingServices) {
+    const int status = run_contract(6);
+    if (!HasFailure()) EXPECT_EQ(status, 0);
+}
+
+TEST(CatalystFinishAnalysisPipeline, OnDemandBatchOwnershipAcrossCollection) {
+    const int status = run_contract(7);
+    if (!HasFailure()) EXPECT_EQ(status, 0);
 }
 
 int main(int argc, char **argv) {

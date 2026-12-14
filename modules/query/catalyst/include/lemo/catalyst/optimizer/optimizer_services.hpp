@@ -247,6 +247,12 @@ public:
     OptimizerServices(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+    // Read only this rule group's dependencies into the current owner frame.
+    // The query-owned service graph remains the single owner; no snapshot cache.
+    FinishAnalysisServices finish_analysis() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S18>::read(access, fields_.get<18>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),

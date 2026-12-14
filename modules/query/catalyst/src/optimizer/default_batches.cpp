@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/object_rules.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
 #include "lemo/catalyst/optimizer/finish_analysis.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "lemo/catalyst/optimizer/replace_operators.hpp"
@@ -92,8 +93,10 @@
 
 namespace lemo::catalyst {
 OptimizerServices::Arguments Optimizer::services() const {
-    if (!configuration().services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
-    return configuration().services->values();
+    return OptimizerAssemblyTrace::services([&] {
+        if (!configuration().services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
+        return OptimizerAssemblyTrace::values_expression([&] { return configuration().services->values(); });
+    });
 }
 // Optimizer.scala:98-275. Fully assemble before RuleExecutor executes any rule.
 std::vector<Optimizer::Batch> Optimizer::default_batches() const {
@@ -124,7 +127,7 @@ std::vector<Optimizer::Batch> Optimizer::operator_optimization_batches() const {
         push_extra_predicate_through_join_batch()};
 }
 Optimizer::Batch Optimizer::finish_analysis_batch() const {
-    return {"Finish Analysis", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<FinishAnalysis>::make(access, *this, services().finish_analysis); }()}};
+    return {"Finish Analysis", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<FinishAnalysis>::make(access, *this, service_context()->finish_analysis()); }()}};
 }
 Optimizer::Batch Optimizer::rewrite_with_expression_batch() const {
     return {"Rewrite With expression", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteWithExpression>::make(access, services().with_expression); }()}};

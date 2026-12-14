@@ -200,7 +200,7 @@ master HA、重启后查询接续、流式 Exchange、单实例 Task 固定份�
 | 主题 | 权威文档 |
 |---|---|
 | PG 与 adapter、Portal、权限和取消 | [frontend](frontend.md) |
-| 查询规划的阶段、决策权和交接 | [规划总览](planning.md) |
+| 查询规划的阶段、决策权和交接；规划服务所有权与引用访问 | [规划总览](planning.md)、[服务所有权与访问契约](planning.md#planning-service-ownership) |
 | 字段、Dataset/RDD 与物理属性 | [数据描述与规划分层](data-description.md) |
 | LogicalPlan 到分布式 PhysicalPlan、Stage/Task 的分层与契约 | [分布式物理计划](physical-plan.md) |
 | 调度、状态归属、恢复与 AQE | [master](master.md) |
