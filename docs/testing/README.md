@@ -223,6 +223,8 @@ Resident 共享生命周期：初始 PG 客户端在进入 case 循环前关闭�
 
 Resident 专项读取也沿同一宿主接入：分布式生成/Limit/Order/TopN/聚合/子查询/集合/全局与分区窗口、优化器和统计选项、AQE Portal、惰性聚合需求、窗口初始化及日历参数场景，保留原开关组合、输入规模和运行计划断言。CLI 策略服务仍按 case 创建、观察后释放；服务日志目录与 case 证据目录明确区分，避免拿到别项的日志或错查空目录。aggregate-demand 的环境停止动作由独立路径回调或共享环境总收尾负责，不在共享 case 内关闭 PG。生成器的已见 Stage 集合按 case 初始化，不依赖别的分支先赋值。
 
+`pg_resident_temporal_admission` 的 TIME/TIMESTAMPTZ 两项精度准入检查也接入原时间类型共享组，避免切断其余五项。沿用精度 3 映射拒绝和恢复后读取原数据的断言；恢复时使用变更前 PG `format_type` 的原始声明，并精确核对 OID、`atttypmod` 和类型文本，区分默认精度与显式精度 6 的目录表示；时间类型共享路径逐项检查完整 PG 目录，现有 `atttypmod` 比较保护精度恢复。会话时区、DateStyle 仍随新连接和 oracle cursor 隔离，其他未核查映射场景保持原准入边界。
+
 `pg_resident_integer_types_admission` 的六项整数映射准入检查复用现有整数类型宿主，保留临时错误映射的拒绝、恢复后的读取和 UBIGINT 最大值断言；每项以新连接执行，并前后核对完整 PG 目录基线。沿用列快照中的类型 OID 与 `atttypmod`，同时检查同一 NUMERIC OID 下精度/标度恢复；任何映射残留、断言或清理失败均停止复用。只改夹具准入及隔离观测，不改变产品映射规则。
 
 `pg_extension_assessment_permissions` 的八项缓存 Generator 函数 ACL 检查复用现有 Resident 宿主，保持原新会话、PREPARE、角色切换和撤销后 EXECUTE 返回 42501 的断言。原 finally 恢复 PUBLIC 对两种 `generate_series` 签名的 EXECUTE、释放预备语句并删除临时角色；每项结束继续核对完整 PG 目录基线，函数快照同时保护 `pg_catalog.generate_series` 全部重载的定义与 ACL，未恢复的授权使复用失败。其他未经核查的权限 case 不因此自动接入。

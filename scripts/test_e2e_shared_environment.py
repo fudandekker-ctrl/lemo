@@ -203,6 +203,8 @@ class SharedSelection(unittest.TestCase):
                 self.assertTrue(can_share_native_case(family, next(iter(cases))))
                 self.assertFalse(can_share_native_case(family, 'unreviewed_future_case'))
         for family, case in (
+            ('temporal', 'time_foreign_precision_rejection_and_restore'),
+            ('temporal', 'timestamptz_foreign_precision_rejection_and_restore'),
             ('integer-types', 'tinyint_foreign_mapping_rejection_and_restore'),
             ('integer-types', 'utinyint_foreign_mapping_rejection_and_restore'),
             ('integer-types', 'usmallint_foreign_mapping_rejection_and_restore'),
@@ -999,6 +1001,13 @@ class SeededIcebergState(unittest.TestCase):
 
 
 class ResidentSpecializedSelection(unittest.TestCase):
+    def test_temporal_precision_admission_reuses_one_environment(self):
+        base=[sys.executable, str(ROOT/'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module', '--case', 'temporal']
+        first=shared.shared_command([*base, '--subcase', 'time_invalid_literal'])[0]
+        for case in ('time_foreign_precision_rejection_and_restore', 'timestamptz_foreign_precision_rejection_and_restore'):
+            self.assertEqual(shared.shared_command([*base, '--subcase', case])[0], first)
+        self.assertIsNone(shared.shared_command([*base[:-1], 'timestamp', '--subcase', 'foreign_precision_rejection_and_restore']))
+
     def test_same_oid_numeric_precision_changes_the_resident_baseline(self):
         from resident_fixture_state import snapshot
         def peer_with(typmod):

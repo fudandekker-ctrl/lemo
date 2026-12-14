@@ -1960,10 +1960,21 @@ def run_temporal_types(*, subcase, client, db, failed, inspected_native_plan, li
         if subcase in (None, typ + '_invalid_literal'):
             failed("SELECT ''::"+typ+' FROM '+relation,'22007')
         if subcase in (None, typ + '_foreign_precision_rejection_and_restore'):
+            column = ('SELECT atttypid,atttypmod,pg_catalog.format_type(atttypid,atttypmod) '
+                      'FROM pg_catalog.pg_attribute WHERE attrelid='+literal(relation)+
+                      "::regclass AND attname='value'")
+            original = query(column)
+            assert len(original) == 1 and len(original[0]) == 3, original
             query('ALTER FOREIGN TABLE '+relation+' ALTER COLUMN value TYPE '+typ+'(3)')
+            rejected = query(column)
             failed('SELECT value FROM '+relation,'0A000')
-            query('ALTER FOREIGN TABLE '+relation+' ALTER COLUMN value TYPE '+typ+'(6)')
+            query('ALTER FOREIGN TABLE '+relation+' ALTER COLUMN value TYPE '+original[0][2])
+            restored = query(column)
+            assert restored == original, (original, rejected, restored)
             assert len(query('SELECT value FROM '+relation))==len(temporal_values[typ])
+            (root/(typ+'-mapping-restoration.json')).write_text(json.dumps({
+                'original': original, 'rejected': rejected, 'restored': restored,
+            }, indent=2)+'\n')
     if subcase in (None, 'timezone_output_and_literal'):
         query("SET TimeZone='America/New_York'")
         assert query('SELECT value FROM business.timestamptz_values WHERE id<2 ORDER BY id')==[['1999-12-31 19:00:00.000001-05']]*2

@@ -31,7 +31,6 @@ def is_named_case(case):
 # Alias/group selectors reaching those checks must remain excluded too.
 INDEPENDENT_NATIVE_CASES = {
     'parameter-slice': frozenset({'cached_column_revoke'}),
-    'temporal': frozenset({'time_foreign_precision_rejection_and_restore', 'timestamptz_foreign_precision_rejection_and_restore'}),
     'timestamp': frozenset({'foreign_precision_rejection_and_restore', 'text_binary_parameter_roundtrip'}),
     'blob': frozenset({'foreign_mapping_rejection_and_restore', 'binary_roundtrip_size_bound_and_recovery'}),
     'uuid': frozenset({'foreign_mapping_rejection_and_restore'}),
