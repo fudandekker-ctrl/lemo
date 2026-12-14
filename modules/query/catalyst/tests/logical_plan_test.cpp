@@ -2499,16 +2499,26 @@ void configuration_and_json_description_contracts() {
     const auto verbose = make<command::SetCommand>(KV{{"-v", std::nullopt}});
     const auto assign = make<command::SetCommand>(KV{{"-v", std::string{}}});
     const auto invalid_reducers = make<command::SetCommand>(KV{{"mapred.reduce.tasks", std::string{"not an integer"}}});
-    check(!all->kv() && all->output().size() == 2 && all->output()[0]->name() == "key" && all->output()[1]->name() == "value" &&
-        verbose->output().size() == 4 && verbose->output()[2]->name() == "meaning" && verbose->output()[3]->name() == "Since version" &&
-        assign->output().size() == 2 && assign->kv()->second->empty() && invalid_reducers->output().size() == 2,
-        "SET constructor selects verbose schema only for -v/None and leaves value validation to run");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(all), c::LogicalPlan::Ptr(verbose), c::LogicalPlan::Ptr(assign)}) {
+    check(!all->kv() && assign->kv()->second->empty() &&
+        invalid_reducers->kv()->second == "not an integer",
+        "SET retains absent and present-empty declarations and defers value validation to run");
+    for (const Ptr &plan : {Ptr(all), Ptr(verbose), Ptr(assign), Ptr(invalid_reducers)}) {
+        const auto output = plan->output();
         const auto clone = plan->clone();
-        check(plan->output() == plan->output() && plan->output()[0]->expr_id() != clone->output()[0]->expr_id() &&
-            plan->expressions().empty() && plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
-            "SET body-val output is stable per instance, fresh on copy and excluded from Product identity/expressions");
-        for (const auto &attr : plan->output()) check(attr->data_type() == d::LogicalType::VARCHAR && !attr->nullable(), "SET output strings are NOT NULL");
+        const auto copied_output = clone->output();
+        const std::vector<std::string> expected_names = plan == verbose
+            ? std::vector<std::string>{"key", "value", "meaning", "Since version"}
+            : std::vector<std::string>{"key", "value"};
+        check(output.size() == expected_names.size() && copied_output.size() == expected_names.size() &&
+            same_attrs(plan->output(), output) && plan->expressions().empty() &&
+            plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
+            "SET body output is stable per instance, complete on copy and excluded from Product identity/expressions");
+        for (size_t i = 0; i < expected_names.size(); ++i) {
+            for (const auto &attr : {output[i], copied_output[i]})
+                check(attr->name() == expected_names[i] && attr->data_type() == d::LogicalType::VARCHAR &&
+                    !attr->nullable() && attr->metadata().empty(), "SET complete output matches its fixed source schema");
+            check(output[i]->expr_id() != copied_output[i]->expr_id(), "SET copy freshens every body output attribute");
+        }
         rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled configuration consumer");
     }
     check(command::SetCommand::variable_name("hivevar:a\nb") == "a\nb" &&
@@ -2548,7 +2558,9 @@ void cte_description_contracts() {
     const auto fresh_ref = cast<const c::CTERelationRef>(ref->new_instance());
     const auto fresh_loop = cast<const c::UnionLoopRef>(loop->new_instance());
     check(fresh_ref->output()[0]->expr_id() == fresh_ref->output()[1]->expr_id() &&
-        fresh_loop->output()[0]->expr_id() != fresh_loop->output()[1]->expr_id(), "CTE reference preserves repeated ids whereas loop reference freshens individual slots");
+        fresh_loop->output()[0]->expr_id() != fresh_loop->output()[1]->expr_id() &&
+        fresh_ref->output()[0]->expr_id() != attr->expr_id() &&
+        fresh_loop->output()[0]->expr_id() != attr->expr_id() && fresh_loop->output()[1]->expr_id() != attr->expr_id(), "CTE reference preserves repeated ids whereas loop reference freshens individual slots");
     const auto original = c::CTERelationDef::OriginalPlanWithPredicates{ref, Exprs{make<c::Literal>(d::Value::BOOLEAN(true))}};
     const auto definition = make<c::CTERelationDef>(child, 7, std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{original}, true);
     check(definition->id() == 7 && definition->under_subquery() && !definition->materialized() && definition->output() == child->output() &&
@@ -2600,7 +2612,7 @@ void legacy_table_metadata_contracts() {
     const auto like = make<command::CreateTableLikeCommand>(target, source, storage, std::optional<std::string>{""}, properties, true);
     storage.properties.clear(); target.table = "changed"; properties.clear();
     check(like->target_table() == expected_target && like->source_table() == expected_source && like->file_format() == expected_storage &&
-        like->provider().has_value() && like->provider()->empty() && like->properties().size() == 1 && like->if_not_exists(),
+        like->provider().has_value() && like->provider()->empty() && like->properties() == command::CreateTableLikeCommand::Properties({{"", ""}}) && like->if_not_exists(),
         "CREATE LIKE owns every identifier/storage/property field and preserves present-empty provider");
     const auto defaults = make<command::CreateTableLikeCommand>(expected_target, expected_source, expected_storage, std::optional<std::string>{}, false);
     check(defaults->properties().empty() && !defaults->provider() && !defaults->if_not_exists(),
@@ -2795,11 +2807,14 @@ void column_identity_description_contracts() {
     const auto changes = ready_drop->changes();
     const auto first = cast<const c::TableChange::DeleteColumn>(changes[0]);
     const auto second = cast<const c::TableChange::DeleteColumn>(changes[1]);
-    const auto renamed = cast<const c::TableChange::RenameColumn>(ready_rename->changes()[0]);
+    const auto rename_changes = ready_rename->changes();
+    check(rename_changes.size() == 1, "rename emits exactly one TableChange");
+    const auto renamed = cast<const c::TableChange::RenameColumn>(rename_changes[0]);
     check(changes.size() == 2 && first && second && first->field_names()->length() == 2 &&
         first->field_names()->apply(0) == std::optional<std::string>{"a.b"} && first->field_names()->apply(1) == std::optional<std::string>{"c"} &&
         first->if_exists()->boolean_value() && first->if_exists() == second->if_exists() &&
-        first->field_names() != second->field_names() && renamed && renamed->new_name() == "x.y" &&
+        first->field_names() != second->field_names() && renamed && renamed->new_name() == "x.y" && renamed->field_names()->length() == 2 &&
+        renamed->field_names()->apply(0) == std::optional<std::string>{"a.b"} &&
         renamed->field_names()->apply(1) == std::optional<std::string>{"c"}, "changes preserve ordered paths, fresh arrays, cached boxed Boolean and verbatim rename target");
     first->field_names()->update(0, std::optional<std::string>{"mutated"});
     check(second->field_names()->apply(0) == std::optional<std::string>{"a.b"} && ready_drop->columns_to_drop()[0]->name()[0] == "a.b",
@@ -3087,7 +3102,7 @@ void column_definition_metadata_contracts() {
         "ColumnDefinition preserves eight-field defaults and optional default expression as its only child");
     const auto v1 = column->to_v1_column();
     check(v1.name == "a" && v1.data_type == d::LogicalType::INTEGER && !v1.nullable && v1.metadata.get<std::string>("comment").empty() &&
-        v1.metadata.get<std::string>("CURRENT_DEFAULT") == "1 + 0" && v1.metadata.get<std::string>("EXISTS_DEFAULT") == literal->sql(),
+        v1.metadata.get<std::string>("CURRENT_DEFAULT") == "1 + 0" && v1.metadata.get<std::string>("EXISTS_DEFAULT") == "1",
         "V1 column metadata keeps original default SQL and uses native literal SQL for existence default without evaluating an expression");
     const auto v2 = column->to_v2_column("CREATE TABLE");
     check(v2->name() == "a" && !v2->nullable() && v2->comment().has_value() && !v2->metadata_in_json() &&
@@ -3162,12 +3177,13 @@ void v2_table_specification_contracts() {
     const auto serde = make<c::SerdeInfo>();
     const auto spec = make<c::UnresolvedTableSpec>(properties, std::optional<std::string>{""}, options, std::optional<std::string>{""},
         std::optional<std::string>{}, std::optional<std::string>{"UTF8_BINARY"}, serde, true);
+    const auto expected_properties = properties;
     properties.clear();
     const auto display = spec->simple_string();
-    check(spec->properties().size() == 3 && spec->provider().has_value() && spec->provider()->empty() && spec->location().has_value() &&
+    check(spec->properties() == expected_properties && spec->provider().has_value() && spec->provider()->empty() && spec->location().has_value() &&
         !spec->comment() && spec->collation() == "UTF8_BINARY" && spec->serde() == serde && spec->external() && spec->nullable() && spec->resolved() &&
         spec->option_expression() == options && display.find("must disappear") == std::string::npos && display.find("value contains ToKeN") == std::string::npos &&
-        display.find("*********(redacted)") != std::string::npos && display.find("kept") != std::string::npos && spec->properties().at("PASSWORD") == "must disappear",
+        display.find("*********(redacted)") != std::string::npos && display.find("kept") != std::string::npos,
         "UnresolvedTableSpec owns all literal fields and redacts both matching keys and values only in display");
     try { spec->data_type(); throw std::runtime_error("unresolved table spec exposed a computational type"); }
     catch (const c::AnalysisException &error) { check(error.condition == "_LEGACY_ERROR_TEMP_3113", "unresolved specification retains source no-dataType condition"); }
@@ -3450,7 +3466,8 @@ void legacy_analysis_view_contracts() {
     check(captured->referred_temp_functions() == std::vector<std::string>({"a_function", "z_function"}) && captured->children().empty() && captured->query() == query,
         "later context set changes cannot mutate an analyzed view's function snapshot");
     const auto captured_again = cast<const command::AlterViewAsCommand>(captured->mark_as_analyzed(*context));
-    check(captured_again->referred_temp_functions().size() == 3 && captured->referred_temp_functions().size() == 2,
+    check(captured_again->referred_temp_functions() == std::vector<std::string>({"a_function", "later_function", "z_function"}) &&
+        captured->referred_temp_functions() == std::vector<std::string>({"a_function", "z_function"}),
         "repeated markAsAnalyzed copies the actually supplied current metadata rather than retaining stale or ambient state");
     const auto explicit_names = make<command::AlterViewAsCommand>(name, "sql", query, true, std::vector<std::string>{"dup", "dup", ""});
     const auto explicit_clone = cast<const command::AlterViewAsCommand>(explicit_names->clone());
@@ -3506,6 +3523,8 @@ void scripting_control_description_contracts() {
             error.parameters.at("sqlState") == "MIXED" && error.origin.line == 19 && std::string(error.what()).find("{LINE:19}") != std::string::npos,
             "duplicate trigger diagnostics retain source condition/SQLstate/parameter/line and do not mutate the set");
     }
+    check(shared_names->values() == std::set<std::string>{"MIXED"} && !triggers->sql_exception() && !triggers->not_found(),
+        "duplicate trigger rejection preserves the exact shared set and unrelated flags");
     triggers->add_unique_sql_exception(); triggers->add_unique_not_found();
     check(triggers->sql_exception() && triggers->not_found(), "trigger metadata permits both flags; parser/runtime combination checks are separate");
     try { triggers->add_unique_sql_exception(); throw std::runtime_error("duplicate SQLEXCEPTION accepted"); }
@@ -3513,6 +3532,8 @@ void scripting_control_description_contracts() {
     try { triggers->add_unique_not_found(); throw std::runtime_error("duplicate NOT FOUND accepted"); }
     catch (const c::SqlScriptingException &error) { check(error.parameters.at("condition") == "NOT FOUND", "duplicate NOT FOUND uses condition payload"); }
     rejects([&] { triggers->add_unique_condition(u8"é"); }, "Unicode ROOT uppercase");
+    check(shared_names->values() == std::set<std::string>{"MIXED"} && triggers->sql_exception() && triggers->not_found(),
+        "rejected special/Unicode triggers preserve the complete prior handler state");
     const auto statement = make<c::SingleStatement>(make<c::OneRowRelation>());
     const auto leave = make<c::LeaveStatement>("label");
     const auto empty_body = make<c::CompoundBody>(Children{}, std::optional<std::string>{"else"}, false);
@@ -3736,8 +3757,8 @@ void v2_partition_description_contracts() {
         show_table->output()[1]->name() == "tableName" && show_table->output()[2]->data_type() == duckdb::LogicalType::BOOLEAN &&
         !show_table->output()[3]->nullable() && show_table->expressions().size() == 5 && show_table->expressions()[0] == unresolved,
         "ShowTablePartition uses ShowTablesUtils default output after its spec Product expression");
-    check(add->if_not_exists() && add->parts().size() == 3 && add->parts()[0] == add->parts()[2] &&
-        drop->if_exists() && drop->purge() && drop->parts().size() == 2 && rename->from() == unresolved && rename->to() == resolved &&
+    check(add->if_not_exists() && add->parts() == Parts({unresolved, resolved, unresolved}) &&
+        drop->if_exists() && drop->purge() && drop->parts() == Parts({resolved, resolved}) && rename->from() == unresolved && rename->to() == resolved &&
         !add->allow_partial_partition_spec() && !drop->allow_partial_partition_spec() && !rename->allow_partial_partition_spec() &&
         !show_table->allow_partial_partition_spec() && truncate->allow_partial_partition_spec() && show->allow_partial_partition_spec(),
         "partition fields preserve repeated specs, flags and exactly the source partial-spec allowances");
@@ -3765,14 +3786,16 @@ void v2_partition_description_contracts() {
     const auto rewritten_add = cast<const c::AddPartitions>(add->map_expressions([&](const c::Expression::Ptr &expression) {
         return cast<const c::PartitionSpec>(expression) ? c::Expression::Ptr(resolved) : expression;
     }));
-    check(rewritten_add && rewritten_add->resolved() && rewritten_add->parts()[0] == resolved && rewritten_add->if_not_exists(),
+    check(rewritten_add && rewritten_add->resolved() && rewritten_add->parts() == Parts({resolved, resolved, resolved}) && rewritten_add->if_not_exists(),
         "partition expression rewrite changes resolution and retains declaration flags");
     const auto renamed_show = cast<const c::ShowTablePartition>(show_table->map_expressions([&](const c::Expression::Ptr &expression) {
         if (const auto attribute = cast<const c::Attribute>(expression)) return c::Expression::Ptr(attribute->with_name("renamed"));
         return c::Expression::Ptr(resolved);
     }));
-    check(renamed_show && renamed_show->resolved() && renamed_show->partition_spec() == resolved && renamed_show->output()[0]->name() == "renamed" &&
-        renamed_show->output()[0]->expr_id() == show_table->output()[0]->expr_id(), "spec and output expression slots rewrite in Product order");
+    Attrs expected_show_output;
+    for (const auto &attribute : show_table->output()) expected_show_output.push_back(attribute->with_name("renamed"));
+    check(renamed_show && renamed_show->resolved() && renamed_show->partition_spec() == resolved &&
+        same_attrs(renamed_show->output(), expected_show_output), "spec and every output expression slot rewrite in Product order");
     rejects([&] { add->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(duckdb::Value::INTEGER(1)); }); }, "must be PartitionSpec");
 }
 
@@ -4028,7 +4051,8 @@ void write_v2_description_contracts() {
         !node->fast_equals(*make<Write>(relation, writer, query, std::vector<c::PlanningBorrow<const c::connector::CustomMetric>>{second, first, first})), "writer identity and metric identity/order participate in Product equality");
     const auto unresolved = make<c::UnresolvedRelation>(std::vector<std::string>{"not_bound"});
     const auto replaced = cast<const Write>(node->with_new_children({unresolved}));
-    check(replaced && replaced->relation() == relation && replaced->batch_write() == writer && !replaced->resolved(), "query replacement propagates resolution and preserves other Product fields");
+    check(replaced && replaced->relation() == relation && replaced->batch_write() == writer && replaced->query() == unresolved &&
+        replaced->custom_metrics() == metrics && !replaced->resolved(), "query replacement propagates resolution and preserves other Product fields");
     const auto aliased = make<Write>(relation, writer, relation, metrics);
     const auto aliased_clone = cast<const Write>(aliased->clone());
     check(aliased_clone && aliased_clone->relation() != relation && aliased_clone->query() != relation &&
@@ -4051,7 +4075,7 @@ void python_group_diagnostic_contracts() {
     const auto other_child = make<TestLeaf>(802, groups, Attrs{}, c::Statistics(8, 1));
     const auto verify = [&](auto sample) {
         using Node = std::remove_const_t<std::remove_reference_t<decltype(*sample)>>;
-        const auto node = make<Node>(groups, function, output, child);
+        const auto node = sample;
         auto changed_groups = groups; changed_groups.back() = groups.back()->with_name("different_group");
         auto changed_output = output; changed_output.back() = output.back()->with_name("different_output");
         const auto code = node->as_code();
@@ -4283,7 +4307,10 @@ void object_group_description_contracts() {
         check(plan->as_code().find("group_field_26") != std::string::npos && plan->to_json().find("group_field_26") != std::string::npos, "group diagnostics do not truncate attributes");
         const auto replacement = make<c::AttributeReference>("new_group_obj", d::LogicalType::INTEGER, true);
         const auto rewritten = plan->map_expressions([&](const Expr &expression) { return expression == output ? Expr(replacement) : expression; });
-        check(rewritten->output() == Attrs{replacement}, "group expression rewrite preserves grouping/order widths");
+        auto expected_expressions = plan->expressions().to_vector();
+        expected_expressions.back() = replacement;
+        check(rewritten->output() == Attrs{replacement} && rewritten->expressions().to_vector() == expected_expressions,
+            "group expression rewrite preserves every grouping/data/order slot and replaces only output");
     }
     const auto swapped_group = make<c::MapGroups>(group_function, left_fields[0], left_fields[1], Attrs{left_fields[0]}, left_fields, c::SortOrder::Ordering{left_order}, output, left);
     check(!group->fast_equals(*swapped_group), "same flattened expression kinds do not collapse distinct grouping/data sequence boundaries");
@@ -4356,37 +4383,42 @@ void r_object_description_contracts() {
         const auto replacement = make<c::AttributeReference>("r_rewritten", d::LogicalType::INTEGER, true);
         const auto target = (plan == Ptr(map) || plan == Ptr(group)) ? object : arrow_output.back();
         const auto rewritten = plan->map_expressions([&](const Expr &expression) { return expression == target ? Expr(replacement) : expression; });
-        check(rewritten->output().back() == replacement, "R typed output rewriting preserves other schema and array fields");
+        auto expected_output = plan->output();
+        expected_output.back() = replacement;
+        check(same_attrs(rewritten->output(), expected_output), "R typed output rewriting preserves every unaffected output slot");
     }
     bool invalid_width = false; try { map->with_new_children({two}); } catch (const std::invalid_argument &) { invalid_width = true; }
     check(invalid_width && group->children().size() == 1 && group->child() == two, "only source R MapPartitions ObjectConsumer enforces one object field");
     const auto cls = make<DescriptionObjectClass>(false);
     const auto input_encoder = make<DescriptionEncoderPlan>(a, std::vector<c::NamedExpressionPtr>{a}, cls, input_schema);
     const auto output_encoder = make<DescriptionEncoderPlan>(object, serializers, cls, output_schema);
-    const auto conf = lemo::sql::internal::SQLConf::get();
+    const auto original_conf = lemo::sql::internal::SQLConf::get();
+    const auto conf = original_conf->clone();
     const std::string key = "spark.sql.execution.arrow.sparkr.enabled";
-    const auto previous = conf->get_conf_string(key);
-    conf->unset_conf(key); check(!conf->arrow_spark_r_enabled(), "SparkR Arrow LP selection defaults false");
-    const auto serialized_map = cast<const c::SerializeFromObject>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, output_encoder, two));
-    const auto selected_map = cast<const c::MapPartitionsInR>(serialized_map->child());
-    check(selected_map && cast<const c::DeserializeToObject>(selected_map->child())->child() == two && serialized_map->output() == arrow_output && !serialized_map->resolved(),
-        "R nonArrow companion composes deserializer, object mapping and serializer ASTs");
-    const auto serialized_group = cast<const c::SerializeFromObject>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, other, input_schema, Attrs{a}, Attrs{other}, two, output_encoder));
-    const auto selected_group = cast<const c::FlatMapGroupsInR>(serialized_group->child());
-    check(selected_group && cast<const c::UnresolvedDeserializer>(selected_group->key_deserializer())->input_attributes() == Attrs{a} &&
-        cast<const c::UnresolvedDeserializer>(selected_group->value_deserializer())->input_attributes() == Attrs{other}, "R nonArrow group factory binds key and value domains separately");
-    conf->set_conf_string(key, "true");
-    const auto selected_arrow = cast<const c::MapPartitionsInRWithArrow>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, {}, two));
-    const auto selected_arrow_group = cast<const c::FlatMapGroupsInRWithArrow>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, {}, input_schema, Attrs{a}, {}, two, {}));
-    check(selected_arrow && selected_arrow_group && selected_arrow->child() == two && selected_arrow_group->child() == two && selected_arrow->schema().fields == output_schema.fields &&
-        !selected_arrow_group->resolved() && cast<const c::UnresolvedDeserializer>(selected_arrow_group->key_deserializer())->input_attributes() == Attrs{a}, "R Arrow factories avoid unused value/output encoder AST and retain schema fields with fresh attribute IDs");
-    conf->set_conf_string(key, "false");
-    bool mismatched = false;
-    try { c::MapPartitionsInR::apply(access, function, packages, broadcasts, input_schema, input_encoder, output_encoder, two); } catch (const std::invalid_argument &) { mismatched = true; }
-    check(mismatched, "explicit native output Encoder AST must match source-created output schema");
-    bool invalid_boolean = false; try { conf->set_conf_string(key, "invalid"); } catch (const std::invalid_argument &) { invalid_boolean = true; }
-    check(invalid_boolean, "R Arrow LP configuration retains existing typed SQLConf validation");
-    if (previous) conf->set_conf_string(key, *previous); else conf->unset_conf(key);
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        conf->unset_conf(key); check(!conf->arrow_spark_r_enabled(), "SparkR Arrow LP selection defaults false");
+        const auto serialized_map = cast<const c::SerializeFromObject>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, output_encoder, two));
+        const auto selected_map = cast<const c::MapPartitionsInR>(serialized_map->child());
+        check(selected_map && cast<const c::DeserializeToObject>(selected_map->child())->child() == two && serialized_map->output() == arrow_output && !serialized_map->resolved(),
+            "R nonArrow companion composes deserializer, object mapping and serializer ASTs");
+        const auto serialized_group = cast<const c::SerializeFromObject>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, other, input_schema, Attrs{a}, Attrs{other}, two, output_encoder));
+        const auto selected_group = cast<const c::FlatMapGroupsInR>(serialized_group->child());
+        check(selected_group && cast<const c::UnresolvedDeserializer>(selected_group->key_deserializer())->input_attributes() == Attrs{a} &&
+            cast<const c::UnresolvedDeserializer>(selected_group->value_deserializer())->input_attributes() == Attrs{other}, "R nonArrow group factory binds key and value domains separately");
+        conf->set_conf_string(key, "true");
+        const auto selected_arrow = cast<const c::MapPartitionsInRWithArrow>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, {}, two));
+        const auto selected_arrow_group = cast<const c::FlatMapGroupsInRWithArrow>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, {}, input_schema, Attrs{a}, {}, two, {}));
+        check(selected_arrow && selected_arrow_group && selected_arrow->child() == two && selected_arrow_group->child() == two && selected_arrow->schema().fields == output_schema.fields &&
+            !selected_arrow_group->resolved() && cast<const c::UnresolvedDeserializer>(selected_arrow_group->key_deserializer())->input_attributes() == Attrs{a}, "R Arrow factories avoid unused value/output encoder AST and retain schema fields with fresh attribute IDs");
+        conf->set_conf_string(key, "false");
+        bool mismatched = false;
+        try { c::MapPartitionsInR::apply(access, function, packages, broadcasts, input_schema, input_encoder, output_encoder, two); } catch (const std::invalid_argument &) { mismatched = true; }
+        check(mismatched, "explicit native output Encoder AST must match source-created output schema");
+        bool invalid_boolean = false; try { conf->set_conf_string(key, "invalid"); } catch (const std::invalid_argument &) { invalid_boolean = true; }
+        check(invalid_boolean, "R Arrow LP configuration retains existing typed SQLConf validation");
+    });
+    check(lemo::sql::internal::SQLConf::get() == original_conf,
+        "R Arrow selection scope restores the original SQLConf identity");
 }
 
 class DescriptionProcedureCatalog final : public c::ProcedureCatalogDescription {
@@ -4465,8 +4497,9 @@ void procedure_description_contracts() {
     const auto full = make<c::Call>(procedure, many, false);
     check(full->as_code().find("call_arg_26") != std::string::npos && full->to_json().find("call_arg_26") != std::string::npos && full->expressions().size() == 27 &&
         full->simple_string(2).find("...") != std::string::npos, "CALL code/JSON preserve all arguments independently of bounded display");
-    const auto rewritten = cast<const c::Call>(call->map_expressions([&](const Expr &expr) { return expr == argument ? Expr(make<c::Literal>(d::Value::INTEGER(2))) : expr; }));
-    check(rewritten && rewritten->procedure() == procedure && rewritten->execute() && !rewritten->args()[0]->fast_equals(*argument), "CALL argument rewriting keeps procedure child and execute flag");
+    const auto replacement_argument = make<c::Literal>(d::Value::INTEGER(2));
+    const auto rewritten = cast<const c::Call>(call->map_expressions([&](const Expr &expr) { return expr == argument ? Expr(replacement_argument) : expr; }));
+    check(rewritten && rewritten->procedure() == procedure && rewritten->execute() && rewritten->args() == Exprs{replacement_argument}, "CALL argument rewriting keeps procedure child and execute flag");
 }
 
 class DescriptionRDDSession final : public lemo::execution::QueryExecutionSession {
@@ -5165,9 +5198,22 @@ void v2_column_description_contracts() {
     const auto alter = make<c::AlterColumns>(table, std::vector<c::PlanningBorrow<const c::AlterColumnSpec>>{spec});
     rejects([&] { alter->changes(); }, "default-column analysis provider is unavailable");
     const auto updates = alter->changes_with_analyzer(analyzer);
-    check(updates.size() == 5 && cast<const c::TableChange::UpdateColumnType>(updates[0]) && cast<const c::TableChange::UpdateColumnNullability>(updates[1]) &&
-        cast<const c::TableChange::UpdateColumnComment>(updates[2]) && cast<const c::TableChange::UpdateColumnPosition>(updates[3]) && cast<const c::TableChange::UpdateColumnDefaultValue>(updates[4])->new_default_value() == "42" &&
-        analyzer->calls().back() == "old|42|ALTER TABLE ALTER COLUMN" && analyzer->evaluations == 1, "ALTER COLUMNS emits type/nullability/comment/position/default in source order and only validates nonempty default SQL");
+    check(updates.size() == 5, "ALTER COLUMNS emits exactly five requested changes");
+    const auto type_change = cast<const c::TableChange::UpdateColumnType>(updates[0]);
+    const auto nullability_change = cast<const c::TableChange::UpdateColumnNullability>(updates[1]);
+    const auto comment_change = cast<const c::TableChange::UpdateColumnComment>(updates[2]);
+    const auto position_change = cast<const c::TableChange::UpdateColumnPosition>(updates[3]);
+    const auto default_change = cast<const c::TableChange::UpdateColumnDefaultValue>(updates[4]);
+    check(type_change && type_change->new_data_type() == c::AnnotatedType(d::LogicalType::INTEGER) &&
+        nullability_change && !nullability_change->nullable() && comment_change && comment_change->new_comment() == "updated comment" &&
+        position_change && position_change->position() == after->position() && default_change && default_change->new_default_value() == "42" &&
+        analyzer->calls().back() == "old|42|ALTER TABLE ALTER COLUMN" && analyzer->evaluations == 1,
+        "ALTER COLUMNS preserves every requested payload in source order and only validates nonempty default SQL");
+    for (const auto &update : updates) {
+        const auto column_change = cast<const c::TableChange::ColumnChange>(update);
+        check(column_change && column_change->field_names()->length() == 1 && column_change->field_names()->apply(0) == "old",
+            "every ALTER payload targets exactly the declared column path");
+    }
     const auto clear_default = make<c::AlterColumnSpec>(top_field, std::optional<c::AnnotatedType>{}, std::optional<bool>{}, std::optional<std::string>{}, c::PlanningBorrow<const c::FieldPosition>{}, std::optional<std::string>(""));
     const auto clear = make<c::AlterColumns>(table, std::vector<c::PlanningBorrow<const c::AlterColumnSpec>>{clear_default})->changes();
     check(clear.size() == 1 && cast<const c::TableChange::UpdateColumnDefaultValue>(clear[0])->new_default_value().empty(), "empty default removal bypasses unavailable SQL analysis");
@@ -5746,7 +5792,7 @@ void project_schema_description_contracts() {
     const auto project = c::Project::match_schema(access, input, schema, conf);
     const auto output = project->output();
     check(output.size() == 3 && output[0]->expr_id() == b->expr_id() && output[1]->expr_id() == a->expr_id() && !output[1]->nullable() &&
-        output[1]->metadata() == c::MetadataBuilder{}.with_metadata(original).with_metadata(target).build() && output[2]->nullable() && output[2]->data_type() == d::LogicalType::BIGINT,
+        output[1]->metadata() == c::MetadataBuilder{}.put("a", std::string("left")).put("b", std::string("new")).put("c", std::string("right")).build() && output[2]->nullable() && output[2]->data_type() == d::LogicalType::BIGINT,
         "Project.matchSchema follows target order, preserves actual nullability/ExprIds and merges metadata with target precedence");
     const auto absent = cast<const c::Alias>(project->project_list()[2]);
     check(absent && cast<const c::Literal>(absent->child())->value().IsNull(), "missing nullable schema field is a typed null Alias");
@@ -5809,9 +5855,11 @@ void project_nested_schema_contracts() {
     const auto second = cast<const c::Alias>(values[0]);
     const auto first = cast<const c::Alias>(values[1]);
     const auto extract = cast<const c::GetStructField>(first->child());
+    const auto second_extract = cast<const c::GetStructField>(second->child());
     check(values.size() == 3 && second->name() == "SECOND" && first->name() == "first" && extract && extract->ordinal() == 0 &&
+        second_extract && second_extract->ordinal() == 1 && second_extract->child()->fast_equals(*extract->child()) &&
         cast<const c::KnownNotNull>(extract->child()) && !first->nullable() &&
-        first->metadata() == c::MetadataBuilder{}.with_metadata(original).with_metadata(updated).build() &&
+        first->metadata() == c::MetadataBuilder{}.put("old", std::string("kept")).put("replace", std::string("new")).build() &&
         cast<const c::Literal>(cast<const c::Alias>(values[2])->child())->value().IsNull(),
         "nested target order, positional extraction, actual field nullability, metadata precedence and missing nullable field follow source");
     check(provider->calls() == std::vector<std::string>{"field:0:known", "field:1:known", "struct", "guard"},
@@ -6010,7 +6058,9 @@ void append_data_source_contracts() {
         prepared->write() == write2 && prepared->query() == replacement && prepared->analyzed_query() == command->analyzed_query(),
         "ordinary child/table/write preparation copies preserve all untouched Product fields");
     const auto cte = cast<const c::AppendData>(command->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->analyzed_query() == command->analyzed_query(), "CTE wrapping changes query only");
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table &&
+        cte->analyzed_query() == command->analyzed_query(), "CTE wrapping preserves the exact query and empty definitions");
     const c::TreeNodeTag<std::string> tag{"append-data-copy"}; command->set_tag_value(tag, std::string("kept"));
     check(!command->analyzed() && !command->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
     command->set_analyzed();
@@ -6119,8 +6169,9 @@ void overwrite_expression_source_contracts() {
     const auto saved = cast<const c::OverwriteByExpression>(positional->store_analyzed_query());
     const auto resaved = cast<const c::OverwriteByExpression>(moved->store_analyzed_query());
     const auto cte = cast<const c::OverwriteByExpression>(full->with_cte_defs({}));
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
     check(saved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(query) && resaved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(query2) &&
-        cast<const c::WithCTE>(cte->query()) && cte->delete_expr() == a && cte->table() == table && cte->analyzed_query() == full->analyzed_query(), "save captures current query and CTE touches query only");
+        cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->delete_expr() == a && cte->table() == table && cte->analyzed_query() == full->analyzed_query(), "save captures current query and CTE touches query only");
     const c::TreeNodeTag<std::string> tag{"overwrite-copy"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->analyzed() && !full->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
     full->set_analyzed();
@@ -6197,7 +6248,8 @@ void overwrite_dynamic_source_contracts() {
         !moved->analyzed_query() && !retabled->analyzed_query() && !prepared->analyzed_query() && access.same_identity(prepared->store_analyzed_query(), prepared),
         "query/table/write copies retain untouched fields without manufacturing analyzedQuery storage");
     const auto cte = cast<const c::OverwritePartitionsDynamic>(full->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->write() == write && cte->write_options() == options &&
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table && cte->write() == write && cte->write_options() == options &&
         !cte->analyzed_query() && access.same_identity(cte->store_analyzed_query(), cte), "CTE wrapping touches query only and preserves no-fallback identity behavior");
     const c::TreeNodeTag<std::string> tag{"dynamic-overwrite-copy"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->analyzed() && !full->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
@@ -7279,7 +7331,9 @@ void v2_write_command_source_contracts() {
     check(make<V2WriteProbe>(skip, query)->resolved() && skip->output_reads() == 0, "resolved skip-schema table avoids all schema-output reads");
     const auto definition = make<c::CTERelationDef>(query);
     const auto wrapped = cast<const V2WriteProbe>(command->with_cte_defs(c::WithCTE::Definitions{definition}));
-    check(wrapped->table() == table && cast<const c::WithCTE>(wrapped->query())->plan() == query && wrapped->children().size() == 1,
+    const auto wrapped_query = cast<const c::WithCTE>(wrapped->query());
+    check(wrapped->table() == table && wrapped_query && wrapped_query->plan() == query &&
+        wrapped_query->cte_defs().size() == 1 && wrapped_query->cte_defs()[0] == definition && wrapped->children().size() == 1,
         "CTEInChildren wraps only the query and does not transform the table Product field");
     const auto compare = [&](d::LogicalType type, c::TypeAnnotationsPtr from, c::TypeAnnotationsPtr to) {
         return V2WriteProbe::compatible(Attrs{make<c::AttributeReference>("x", type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, from)},
