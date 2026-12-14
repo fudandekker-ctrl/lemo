@@ -17,7 +17,15 @@ using namespace lemo::catalyst;
 namespace d = duckdb;
 using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
-template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected coercion rejection"); }
+template<class E, class F> void rejects(F f) { try { f(); } catch (const E &) { return; } throw std::runtime_error("expected coercion rejection"); }
+template<class F> void rejects_contract(F f, const char *message) {
+    try { f(); }
+    catch (const std::logic_error &error) {
+        check(std::string(error.what()).find(message) != std::string::npos, "unexpected coercion contract diagnostic");
+        return;
+    }
+    throw std::runtime_error("expected coercion contract rejection");
+}
 class Resolution final : public RuleExecutor<LogicalPlan> {
     struct GCArgs { std::tuple<cppgc::Member<const UnpivotCoercion>,cppgc::Member<const ResolveUnpivot>> fields; };
     friend struct lemo::catalyst::NodeFactory<Resolution>;
@@ -53,14 +61,14 @@ void run() {
     check(rule->apply(coerced) == coerced, "sameType readiness is a fixed point");
     auto unconfigured=planning_node<UnpivotCoercion>();
     check(unconfigured->apply(coerced) == coerced, "already-coerced plans do not require backend callbacks");
-    rejects([&]{unconfigured->apply(raw);});
+    rejects_contract([&]{unconfigured->apply(raw);}, "native Unpivot common type binding is not configured");
     auto invalid_factory=planning_node<UnpivotCoercion>(finder,CastSupport::CastFactory::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{return planning_node<Cast>(value,type);}));
-    rejects([&]{invalid_factory->apply(raw);});
+    rejects_contract([&]{invalid_factory->apply(raw);}, "native Cast factory returned an incompatible descriptor");
     auto bad = compiler.bind_cast(planning_node<Cast>(planning_node<Literal>(d::Value("bad")),d::LogicalType::INTEGER));
     auto bad_value = planning_node<Alias>(bad,"bad");
     auto bad_coerced = planning_cast<const Unpivot>(rule->apply(make({{bad_value},{big}})));
     check(bad_coerced->values_type_coercioned(), "type-only coercion does not evaluate a throwing input expression");
-    rejects([&]{compiler.evaluate_constant(bad_coerced->values()->at(0)[0]);});
+    rejects<std::exception>([&]{compiler.evaluate_constant(bad_coerced->values()->at(0)[0]);});
     auto resolution=planning_node<Resolution>(rule);
     auto expanded = planning_cast<const Expand>(resolution->execute(raw));
     check(expanded && expanded->output()[1]->data_type() == d::LogicalType::BIGINT && expanded->projections().size() == 2, "actual RuleExecutor converges through native coercion then Expand lowering");
@@ -68,12 +76,9 @@ void run() {
     auto partial = planning_cast<const Unpivot>(rule->apply(make({{small,small},{big,text}}, {"number","mixed"})));
     check(partial->values()->at(0)[0]->data_type() == d::LogicalType::BIGINT && partial->values()->at(0)[1] == small && partial->values()->at(1)[1] == text, "no target retains that position while other positions coerce");
     check(!partial->values_type_coercioned() && !planning_cast<const Expand>(resolution->execute(partial)), "incompatible type does not become a fake successful lowering");
-    auto missing=planning_node<UnpivotCoercion>();
-    check(missing->apply(coerced) == coerced, "unneeded service is not queried");
-    rejects([&] { missing->apply(raw); });
     auto failed=planning_node<UnpivotCoercion>(UnpivotCoercion::FindWiderType::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::vector<AnnotatedType> &)->std::optional<AnnotatedType>{throw std::runtime_error("native failure");}),caster);
-    rejects([&] { failed->apply(raw); });
-    rejects([&] { rule->apply(make({{small,big},{big}}, {"x","y"})); });
+    rejects<std::runtime_error>([&] { failed->apply(raw); });
+    rejects<std::out_of_range>([&] { rule->apply(make({{small,big},{big}}, {"x","y"})); });
 
     const auto int_tuple = d::LogicalType::TUPLE(d::vector<d::LogicalType>{d::LogicalType::INTEGER});
     const auto big_tuple = d::LogicalType::TUPLE(d::vector<d::LogicalType>{d::LogicalType::BIGINT});
@@ -109,9 +114,12 @@ void run() {
     auto field = planning_node<GetStructField>(output_expr,0);
     check(field->extract_field_name().empty() && field->metadata().empty(), "Cast target annotations reach field extraction through Alias");
     auto result = connection.Query("SELECT row(7::INTEGER),row(8::BIGINT)"); check(!result->HasError(),"native input fixture"); auto chunk = result->Fetch();
+    check(chunk && chunk->size() == 1 && chunk->ColumnCount() == 2, "native input has exactly one two-column row");
     auto native = rows_compiler.compile(field); d::Vector output(d::LogicalType::BIGINT);
     connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*native);executor.ExecuteExpression(*chunk,output);});
     check(output.GetValue(0).GetValue<int64_t>() == 7, "native tuple widening evaluates actual input batch");
+    auto trailing = result->Fetch();
+    check(!trailing || trailing->size() == 0, "native input has no trailing rows");
     auto analyzed = make({{small},{big}}); analyzed->set_analyzed(); check(rule->apply(analyzed)==analyzed,"analyzed scope skipped");
 }
 }

@@ -215,8 +215,15 @@ void native_compositions(){
     const std::string empty="SELECT NULL::INTEGER a,NULL::INTEGER b WHERE FALSE";
     for(const auto &sql:{populated,empty})for(const auto &plan:std::vector<LP>{upper,sensitive,keys,guarded}){
         auto before=execute(f,plan,sql),after=execute(f,rule->apply(plan),sql);
-        check(before==after,"native composed Aggregate/Project phases preserve values and NULL/duplicate/empty cardinality");
-        if(plan==guarded)check(after==std::vector<std::string>{"1|"},"independent global-lower empty oracle must be one row with 1");
+        std::vector<std::string> expected;
+        if (plan == guarded) expected = {"1|"};
+        else if (sql == populated) {
+            if (plan == upper) expected = {"1|2|", "2|3|", "NULL|4|"};
+            else if (plan == sensitive) expected = {"1|1|", "2|1|", "NULL|1|"};
+            else expected = {"1|2|", "2|1|", "NULL|2|"};
+        }
+        check(before == expected && after == expected,
+            "both composed aggregate paths match independent complete populated/empty bags");
     }
 }
 }

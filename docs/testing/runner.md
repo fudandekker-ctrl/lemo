@@ -93,6 +93,25 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。COW 零行写入仍产生 Attempt 文件与 GC 回执，使用独立夹具，不进入只读种子池。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+### 本机测试资源采样
+
+显式添加 `--sample-test-resources`，在每个所选执行层记录 runner 子进程树的 CPU 时间、RSS 和进程数。依赖准备与构建不计入；共享夹具的启动、case 执行和清理均计入。原始样本写入报告目录的 `resources-<layer>.jsonl`，汇总位于 `report.json` 的 `execution_phases[].resources`。一次选择多个入口时只报告整层进程树，不能将层峰值归给某个入口；需要单项归因时单独选择该入口。
+
+采样通过本机 `ps` 每次观测后等待约 100 毫秒，包含观测开销；RSS 求和可能重复计算共享页，并非唯一物理内存。CPU 是已观察进程累计值，短命进程、退出前未采到的尾部和脱离父链的进程可能遗漏，因此不是精确总 CPU。采样错误写入汇总，不替代测试结果；无样本或有错误时不能认定资源测量完整。此开关不改变槽位、线程、内存预算或超时，不提供硬隔离，也不自动用于远端或 nightly。
+
+<a id="local-ut-defaults"></a>
+### 本机 UT 执行约定
+
+当前开发机（macOS、10 个逻辑 CPU、16 GiB 内存）的日常 UT 默认显式使用测试并发 2、构建并发 2：
+
+```sh
+python3 scripts/run_tests.py --suite ut --jobs 2 --build-jobs 2
+```
+
+精确选择 UT 时沿用这两个并发参数。用户显式指定时可以覆盖；其他机器、远端和 nightly 不继承本机约定。此约定不修改 runner 无参数时按资源计算的默认策略，也不提供 CPU／内存硬限额；资源紧张时应降低并发。
+
+该组合已完成一次全量 UT 验证。并发 4 的完整运行曾使 `catalyst_query_ingress` 达到原有 30 秒上限，并发 2 时该项用时 23.21 秒；这些观察仅支持本机的保守执行选择，不证明最优并发或稳定性能收益。不调整测试超时、数据规模、资源权重或故障强度来适配此约定。
+
 <a id="aqe-it-shared-fixture"></a>
 ### IT 共享夹具
 
@@ -306,7 +325,9 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 ## 本地 TPC-DS 功能观测
 
-`python3 scripts/run_tests.py --tests pg_resident --case tpcds-local` 使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL，同样核对摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
+`python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
+
+本地 oracle 读取本次同一份 Parquet，以独立内存连接执行并消费结果；`oracle_query_seconds` 包含 SQL 解析、绑定、优化、执行和 Python 结果转换，不含连接、视图准备及子进程启动。原始 oracle JSON 记录线程数与来源。
 
 `LEMO_TPCDS_DATASET` 可只读复用已有、摘要与 SF 0.01 均匹配的数据目录；`LEMO_TPCDS_QUERY_IDS=4,5,18` 可限定开发轮次，报告只声明所选查询。
 

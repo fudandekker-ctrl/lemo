@@ -186,7 +186,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]
             or (suite == 'tooling' and (tiers[name] == 'check' or name in TOOLING_BEHAVIOR_MAIN))}
-    for optional in ('pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
+    for optional in ('pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition',
                      'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real',
                      'pg_hdfs_iceberg_master_scan_join_pruning_real',
                      'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real',
@@ -482,6 +482,7 @@ def parser():
                         help='Replay a pinned Spark SQL input with spark_sql_grouping')
     result.add_argument('--spark-sql-regression-input',
                         help='Relative input name in the pinned manifest (default: linear-regression.sql)')
+    result.add_argument('--sample-test-resources', action='store_true', help='Sample local test-phase descendant CPU/RSS; no resource limits')
     result.add_argument('--jobs', type=positive, default=jobs, action=ExplicitBuildJobs, help='CTest resource slots (default %(default)s)')
     result.set_defaults(build_jobs_explicit=False, jobs_explicit=False, build_type_explicit=False, prepare_timeout_explicit=False)
     result.add_argument('--build-jobs', type=positive, default=build_jobs, action=ExplicitBuildJobs,
@@ -1008,6 +1009,11 @@ class Runner:
             started = time.monotonic()
             print('Running layer: ' + layer.upper(), flush=True)
             self.save_report()
+            sampler = None
+            if getattr(self.args, 'sample_test_resources', False):
+                from test_resource_sampling import ResourceSampling
+                sampler = ResourceSampling(self.output / ('resources-' + layer + '.jsonl'))
+                sampler.start()
             try:
                 self._execute_stage(environment, stage, env, layer)
                 phase['status'] = ('passed' if all(result['status'] == 'passed'
@@ -1019,6 +1025,8 @@ class Runner:
                 phase['status'] = 'error'
                 raise
             finally:
+                if sampler is not None:
+                    phase['resources'] = sampler.finish()
                 phase['seconds'] = round(time.monotonic() - started, 3)
                 self.save_report()
         return all(result['status'] == 'passed' for result in self.report['results'])

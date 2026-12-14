@@ -166,9 +166,9 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             DuckDBPlan native{[checked,files](d::Connection &connection){return restore_native_task(connection,checked->fragment(),{files},{},checked);}};
             auto stream=NativeQueryStream::open(engine,native);std::vector<std::string> actual;
             while(auto chunk=stream->fetch())for(d::idx_t row=0;row<chunk->size();++row) {
-                const auto cell=chunk->GetValue(0,row);actual.push_back(cell.IsNull()?"NULL":cell.ToString());
+                const auto cell=chunk->GetValue(0,row), payload=chunk->GetValue(1,row);actual.push_back((cell.IsNull()?"NULL":cell.ToString())+"|"+(payload.IsNull()?"NULL":payload.ToString()));
             }
-            check(actual==(i==0?std::vector<std::string>{"NULL","2","2","1"}:std::vector<std::string>{"3","0"}),
+            check(actual==(i==0?std::vector<std::string>{"NULL|NULL","2|a","2|a","1|b"}:std::vector<std::string>{"3|three","0|zero"}),
                 "checked Sort Task did not execute native DESC/NULLS FIRST on each actual source split");
         }
         auto global=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},true,scan);

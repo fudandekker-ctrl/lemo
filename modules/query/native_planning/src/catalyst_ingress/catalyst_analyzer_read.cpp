@@ -1,3 +1,4 @@
+#include "../catalyst_binding/native_read_validation_trace.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include <cmath>
 #include <limits>
@@ -711,6 +712,7 @@ void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation>
 }
 } // namespace
 void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP &plan) {
+    native_read_detail::ValidationTrace trace("analyzer");
     require(bool(plan), "null native read analysis input");
     SubqueryReadScope subqueries{{},{}};
     native_read_detail::CTEReadScope ctes;

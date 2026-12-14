@@ -263,7 +263,14 @@ void resolution_and_rejections(Fixture &f){
     auto not_map=planning_node<c::TransformValues>(literal(d::Value::INTEGER(1)),planning_node<c::LambdaFunction>(value,c::LambdaFunction::Arguments{key,value}));rejects([&]{compiler.compile(not_map);},"TransformValues requires native MAP");
     auto missing=planning_node<c::TransformValues>(m,planning_node<c::LambdaFunction>(value,c::LambdaFunction::Arguments{key}));rejects([&]{missing->key_variable();},"requires exactly two lambda variables");rejects([&]{missing->value_variable();},"requires exactly two lambda variables");
     // A rejected compile must leave the same compiler reusable.
-    auto valid=prepare(f,planning_node<c::TransformValues>(m,lambda(variable("v"),{"k","v"})),{m});check(bool(compiler.compile(valid)),"lexical compile failure cannot leak scope/captures into following compile");
+    auto valid=prepare(f,planning_node<c::TransformValues>(m,lambda(variable("v"),{"k","v"})),{m});
+    auto recovered=compiler.compile(valid);
+    const auto expected=int_map({3,1},{7,d::Value(d::LogicalType::INTEGER)});
+    d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{type});input.SetValue(0,0,expected);input.SetChildCardinality(1);
+    f.connection.context->RunFunctionInTransaction([&]{
+        d::ExpressionExecutor executor(*f.connection.context,*recovered);d::Vector output(type);executor.ExecuteExpression(input,output);
+        equal({output.GetValue(0)},{expected},"same compiler after rejected lexical shapes executes fixed complete MAP including key order and NULL");
+    });
 }
 void nested_scopes(Fixture &f){
     const auto integer=d::LogicalType::INTEGER;const auto ints=d::LogicalType::LIST(integer);const auto imap=d::LogicalType::MAP(integer,integer);

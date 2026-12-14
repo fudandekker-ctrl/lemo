@@ -91,8 +91,12 @@ LogicalPlan::Ptr Project::copy_with_expressions(Expressions expressions) const {
 }
 bool Project::same_parameters(const LogicalPlan &other) const {
     const auto &p = static_cast<const Project &>(other);
-    if (project_list().size() != p.project_list().size()) return false;
-    for (size_t i=0;i<project_list().size();++i) if (!project_list()[i]->fast_equals(*p.project_list()[i])) return false;
+    // Reuse each checked child-expression view within this immutable comparison.
+    const auto projects = project_list();
+    const auto other_projects = p.project_list();
+    if (projects.size() != other_projects.size()) return false;
+    for (size_t i = 0; i < projects.size(); ++i)
+        if (!projects[i]->fast_equals(*other_projects[i])) return false;
     return true;
 }
 size_t Project::parameter_hash() const {

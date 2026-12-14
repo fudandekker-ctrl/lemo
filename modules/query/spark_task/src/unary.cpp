@@ -21,8 +21,16 @@ namespace lemo {
 namespace {
 namespace d=duckdb;namespace c=catalyst;
 void require(bool condition,const char *message){if(!condition)throw std::invalid_argument(message);}
-void check_input(const execution::SparkPlan &child,d::LogicalOperator &input){
-    input.ResolveOperatorTypes();const auto attributes=child.output();
+// Use DuckDB's own per-operator rule on a newly built wrapper. Its child must
+// already be resolved and is never mutated by ordinary Project/Filter binding.
+template<class Operator> class ResolvedUnary final : public Operator {
+public:
+    using Operator::Operator;
+    void resolve_current_types() { this->types.clear(); this->ResolveTypes(); }
+};
+void check_input(const execution::SparkPlan &child,d::LogicalOperator &input, bool types_resolved = false){
+    if (!types_resolved) input.ResolveOperatorTypes();
+    const auto attributes=child.output();
     require(input.types.size()==attributes.size(),"Native unary input width differs from its planned child");
     for(size_t i=0;i<attributes.size();++i)require(input.types[i].EqualsIncludingCollation(attributes[i]->data_type()),"Native unary input type differs from its planned child");
 }
@@ -140,20 +148,24 @@ d::unique_ptr<d::LogicalOperator> compile_native_merge_target_id(d::Connection &
     return result;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_project(d::Connection &connection,const execution::ProjectExec &project,
-    d::unique_ptr<d::LogicalOperator> input,d::TableIndex index){
-    require(bool(input),"Native Project requires its planned child subtree");check_input(*project.child(),*input);
+    d::unique_ptr<d::LogicalOperator> input,d::TableIndex index, bool input_types_resolved){
+    require(bool(input),"Native Project requires its planned child subtree");check_input(*project.child(),*input,input_types_resolved);
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(project.child()->output()));
     const auto bindings=input->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> expressions;
     for(const auto &expression:project.project_list())expressions.push_back(rebase(compiler.compile(completed_native_subqueries(expression)),bindings));
-    auto result=d::make_uniq<d::LogicalProjection>(index,std::move(expressions));result->children.push_back(std::move(input));result->ResolveOperatorTypes();return result;
+    auto result=d::make_uniq<ResolvedUnary<d::LogicalProjection>>(index,std::move(expressions));result->children.push_back(std::move(input));
+    if (input_types_resolved) result->resolve_current_types(); else result->ResolveOperatorTypes();
+    return result;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_filter(d::Connection &connection,const execution::FilterExec &filter,
-    d::unique_ptr<d::LogicalOperator> input){
-    require(bool(input),"Native Filter requires its planned child subtree");check_input(*filter.child(),*input);
+    d::unique_ptr<d::LogicalOperator> input, bool input_types_resolved){
+    require(bool(input),"Native Filter requires its planned child subtree");check_input(*filter.child(),*input,input_types_resolved);
     require(filter.condition()->resolved() && filter.condition()->data_type()==d::LogicalType::BOOLEAN,"Native Filter requires a resolved BOOLEAN predicate");
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(filter.child()->output()), true);
     auto condition=rebase(compiler.compile(completed_native_subqueries(filter.condition())),input->GetColumnBindings());
-    auto result=d::make_uniq<d::LogicalFilter>(std::move(condition));result->children.push_back(std::move(input));result->ResolveOperatorTypes();return result;
+    auto result=d::make_uniq<ResolvedUnary<d::LogicalFilter>>(std::move(condition));result->children.push_back(std::move(input));
+    if (input_types_resolved) result->resolve_current_types(); else result->ResolveOperatorTypes();
+    return result;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_sort(d::Connection &connection,const execution::SortExec &sort,
     d::unique_ptr<d::LogicalOperator> input){

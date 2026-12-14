@@ -1,3 +1,5 @@
+#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
+#include "lemo/catalyst/rules/rule_executor_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
@@ -128,6 +130,23 @@ public:
     }
 };
 namespace {
+void emit_rule_executor_trace(const catalyst::RuleExecutorTrace::Record &value) noexcept {
+    log_planning_decision("catalyst", "rule_executor_timing", [&](LogRecord &record) {
+        record.field("executor", value.executor).field("begin_steady_ns", value.begin_steady_ns)
+            .field("begin_unix_ns", value.begin_unix_ns).field("duration_ns", value.duration_ns)
+            .field("completed", uint64_t(value.completed));
+        const char *duration_keys[] = {"apply_ns", "compare_ns", "validate_ns"};
+        const char *call_keys[] = {"apply_calls", "compare_calls", "validate_calls"};
+        const char *failed_keys[] = {"apply_failed", "compare_failed", "validate_failed"};
+        for (size_t i = 0; i < value.counters.size(); ++i)
+            record.field(duration_keys[i], value.counters[i].ns).field(call_keys[i], value.counters[i].calls)
+                .field(failed_keys[i], value.counters[i].failed);
+    });
+}
+catalyst::RuleExecutorTrace::Scope observe_rule_executor_trace() {
+    return catalyst::RuleExecutorTrace::Scope(lemo_query_trace_enabled() ? &emit_rule_executor_trace : nullptr);
+}
+
 namespace c = catalyst;
 namespace e = execution;
 [[noreturn]] void metadata_unavailable(const char *operation) {
@@ -1255,6 +1274,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             return native_read_errors([&] {
                 RpcTraceContext trace_scope(trace_parent);
                 auto scope=request.activate_captured();
+                auto rule_trace = observe_rule_executor_trace();
                 StartupTrace timing("master", "spark_read.construct");
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                 check_cancelled();
@@ -1315,6 +1335,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         const PlanningCheck check_execution=[&] {
             planning_heap->invoke([&](e::PlanningOwnerAccess &) {
                 auto scope=request.activate_captured();
+                auto rule_trace = observe_rule_executor_trace();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {check_cancelled();
 
                     });
@@ -1325,6 +1346,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             check_execution();
             construction = planning_heap->export_root([&](e::PlanningOwnerAccess &access) {
                 auto captured = request.activate_captured();
+                auto rule_trace = observe_rule_executor_trace();
                 return access.borrow(construction)->without_cache_substitution(access);
             });
             cache_bypassed = true;
@@ -1361,6 +1383,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 native_read_errors([&] {
                     RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
+                    auto rule_trace = observe_rule_executor_trace();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                         try {
                             access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,caches,plain_cache,
@@ -1380,11 +1403,13 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 try {
                     if (plain_cache->query) {
                         auto active = request.activate_captured();
+                        auto rule_trace = observe_rule_executor_trace();
                         published = jobs->run_cache_fill(std::move(*plain_cache->query), *plain_cache->generation);
                         if (published) {
                             check_execution();
                             accepted = planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                                 auto captured = request.activate_captured();
+                                auto rule_trace = observe_rule_executor_trace();
                                 const auto state = access.borrow(construction);
                                 auto session_scope = state->session()->activate_query();
                                 return state->session()->cache_runtime()->disk_fill_completed(
@@ -1423,20 +1448,24 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     for (auto &exchange : exchanges) {
                         check_execution();
                         auto captured=request.activate_captured();
+                        auto rule_trace = observe_rule_executor_trace();
                         const auto receipt=jobs->run_exchanges(std::move(exchange.query),exchange.targets);
                         check_execution();
                         planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             auto captured=request.activate_captured();
+                            auto rule_trace = observe_rule_executor_trace();
                             access.borrow(construction)->active_preparation_services()->completed(access,exchange,receipt);
                         });
                     }
                     for (auto &cache : caches) {
                         check_execution();
                         auto captured=request.activate_captured();
+                        auto rule_trace = observe_rule_executor_trace();
                         cache.published = jobs->run_cache_fill(std::move(*cache.query),*cache.generation);
                         check_execution();
                         const bool accepted = cache.published && planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             auto captured=request.activate_captured();
+                            auto rule_trace = observe_rule_executor_trace();
                             return access.borrow(construction)->active_preparation_services()->completed_cache(access,cache);
                         });
                         if (!accepted) {
@@ -1473,12 +1502,14 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
                     require_range(!on_owner,"subquery preparation must execute outside the planning owner");
                     auto active=request.activate_captured();
+                    auto rule_trace = observe_rule_executor_trace();
                     if(!jobs) lemo::diagnose_compilation("preparation.admission",__FILE__,__LINE__,[] {return "subquery Job executor missing";},[] {throw ClusterQueryError("0A000","subquery requires the query's preparation Job executor");});
                     const auto delivered=lemo::diagnose_compilation("preparation.execute",__FILE__,__LINE__,[] {return "subquery preparation Job";},[&] {return jobs->run_job(std::move(subquery_pending->query));});
                     check_execution();
                     auto rows=lemo::diagnose_compilation("preparation.result.read",__FILE__,__LINE__,[] {return "subquery result";},[&] {return read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);});
                     planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                         auto scope=request.activate_captured();
+                        auto rule_trace = observe_rule_executor_trace();
                         return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                         access.borrow(construction)->complete_subquery(access,std::move(rows));
 
@@ -1489,6 +1520,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     try {
                         planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             auto scope=request.activate_captured();
+                            auto rule_trace = observe_rule_executor_trace();
                             access.borrow(construction)->close_preparation(access,error);
                         });
                     } catch (...) { /* Preserve the original scalar preparation failure. */ }
@@ -1527,6 +1559,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 native_read_errors([&] {
                     RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
+                    auto rule_trace = observe_rule_executor_trace();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                         access.borrow(construction)->complete(access,std::move(*facts));
 
@@ -1538,11 +1571,13 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             return native_read_errors([&] {
                 RpcTraceContext trace_scope(trace_parent);
                 auto scope=request.activate_captured();
+                auto rule_trace = observe_rule_executor_trace();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                 StartupTrace timing("master", "spark_read.finalize");
                 auto state=access.borrow(construction);
                 auto rdd=[&] {
                     StartupTrace timing("master", "spark_read.to_rdd");
+                    NativeRDDLayoutReuseScope layout_reuse;
                     if (const auto controller=state->controller()) {
                         auto active=state->session()->activate_query();
                         const auto candidate=controller->provisional_result_plan();
@@ -1662,6 +1697,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             try {
                 planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                     auto scope = request.activate_captured();
+                    auto rule_trace = observe_rule_executor_trace();
                     if (const auto services = access.borrow(construction)->prepared_services())
                         services->close(access,failure);
                 });

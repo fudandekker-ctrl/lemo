@@ -283,7 +283,12 @@ void empty_to_null_native(){
     d::ScalarFunction function("empty_probe",d::vector<d::LogicalType>{},d::LogicalType::VARCHAR,[&](d::DataChunk&input,d::ExpressionState&,d::Vector&output){for(d::idx_t i=0;i<input.size();++i)output.SetValue(i,d::Value(++calls%2?"":"value"));});function.SetVolatile();
     native->Cast<d::BoundFunctionExpression>().GetChildrenMutable()[1]=d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(function),d::vector<d::unique_ptr<d::Expression>>{},nullptr);
     d::DataChunk rows;rows.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER});rows.SetChildCardinality(7);
-    connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*native);d::Vector out(d::LogicalType::VARCHAR);executor.ExecuteExpression(rows,out);check(out.GetValue(0).IsNull()&&out.GetValue(1).GetValue<std::string>()=="value","volatile native values preserve selected result");});
+    connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*native);d::Vector out(d::LogicalType::VARCHAR);executor.ExecuteExpression(rows,out);for (d::idx_t row = 0; row < rows.size(); ++row) {
+            const auto actual = out.GetValue(row);
+            check(actual.type() == d::LogicalType::VARCHAR &&
+                (row % 2 == 0 ? actual.IsNull() : (!actual.IsNull() && actual.GetValue<std::string>() == "value")),
+                "all volatile native rows preserve independently expected NULL/value results");
+        }});
     check(calls==7,"Empty2Null evaluates its input exactly once per row");
 }
 }

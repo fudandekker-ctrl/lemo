@@ -54,7 +54,14 @@ void drain(const Directory &directory) {
     auto stream=lemo::NativeQueryStream::open(executor,plan(rows));std::shared_ptr<d::DataChunk> first;int64_t next=0;
     while (auto chunk=stream->fetch()) {
         if (!first) first=chunk;
-        for (d::idx_t i=0;i<chunk->size();++i) check(chunk->GetValue(0,i).GetValue<int64_t>()==next++,"pull iterator covers ordered native batches once");
+        check(chunk->ColumnCount()==2, "native stream preserves complete output width");
+        for (d::idx_t i=0;i<chunk->size();++i) {
+            check(chunk->GetValue(0,i).GetValue<int64_t>()==next, "pull iterator covers ordered native batches once");
+            const auto payload=chunk->GetValue(1,i);
+            check(next%7==0 ? payload.IsNull() : (!payload.IsNull() && payload.GetValue<std::string>()==std::string(1024,'z')+std::to_string(next)),
+                "every native batch row preserves independent long-string/NULL payload");
+            ++next;
+        }
     }
     check(next==9000 && stream->stats().rows==9000 && stream->stats().batches>1 && !stream->fetch(),"EOF closes query and retains exact output statistics");
     check(executor->query("SELECT 42").rows==1,"EOF releases active query even when an earlier native batch is retained");inspect(first);

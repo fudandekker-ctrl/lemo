@@ -1,3 +1,4 @@
+#include <duckdb/common/error_data.hpp>
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/push_foldable_into_branches.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
@@ -71,7 +72,7 @@ struct Fixture {
     }
     std::pair<bool,std::string> outcome(const Expr &expression,const d::Value &av,const d::Value &pv,const d::Value &qv) {
         try { auto value=compiler.evaluate_constant(substitute(expression,av,pv,qv));return {false,value.type().ToString()+":"+value.ToString()}; }
-        catch(const d::Exception &) { return {true,{}}; }
+        catch(const d::Exception &error) { return {true,std::to_string(static_cast<int>(d::ErrorData(error).Type()))}; }
     }
 };
 class SourceBatch final:public c::Optimizer {
@@ -173,7 +174,7 @@ void native_right_branch_error_domain() {
                     "ordinary NULL comparison must not introduce conditional CAST error");
             } else {
                 auto fails=[&](const Expr &expression) {
-                    try { execute(expression); } catch (const d::Exception &) { return true; }
+                    try { execute(expression); } catch (const d::Exception &error) { return d::ErrorData(error).Type() == d::ExceptionType::CONVERSION; }
                     return false;
                 };
                 check(fails(original) && fails(rewritten),

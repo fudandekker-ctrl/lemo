@@ -1046,6 +1046,12 @@ void basic_composition(const Directory &directory, const TableDefinition &fixed)
                     for (int64_t value = 0; value < 6; ++value) expected->push_back(std::to_string(value));
                     for (int64_t value = 10; value < 18; ++value) expected->push_back(std::to_string(value));
                     std::sort(expected->begin(), expected->end());
+                } else if (shape == 8) {
+                    expected.emplace();
+                    for (const int file : {0,1,0}) for (int64_t row=0;row<5000;++row)
+                        expected->push_back(row%17 ? std::to_string(row+file*5000) : "NULL");
+                    for (int64_t value=0;value<6;++value) expected->push_back(std::to_string(value));
+                    std::sort(expected->begin(),expected->end());
                 } else if (shape == 7) expected = Rows{"7", "7"};
                 checks.push_back({std::move(compiled), directory.path / ("composition-" + std::to_string(identity)),
                     std::move(expected), expected_rows, "completed Union/Coalesce composition changed its row domain"});
@@ -1650,7 +1656,12 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs:
     auto plain=make<e::QueryExecution>(plain_session,source_only(plain_session,fixed));auto plain_wrapper=plain->to_rdd();
     auto plain_ep=lower_native_rdd_execution(plain_wrapper,{p::PlanId(84),0},p::SessionId(85));
     check(plain_ep.query.stages.size()==1,"pure Scan Source computation changed its Stage domain");
-    checks.push_back({plain_ep,directory.path/"plain-worker",{},15000,"pure Scan Source computation failed actual Worker execution"});
+    Rows plain_expected;
+    for (const int file : {0,1,0}) for (int64_t row=0;row<5000;++row)
+        plain_expected.push_back((row%17 ? std::to_string(row+file*5000) : "NULL")+"|"+
+            (row%3 ? std::to_string(row*10) : "NULL"));
+    std::sort(plain_expected.begin(),plain_expected.end());
+    checks.push_back({plain_ep,directory.path/"plain-worker",plain_expected,15000,"pure Scan Source computation failed actual Worker execution"});
     auto empty=fixed;empty.files.clear();empty.file_statistics.clear();empty.file_row_groups.clear();empty.empty_source=true;
     auto empty_session=make<Session>(directory.path/"empty");auto empty_query=make<e::QueryExecution>(empty_session,source_only(empty_session,empty));
     auto empty_ep=lower_native_rdd_execution(empty_query->to_rdd(),{p::PlanId(86),0},p::SessionId(87));

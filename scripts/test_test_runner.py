@@ -1387,7 +1387,7 @@ class Contracts(unittest.TestCase):
         explicit_it = {'cluster_membership_gc', 'transport_channel_reuse_scale'}
         for name in sorted(explicit_it):
             self.assertEqual(runner.select_tests(commands, tiers, 'it', [name])['main'], [name])
-        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])
@@ -1676,6 +1676,14 @@ class Contracts(unittest.TestCase):
             self.assertEqual(runtime.run(), 0)
         self.assertIn('native', runtime.report['features'])
         self.assertEqual(runtime.build.name, 'test-runner')
+
+    def test_local_tpcds_observation_requires_explicit_selection(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for suite in ('all', 'e2e'):
+            self.assertNotIn('pg_resident_tpcds_local',
+                             runner.select_tests(commands, tiers, suite, [])['main'])
+            self.assertIn('pg_resident_tpcds_local',
+                          runner.select_tests(commands, tiers, suite, ['pg_resident_tpcds_local'])['main'])
 
     def test_optional_dependencies_cannot_hide_expected_tests(self):
         with self.assertRaisesRegex(environment.EnvironmentError, 'hudi_cow'):
@@ -2480,6 +2488,34 @@ class ParquetDiagnosticProvenance(unittest.TestCase):
             receipt['identity']['patch_sha256'] = 'changed'
             (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
             self.assertFalse(diagnostic.verify(root, library.name))
+
+
+class ResourceSamplingContracts(unittest.TestCase):
+    def test_descendants_exclude_other_jobs_and_sampler(self):
+        from test_resource_sampling import descendants, cpu_seconds
+        rows = [dict(pid=p, ppid=q, name=n) for p,q,n in
+                [(20,10,'ctest'),(21,20,'worker'),(22,10,'ps'),(30,1,'other-worker')]]
+        self.assertEqual([r['pid'] for r in descendants(rows,10)], [20,21])
+        self.assertEqual(cpu_seconds('1-02:03:04.50'), 93784.5)
+
+    def test_unwritable_sample_file_is_reported(self):
+        from test_resource_sampling import ResourceSampling
+        with tempfile.TemporaryDirectory() as directory:
+            sample = ResourceSampling(Path(directory) / 'missing' / 'samples.jsonl')
+            sample.collect()
+            self.assertEqual(len(sample.errors), 1)
+            self.assertEqual(sample.samples, 0)
+
+    def test_sampling_failure_is_reported_without_hiding_results(self):
+        from test_resource_sampling import ResourceSampling
+        with tempfile.TemporaryDirectory() as directory:
+            sample = ResourceSampling(Path(directory) / 'samples.jsonl')
+            with patch.object(sample, 'snapshot', side_effect=OSError('ps unavailable')):
+                sample.started = 0
+                sample.stop_event.wait = lambda _: sample.stop_event.set()
+                sample.collect()
+            self.assertEqual(sample.errors, ['ps unavailable'])
+            self.assertEqual(sample.samples, 0)
 
 
 if __name__ == '__main__':

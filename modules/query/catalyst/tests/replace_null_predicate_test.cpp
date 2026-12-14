@@ -235,9 +235,11 @@ void remaining_source_branches() {
         "three-valued exists retains UNKNOWN body and its flag participates in identity");
     auto conf=lemo::sql::internal::SQLConf::get();
     check(make<ArrayExists>(array,lambda)->follow_three_valued_logic(),"ArrayExists default reads source true config");
-    conf->set_conf_string("spark.sql.legacy.followThreeValuedLogicInArrayExists","false");
-    check(!make<ArrayExists>(array,lambda)->follow_three_valued_logic(),"ArrayExists two-arg constructor captures explicit legacy config");
-    conf->unset_conf("spark.sql.legacy.followThreeValuedLogicInArrayExists");
+    auto legacy_conf = conf->clone();
+    legacy_conf->set_conf_string("spark.sql.legacy.followThreeValuedLogicInArrayExists","false");
+    lemo::sql::internal::SQLConf::with_existing_conf(legacy_conf, [&] {
+        check(!make<ArrayExists>(array,lambda)->follow_three_valued_logic(),"ArrayExists two-arg constructor captures explicit legacy config");
+    });
 }
 void structural_contracts() {
     auto b=make<AttributeReference>("b",d::LogicalType::BOOLEAN);

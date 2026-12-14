@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include <sstream>
+#include "lemo/catalyst/rules/rule_executor_trace.hpp"
 #include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/rules/query_execution_metering.hpp"
@@ -149,6 +150,8 @@ public:
         return QueryPlanningTracker::with_tracker(tracker, [&] { return execute(plan); });
     }
     virtual Ptr execute(const Ptr &plan) const {
+        RuleExecutorTrace trace([&] { return name(); });
+        using Phase = RuleExecutorTrace::Phase;
         require_plan(plan);
         auto current = plan;
         auto &meter = QueryExecutionMetering::global();
@@ -164,7 +167,7 @@ public:
             return *lightweight;
         };
         if (full) {
-            if (auto reason = validate_plan_changes(plan, plan))
+            if (auto reason = trace.measure(Phase::Validate, [&] { return validate_plan_changes(plan, plan); }))
                 throw PlanValidationError("PLAN_VALIDATION_FAILED_RULE_EXECUTOR", {{"ruleExecutor", name()}, {"reason", *reason}},
                     "The input plan of " + name() + " is invalid: " + *reason);
         }
@@ -179,16 +182,18 @@ public:
                         [&] { return "batch="+batch.name+" rule="+(rule?rule->rule_name():std::string("null"))+" iteration="+std::to_string(iteration); },[&] {
                     if (!rule) throw std::invalid_argument("null Catalyst rule");
                     const auto start = std::chrono::steady_clock::now();
-                    auto result = rule->apply(current);
+                    auto result = trace.measure(Phase::Apply, [&] { return rule->apply(current); });
                     const auto time = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
                     require_plan(result);
-                    const bool effective = !result->fast_equals(*current);
+                    const bool effective = trace.measure(Phase::Compare, [&] { return !result->fast_equals(*current); });
                     if (effective) {
                         meter.inc_num_effective_execution(rule->rule_name());
                         meter.inc_time_effective_execution_by(rule->rule_name(), time);
                         logger.log_rule(rule->rule_name(), current, result);
                         if (full || use_lightweight()) {
-                            auto reason = full ? validate_plan_changes(current, result) : validate_plan_changes_lightweight(current, result);
+                            auto reason = trace.measure(Phase::Validate, [&] {
+                                return full ? validate_plan_changes(current, result) : validate_plan_changes_lightweight(current, result);
+                            });
                             if (reason) throw PlanValidationError("PLAN_VALIDATION_FAILED_RULE_IN_BATCH",
                                 {{"rule", rule->rule_name()}, {"batch", batch.name}, {"reason", *reason}},
                                 "Rule " + rule->rule_name() + " in batch " + batch.name + " generated an invalid plan: " + *reason);
@@ -213,10 +218,10 @@ public:
                         if (configuration.plan_change_log.sink) configuration.plan_change_log.sink(PlanChangeLogLevel::Warn, message);
                     }
                     if (batch.strategy.kind == Strategy::Kind::Once && configuration.testing && !excluded_once_batches().count(batch.name))
-                        check_batch_idempotence(batch, current);
+                        check_batch_idempotence(batch, current, trace);
                     more = false;
                 }
-                if (current->fast_equals(*last)) more = false;
+                if (trace.measure(Phase::Compare, [&] { return current->fast_equals(*last); })) more = false;
                 last = current;
             }
             logger.log_batch(batch.name, batch_start, current);
@@ -233,10 +238,14 @@ protected:
     virtual std::optional<std::string> validate_plan_changes_lightweight(const Ptr &, const Ptr &) const { return {}; }
 private:
     static void require_plan(const Ptr &plan) { if (!plan) throw std::invalid_argument("null Catalyst rule plan"); }
-    static void check_batch_idempotence(const Batch &batch, const Ptr &plan) {
+    static void check_batch_idempotence(const Batch &batch, const Ptr &plan, RuleExecutorTrace &trace) {
+        using Phase = RuleExecutorTrace::Phase;
         auto after = plan;
-        for (const auto &rule : batch.rules) { after = rule->apply(after); require_plan(after); }
-        if (!plan->fast_equals(*after)) {
+        for (const auto &rule : batch.rules) {
+            after = trace.measure(Phase::Apply, [&] { return rule->apply(after); });
+            require_plan(after);
+        }
+        if (trace.measure(Phase::Compare, [&] { return !plan->fast_equals(*after); })) {
             auto comparison = PlanChangeLogger<TreeType>::side_by_side(plan, after);
             if (!comparison.empty() && comparison.back() == '\n') comparison.pop_back();
             throw PlanValidationError("_LEGACY_ERROR_TEMP_2172", {{"batchName", batch.name}, {"plan", comparison}},

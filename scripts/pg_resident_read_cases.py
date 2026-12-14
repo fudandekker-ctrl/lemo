@@ -2112,10 +2112,21 @@ def run_timestamp_types(*, subcase, client, db, failed, inspected_native_plan, l
     if subcase in (None, 'unsupported_timetz'):
         failed("SELECT '01:00:00+00'::timetz FROM business.timestamp_values",'0A000')
     if subcase in (None, 'foreign_precision_rejection_and_restore'):
+        column = ("SELECT atttypid,atttypmod,pg_catalog.format_type(atttypid,atttypmod) "
+                  "FROM pg_catalog.pg_attribute WHERE attrelid='business.timestamp_values'::regclass "
+                  "AND attname='value'")
+        original = query(column)
+        assert len(original) == 1 and len(original[0]) == 3, original
         query('ALTER FOREIGN TABLE business.timestamp_values ALTER COLUMN value TYPE timestamp(3)')
+        rejected = query(column)
         failed('SELECT value FROM business.timestamp_values','0A000')
-        query('ALTER FOREIGN TABLE business.timestamp_values ALTER COLUMN value TYPE timestamp(6)')
+        query('ALTER FOREIGN TABLE business.timestamp_values ALTER COLUMN value TYPE '+original[0][2])
+        restored = query(column)
+        assert restored == original, (original, rejected, restored)
         assert len(query('SELECT value FROM business.timestamp_values'))==len(timestamp_values)
+        (root/'timestamp-mapping-restoration.json').write_text(json.dumps({
+            'original': original, 'rejected': rejected, 'restored': restored,
+        }, indent=2)+'\n')
     (root/'timestamp-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_cases':len(parameter_values)*2,'oid':1114,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
     print('timestamp acceptance passed',flush=True)
 

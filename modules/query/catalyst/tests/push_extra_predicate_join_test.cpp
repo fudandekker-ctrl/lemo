@@ -154,8 +154,9 @@ void extraction_and_native_probe(){
     const auto right_predicate = planning_cast<const Filter>(executed->right())->condition()->sql();
     auto original_rows = connection.Query(data+"SELECT a,s,r FROM l JOIN r ON "+safe_on->sql());
     auto migrated_rows = connection.Query(data+"SELECT a,s,r FROM (SELECT * FROM l WHERE "+left_predicate+") l JOIN (SELECT * FROM r WHERE "+right_predicate+") r ON "+executed->condition().value()->sql());
-    const auto expected = rows(*original_rows);
-    check(expected.size() == 5 && rows(*migrated_rows) == expected,"native full join keeps NULL/duplicate row multiset for actual rule conditions");
+    const std::vector<std::string> expected{"1|x|1|", "1|x|1|", "3|q|1|", "3|q|3|", "3|q|3|"};
+    check(rows(*original_rows) == expected && rows(*migrated_rows) == expected,
+        "both native join paths match the independent complete duplicate-preserving multiset");
     for (const auto &entry : std::vector<std::pair<JoinType::Ptr,std::string>>{
              {make<LeftOuter>(),"LEFT"},{make<RightOuter>(),"RIGHT"},
              {make<LeftSemi>(),"SEMI"},{make<LeftAnti>(),"ANTI"}}) {
@@ -167,7 +168,14 @@ void extraction_and_native_probe(){
         const auto projection = entry.second == "SEMI" || entry.second == "ANTI" ? "a,s" : "a,s,r";
         auto baseline = connection.Query(data+"SELECT "+projection+" FROM l "+entry.second+" JOIN r ON "+safe_on->sql());
         auto rewritten = connection.Query(data+"SELECT "+projection+" FROM "+left_sql+" "+entry.second+" JOIN "+right_sql+" ON "+actual->condition().value()->sql());
-        check(rows(*baseline) == rows(*rewritten),"native outer/semi/anti NULL, duplicate and unmatched-row preservation");
+        std::vector<std::string> expected_rows;
+        if (entry.second == "LEFT") expected_rows = {"NULL|n|NULL|", "0|z|NULL|", "1|x|1|", "1|x|1|", "3|q|1|", "3|q|3|", "3|q|3|"};
+        else if (entry.second == "RIGHT") expected_rows = {"NULL|NULL|NULL|", "NULL|NULL|0|", "1|x|1|", "1|x|1|", "3|q|1|", "3|q|3|", "3|q|3|"};
+        else if (entry.second == "SEMI") expected_rows = {"1|x|", "1|x|", "3|q|"};
+        else expected_rows = {"NULL|n|", "0|z|"};
+        std::sort(expected_rows.begin(), expected_rows.end());
+        check(rows(*baseline) == expected_rows && rows(*rewritten) == expected_rows,
+            "both join paths match independent complete NULL/duplicate/unmatched expectations");
     }
 
 }

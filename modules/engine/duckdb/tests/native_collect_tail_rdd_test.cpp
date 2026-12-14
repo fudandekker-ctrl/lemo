@@ -1,3 +1,4 @@
+#include <optional>
 #include "gtest_runner.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -121,11 +122,11 @@ void exercise(const TableDefinition &fixed, const fs::path &directory) {
             NativeFileInput input;input.port=1;input.locations=files;
             DuckDBPlan plan{[checked,input](d::Connection &worker) { return restore_native_task(worker,checked->fragment(),{input},{},checked); }};
             plan.preserve_input_order=native_fragment_requires_input_order(checked->fragment());
-            auto stream=NativeQueryStream::open(engine,plan);std::vector<int64_t> values;
+            auto stream=NativeQueryStream::open(engine,plan);std::vector<std::pair<int64_t,std::optional<int64_t>>> values;
             while(auto batch=stream->fetch())for(d::idx_t i=0;i<batch->size();++i) {
                 const auto value=batch->GetValue(0,i).GetValue<int64_t>();
-                if(files.size()>1 && value==7)check(batch->GetValue(1,i).IsNull(), "Tail changed retained NULL payloads");
-                values.push_back(value);
+                const auto payload = batch->GetValue(1,i);
+                values.emplace_back(value, payload.IsNull() ? std::optional<int64_t>{} : std::optional<int64_t>{payload.GetValue<int64_t>()});
             }
             stream->close();return values;
         };
@@ -135,8 +136,8 @@ void exercise(const TableDefinition &fixed, const fs::path &directory) {
         writer.query("COPY (SELECT i::BIGINT __native_rdd_slot_1,i::BIGINT __native_rdd_slot_2 FROM (VALUES (2),(1),(0))t(i)) TO "+sql_string(retained.string())+" (FORMAT PARQUET)");
         writer.query("COPY (SELECT i::BIGINT __native_rdd_slot_1,NULL::BIGINT __native_rdd_slot_2 FROM (VALUES (7),(7))t(i)) TO "+sql_string(suffix.string())+" (FORMAT PARQUET)");
         writer.query("COPY (SELECT NULL::BIGINT __native_rdd_slot_1,NULL::BIGINT __native_rdd_slot_2 WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-        check(execute(local,{input.string()})==std::vector<int64_t>({2,1,0}), "Tail selected by payload values or reversed retained order");
-        check(execute(global,{retained.string(),suffix.string()})==std::vector<int64_t>({0,7,7}), "Tail Final lost map sequence or input order");
+        check(execute(local,{input.string()})==std::vector<std::pair<int64_t,std::optional<int64_t>>>({{2,17},{1,18},{0,19}}), "Tail selected by payload values or reversed retained order");
+        check(execute(global,{retained.string(),suffix.string()})==std::vector<std::pair<int64_t,std::optional<int64_t>>>({{0,0},{7,std::nullopt},{7,std::nullopt}}), "Tail Final lost map sequence or input order");
         check(execute(global,{empty.string()}).empty(), "Tail empty input gained rows");
         auto source=candidate->parent();
         for (const bool hash : {false, true}) {
@@ -182,13 +183,17 @@ void exercise(const TableDefinition &fixed, const fs::path &directory) {
 TEST(NativeCollectTailRdd, CollectTailFromFixedParquetPartitions) {
     const auto directory=fs::temp_directory_path()/("lemo-tail-"+std::to_string(getpid()));
     fs::create_directories(directory);
+        struct Cleanup {
+            fs::path path;
+            ~Cleanup() { std::error_code error; fs::remove_all(path,error); if(error) ADD_FAILURE() << "fixture cleanup: " << error.message(); }
+        } cleanup{directory};
+
     DuckDBExecutor writer((directory/"writer").string());
     auto first=directory/"a.parquet", second=directory/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT i::BIGINT k,NULL::BIGINT v FROM range(4)t(i)) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
     exercise(discover_parquet_table({first,second}),directory);
-    std::error_code error;
-    fs::remove_all(directory,error);
+
 }
 
 int main(int argc, char **argv) {

@@ -1,3 +1,4 @@
+#include "../catalyst_binding/native_read_validation_trace.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include "lemo/catalyst/plans/logical/command.hpp"
 #include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
@@ -733,6 +734,7 @@ execution::PlanningBorrow<const NativeQueryTable> check_source(
 } // namespace
 void validate_native_optimizer_read_plan(duckdb::Connection &connection, const LP &plan, c::OptimizerReadPhase phase,
         const NativeReadCacheLeaf &cache_leaf) {
+    native_read_detail::ValidationTrace trace(phase == c::OptimizerReadPhase::Before ? "optimizer.before" : "optimizer.after");
     require(bool(plan), "null native read optimizer input");
     if (const auto invalid = c::LogicalPlanIntegrity::validate_expr_id_uniqueness(plan))
         throw std::invalid_argument(*invalid);

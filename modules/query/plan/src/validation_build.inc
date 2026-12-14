@@ -50,28 +50,39 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                 const auto &base=proof->task_bases.at(task.native_variant);
                 task_binding_detail::validate(base->computation()->fragment(),*base->region(),
                     task_binding_detail::view(task,stage.table_output),require);
-                proof->regions.emplace(task.native_variant,base->region());
+                const bool prepare_variant = proof->regions.emplace(task.native_variant,base->region()).second;
                 const auto &region=*proof->regions.at(task.native_variant);
                 for(size_t n=0;n<region.nodes.size();++n) {
-                    const auto &part=region.nodes[n];const auto root_node=region.outputs.front().node;
-                    const bool root=n+1==root_node;std::optional<uint32_t> output;
-                    for(const auto &out:region.outputs)if(out.node==n+1)output=out.port;
-                    auto identity=proof->identities.find(part.identity);
-                    if(identity==proof->identities.end()) {
-                        require(next<UINT32_MAX,"region proof identity exhausted");uint32_t selected=root?stage.id:next++;
-                        if(!root && output && old && old->output_nodes.count(*output))selected=old->output_nodes.at(*output);
-                        identity=proof->identities.emplace(part.identity,selected).first;
+                    const auto &part=region.nodes[n];
+                    auto &node=nodes[part.identity];
+                    if (prepare_variant) {
+                        const auto root_node=region.outputs.front().node;
+                        const bool root=n+1==root_node;std::optional<uint32_t> output;
+                        for(const auto &out:region.outputs)if(out.node==n+1)output=out.port;
+                        auto identity=proof->identities.find(part.identity);
+                        if(identity==proof->identities.end()) {
+                            require(next<UINT32_MAX,"region proof identity exhausted");uint32_t selected=root?stage.id:next++;
+                            if(!root && output && old && old->output_nodes.count(*output))selected=old->output_nodes.at(*output);
+                            identity=proof->identities.emplace(part.identity,selected).first;
+                        }
+                        node.id=identity->second;node.identity=part.identity;node.region=true;node.root|=root;
+                        require(!node.task_count || node.partition_domain_slice==part.partition_id.has_value(),
+                            "region computation changes partition-domain role");
+                        node.partition_domain_slice=part.partition_id.has_value();
+                        uint32_t variant=0;
+                        for(;variant<node.computations.size();++variant)if(same_native_task_fragment(node.computations[variant]->fragment(),part.fragment))break;
+                        const auto child=base->computation()->children().at(n);
+                        if(variant==node.computations.size())node.computations.push_back(child);else node.computations[variant]=child;
+                        const auto binding = node.bindings.emplace(task.native_variant,LeafBinding{variant,n,output});
+                        require(binding.second || binding.first->second.node==n,"duplicate region computation identity");
+                        if(output) {
+                            const auto alias=proof->output_nodes.emplace(*output,node.id);
+                            require(alias.second || alias.first->second==node.id,"region variants change output computation identity");
+                            node.output_port=output;node.exchanges.clear();
+                            for(size_t i=0;i<stage.exchanges.size();++i)if(stage.exchanges[i].port==*output)node.exchanges.push_back(i);
+                        }
                     }
-                    auto &node=nodes[part.identity];node.id=identity->second;node.identity=part.identity;node.region=true;node.root|=root;
-                    require(!node.task_count || node.partition_domain_slice==part.partition_id.has_value(),
-                        "region computation changes partition-domain role");
-                    node.partition_domain_slice=part.partition_id.has_value();
-                    uint32_t variant=0;
-                    for(;variant<node.computations.size();++variant)if(same_native_task_fragment(node.computations[variant]->fragment(),part.fragment))break;
-                    const auto child=base->computation()->children().at(n);
-                    if(variant==node.computations.size())node.computations.push_back(child);else node.computations[variant]=child;
-                    const auto binding = node.bindings.emplace(task.native_variant,LeafBinding{variant,n,output});
-                    require(binding.second || binding.first->second.node==n,"duplicate region computation identity");
+                    const auto output=node.bindings.at(task.native_variant).output_port;
                     ++node.task_count;
                     for(const auto &binding:part.inputs)if(!binding.node && binding.nodes.empty()) {
                         const auto external=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==binding.external;});
@@ -80,10 +91,6 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                     }
                     if(output) {
                         require(std::any_of(task.output_ports.begin(),task.output_ports.end(),[&](const auto &p){return p.port==*output;}),"region output contract missing");
-                        const auto alias=proof->output_nodes.emplace(*output,node.id);
-                        require(alias.second || alias.first->second==node.id,"region variants change output computation identity");
-                        node.output_port=output;node.exchanges.clear();
-                        for(size_t i=0;i<stage.exchanges.size();++i)if(stage.exchanges[i].port==*output)node.exchanges.push_back(i);
                     }
                 }
             }
@@ -101,6 +108,12 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
             }
             for(auto &entry:nodes)proof->nodes.push_back(std::move(entry.second));
         }
+        log_planning_decision("plan_validation", "stage_evidence", [&](LogRecord &record) {
+            record.field("stage", uint64_t(stage.id)).field("tasks", uint64_t(stage.tasks.size()))
+                .field("declared_variants", uint64_t(stage.native_variants.size()+1))
+                .field("used_region_variants", uint64_t(proof->regions.size()))
+                .field("evidence_nodes", uint64_t(proof->nodes.size()));
+        });
         require(checked->stages.emplace(stage.id,std::move(proof)).second,"duplicate Stage");
     }
     return checked;

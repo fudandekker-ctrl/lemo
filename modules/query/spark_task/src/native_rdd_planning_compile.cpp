@@ -1,4 +1,6 @@
 #include "lemo/execution/generate_exec.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
@@ -85,6 +87,12 @@ bool inherited_aggregate_hash_input(const NativeAggregatePlanningRDD &aggregate)
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema,NativeRegionLineage lineage, bool separate_join_sort) {
+    StartupTrace timing("master", "native_region.compile");
+    log_planning_decision("native_region", "compile_begin", [&](LogRecord &record) {
+        record.field("root_identity_hash", uint64_t(e::CurrentAccess::get().identity_hash(selection.root)))
+            .field("input_count", uint64_t(selection.inputs.size()))
+            .field("lineage", uint64_t(lineage));
+    });
     if(lineage==NativeRegionLineage::LocalSort) {
         const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root);
         const auto sort=narrow?e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()):e::PlanningBorrow<const e::SortExec>{};
@@ -767,6 +775,23 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
         if (narrow->region()->output().empty())
             return compose_expand_output(std::move(body), compile_native_expand_output(*narrow, storage_schema));
         return body;
+    }
+    // A fixed-source read has no runtime-dependent region recipe. The exact
+    // selected cutoff and effective storage layout qualify lexical reuse.
+    auto source = selection.root;
+    while (const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(source)) {
+        if (!is_native_projection(narrow->region()) &&
+            !e::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())) break;
+        source = narrow->parent();
+    }
+    if (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(source) &&
+        has_native_fixed_binding_environment(*selection.root->planning_services())) {
+        const auto schema = native_rdd_task_output_schema(*selection.root, storage_schema);
+        NativeRDDCompiledRegion result;
+        if (NativeRDDLayoutReuseScope::find_compilation(selection, schema, result)) return result;
+        result = compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::None);
+        NativeRDDLayoutReuseScope::publish_compilation(selection, schema, result);
+        return result;
     }
     return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::None);
 }

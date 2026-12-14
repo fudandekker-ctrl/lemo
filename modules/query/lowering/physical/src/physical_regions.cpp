@@ -260,6 +260,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
     std::vector<CompiledComputation> compiled;
     compiled.reserve(computations.computations.size());
     for (auto &computation : computations.computations) {
+        StartupTrace timing("master", "stages.fragment_compile");
         auto encoded = compile_fragment(computation.request, factory);
         std::map<uint32_t, uint32_t> native_ports;
         for (const auto &port : encoded.ports) native_ports.emplace(port.physical_port, port.native_port);
@@ -474,6 +475,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             continue;
         }
         for (size_t variant = 0; variant < stage.definitions.size(); ++variant) {
+            StartupTrace timing("master", "stages.region_finalize");
             const auto &definition = *stage.definitions[variant];
             NativeTaskRegion region;
             region.outputs = definition.outputs;

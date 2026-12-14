@@ -98,7 +98,8 @@ void run() {
     auto tuple_native = compiler.compile(duplicate_update);
     d::Value tuple_value;
     connection.context->RunFunctionInTransaction([&] { tuple_value = d::ExpressionExecutor::EvaluateScalar(*connection.context, *tuple_native); });
-    check(d::StructValue::GetChildren(tuple_value).size() == 2 && d::StructValue::GetChildren(tuple_value)[1] == d::Value::INTEGER(9),
+    check(d::StructValue::GetChildren(tuple_value).size() == 2 && d::StructValue::GetChildren(tuple_value)[0] == d::Value::INTEGER(9) &&
+        d::StructValue::GetChildren(tuple_value)[1] == d::Value::INTEGER(9),
         "native repeated logical fields keep actual values by ordinal");
     auto empty_name = compiler.bind_update_fields(planning_node<c::UpdateFields>(s, Ops{with("", number(3))}));
     check(d::StructType::IsUnnamed(empty_name->data_type()) && empty_name->type_annotations()->fields()[2].name.empty(), "empty logical name uses native TUPLE with positional annotations");
@@ -152,7 +153,10 @@ void run() {
     rejects([&] { execute(error_update, connection); }, "Could not convert");
     d::DuckDB other_database(nullptr); d::Connection other_connection(other_database);
     auto other_values = execute(bound, other_connection);
-    check(other_values[0] == execute(bound, connection)[0], "owned schema binding lowers into an independent native instance");
+    const auto expected_other = d::Value::STRUCT(bound->data_type(),
+        {d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value::INTEGER(3)});
+    check(other_values.size() == 1 && other_values[0] == expected_other,
+        "owned schema binding lowers complete independent expected values into a fresh native instance");
 }
 }
 int main() {

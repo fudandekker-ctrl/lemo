@@ -148,7 +148,13 @@ void native_execution() {
                 d::ExpressionExecutor old_executor(*connection.context,*old_native),new_executor(*connection.context,*new_native);
                 d::Vector old_output(d::LogicalType::VARCHAR),new_output(d::LogicalType::VARCHAR);
                 old_executor.ExecuteExpression(input,old_output);new_executor.ExecuteExpression(input,new_output);
-                for (d::idx_t row=0;row<input.size();++row) check(d::Value::NotDistinctFrom(old_output.GetValue(row),new_output.GetValue(row)),"native projection results match with rule enabled/disabled including NULL and branch-specific values");
+                for (d::idx_t row=0;row<input.size();++row) {
+                    const auto expected = col == 1 ? d::Value("dummy") :
+                        (row == 1 ? d::Value("fallback") : d::Value(branch == 0 ? "left" : "right"));
+                    check(d::Value::NotDistinctFrom(old_output.GetValue(row), expected) &&
+                        d::Value::NotDistinctFrom(new_output.GetValue(row), expected),
+                        "both native paths match independent complete branch/column/NULL expectations");
+                }
             });
         }
     }
