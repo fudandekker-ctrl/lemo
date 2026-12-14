@@ -9,6 +9,7 @@
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include <iostream>
+#include <optional>
 
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // Optimizer.scala:1377-1406,1413-1439; EliminateWindowPartitions.scala;
@@ -194,7 +195,14 @@ void eliminate_contracts() {
     NativeRangeFrameBinding binding{native::LogicalType::INTEGER,native::LogicalType::INTEGER,false};
     const SortOrder::Ordering orders{order};
     for (const auto &partitions : std::vector<Exprs>{{one}, {f.a,one}, {one,f.a,null_constant}}) {
-        auto spec = make<WindowSpecDefinition>(partitions, orders, preserved_frame, binding);
+        Origin spec_origin;
+        spec_origin.line = 71;
+        spec_origin.object_name = u"window_partition_origin";
+        const TreeNodeTag<std::string> spec_tag{"window_partition_tag"};
+        auto spec = CurrentOrigin::with_origin(spec_origin, [&] {
+            return make<WindowSpecDefinition>(partitions, orders, preserved_frame, binding);
+        });
+        spec->set_tag_value(spec_tag, std::string("preserved"));
         auto function = make<Function>(f.b, "function");
         auto expression = make<Alias>(make<WindowExpression>(function, spec), "window_result");
         auto original = window(expression, partitions, orders, f.relation);
@@ -207,6 +215,13 @@ void eliminate_contracts() {
         check(new_spec->partition_spec().size() == expected && new_spec->frame_specification() == preserved_frame &&
             new_spec->order_spec()[0] == order && new_spec->native_binding() == spec->native_binding() &&
             new_spec->order_spec()[0]->native_binding() == order->native_binding(), "internal WindowSpec changes partitions while retaining frame/order/native metadata");
+        check(new_spec != spec && new_spec->origin().line == spec_origin.line &&
+            new_spec->origin().object_name == spec_origin.object_name &&
+            new_spec->get_tag_value(spec_tag) == spec->get_tag_value(spec_tag),
+            "rewritten WindowSpec retains its own origin and tags rather than the enclosing expression origin");
+        check(spec->partition_spec().to_vector() == partitions && spec->frame_specification() == preserved_frame &&
+            spec->get_tag_value(spec_tag) == std::optional<std::string>{"preserved"},
+            "Window partition rewrite preserves the original specification and metadata");
         same_output(result, original);
         check(rule->apply(result)->fast_equals(*result), "EliminateWindowPartitions repeated apply is stable");
         auto executor=make<BatchExecutor>(std::vector<PlanningBorrow<const Rule<LogicalPlan>>>{make<EliminateWindowPartitions>()});

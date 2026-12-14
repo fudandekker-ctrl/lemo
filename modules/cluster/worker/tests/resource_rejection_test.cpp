@@ -4,6 +4,8 @@
 #include <iostream>
 #include <iterator>
 #include <unistd.h>
+#include <cstdlib>
+#include <vector>
 
 namespace {
 void require(bool value, const char *message) {
@@ -11,19 +13,24 @@ void require(bool value, const char *message) {
 }
 std::string contents(const std::filesystem::path &file) {
     std::ifstream in(file);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    require(bool(in), "cannot read persisted resource state");
+    std::string value{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    require(!in.bad(), "failed reading persisted resource state");
+    return value;
 }
 }
 static int run_contract_scenario(int argc, char **argv) {
-    const auto root = std::filesystem::temp_directory_path() /
-        ("lemo-resource-rejection-" + std::to_string(getpid()));
     struct Cleanup {
         std::filesystem::path path;
-        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
-    } cleanup{root};
+        ~Cleanup() { if (!path.empty()) std::cerr << "retained resource fixture: " << path << '\n'; }
+    } cleanup;
     try {
         require(argc == 2, "expected a resource rejection case");
-        std::filesystem::create_directories(root);
+        auto pattern = (std::filesystem::temp_directory_path() / "lemo-resource-rejection-XXXXXX").string();
+        std::vector<char> name_buffer(pattern.begin(), pattern.end()); name_buffer.push_back('\0');
+        const auto *created = ::mkdtemp(name_buffer.data());
+        require(created != nullptr, "cannot create resource rejection fixture");
+        const std::filesystem::path root = created; cleanup.path = root;
         std::mutex mutex;
         std::condition_variable changed;
         std::atomic<bool> stopping{false};
@@ -65,6 +72,9 @@ static int run_contract_scenario(int argc, char **argv) {
             std::filesystem::directory_iterator{}) == 1,
             "rejected resource update created a request receipt");
         controller.join();
+        std::error_code cleanup_error; std::filesystem::remove_all(root, cleanup_error);
+        require(!cleanup_error, "cannot remove resource rejection fixture");
+        cleanup.path.clear();
         std::cout << "PASS " << name << '\n';
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

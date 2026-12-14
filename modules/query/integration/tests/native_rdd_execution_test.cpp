@@ -1,4 +1,7 @@
+#include "../../../../tests/support/shared_worker_fixture.hpp"
 #include <array>
+#include <chrono>
+#include <set>
 #include <future>
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
@@ -96,12 +99,14 @@ template<class F> void rejects(F action, const std::string &message) {
     }
 }
 struct Directory {
-    fs::path path; bool success=false;
+    fs::path path; bool success=false; bool owned=true;
+    explicit Directory(fs::path borrowed) : path(std::move(borrowed)), owned(false) {}
     Directory() {
         auto pattern=(fs::temp_directory_path()/"lemo-rdd-ep-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("native QueryExecution fixture directory");path=pattern;
     }
     ~Directory() {
+        if(!owned)return;
         if (success) {std::error_code error;fs::remove_all(path,error);}
         else std::cerr<<"native QueryExecution fixture retained: "<<path<<'\n';
     }
@@ -308,6 +313,18 @@ public:
         auto access = e::CurrentAccess::get(); fields_.get<6>() = c::FieldCodec<NativeFixedSplitProvider>::store(access, value);
     }
     auto conf() const { return fields_.get<1>().get().get(); }
+    void set_fixture_call_site(const std::string &label) const {
+        // These composition fixtures verify plans and results; native stack
+        // capture has its own contracts. Keep a useful explicit test origin.
+        fields_.get<2>().get()->spark_context()->set_call_site(
+            util::CallSite{label, std::string(__FILE__) + ": " + label});
+    }
+    void set_fixture_shuffle_partitions(int32_t partitions) const {
+        conf()->set_conf_string("spark.sql.shuffle.partitions", std::to_string(partitions));
+        auto &requirements = std::get<0>(fields_.get<5>());
+        std::get<0>(requirements) = conf()->num_shuffle_partitions();
+        std::get<1>(requirements) = conf()->default_num_shuffle_partitions();
+    }
     const auto &trace() const { return fields_.get<2>().get()->trace(); }
     Borrow<SplitCounter> splits() const { return e::CurrentAccess::get().local(fields_.get<3>()); }
     void clear_backend() const { fields_.get<4>() = nullptr; }
@@ -403,13 +420,21 @@ Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator) {
     }
     std::sort(rows.begin(),rows.end());return rows;
 }
-TableDefinition files(const Directory &directory) {
-    DuckDBExecutor writer((directory.path/"writer").string());
-    const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+void prepare_rdd_base_inputs(DuckDBExecutor &writer,const fs::path &root) {
+    const auto a=root/"a.parquet",b=root/"b.parquet";
     writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(3,30),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+}
+TableDefinition prepared_rdd_files(const fs::path &root) {
+    const auto a=root/"a.parquet",b=root/"b.parquet";
     auto table=discover_parquet_table({a,b,a});table.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};return table;
 }
+TableDefinition files(const Directory &directory) {
+    DuckDBExecutor writer((directory.path/"writer").string());
+    prepare_rdd_base_inputs(writer,directory.path);
+    return prepared_rdd_files(directory.path);
+}
+
 namespace p = physical;
 namespace pc = p::compilation;
 Rows worker_execute(const NativeRDDExecution &compiled, const fs::path &directory,
@@ -588,7 +613,8 @@ void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fix
 // Exercise the production QE readiness gate as well as the already installed
 // RDD/EP composition. Source-specific backend fixtures cannot detect a stale
 // whole-query Scan/P/F whitelist in QueryExecution::to_rdd.
-void sample_composition(const Directory &directory, const TableDefinition &fixed) {
+void sample_composition(const Directory &directory, const TableDefinition &fixed,
+        const fs::path &input_root) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &) {
@@ -631,7 +657,7 @@ void sample_composition(const Directory &directory, const TableDefinition &fixed
             rejects([&] { make_native_region_base(corrupt,plan_native_fragment(execution.query.stages[0],
                 execution.query.stages[0].tasks[0]).sources); }, "missing or foreign Partition");
             Rows expected;
-            const auto paths = std::vector<std::filesystem::path>{directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"};
+            const auto paths = std::vector<std::filesystem::path>{input_root/"a.parquet",input_root/"b.parquet",input_root/"a.parquet"};
             for (size_t i = 0; i < paths.size(); ++i) {
                 auto sql = "SELECT * FROM read_parquet(" + sql_string(paths[i].string()) + ")" +
                     (fraction == 0 ? " WHERE FALSE" : " USING SAMPLE bernoulli (" + std::to_string(fraction * 100) +
@@ -661,15 +687,9 @@ void sample_composition(const Directory &directory, const TableDefinition &fixed
 }
 enum class SampleAggregatePart { Base, CountStar, CountValue, CountOther };
 
-void sample_aggregate_composition(const Directory &directory, SampleAggregatePart part) {
-    const auto forms = std::array<std::pair<unsigned, unsigned>, 4>{{{0,10}, {10,16}, {16,22}, {22,28}}};
-    const auto [first_form, last_form] = forms.at(static_cast<size_t>(part));
-    Directory input_directory; const auto fixed = files(input_directory);
-    const auto null_file = input_directory.path/"sample-null-values.parquet";
-    const auto other_first = input_directory.path/"other-a.parquet", other_second = input_directory.path/"other-b.parquet";
-    const auto other_null = input_directory.path/"other-null-values.parquet";
-    {
-        DuckDBExecutor writer((input_directory.path/"null-writer").string());
+void prepare_sample_inputs(DuckDBExecutor &writer,const fs::path &root) {
+    const auto null_file=root/"sample-null-values.parquet";
+    const auto other_first=root/"other-a.parquet",other_second=root/"other-b.parquet",other_null=root/"other-null-values.parquet";
         writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,NULL),(1,NULL),(2,NULL))t(key,value)) TO "+
             sql_string(null_file.string())+" (FORMAT PARQUET)");
         writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,1::BIGINT),(1,10,NULL),(1,10,2),"
@@ -678,6 +698,30 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
             "(1,NULL,NULL),(2,20,6),(3,NULL,7),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(other_second.string())+" (FORMAT PARQUET)");
         writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT,1::BIGINT),(1,NULL,NULL),"
             "(1,NULL,2),(2,NULL,3))t(key,value,other_value)) TO "+sql_string(other_null.string())+" (FORMAT PARQUET)");
+}
+
+void sample_aggregate_composition(const Directory &directory, SampleAggregatePart part,test::SharedWorkerFixture *shared=nullptr) {
+    using Clock = std::chrono::steady_clock;
+    const bool timing = std::getenv("LEMO_SAMPLE_TIMING") && std::string(std::getenv("LEMO_SAMPLE_TIMING")) == "1";
+    const auto now = [&] { return timing ? Clock::now() : Clock::time_point{}; };
+    const auto seconds = [&](Clock::time_point start) {
+        return timing ? std::chrono::duration<double>(Clock::now() - start).count() : 0.0;
+    };
+    const auto started = now();
+    std::array<double, 2> profile_seconds{}, oracle_seconds{};
+    std::array<size_t, 2> oracle_calls{};
+    std::array<std::set<std::string>, 2> oracle_sqls;
+    double coordinator_setup = 0, execution_seconds = 0, result_seconds = 0, coordinator_cleanup = 0;
+    const auto forms = std::array<std::pair<unsigned, unsigned>, 4>{{{0,10}, {10,16}, {16,22}, {22,28}}};
+    const auto [first_form, last_form] = forms.at(static_cast<size_t>(part));
+    Directory input_directory=shared?Directory(shared->inputs):Directory();
+    const auto fixed=shared?prepared_rdd_files(input_directory.path):files(input_directory);
+    const auto null_file = input_directory.path/"sample-null-values.parquet";
+    const auto other_first = input_directory.path/"other-a.parquet", other_second = input_directory.path/"other-b.parquet";
+    const auto other_null = input_directory.path/"other-null-values.parquet";
+    if(!shared) {
+        DuckDBExecutor writer((input_directory.path/"null-writer").string());
+        prepare_sample_inputs(writer,input_directory.path);
     }
     const auto null_fixed = discover_parquet_table({null_file,null_file,null_file});
     const auto other_fixed = discover_parquet_table({other_first,other_second,other_first});
@@ -685,13 +729,21 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
     std::optional<size_t> distinct_replay, mixed_replay, column_replay, other_replay;
     e::PlanningHeapHost optional_host;
     e::PlanningHeapHost required_host;
+    const auto input_seconds = seconds(started);
+    const auto planning_started = now();
     const auto compile_profile = [&](bool optional) {
+        const auto profile_started = now();
+        const size_t profile = optional ? 1 : 0;
         std::vector<NativeCheck> checks;
         auto &host = optional ? optional_host : required_host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root();
             test::initialize_planner_conf();
             auto session = make<Session>(directory.path/(optional ? "sample-aggregate-optional" : "sample-aggregate-required"));
+            session->set_fixture_call_site("sample_aggregate_composition part="
+                + std::to_string(static_cast<unsigned>(part)) + " optional=" + std::to_string(optional));
+            // These four groups are small-data semantic matrices, not partition-scale tests.
+            session->set_fixture_shuffle_partitions(4);
             if (!optional) session->disable_optional_preparations();
             size_t scenario = (optional ? 28 * 3 : 0) + first_form * 3;
             // Forms 10..15 repeat the DISTINCT source shapes with one ordinary COUNT(*).
@@ -758,6 +810,8 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                 });
                 check(hashes == (distinct ? 4U : 2U), "Sample aggregate did not preserve its actual key/count or ordinary phase chain");
                 auto execution = lower_native_rdd_execution(query->to_rdd(),{p::PlanId(910),0},p::SessionId(911));
+                for (const auto &stage : execution.query.stages)
+                    check(stage.tasks.size() <= 4, "Sample semantic fixture exceeded its four-partition task budget");
                 check(execution.query.stages.size() == (distinct ? 3U : 2U), "Sample aggregate lost a required Shuffle or added a Stage");
                 size_t samplers = 0;
                 for (const auto &stage : execution.query.stages) for (const auto &task : stage.tasks) {
@@ -771,6 +825,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                     }
                 }
                 check(samplers == 3, "Sample aggregate omitted or duplicated a source-partition sampler");
+                const auto oracle_started = now();
                 std::string sampled_sql;
                 const auto paths = other_column ? (all_null ? std::vector<fs::path>{other_null,other_null,other_null} :
                     std::vector<fs::path>{other_first,other_second,other_first}) : all_null ? std::vector<fs::path>{null_file,null_file,null_file} :
@@ -785,6 +840,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                 const auto expected_sql = "WITH sampled AS MATERIALIZED ("+sampled_sql+") SELECT "+
                     std::string(grouped ? "key," : "")+(zero_columns ? "count(*)" : distinct ? "count(DISTINCT value)" : "count(value),CAST(sum(value) AS BIGINT),avg(value)")+
                     (other_column ? ",count(other_value)" : column_count ? ",count(value)" : mixed ? ",count(*)" : "")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
+                if (timing) { ++oracle_calls[profile]; oracle_sqls[profile].insert(expected_sql); }
                 auto expected = session->connection()->Query(expected_sql); if (expected->HasError()) expected->ThrowError();
                 Rows rows;
                 while (auto chunk = expected->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
@@ -795,6 +851,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                     rows.push_back(std::move(line));
                 }
                 std::sort(rows.begin(),rows.end());
+                oracle_seconds[profile] += seconds(oracle_started);
                 if (fraction == 0 || empty_input) check(grouped ? rows.empty() : rows == (mixed ? Rows{"0|0"} : (zero_columns || distinct) ? Rows{"0"} : Rows{"0|NULL|NULL"}),
                     "Sample zero-rate aggregate oracle changed grouped/global empty semantics");
                 if (all_null && fraction == 1) {
@@ -825,6 +882,7 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
                     "Sample Hash Partial/Shuffle/Final differs from independently sampled DuckDB input"});
             }
         });
+        profile_seconds[profile] = seconds(profile_started);
         return checks;
     };
     // These independent planning profiles fit the fixture's two reserved slots.
@@ -832,12 +890,15 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
     auto optional_checks = std::async(std::launch::async, [&] { return compile_profile(true); });
     auto checks = compile_profile(false);
     auto optional = optional_checks.get();
+    const auto planning_seconds = seconds(planning_started);
+    const auto workers_started = now();
     for (auto *index : {&distinct_replay, &mixed_replay, &column_replay, &other_replay}) {
         if (*index) **index += checks.size();
     }
     checks.insert(checks.end(), std::make_move_iterator(optional.begin()), std::make_move_iterator(optional.end()));
-    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-a"); first.start();
-    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-b"); second.start();
+    std::unique_ptr<test::FixtureWorkers> owned_workers;
+    if(!shared)owned_workers=std::make_unique<test::FixtureWorkers>(directory.path);
+    const auto workers=shared?shared->endpoints():owned_workers->endpoints();
     d::DuckDB database(nullptr); d::Connection reader(database);
     std::vector<size_t> replay;
     if (part == SampleAggregatePart::Base) {
@@ -850,10 +911,17 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
         check(index.has_value(), "positive-rate Sample mixed COUNT replay case was not prepared");
         replay.push_back(*index);
     }
+    const auto worker_setup_seconds = seconds(workers_started);
     for (size_t iteration = 0; iteration < checks.size() + replay.size(); ++iteration) {
         const auto &entry = checks.at(iteration < checks.size() ? iteration : replay.at(iteration - checks.size()));
-        test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{first.endpoint(),second.endpoint()});
+        auto phase_started = now();
+        {
+        test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{workers[0],workers[1]});
+        coordinator_setup += seconds(phase_started);
+        phase_started = now();
         const auto result_path = coordinator.execute(entry.execution.query);
+        execution_seconds += seconds(phase_started);
+        phase_started = now();
         auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");
         if (result->HasError()) result->ThrowError();
         Rows actual;
@@ -865,8 +933,13 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
             actual.push_back(std::move(line));
         }
         std::sort(actual.begin(),actual.end()); check(entry.expected && actual == *entry.expected,entry.message);
+        result_seconds += seconds(phase_started);
+        phase_started = now();
+        }
+        coordinator_cleanup += seconds(phase_started);
     }
     // The adaptive observers own dispatcher leases until the last replay.
+    const auto cleanup_started = now();
     checks.clear();
     optional.clear();
     optional_host.collect();
@@ -874,6 +947,19 @@ void sample_aggregate_composition(const Directory &directory, SampleAggregatePar
     optional_host.close();
     required_host.close();
     input_directory.success = true;
+    if (timing) {
+        std::cerr << "SAMPLE_TIMING part=" << static_cast<unsigned>(part)
+            << " input=" << input_seconds << " planning_wall=" << planning_seconds
+            << " worker_setup=" << worker_setup_seconds << " coordinator_setup=" << coordinator_setup
+            << " execution=" << execution_seconds << " result=" << result_seconds
+            << " coordinator_cleanup=" << coordinator_cleanup << " planning_cleanup=" << seconds(cleanup_started)
+            << " measured_wall=" << seconds(started) << '\n';
+        // Profiles overlap: their totals and oracle intervals must not be added to wall time.
+        for (size_t profile = 0; profile < 2; ++profile)
+            std::cerr << "SAMPLE_PROFILE optional=" << profile << " total=" << profile_seconds[profile]
+                << " oracle=" << oracle_seconds[profile] << " oracle_calls=" << oracle_calls[profile]
+                << " oracle_unique_sql=" << oracle_sqls[profile].size() << '\n';
+    }
 }
 
 void basic_composition(const Directory &directory, const TableDefinition &fixed) {
@@ -982,6 +1068,7 @@ void expand_composition(const Directory &directory) {
         test::initialize_planner_conf();
         for (bool optional : {true, false}) {
             auto session = make<Session>(directory.path / (optional ? "expand-on" : "expand-off"), 3);
+            session->set_fixture_call_site("expand_composition optional=" + std::to_string(optional));
             if (!optional) session->disable_optional_preparations();
             auto excluded = session->conf()->optimizer_excluded_rules().value_or("");
             for (const auto *rule : {"CollapseRepartition", "LimitPushDown", "EliminateLimits",
@@ -1252,9 +1339,10 @@ void metrics_completion(const Directory &directory) {
 }
 
 void generate_output_rows_metrics(const Directory &directory, const std::vector<Endpoint> &workers,
-        bool positional=false, bool map_input=false, bool inline_input=false, bool stack_input=false) {
-    Directory inputs;
-    const auto fixed=files(inputs); // a/b/a, six rows after the real key filter.
+        bool positional=false, bool map_input=false, bool inline_input=false, bool stack_input=false,
+        test::SharedWorkerFixture *shared=nullptr) {
+    Directory inputs=shared?Directory(shared->inputs):Directory();
+    const auto fixed=shared?prepared_rdd_files(inputs.path):files(inputs); // a/b/a, six rows after the real key filter.
     const std::string family = stack_input ? "stack-generate-metrics-" :
         inline_input ? "inline-generate-metrics-" : map_input ?
         (positional ? "map-posgenerate-metrics-" : "map-generate-metrics-") :
@@ -1489,7 +1577,7 @@ void generate_output_rows_metrics(const Directory &directory, const std::vector<
     inputs.success=true;
 }
 
-void actual_ep(const Directory &directory,const TableDefinition &fixed) {
+void actual_ep(const Directory &directory,const TableDefinition &fixed,const fs::path &input_root) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &access) {
@@ -1524,7 +1612,8 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed) {
         compiled.output_expr_ids[0]==root->region()->output()[0]->expr_id() && compiled.result.bindings[2].target_ordinal==2,
         "EP lost chosen PG storage schema, public labels, ExprIds or duplicate output ordinals");
     check(compiled.query.snapshots.size()==1 && compiled.query.snapshots[0].snapshot_id==42 &&
-        compiled.query.stages[0].native_fragment->payload.find(directory.path.string())==std::string::npos,"EP snapshot/payload source boundaries changed");
+        compiled.query.stages[0].native_fragment->payload.find(directory.path.string())==std::string::npos &&
+        compiled.query.stages[0].native_fragment->payload.find(input_root.string())==std::string::npos,"EP snapshot/payload source boundaries changed");
     for(const auto &task:compiled.query.stages[0].tasks) {
         check(task.id<root->get_num_partitions() && task.input_ports.size()==1 && task.input_ports[0].port==1,"source split ID escaped into Task/port identity");
         for(const auto &input:task.inputs)check(!input.producer && input.range.has_value(),"narrow region materialized or discarded selected rowgroup range");
@@ -1747,16 +1836,86 @@ void cartesian_conditions(const Directory &directory) {
             "conditional Cartesian Worker result differs from independent DuckDB row bag");
     }
 }
+namespace {
+TableDefinition prepare_rdd_source_inputs(DuckDBExecutor &writer,const fs::path &input_root) {
+    const auto a=input_root/"a.parquet",b=input_root/"b.parquet";
+    for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
+        " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
+    auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
+    return fixed;
+}
+void run_rdd_source_case(const Directory &work,const TableDefinition &fixed,const fs::path &inputs,const std::string &mode) {
+    if(mode=="--sampling") sample_composition(work,fixed,inputs);
+    else if(mode=="--composition") {
+        union_cutoff_ordinals(work,fixed);
+        basic_composition(work,fixed);
+        cartesian_partition_pairs(work,fixed);
+        cartesian_conditions(work);
+    } else if(mode.empty()) actual_ep(work,fixed,inputs);
+    else throw std::invalid_argument("unknown shared RDD source case");
+}
+void run_shared_rdd_source_cases() {
+    TableDefinition fixed;
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="rdd_source")cases.emplace(#name,[&](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        Directory work(root);run_rdd_source_case(work,fixed,fixture.inputs,selector); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([&](test::SharedWorkerFixture &fixture) {
+        fixed=prepare_rdd_source_inputs(fixture.oracle(),fixture.inputs);
+        fixture.release_preparation_oracle();
+    },cases,false);
+}
+void run_generate_metrics(const Directory &directory,const std::vector<Endpoint> &workers,
+        const std::string &mode,test::SharedWorkerFixture *shared=nullptr) {
+    if(mode!="--generate-metrics" && mode!="--map-generate-metrics" && mode!="--inline-stack-metrics")
+        throw std::invalid_argument("unknown shared Generate metric case");
+            if (mode == "--generate-metrics") {
+                generate_output_rows_metrics(directory,workers,false,false,false,false,shared);
+                generate_output_rows_metrics(directory,workers,true,false,false,false,shared);
+            } else if (mode == "--map-generate-metrics") {
+                generate_output_rows_metrics(directory,workers,false,true,false,false,shared);
+                generate_output_rows_metrics(directory,workers,true,true,false,false,shared);
+            } else {
+                generate_output_rows_metrics(directory,workers,false,false,true,false,shared);
+                generate_output_rows_metrics(directory,workers,false,false,false,true,shared);
+            }
+}
+void run_shared_rdd_cases() {
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="rdd_inputs")cases.emplace(#name,[](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        const std::string mode(selector);Directory work(root); \
+        if(mode=="--sample-aggregate")sample_aggregate_composition(work,SampleAggregatePart::Base,&fixture); \
+        else if(mode=="--sample-count-star")sample_aggregate_composition(work,SampleAggregatePart::CountStar,&fixture); \
+        else if(mode=="--sample-count-value")sample_aggregate_composition(work,SampleAggregatePart::CountValue,&fixture); \
+        else if(mode=="--sample-count-other")sample_aggregate_composition(work,SampleAggregatePart::CountOther,&fixture); \
+        else run_generate_metrics(work,fixture.endpoints(),mode,&fixture); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([](test::SharedWorkerFixture &fixture) {
+        prepare_rdd_base_inputs(fixture.oracle(),fixture.inputs);
+        prepare_sample_inputs(fixture.oracle(),fixture.inputs);
+        fixture.release_preparation_oracle();
+    },cases);
+}
+} // namespace
+
 int main(int argc, char **argv) {
     try {
         const std::string mode = argc == 2 ? argv[1] : "";
-        if (argc > 2 || (argc == 2 && mode != "--sampling" && mode != "--sample-aggregate" &&
+        if (argc > 2 || (argc == 2 && mode != "--shared-rdd-source-cases" && mode != "--shared-rdd-input-cases" && mode != "--sampling" && mode != "--sample-aggregate" &&
                 mode != "--sample-count-star" && mode != "--sample-count-value" &&
                 mode != "--sample-count-other" && mode != "--composition" && mode != "--metrics" &&
                 mode != "--generate-metrics" && mode != "--map-generate-metrics" &&
                 mode != "--inline-stack-metrics" && mode != "--expand"))
             throw std::invalid_argument("unknown native RDD fixture mode");
         auto thread_root=util::ThreadContext::bind_root();
+        if(mode=="--shared-rdd-input-cases") {run_shared_rdd_cases();return 0;}
+        if(mode=="--shared-rdd-source-cases") {run_shared_rdd_source_cases();return 0;}
         Directory directory;
         if (mode == "--metrics") {
             metrics_completion(directory);
@@ -1769,16 +1928,7 @@ int main(int argc, char **argv) {
             first.start();
             second.start();
             const std::vector<Endpoint> workers{first.endpoint(), second.endpoint()};
-            if (mode == "--generate-metrics") {
-                generate_output_rows_metrics(directory, workers);
-                generate_output_rows_metrics(directory, workers, true);
-            } else if (mode == "--map-generate-metrics") {
-                generate_output_rows_metrics(directory, workers, false, true);
-                generate_output_rows_metrics(directory, workers, true, true);
-            } else {
-                generate_output_rows_metrics(directory, workers, false, false, true);
-                generate_output_rows_metrics(directory, workers, false, false, false, true);
-            }
+            run_generate_metrics(directory,workers,mode);
         } else if (mode == "--sample-aggregate") {
             sample_aggregate_composition(directory, SampleAggregatePart::Base);
         } else if (mode == "--sample-count-star") {
@@ -1789,19 +1939,16 @@ int main(int argc, char **argv) {
             sample_aggregate_composition(directory, SampleAggregatePart::CountOther);
         } else {
             DuckDBExecutor writer((directory.path/"writer").string());
-            const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
-            for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
-                " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
-            auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
+            auto fixed=prepare_rdd_source_inputs(writer,directory.path);
             if (mode == "--sampling") {
-                sample_composition(directory,fixed);
+                sample_composition(directory,fixed,directory.path);
             } else if (mode == "--composition") {
                 union_cutoff_ordinals(directory,fixed);
                 basic_composition(directory,fixed);
                 cartesian_partition_pairs(directory,fixed);
                 cartesian_conditions(directory);
             } else {
-                actual_ep(directory,fixed);
+                actual_ep(directory,fixed,directory.path);
             }
         }
         directory.success=true;

@@ -20,7 +20,10 @@ struct Statement {
     }
     ~Statement() { sqlite3_finalize(stmt); }
     void bind(int i, std::string_view s) {
-        int status = sqlite3_bind_text(stmt, i, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
+        // A default string_view has a null data pointer; this API binds text,
+        // so every empty view must remain empty TEXT rather than SQL NULL.
+        const char *data = s.empty() ? "" : s.data();
+        int status = sqlite3_bind_text(stmt, i, data, static_cast<int>(s.size()), SQLITE_TRANSIENT);
         if (status != SQLITE_OK)
             throw SqlError(db, status);
     }

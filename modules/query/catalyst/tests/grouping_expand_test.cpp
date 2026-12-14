@@ -76,20 +76,20 @@ void masks_and_identity() {
     check(projections.size()==4 && expand->output().size()==5 && expand->resolved() && expand->missing_input().empty(), "factory creates closed typed Expand projection graph");
     const std::vector<int64_t> masks{0,1,2,3};
     for(size_t i=0;i<projections.size();++i) {
-        check(projections[i].size()==5 && projections[i][0]==f.a && projections[i][1]==f.b &&
-            literal(projections[i][4])->value().GetValue<int64_t>()==masks[i], "input columns preserved and high-to-low grouping bit masks match source");
+        check(projections.at(i).size()==5 && projections.at(i).at(0)==f.a && projections.at(i).at(1)==f.b &&
+            literal(projections.at(i).at(4))->value().GetValue<int64_t>()==masks[i], "input columns preserved and high-to-low grouping bit masks match source");
     }
-    check(projections[0][2]==f.attrs[0] && projections[0][3]==f.attrs[1] &&
-        projections[1][2]==f.attrs[0] && literal(projections[1][3])->value().IsNull() &&
-        literal(projections[1][3])->data_type()==duckdb::LogicalType::INTEGER, "absent keys become native typed NULL expressions");
+    check(projections.at(0).at(2)==f.attrs[0] && projections.at(0).at(3)==f.attrs[1] &&
+        projections.at(1).at(2)==f.attrs[0] && literal(projections.at(1).at(3))->value().IsNull() &&
+        literal(projections.at(1).at(3))->data_type()==duckdb::LogicalType::INTEGER, "absent keys become native typed NULL expressions");
     auto project=cast<const Project>(expand->child());
     check(project && project->child()==f.data && project->project_list().size()==4 && project->project_list()[2]==f.aa && project->project_list()[3]==f.bb,
         "factory appends original grouping Alias expressions under Expand");
     auto output=expand->output();
-    check(output[0]==f.a && output[1]==f.b && output[2]->expr_id()!=f.attrs[0]->expr_id() && output[3]->expr_id()!=f.attrs[1]->expr_id() &&
-        output[2]->nullable() && output[3]->nullable() && output[4]==f.gid, "expanded grouping output has fresh identities while child/gid identities remain");
+    check(output.at(0)==f.a && output.at(1)==f.b && output.at(2)->expr_id()!=f.attrs[0]->expr_id() && output.at(3)->expr_id()!=f.attrs[1]->expr_id() &&
+        output.at(2)->nullable() && output.at(3)->nullable() && output.at(4)==f.gid, "expanded grouping output has fresh identities while child/gid identities remain");
     auto none=f.build({}); auto empty=f.build({LogicalPlan::Attributes{}});
-    check(none->projections().empty() && empty->projections().size()==1 && literal(empty->projections()[0][4])->value().GetValue<int64_t>()==3,
+    check(none->projections().empty() && empty->projections().size()==1 && literal(empty->projections().at(0).at(4))->value().GetValue<int64_t>()==3,
         "no selected sets differs from one empty selected set");
     rejects<std::out_of_range>([&] { f.build({LogicalPlan::Attributes{attribute("foreign")}}); });
 }
@@ -99,12 +99,17 @@ void duplicates() {
     const auto output=expand->output();
     check(output.size()==6 && output.back()->name()=="_gen_grouping_pos" && output.back()->data_type()==duckdb::LogicalType::INTEGER && !output.back()->nullable(),
         "duplicate ExprId sets receive independent position output");
-    check(literal(expand->projections()[0][4])->value().GetValue<int64_t>()==0 && literal(expand->projections()[1][4])->value().GetValue<int64_t>()==0 &&
-        literal(expand->projections()[0][5])->value().GetValue<int32_t>()==0 && literal(expand->projections()[1][5])->value().GetValue<int32_t>()==1,
+    check(literal(expand->projections().at(0).at(4))->value().GetValue<int64_t>()==0 && literal(expand->projections().at(1).at(4))->value().GetValue<int64_t>()==0 &&
+        literal(expand->projections().at(0).at(5))->value().GetValue<int32_t>()==0 && literal(expand->projections().at(1).at(5))->value().GetValue<int32_t>()==1,
         "same gid remains unchanged while source set positions distinguish rows");
     check(f.build({{f.attrs[0]},{f.attrs[1]}})->output().size()==5, "distinct grouping sets do not gain a position column");
     auto empty=f.build({{}, {}});
     check(empty->output().size()==6 && empty->projections().size()==2, "duplicate empty grouping sets also retain multiplicity");
+}
+Expression::Ptr projection_tail(const PlanningBorrow<const Expand> &expand) {
+    const auto values = expand->projections().at(0);
+    check(!values.empty(), "Expand option contains a grouping mask");
+    return values.back();
 }
 void widths() {
     for(size_t width : {size_t(32),size_t(64)}) {
@@ -116,14 +121,14 @@ void widths() {
         auto child=make<LocalRelation>(input);
         auto gid=attribute(VirtualColumn::grouping_id_name,GroupingID::grouping_id_type(width==32));
         auto expand=Expand::from_grouping_sets({LogicalPlan::Attributes{}},aliases,attrs,gid,child);
-        auto mask=literal(expand->projections()[0].back());
+        auto mask=literal(projection_tail(expand));
         check(mask->data_type()==gid->data_type() && (width==32 ? mask->value().GetValue<int32_t>()==-1 : mask->value().GetValue<int64_t>()==-1),
             "32/64 bit all-absent mask is signed -1 without undefined C++ shifts");
         auto first=Expand::from_grouping_sets({LogicalPlan::Attributes{attrs.front()}},aliases,attrs,gid,child);
         auto last=Expand::from_grouping_sets({LogicalPlan::Attributes{attrs.back()}},aliases,attrs,gid,child);
         const int64_t first_expected=width==32 ? std::numeric_limits<int32_t>::max() : std::numeric_limits<int64_t>::max();
-        check(literal(first->projections()[0].back())->value().GetValue<int64_t>()==first_expected &&
-            literal(last->projections()[0].back())->value().GetValue<int64_t>()==-2,
+        check(literal(projection_tail(first))->value().GetValue<int64_t>()==first_expected &&
+            literal(projection_tail(last))->value().GetValue<int64_t>()==-2,
             "first and last grouping keys clear highest and lowest bits at both native widths");
     }
     LogicalPlan::Attributes input,attrs; std::vector<PlanningBorrow<const Alias>> aliases;

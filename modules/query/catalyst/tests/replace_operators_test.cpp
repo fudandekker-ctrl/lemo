@@ -49,9 +49,9 @@ using Plan = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 using Backend = PlanningBorrow<const SetOperationBackend>;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F action, const char *message) {
+template<class Error=std::invalid_argument, class F> void rejects(F action, const char *message) {
     bool rejected = false;
-    try { action(); } catch (const std::exception &) { rejected = true; }
+    try { action(); } catch (const Error &) { rejected = true; }
     check(rejected, message);
 }
 template<class T, class U> PlanningBorrow<const T> as(const PlanningBorrow<U> &value) {
@@ -102,7 +102,7 @@ void distinct_rules(const Backend &backend) {
     auto empty_l = relation({}), empty_r = relation({});
     auto empty = as<Join>(as<Distinct>(intersect->apply(make<Intersect>(empty_l, empty_r, false)))->child());
     check(!empty->condition(), "zero-width source uses absent join condition");
-    rejects([&] { intersect->apply(make<Intersect>(l, relation({c}), false)); }, "width mismatch rejected");
+    rejects<std::logic_error>([&] { intersect->apply(make<Intersect>(l, relation({c}), false)); }, "width mismatch rejected");
     rejects([&] { except->apply(make<Except>(l, relation({c, attr("s", d::LogicalType::VARCHAR)}), false)); }, "unaligned native types rejected");
     rejects([&] { intersect->apply(make<Intersect>(l, l, false)); }, "analysis must deduplicate input ExprIds first");
     auto held = make<ScalarSubquery>(make<Intersect>(l, r, false));
@@ -131,7 +131,7 @@ void except_filter_rule(const Backend &backend, d::Connection &connection) {
     auto right = as<LocalRelation>(left->new_instance());
     auto pred = [&](const LogicalPlan::Ptr &input, int index, int value) -> Expr {
         lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(input->output()));
-        return compiler.bind_comparison(make<GreaterThan>(input->output()[index], make<Literal>(d::Value::INTEGER(value))));
+        return compiler.bind_comparison(make<GreaterThan>(input->output().at(index), make<Literal>(d::Value::INTEGER(value))));
     };
     auto project_all = [&](const Plan &input) -> Plan {
         const auto output = input->output();
@@ -182,15 +182,15 @@ void except_filter_rule(const Backend &backend, d::Connection &connection) {
     auto different = make<Except>(left, make<Filter>(Literal::true_literal(), other_source), false);
     check(rule->apply(different) == different, "different projected source excluded");
     auto duplicate_left = project_all(left);
-    duplicate_left = make<Project>(Project::ProjectList{left->output()[0], left->output()[0]}, left);
-    auto duplicate_right = make<Project>(Project::ProjectList{right->output()[0], right->output()[0]}, rf);
+    duplicate_left = make<Project>(Project::ProjectList{left->output().at(0), left->output().at(0)}, left);
+    auto duplicate_right = make<Project>(Project::ProjectList{right->output().at(0), right->output().at(0)}, rf);
     auto duplicates = make<Except>(duplicate_left, duplicate_right, false);
     check(rule->apply(duplicates) == duplicates, "duplicate left output names excluded");
-    auto narrow_left = make<Project>(Project::ProjectList{left->output()[0]}, left);
-    auto narrow_right = make<Project>(Project::ProjectList{right->output()[0]}, make<Filter>(pred(right, 1, 0), right));
+    auto narrow_left = make<Project>(Project::ProjectList{left->output().at(0)}, left);
+    auto narrow_right = make<Project>(Project::ProjectList{right->output().at(0)}, make<Filter>(pred(right, 1, 0), right));
     auto hidden = make<Except>(narrow_left, narrow_right, false);
     check(rule->apply(hidden) == hidden, "right predicate absent from left output excluded");
-    auto subquery_filter = make<Filter>(make<IsNotNull>(make<ScalarSubquery>(make<Project>(Project::ProjectList{right->output()[0]}, right))), right);
+    auto subquery_filter = make<Filter>(make<IsNotNull>(make<ScalarSubquery>(make<Project>(Project::ProjectList{right->output().at(0)}, right))), right);
     auto subquery = make<Except>(left, subquery_filter, false);
     check(rule->apply(subquery) == subquery, "held subquery expressions excluded");
     auto random_filter = make<Filter>(make<IsNotNull>(make<Rand>(make<Literal>(d::Value::BIGINT(1)))), right);
@@ -202,17 +202,17 @@ void deduplicate_rule(const Backend &backend, d::Connection &connection) {
     auto rule=make<ReplaceDeduplicateWithAggregate>(backend);
     auto a = attr("a"), b = attr("b"); auto input = relation({a, b});
     auto result = as<Aggregate>(rule->apply(make<Deduplicate>(LogicalPlan::Attributes{a}, input)));
-    check(result->child() == input && result->grouping_expressions().size() == 1 && same(result->grouping_expressions()[0], a), "dedup grouping key and input retained");
-    check(same(result->aggregate_expressions()[0], a), "dedup key remains direct output");
-    native_call(result->aggregate_expressions()[1], lemo::bind_native_first(connection, b, false), b);
-    check(result->output()[1]->name() == b->name(), "First preserves output name");
+    check(result->child() == input && result->grouping_expressions().size() == 1 && same(result->grouping_expressions().at(0), a), "dedup grouping key and input retained");
+    check(same(result->aggregate_expressions().at(0), a), "dedup key remains direct output");
+    native_call(result->aggregate_expressions().at(1), lemo::bind_native_first(connection, b, false), b);
+    check(result->output().at(1)->name() == b->name(), "First preserves output name");
     auto empty = as<Aggregate>(rule->apply(make<Deduplicate>(LogicalPlan::Attributes{}, relation({}))));
-    check(empty->grouping_expressions().size() == 1 && as<Literal>(empty->grouping_expressions()[0])->value() == d::Value::INTEGER(1), "empty grouping becomes literal one, not global aggregate");
+    check(empty->grouping_expressions().size() == 1 && as<Literal>(empty->grouping_expressions().at(0))->value() == d::Value::INTEGER(1), "empty grouping becomes literal one, not global aggregate");
     auto duplicates = make<Project>(Project::ProjectList{a, a, b}, input);
     auto parent = make<Project>(Project::ProjectList{a, b}, make<Deduplicate>(LogicalPlan::Attributes{b}, duplicates));
     auto rewritten = as<Project>(rule->apply(parent)); auto grouped = as<Aggregate>(rewritten->child());
-    check(grouped->aggregate_expressions()[0] == grouped->aggregate_expressions()[1], "duplicate attribute reuses one Alias object");
-    check(rewritten->output()[0]->expr_id() == grouped->output()[0]->expr_id() && rewritten->output()[1]->expr_id() == b->expr_id(), "new-output mapping rebinds parent references");
+    check(grouped->aggregate_expressions().at(0) == grouped->aggregate_expressions().at(1), "duplicate attribute reuses one Alias object");
+    check(rewritten->output().at(0)->expr_id() == grouped->output().at(0)->expr_id() && rewritten->output().at(1)->expr_id() == b->expr_id(), "new-output mapping rebinds parent references");
     auto stream = make<Deduplicate>(LogicalPlan::Attributes{a}, make<LocalRelation>(LogicalPlan::Attributes{a, b}, nullptr, true));
     check(rule->apply(stream) == stream, "streaming deduplicate stays unchanged");
     auto held = make<ScalarSubquery>(make<Deduplicate>(LogicalPlan::Attributes{a}, input));
@@ -236,7 +236,7 @@ void all_rules(const Backend &backend, d::Connection &connection) {
         output_is(result, l->output());
         auto generate = as<Generate>(result->child()); auto rows = as<ReplicateRows>(generate->generator());
         check(generate->unrequired_child_index().empty() && !generate->outer() && !generate->qualifier(), "source Generate flags");
-        check(generate->generator_output().size() == 2 && same(generate->generator_output()[0], a) && same(generate->generator_output()[1], b), "Generate uses source output identities");
+        check(generate->generator_output().size() == 2 && same(generate->generator_output().at(0), a) && same(generate->generator_output().at(1), b), "Generate uses source output identities");
         check(rows->children().size() == 3 && same(rows->children()[1], a) && same(rows->children()[2], b), "replicator multiplier followed by ordered original columns");
         PlanningBorrow<const Filter> filter;
         if (intersect) {
@@ -265,19 +265,21 @@ void all_rules(const Backend &backend, d::Connection &connection) {
             check(gt->right()->data_type() == d::LogicalType::HUGEINT && bool(cast<const Cast>(gt->right())), "SUM threshold uses bound native cast to HUGEINT");
         }
         auto aggregate = as<Aggregate>(filter->child()); auto united = as<Union>(aggregate->child());
-        check(aggregate->grouping_expressions().size() == 2 && same(aggregate->grouping_expressions()[0], a) && same(aggregate->grouping_expressions()[1], b), "ALL groups by original ordered columns");
+        check(aggregate->grouping_expressions().size() == 2 && same(aggregate->grouping_expressions().at(0), a) && same(aggregate->grouping_expressions().at(1), b), "ALL groups by original ordered columns");
         auto lp = as<Project>(united->children()[0]), rp = as<Project>(united->children()[1]);
         check(lp->child() == l && rp->child() == r && as<Filter>(lp->child())->condition() == source_condition, "both original children and source condition retained");
         if (intersect) {
             check(marker(lp, 0)->value() == d::Value::BOOLEAN(true) && marker(lp, 1)->value().IsNull() && marker(rp, 0)->value().IsNull() && marker(rp, 1)->value() == d::Value::BOOLEAN(true), "true/null boolean markers discriminate sources");
             check(marker(lp, 1)->data_type() == d::LogicalType::BOOLEAN && marker(rp, 0)->data_type() == d::LogicalType::BOOLEAN, "NULL markers retain native BOOLEAN type");
-            native_call(aggregate->aggregate_expressions()[0], lemo::bind_native_count(connection, united->output()[0]), united->output()[0]);
-            native_call(aggregate->aggregate_expressions()[1], lemo::bind_native_count(connection, united->output()[1]), united->output()[1]);
-            check(same(aggregate->aggregate_expressions()[2], a) && same(aggregate->aggregate_expressions()[3], b), "count aggregate outputs precede original columns");
+            native_call(aggregate->aggregate_expressions().at(0), lemo::bind_native_count(connection, united->output().at(0)), united->output().at(0));
+            native_call(aggregate->aggregate_expressions().at(1), lemo::bind_native_count(connection, united->output().at(1)), united->output().at(1));
+            check(same(aggregate->aggregate_expressions().at(2), a) && same(aggregate->aggregate_expressions().at(3), b), "count aggregate outputs precede original columns");
         } else {
             check(marker(lp, 0)->value() == d::Value::BIGINT(1) && marker(rp, 0)->value() == d::Value::BIGINT(-1), "signed BIGINT EXCEPT markers");
-            native_call(aggregate->aggregate_expressions().back(), lemo::bind_native_sum(connection, united->output()[0]), united->output()[0]);
-            check(same(aggregate->aggregate_expressions()[0], a) && same(aggregate->aggregate_expressions()[1], b), "EXCEPT aggregate preserves original output order before SUM");
+            const auto calls = aggregate->aggregate_expressions();
+            check(!calls.empty(), "EXCEPT aggregate has a SUM output");
+            native_call(calls.back(), lemo::bind_native_sum(connection, united->output().at(0)), united->output().at(0));
+            check(same(aggregate->aggregate_expressions().at(0), a) && same(aggregate->aggregate_expressions().at(1), b), "EXCEPT aggregate preserves original output order before SUM");
         }
         rejects([&] { lemo::CatalystExpressionCompiler(connection, AttributeSeq(generate->child()->output())).compile(rows); }, "ordinary expression compiler must reject unimplemented row generator execution");
     }
@@ -289,7 +291,7 @@ void all_rules(const Backend &backend, d::Connection &connection) {
         rejects([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(x, y, true)); }, "unqualified ALL key domain explicitly rejected");
         rejects([&] { make<RewriteIntersectAll>(backend)->apply(make<Intersect>(x, y, true)); }, "unqualified INTERSECT ALL domain explicitly rejected");
     }
-    rejects([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(l, relation({c}), true)); }, "ALL width mismatch rejected");
+    rejects<std::logic_error>([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(l, relation({c}), true)); }, "ALL width mismatch rejected");
     rejects([&] { make<RewriteIntersectAll>(backend)->apply(make<Intersect>(l, l, true)); }, "ALL requires deduplicated input identities");
     rejects([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(l, relation({c, attr("big", d::LogicalType::BIGINT)}), true)); }, "ALL requires analyzed type alignment");
     auto aliased = d::LogicalType(d::LogicalType::INTEGER).WithAlias("custom_integer");
@@ -297,6 +299,7 @@ void all_rules(const Backend &backend, d::Connection &connection) {
     const auto counts = connection.Query("SELECT 9223372036854775807::HUGEINT, 9223372036854775808::HUGEINT");
     check(!counts->HasError(), "wide count fixture must bind");
     const auto values = counts->Fetch();
+    check(values && values->size() == 1 && values->ColumnCount() == 2, "wide count fixture has one row and two columns");
     const auto compile_count = [&](const d::Value &value) {
         const auto count = backend->checked_replication_count(make<Literal>(value));
         return lemo::CatalystExpressionCompiler(connection, AttributeSeq({})).compile(count);
@@ -373,8 +376,10 @@ void invalid_inputs(const Backend &backend) {
 namespace {
 template<class Scenario>
 void with_fixture(Scenario scenario) {
+    using SQLConf = lemo::sql::internal::SQLConf;
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([&](PlanningOwnerAccess &) {
+        SQLConf::ExistingScope configuration(std::make_shared<SQLConf>());
         d::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto connection=lease.get();
         auto backend=make<lemo::NativeSetOperationBackend>(lease);
         scenario(backend, connection);

@@ -31,14 +31,14 @@ template<class Error,class F> void rejects(F f) { try { f(); } catch (const Erro
 void chains() {
     auto registry=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{});
     auto a=registry->with_new_lca_scope([] { return literal_alias("a"); });
-    auto b=registry->with_new_lca_scope([&] { return make_node<Alias>(*registry->get_attribute("A"),"b"); });
-    auto c=registry->with_new_lca_scope([&] { return make_node<Alias>(*registry->get_attribute("b"),"c"); });
+    auto b=registry->with_new_lca_scope([&] { return make_node<Alias>(registry->get_attribute("A").value(),"b"); });
+    auto c=registry->with_new_lca_scope([&] { return make_node<Alias>(registry->get_attribute("b").value(),"c"); });
     auto d=registry->with_new_lca_scope([&] {
-        registry->get_attribute("a");return make_node<Alias>(*registry->get_attribute("c"),"d");
+        registry->get_attribute("a");return make_node<Alias>(registry->get_attribute("c").value(),"d");
     });
     auto independent=registry->with_new_lca_scope([] { return literal_alias("independent"); });
     const auto &levels=registry->get_alias_dependency_levels();
-    check(levels.size()==4 && levels[0]==std::vector<LateralColumnAliasRegistry::AliasPtr>{a,independent} && levels[1][0]==b && levels[2][0]==c && levels[3][0]==d,"dependency uses maximum referenced level plus one and preserves order");
+    check(levels.size()==4 && levels.at(0)==std::vector<LateralColumnAliasRegistry::AliasPtr>{a,independent} && levels.at(1).at(0)==b && levels.at(2).at(0)==c && levels.at(3).at(0)==d,"dependency uses maximum referenced level plus one and preserves order");
     check(!registry->get_attribute("missing") && registry->get_attribute("B").value()->expr_id()==b->expr_id(),"case-insensitive lookup and miss");
     check(!registry->is_attribute_laterally_referenced(a->to_attribute()),"lookup does not automatically mark referenced alias");
     registry->mark_attribute_laterally_referenced(a->to_attribute());
@@ -64,11 +64,11 @@ void ambiguity_and_failures() {
     rejects<std::runtime_error>([&] { registry->with_new_lca_scope([&]() -> LateralColumnAliasRegistry::AliasPtr { registry->get_attribute("a");throw std::runtime_error("body failed"); }); });
     check(registry->get_alias_dependency_levels().size()==1,"failed body does not register an alias");
     auto next=registry->with_new_lca_scope([] { return literal_alias("next"); });
-    check(registry->get_alias_dependency_levels()[0].back()==next,"failed dependency scope is popped before next alias");
+    check(!registry->get_alias_dependency_levels().at(0).empty() && registry->get_alias_dependency_levels().at(0).back()==next,"failed dependency scope is popped before next alias");
     rejects<UnsupportedMetadataOperation>([&] { registry->get_attribute("中文"); });
     auto nested=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{});
     auto outer=nested->with_new_lca_scope([&] { nested->with_new_lca_scope([] { return literal_alias("inner"); });return literal_alias("outer"); });
-    check(nested->get_alias_dependency_levels()[0].size()==2 && nested->get_alias_dependency_levels()[0].back()==outer,"nested alias dependency scopes register in completion order");
+    check(nested->get_alias_dependency_levels().at(0).size()==2 && nested->get_alias_dependency_levels().at(0).back()==outer,"nested alias dependency scopes register in completion order");
 }
 void disabled() {
     auto registry=make_node<LateralColumnAliasProhibitedRegistry>();int calls=0;

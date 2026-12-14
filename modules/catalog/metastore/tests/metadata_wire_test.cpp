@@ -74,6 +74,7 @@ TEST(MetadataWire, LayoutAndDescriptionsKeepHistoricalSpecsAndCapabilitiesInOrde
     const auto encoded = codec::to_wire(layout);
     EXPECT_EQ(encoded.default_spec_id(), 8); ASSERT_EQ(encoded.specs_size(), 2);
     EXPECT_EQ(encoded.specs(0).spec_id(), 8); EXPECT_EQ(encoded.specs(1).spec_id(), 2);
+    ASSERT_EQ(encoded.specs(0).fields_size(), 1); ASSERT_EQ(encoded.specs(1).fields_size(), 1);
     EXPECT_EQ(encoded.specs(0).fields(0).source_id(), 9); EXPECT_EQ(encoded.specs(0).fields(0).field_id(), 1001);
     EXPECT_EQ(encoded.specs(0).fields(0).name(), "day"); EXPECT_EQ(encoded.specs(0).fields(0).transform(), "day");
     EXPECT_EQ(encoded.specs(1).fields(0).transform(), "bucket[32]");
@@ -157,10 +158,12 @@ TEST(MetadataWire, SinglePartitionZeroIsPresentAndCarriesLegacyServiceFence) {
 TEST(MetadataWire, PartitionSetsNormalizeCopiesAndRejectMixedOrDuplicateScopes) {
     auto value = write(); value.overwrite = true; value.overwrite_partitions = std::vector<int64_t>{9, -2, 0};
     const auto encoded = codec::to_wire(value); EXPECT_EQ(encoded.schema_id(), -1); EXPECT_EQ(encoded.partition_set_overwrite().schema_id(), 7);
+    ASSERT_EQ(encoded.partition_set_overwrite().values_size(), 3);
     EXPECT_EQ(encoded.partition_set_overwrite().values(0), -2); EXPECT_EQ(encoded.partition_set_overwrite().values(1), 0); EXPECT_EQ(encoded.partition_set_overwrite().values(2), 9);
     EXPECT_EQ(*value.overwrite_partitions, (std::vector<int64_t>{9, -2, 0}));
     auto input = wire_write(); input.set_schema_id(-1); input.set_overwrite(true); input.mutable_partition_set_overwrite()->set_schema_id(7); input.mutable_partition_set_overwrite()->add_values(9); input.mutable_partition_set_overwrite()->add_values(-2); input.mutable_partition_set_overwrite()->add_values(0);
-    const auto decoded = codec::from_wire(input); expect_write(decoded); EXPECT_EQ(*decoded.overwrite_partitions, (std::vector<int64_t>{-2, 0, 9}));
+    const auto decoded = codec::from_wire(input); expect_write(decoded); ASSERT_TRUE(decoded.overwrite_partitions);
+    EXPECT_EQ(*decoded.overwrite_partitions, (std::vector<int64_t>{-2, 0, 9}));
     input.mutable_partition_overwrite()->set_value(1); validation([&] { codec::from_wire(input); });
     value.overwrite_partition = 1; validation([&] { codec::to_wire(value); });
     value.overwrite_partition.reset(); value.overwrite_partitions = std::vector<int64_t>{0, 0}; validation([&] { codec::to_wire(value); });
@@ -190,7 +193,9 @@ TEST(MetadataWire, CowDeleteAndUpdateRestoreSchemaFromDedicatedEnvelope) {
 }
 TEST(MetadataWire, RewriteRestoresDedicatedSchemaSortsIncomingFilesAndRequiresLegalEnvelope) {
     auto value = write(); value.rewrite_files = {"/z", "/a"};
-    const auto encoded = codec::to_wire(value); EXPECT_EQ(encoded.schema_id(), -1); EXPECT_EQ(encoded.rewrite_schema_id(), 7); EXPECT_EQ(encoded.rewrite_files(0), "/z"); EXPECT_EQ(encoded.rewrite_files(1), "/a");
+    const auto encoded = codec::to_wire(value); EXPECT_EQ(encoded.schema_id(), -1); EXPECT_EQ(encoded.rewrite_schema_id(), 7);
+    ASSERT_EQ(encoded.rewrite_files_size(), 2);
+    EXPECT_EQ(encoded.rewrite_files(0), "/z"); EXPECT_EQ(encoded.rewrite_files(1), "/a");
     auto input = wire_write(); input.set_schema_id(-1); input.set_rewrite_schema_id(7); input.add_rewrite_files("/z"); input.add_rewrite_files("/a");
     const auto decoded = codec::from_wire(input); expect_write(decoded); EXPECT_EQ(decoded.rewrite_files, (std::vector<std::string>{"/a", "/z"}));
     input.set_pg_receipt(true); validation([&] { codec::from_wire(input); }); input.set_pg_receipt(false);

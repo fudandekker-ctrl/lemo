@@ -29,6 +29,7 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
+#include <duckdb/common/exception.hpp>
 #include <iostream>
 #include "lemo/native_planning/catalyst_map.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -40,9 +41,9 @@ namespace d = duckdb;
 using Expr = Expression::Ptr;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F action, const char *message) {
+template<class Error=std::invalid_argument, class F> void rejects(F action, const char *message) {
     bool rejected = false;
-    try { action(); } catch (const std::exception &) { rejected = true; }
+    try { action(); } catch (const Error &) { rejected = true; }
     check(rejected, message);
 }
 // Structural fixtures only. These are deliberately not executable MapSort or
@@ -117,14 +118,15 @@ public:
         // there is no evaluator in this fixture or in its logical plan.
         NativeNamedStructBinding binding;
         d::child_list_t<d::LogicalType> fields;
+        check(pairs.size() % 2 == 0, "recursive struct has name/value pairs");
         for (size_t i = 0; i < pairs.size(); i += 2) {
-            const auto literal = planning_cast<const Literal>(pairs[i]);
+            const auto literal = planning_cast<const Literal>(pairs.at(i));
             check(bool(literal), "recursive struct uses literal field names");
             const auto name = literal->value().GetValue<std::string>();
-            binding.name_expressions.push_back(pairs[i]);
+            binding.name_expressions.push_back(pairs.at(i));
             binding.names.push_back(name);
-            binding.value_types.push_back(pairs[i + 1]->data_type());
-            fields.emplace_back(d::Identifier(name), pairs[i + 1]->data_type());
+            binding.value_types.push_back(pairs.at(i + 1)->data_type());
+            fields.emplace_back(d::Identifier(name), pairs.at(i + 1)->data_type());
         }
         binding.result_type = d::LogicalType::STRUCT(std::move(fields));
         return make<CreateNamedStruct>(std::move(pairs), std::move(binding));
@@ -186,17 +188,17 @@ void grouping_contracts(const PlanningBorrow<const MapSortBackend> &backend) {
     auto sorted_alias = planning_cast<const Alias>(projected->project_list().back());
     auto sort = planning_cast<const SortMarker>(sorted_alias->child());
     check(sort && sort->child() == key && sorted_alias->name() == "_groupingmapsort", "source grouping projection holds normalized first representative");
-    auto group = planning_cast<const Attribute>(rewritten->grouping_expressions()[0]);
-    auto second = planning_cast<const Attribute>(rewritten->grouping_expressions()[1]);
+    auto group = planning_cast<const Attribute>(rewritten->grouping_expressions().at(0));
+    auto second = planning_cast<const Attribute>(rewritten->grouping_expressions().at(1));
     check(group && second && group->expr_id() == second->expr_id() && group->expr_id() == sorted_alias->expr_id(), "canonical duplicate positions share output identity");
-    auto direct = planning_cast<const Attribute>(rewritten->aggregate_expressions()[0]);
+    auto direct = planning_cast<const Attribute>(rewritten->aggregate_expressions().at(0));
     check(direct && direct->name() == key->name() && direct->expr_id() == group->expr_id(), "top-level replaced named output restores original name");
-    auto nested_output = planning_cast<const Alias>(rewritten->aggregate_expressions()[1]);
+    auto nested_output = planning_cast<const Alias>(rewritten->aggregate_expressions().at(1));
     auto test = planning_cast<const IsNull>(nested_output->child());
     auto nested_key = planning_cast<const Attribute>(test->child());
     check(nested_output->expr_id() == nested->expr_id() && nested_key && nested_key->expr_id() == group->expr_id(), "nested output references rewritten without changing enclosing Alias identity");
-    check(result->output()[0]->expr_id() == direct->expr_id() && result->output()[1]->expr_id() == nested->expr_id(), "new aggregate output mapping reaches its parent Project");
-    check(rewritten->hint() == hint && aggregate->child() == input && aggregate->grouping_expressions()[0] == key, "source hint retained and original plan immutable");
+    check(result->output().at(0)->expr_id() == direct->expr_id() && result->output().at(1)->expr_id() == nested->expr_id(), "new aggregate output mapping reaches its parent Project");
+    check(rewritten->hint() == hint && aggregate->child() == input && aggregate->grouping_expressions().at(0) == key, "source hint retained and original plan immutable");
     auto integer = attribute(d::LogicalType::INTEGER);
     auto integers = make<LocalRelation>(LogicalPlan::Attributes{integer});
     auto unaffected = make<Aggregate>(Expression::Children{integer}, Aggregate::AggregateList{integer}, integers);
@@ -212,7 +214,7 @@ void repartition_contracts(const PlanningBorrow<const MapSortBackend> &backend) 
     check(rewritten && rewritten->child() == input && rewritten->output() == original->output(), "repartition rewrite retains child/output identity");
     check(rewritten->opt_num_partitions() == original->opt_num_partitions() && rewritten->opt_advisory_partition_size() == original->opt_advisory_partition_size() &&
         rewritten->partition_expression_options().num_shuffle_partitions == 19 && rewritten->num_partitions() == 7, "repartition count/advisory/options retained");
-    check(planning_cast<const SortMarker>(rewritten->partition_expressions()[0]) && rewritten->partition_expressions()[0] == rewritten->partition_expressions()[1], "repartition canonical duplicates reuse same rewritten expression");
+    check(planning_cast<const SortMarker>(rewritten->partition_expressions().at(0)) && rewritten->partition_expressions().at(0) == rewritten->partition_expressions().at(1), "repartition canonical duplicates reuse same rewritten expression");
     auto advisory = make<RepartitionByExpression>(Expression::Children{key}, input, std::nullopt, 65536, PartitionExpressionOptions{23});
     auto advisory_result = planning_cast<const RepartitionByExpression>(rule->apply(advisory));
     check(advisory_result->opt_advisory_partition_size() == 65536 && !advisory_result->opt_num_partitions() && advisory_result->num_partitions() == 23, "advisory-only repartition retains all source fields");
@@ -230,14 +232,14 @@ void recursion_contracts(const MapSortBackend &backend) {
     check(keys && keys->child() == nested_map && values && planning_cast<const MapValues>(values->argument()), "nested MAP values rebuilt through MapKeys/MapValues and lexical array transform");
     auto lambda = planning_cast<const LambdaFunction>(values->function());
     auto body = planning_cast<const SortMarker>(lambda->function());
-    check(body && body->child() == lambda->arguments()[0], "nested MAP sort references the declared lexical variable");
+    check(body && body->child() == lambda->arguments().at(0), "nested MAP sort references the declared lexical variable");
     const auto structure_type = d::LogicalType::STRUCT({{"m", map_type()}, {"i", d::LogicalType::INTEGER}});
     auto structure = attribute(structure_type);
     auto guarded = planning_cast<const If>(InsertMapSortExpression::insert_map_sort_recursively(structure, backend));
     check(guarded && planning_cast<const IsNull>(guarded->predicate()) && planning_cast<const Literal>(guarded->true_value()), "nullable whole struct retains NULL guard");
     auto fields = planning_cast<const CreateNamedStruct>(guarded->false_value());
-    check(fields && fields->names().size() == 2 && fields->names()[0] == "m" && fields->names()[1] == "i", "recursive struct retains names and field order");
-    check(planning_cast<const SortMarker>(fields->val_exprs()[0]) && planning_cast<const GetStructField>(fields->val_exprs()[1]), "only MAP-containing field is normalized");
+    check(fields && fields->names().size() == 2 && fields->names().at(0) == "m" && fields->names().at(1) == "i", "recursive struct retains names and field order");
+    check(planning_cast<const SortMarker>(fields->val_exprs().at(0)) && planning_cast<const GetStructField>(fields->val_exprs().at(1)), "only MAP-containing field is normalized");
     auto required = InsertMapSortExpression::insert_map_sort_recursively(attribute(structure_type, false), backend);
     check(planning_cast<const CreateNamedStruct>(required) != nullptr, "non-nullable struct needs no whole-value guard");
     auto array = attribute(d::LogicalType::LIST(map_type()));
@@ -304,7 +306,8 @@ void native_contracts() {
     lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
     check(sort->resolved() && sort->foldable() && sort->null_intolerant(), "native sort binding facts");
     check(d::Value::NotDistinctFrom(compiler.evaluate_constant(sort), expected), "native MapSort ascending keys and NULL values");
-    connection->Query("SET default_order='DESC'");
+    const auto order = connection->Query("SET default_order='DESC'");
+    check(order && !order->HasError(), "native default_order fixture must be applied");
     check(d::Value::NotDistinctFrom(compiler.evaluate_constant(sort), expected), "explicit ASC independent of default order");
     for (auto value : {d::Value(unordered.type()), sql_value(*connection, "SELECT map([]::INTEGER[],[]::INTEGER[])")}) {
         auto bound = lemo::bind_native_map_sort(*connection, make<MapSort>(make<Literal>(value)));
@@ -320,7 +323,7 @@ void native_contracts() {
     for (const auto &sql : {"SELECT [1,1]", "SELECT [1,NULL::INTEGER]", "SELECT [1]"}) {
         auto invalid = make<Literal>(sql_value(*connection, sql));
         auto bound = lemo::bind_native_map_from_arrays(*connection, make<MapFromArrays>(invalid, values));
-        rejects([&] { compiler.evaluate_constant(bound); }, "native map rejects duplicate/null keys and unequal lengths");
+        rejects<d::Exception>([&] { compiler.evaluate_constant(bound); }, "native map rejects duplicate/null keys and unequal lengths");
     }
     auto bad = sort->with_new_children({make<Literal>(sql_value(*connection, "SELECT map([1::BIGINT],[2::BIGINT])"))});
     check(!bad->resolved(), "changed native map type invalidates frozen definition");
@@ -345,18 +348,21 @@ void native_contracts() {
 }
 }
 
-static int run_contract() {
+static int run_contract(int scenario) {
     try {
         lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
         auto source_policy = make<SourceUnorderedPolicyFixture>();
-        grouping_contracts(source_policy);
-        repartition_contracts(source_policy);
-        recursion_contracts(*source_policy);
-        ordered_and_failure_contracts();
-        held_plan_contracts(source_policy);
-        native_contracts();
+        switch (scenario) {
+        case 0: grouping_contracts(source_policy); break;
+        case 1: repartition_contracts(source_policy); break;
+        case 2: recursion_contracts(*source_policy); break;
+        case 3: ordered_and_failure_contracts(); break;
+        case 4: held_plan_contracts(source_policy); break;
+        case 5: native_contracts(); break;
+        default: throw std::invalid_argument("unknown MAP sort scenario");
+        }
         });
-        std::cout << "MAP structural and native execution contracts passed\n";
+        heap.close();
         return 0;
     } catch (const std::exception &error) {
         ADD_FAILURE() << error.what() << '\n';
@@ -366,7 +372,42 @@ static int run_contract() {
 }
 
 TEST(CatalystInsertMapSort, MapSortOrderingAndNativeRejection) {
-    const int status = run_contract();
+    const int status = run_contract(5);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystInsertMapSort, GroupingContracts) {
+    const int status = run_contract(0);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystInsertMapSort, RepartitionContracts) {
+    const int status = run_contract(1);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystInsertMapSort, RecursiveStructuralContracts) {
+    const int status = run_contract(2);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystInsertMapSort, OrderedAndFailureContracts) {
+    const int status = run_contract(3);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystInsertMapSort, HeldPlanContracts) {
+    const int status = run_contract(4);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

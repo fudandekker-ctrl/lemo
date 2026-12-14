@@ -114,14 +114,15 @@ template<class... Args>Column::Ptr make_column(Args &&...args){auto access=Curre
 
 }
 
-static int run_contract() {
+static int run_contract(int scenario) {
     try {
         using namespace lemo::catalyst;
-        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
+        lemo::execution::PlanningHeapHost host;host.invoke([scenario](PlanningOwnerAccess &){
         const auto id = Identifier::of({"Ns", "a.b"}, "MiXeD");
         auto catalog = make_node<Catalog>();
         auto dispatch = make_node<Dispatch>();
         PlanningBorrow<const TableCatalog> base = catalog;
+        if (scenario == 0) {
         check(as_table_catalog(catalog) == base && base->capabilities().empty() && base->use_nullable_query_schema(), "source defaults");
         check(base->table_exists(*id) && catalog->received() == std::vector<std::string>({"Ns", "a.b", "MiXeD"}), "identifier preserved");
         check(base->load_table(*id, std::set<TableWritePrivilege>{TableWritePrivilege::DELETE}) == catalog->data(), "privileges default delegation");
@@ -150,6 +151,7 @@ static int run_contract() {
         catalog->mode(Catalog::Mode::Failure);
         rejects<std::runtime_error>([&] { CatalogV2Util::load_table(catalog, *id); }, "backend failure must propagate");
         catalog->mode(Catalog::Mode::Found);
+        } else if (scenario == 1) {
         check(CatalogV2Util::get_table(dispatch, *id) == dispatch->data() && dispatch->writes() == 0, "ordinary read dispatch");
         CatalogV2Util::get_table(dispatch, *id, {}, std::string(" INSERT, UPDATE,INSERT,DELETE,"));
         check(dispatch->privileges() == std::set<TableWritePrivilege>({TableWritePrivilege::INSERT,
@@ -171,6 +173,7 @@ static int run_contract() {
         auto plugin = make_node<Plugin>();
         rejects<AnalysisException>([&] { CatalogV2Util::load_table(plugin, *id); }, "missing table capability propagates");
         rejects<std::invalid_argument>([&] { as_table_catalog({}); }, "null plugin rejects");
+        } else if (scenario == 2) {
         rejects<std::logic_error>([&] { base->create_table(*id, PlanSchema{}, {}, {}); }, "legacy create must be overridden");
         rejects<UnsupportedAnalysisPath>([&] { base->purge_table(*id); }, "unported structured purge error explicit");
         auto create=make_node<SchemaCreate>();
@@ -182,15 +185,32 @@ static int run_contract() {
         rejects<std::invalid_argument>([&] { create->create_table(*id, std::vector<Column::Ptr>{Column::Ptr{}}, {}, {}); },
             "null column rejected before delegation");
         check(create->creates() == 2, "failed conversion must not mutate catalog");
+        } else {
+            throw std::invalid_argument("unknown table catalog scenario");
+        }
         });
-        std::cout << "table catalog contracts passed\n";
+        host.close();
         return 0;
     } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
     return 0;
 }
 
 TEST(CatalystTableCatalog, CatalogCommandResolutionAndWrites) {
-    const int status = run_contract();
+    const int status = run_contract(0);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystTableCatalog, ReadWriteAndHistoricalDispatch) {
+    const int status = run_contract(1);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystTableCatalog, SchemaCreateAndUnsupportedOperations) {
+    const int status = run_contract(2);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

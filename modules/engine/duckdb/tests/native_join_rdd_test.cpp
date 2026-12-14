@@ -33,6 +33,8 @@
 #include <unistd.h>
 #include <atomic>
 #include <iostream>
+#include <cstdlib>
+#include <exception>
 namespace {
 using namespace lemo;
 namespace c = catalyst;
@@ -47,6 +49,23 @@ template<class F> void rejects(F action, const std::string &text, int line = __b
     }
     throw std::runtime_error("expected rejection: " + text);
 }
+struct Directory {
+    fs::path path;
+    Directory() {
+        auto pattern=(fs::temp_directory_path()/"lemo-native-join-rdd-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("fixture directory");
+        path=created;
+    }
+    ~Directory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"Join fixture retained: "<<path<<'\n';return;
+        }
+        std::error_code error;fs::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove Join fixture "<<path<<": "<<error.message();
+    }
+};
 class Compile final : public NativeRDDCompileSession {
 public:
     Compile() : database_(nullptr), connection_(database_) {}
@@ -127,43 +146,43 @@ void exercise(const TableDefinition &fixed) {
         auto left_source=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->data_source(left_scan));
         auto right_source=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->data_source(right_scan));
         auto left_plan=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
-            test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{left_scan->output()[0]},2),left_scan);
+            test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{left_scan->output().at(0)},2),left_scan);
         auto right_plan=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
-            test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{right_scan->output()[0]},2),right_scan);
+            test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{right_scan->output().at(0)},2),right_scan);
         auto left=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(left_plan,left_source));
         auto right=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(right_plan,right_source));
-        auto plan=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(e::SparkPlan::Expressions{left_plan->output()[0]},
-            e::SparkPlan::Expressions{right_plan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,left_plan,right_plan);
+        auto plan=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(e::SparkPlan::Expressions{left_plan->output().at(0)},
+            e::SparkPlan::Expressions{right_plan->output().at(0)},test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,left_plan,right_plan);
         auto join=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(plan,left,right));
-        check(join && join->left()==left && join->right()==right && join->dependencies()->size()==2,
+        check(join && join->left()==left && join->right()==right && join->dependencies() && join->dependencies()->size()==2,
             "native Join did not retain two actual RDD parents");
         for(unsigned i=0;i<2;++i) {
             auto dep=std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(join->dependencies()->at(i));
             check(dep && dep->rdd()==(i==0?left:right)->core() && dep->get_parents(1)==std::vector<int32_t>{1},
                 "native Join lost true zip OneToOneDependency");
         }
-        auto parts=join->partitions();check(parts->size()==2,"Join partition count differs from both reducers");
+        auto parts=join->partitions();check(parts && parts->size()==2,"Join partition count differs from both reducers");
         for(unsigned i=0;i<2;++i) {
             auto part=std::dynamic_pointer_cast<const NativeJoinRDDPartition>(parts->at(i));
             check(part && part->index()==int32_t(i) && part->left()==left->partitions()->at(i) &&
                 part->right()==right->partitions()->at(i),"Join zipped partition lost actual parent partition identity");
         }
         auto leaves=join->task_inputs();
-        check(leaves.size()==2 && leaves[0].owner==left && leaves[1].owner==right &&
-            leaves[0].boundary==join->region()->children()[0] && leaves[1].boundary==join->region()->children()[1],
+        check(leaves.size()==2 && leaves.at(0).owner==left && leaves.at(1).owner==right &&
+            leaves.at(0).boundary==join->region()->children()[0] && leaves.at(1).boundary==join->region()->children()[1],
             "Join metadata cutoffs do not match detached physical leaf occurrences");
         rejects([&]{join->input_boundary();},"singular");rejects([&]{join->boundary_rdd();},"singular");
         rejects([&]{join->source_rdd();},"singular");rejects([&]{join->scan_boundary();},"singular");
         auto compiled=compile_native_rdd_region(*join);
         check(compiled.computation && compiled.source_port==0 && compiled.ports.size()==2 &&
-            compiled.ports[0].physical_port==0 && compiled.ports[0].native_port==1 &&
-            compiled.ports[1].physical_port==1 && compiled.ports[1].native_port==2 &&
+            compiled.ports.at(0).physical_port==0 && compiled.ports.at(0).native_port==1 &&
+            compiled.ports.at(1).physical_port==1 && compiled.ports.at(1).native_port==2 &&
             compiled.computation->fragment().sources.size()==2 &&
             compiled.computation->fragment().partitioning.scope==NativePartitionScope::HashJoin &&
             compiled.computation->fragment().partitioning.keys.size()==2 && splits.value()==2,
             "Join compilation did not preserve two fresh Task ports or resplit input");
         auto projected=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
-            test::native_rdd::make<c::Alias>(plan->output()[0],"duplicate"),test::native_rdd::make<c::Alias>(plan->output()[1],"duplicate")},plan);
+            test::native_rdd::make<c::Alias>(plan->output().at(0),"duplicate"),test::native_rdd::make<c::Alias>(plan->output().at(1),"duplicate")},plan);
         auto narrow=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(projected,join));
         check(narrow && narrow->task_inputs().size()==2 && narrow->partitions()->at(0)==parts->at(0),
             "narrow above Join lost real two-input lineage");
@@ -171,7 +190,7 @@ void exercise(const TableDefinition &fixed) {
         NativeRDDRegionSelection local{narrow,{{narrow->region()->children()[0],join,join_schema}}};
         auto local_fragment=compile_native_rdd_region(local);
         check(local_fragment.computation->fragment().sources.size()==1 && local_fragment.ports.size()==1 &&
-            local_fragment.computation->fragment().sources[0].schema==join_schema,
+            local_fragment.computation->fragment().sources.at(0).schema==join_schema,
             "Local cutoff recompiled/duplicated Join instead of binding the actual Join output");
         auto whole=compile_native_rdd_region(*narrow);
         check(whole.computation->fragment().sources.size()==2 && whole.computation->fragment().output_schema.size()==2,
@@ -179,15 +198,17 @@ void exercise(const TableDefinition &fixed) {
         auto foreign=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->data_source(physical_scan(fixed,splits)));
         NativeRDDRegionSelection foreign_source{left_source,{{left_source->region(),foreign,{}}}};
         rejects([&]{compile_native_rdd_region(foreign_source);},"actual owner/physical child");
-        auto fake=local;fake.inputs[0].owner=foreign;
+        auto fake=local;fake.inputs.at(0).owner=foreign;
         const auto prior=services->compilations;
         rejects([&]{compile_native_rdd_region(fake);},"actual owner/physical child");
-        fake=local;fake.inputs[0].boundary=join->region();
+        fake=local;fake.inputs.at(0).boundary=join->region();
         rejects([&]{compile_native_rdd_region(fake);},"actual owner/physical child");
-        fake=local;fake.inputs[0].storage_schema->pop_back();
+        fake=local;
+        check(fake.inputs.at(0).storage_schema && !fake.inputs.at(0).storage_schema->empty(),"Join schema rejection fixture needs a complete nonempty schema");
+        fake.inputs.at(0).storage_schema->pop_back();
         rejects([&]{compile_native_rdd_region(fake);},"width");
         check(services->compilations==prior,"foreign metadata cutoff opened a compile session");
-        NativeRDDRegionSelection bad_shuffle{join,{{leaves[0].boundary,left,join_schema},{leaves[1].boundary,right,{}}}};
+        NativeRDDRegionSelection bad_shuffle{join,{{leaves.at(0).boundary,left,join_schema},{leaves.at(1).boundary,right,{}}}};
         rejects([&]{compile_native_rdd_region(bad_shuffle);},"sealed schema");
         plan->bind_rdd_backend(backend);
         rejects([&]{backend->shuffled_hash_join(plan,right,left);},"foreign RDD or changed output");
@@ -201,7 +222,7 @@ void exercise(const TableDefinition &fixed) {
             outer_fragment.computation->fragment().sources.size()==2,
             "LeftOuter did not retain the existing HashJoin Task capability");
         for(size_t i=left_plan->output().size();i<outer_rdd->region()->output().size();++i)
-            check(outer_rdd->region()->output()[i]->nullable(),"LeftOuter right output must be nullable");
+            check(outer_rdd->region()->output().at(i)->nullable(),"LeftOuter right output must be nullable");
         auto right_outer=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::RightOuter>(),c::BuildLeft,std::nullopt,left_plan,right_plan);
         auto right_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(right_outer,left,right));
@@ -212,9 +233,9 @@ void exercise(const TableDefinition &fixed) {
             right_fragment.computation->fragment().sources.size()==2,"RightOuter lost HashJoin capability");
         const auto right_output=right_rdd->region()->output();
         for(size_t i=0;i<left_plan->output().size();++i)
-            check(right_output[i]->fast_equals(*left_plan->output()[i]->with_nullability(true)),"RightOuter lost left NULL extension");
+            check(right_output.at(i)->fast_equals(*left_plan->output().at(i)->with_nullability(true)),"RightOuter lost left NULL extension");
         for(size_t i=0;i<right_plan->output().size();++i)
-            check(right_output[left_plan->output().size()+i]->fast_equals(*right_plan->output()[i]),"RightOuter changed right identity");
+            check(right_output.at(left_plan->output().size()+i)->fast_equals(*right_plan->output().at(i)),"RightOuter changed right identity");
         auto right_build=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::RightOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
         const auto right_build_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(
@@ -250,8 +271,8 @@ void exercise(const TableDefinition &fixed) {
             full_compiled.computation->fragment().sources.size()==2,"FullOuter lost existing HashJoin capability");
         const auto full_attrs=full->output();
         for(size_t i=0;i<full_attrs.size();++i) {
-            const auto original=i<left_plan->output().size()?left_plan->output()[i]:right_plan->output()[i-left_plan->output().size()];
-            check(full_attrs[i]->fast_equals(*original->with_nullability(true)),"FullOuter lost NULL extension/identity");
+            const auto original=i<left_plan->output().size()?left_plan->output().at(i):right_plan->output().at(i-left_plan->output().size());
+            check(full_attrs.at(i)->fast_equals(*original->with_nullability(true)),"FullOuter lost NULL extension/identity");
         }
         auto full_left=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::FullOuter>(),c::BuildLeft,std::nullopt,left_plan,right_plan);
@@ -267,7 +288,7 @@ void exercise(const TableDefinition &fixed) {
             full_left_compiled.computation->fragment().output_schema==full_compiled.computation->fragment().output_schema,
             "FullOuter BuildLeft changed existing HashJoin capability/output schema");
         const auto full_left_attrs=full_left->output();check(full_left_attrs.size()==full_attrs.size(),"FullOuter BuildLeft changed output width");
-        for(size_t i=0;i<full_attrs.size();++i)check(full_left_attrs[i]->fast_equals(*full_attrs[i]),
+        for(size_t i=0;i<full_attrs.size();++i)check(full_left_attrs.at(i)->fast_equals(*full_attrs.at(i)),
             "FullOuter BuildLeft changed logical output identity/nullable");
         for (bool full_outer : {false, true}) {
             c::JoinType::Ptr type = full_outer ? c::JoinType::Ptr(test::native_rdd::make<c::FullOuter>()) :
@@ -275,8 +296,8 @@ void exercise(const TableDefinition &fixed) {
             auto candidate = test::native_rdd::make<e::joins::SortMergeJoinExec>(plan->left_keys(), plan->right_keys(),
                 type, std::nullopt, left_plan, right_plan);
             const auto ordering = candidate->required_child_ordering();
-            auto sorted_left = test::native_rdd::make<e::SortExec>(ordering[0], false, left_plan);
-            auto sorted_right = test::native_rdd::make<e::SortExec>(ordering[1], false, right_plan);
+            auto sorted_left = test::native_rdd::make<e::SortExec>(ordering.at(0), false, left_plan);
+            auto sorted_right = test::native_rdd::make<e::SortExec>(ordering.at(1), false, right_plan);
             auto left_rdd = backend->sort(sorted_left, left), right_rdd = backend->sort(sorted_right, right);
             auto merge = test::native_rdd::make<e::joins::SortMergeJoinExec>(plan->left_keys(), plan->right_keys(),
                 type, std::nullopt, sorted_left, sorted_right);
@@ -297,10 +318,10 @@ void exercise(const TableDefinition &fixed) {
         const auto with_window=[&](e::SparkPlan::Ptr input,NativeBatchPlanningRDD::Ptr parent) {
             auto session=services->open_compile_session();
             CatalystExpressionCompiler compiler(session->connection(),c::AttributeSeq(input->output()));
-            const auto order=[&](size_t i){return compiler.bind_order(test::native_rdd::make<c::SortOrder>(input->output()[i],
+            const auto order=[&](size_t i){return compiler.bind_order(test::native_rdd::make<c::SortOrder>(input->output().at(i),
                 c::SortDirection::ascending(),c::NullOrdering::nulls_first()));};
-            c::SortOrder::Ordering orders{order(1)},full_order{order(0),orders[0]};
-            c::Expression::Children partition{input->output()[0]};
+            c::SortOrder::Ordering orders{order(1)},full_order{order(0),orders.at(0)};
+            c::Expression::Children partition{input->output().at(0)};
             auto function=bind_native_ranking_window(session->connection(),test::native_rdd::make<c::RowNumber>());
             auto spec=test::native_rdd::make<c::WindowSpecDefinition>(partition,orders,
                 test::native_rdd::make<c::SpecifiedWindowFrame>(c::RowFrame,test::native_rdd::make<c::UnboundedPreceding>(),test::native_rdd::make<c::CurrentRow>()));
@@ -322,14 +343,14 @@ void exercise(const TableDefinition &fixed) {
                 ? backend->sort_merge_join(test::native_rdd::cast<e::joins::SortMergeJoinExec>(physical), window_left, window_right)
                 : backend->shuffled_hash_join(test::native_rdd::cast<e::joins::ShuffledHashJoinExec>(physical), window_left, window_right));
             const auto inputs=actual->task_inputs();
-            check(inputs.size()==2 && inputs[0].owner==window_left && inputs[1].owner==window_right &&
+            check(inputs.size()==2 && inputs.at(0).owner==window_left && inputs.at(1).owner==window_right &&
                 actual->computed_input(false) && actual->computed_input(true) && !actual->single_input_domain(),
                 "semi/anti Window Join must cut its actual complete computed parents");
             const auto compiled=compile_native_rdd_region(*actual);
-            check(compiled.computation->fragment().sources.size()==2 && compiled.computation->fragment().sources[0].schema.size()==3 &&
+            check(compiled.computation->fragment().sources.size()==2 && compiled.computation->fragment().sources.at(0).schema.size()==3 &&
                 compiled.computation->fragment().output_schema.size()==3,"semi/anti Window Join lost left payload or retained right output");
             auto projected=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
-                test::native_rdd::make<c::Alias>(physical->output()[0],"k"),test::native_rdd::make<c::Alias>(physical->output()[2],"rn")},physical);
+                test::native_rdd::make<c::Alias>(physical->output().at(0),"k"),test::native_rdd::make<c::Alias>(physical->output().at(2),"rn")},physical);
             const auto local=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(projected,actual));
             try {
                 check(compile_native_rdd_region(*local).computation->fragment().output_schema.size()==2,
@@ -338,16 +359,16 @@ void exercise(const TableDefinition &fixed) {
                 throw std::runtime_error(std::string("compile Project above Window Join: ") + error.what());
             }
             NativeRDDRegionSelection invalid{actual,{{window_left->region(),window_left,native_rdd_task_output_schema(*window_left)},
-                {inputs[1].boundary,window_right,native_rdd_task_output_schema(*window_right)}}};
+                {inputs.at(1).boundary,window_right,native_rdd_task_output_schema(*window_right)}}};
             rejects([&]{compile_native_rdd_region(invalid);},"actual owner/physical child");
         }
         const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);
-        auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output()[0]},
-            e::SparkPlan::Expressions{build_scan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,
+        auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output().at(0)},
+            e::SparkPlan::Expressions{build_scan->output().at(0)},test::native_rdd::make<c::Inner>(),c::BuildRight,
             std::nullopt,probe_scan,build_scan);
         // Use the original required mode rather than inventing a broadcast property.
         const auto requirement=bhj->required_child_distribution();
-        const auto distribution=test::native_rdd::cast<c::BroadcastDistribution>(requirement[1]);
+        const auto distribution=test::native_rdd::cast<c::BroadcastDistribution>(requirement.at(1));
         auto exchange=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(distribution->mode(),build_scan);
         bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),bhj->join_type(),
             c::BuildRight,std::nullopt,probe_scan,exchange);
@@ -371,7 +392,7 @@ void exercise(const TableDefinition &fixed) {
         auto right_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::RightOuter>(),c::BuildLeft,std::nullopt,probe_scan,build_scan);
         const auto right_requirements=right_hash->required_child_distribution();
-        const auto left_distribution=test::native_rdd::cast<c::BroadcastDistribution>(right_requirements[0]);
+        const auto left_distribution=test::native_rdd::cast<c::BroadcastDistribution>(right_requirements.at(0));
         check(bool(left_distribution),"RightOuter BHJ must broadcast logical left");
         auto left_exchange=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(left_distribution->mode(),probe_scan);
         right_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(right_hash->left_keys(),right_hash->right_keys(),
@@ -385,8 +406,8 @@ void exercise(const TableDefinition &fixed) {
         check(right_broadcast->declaration().parent()==right_broadcast->build()->native_core(),"RightOuter BHJ lost actual left build");
         const auto right_bhj_output=right_hash->output(),right_bhj_left=probe_scan->output(),right_bhj_right=build_scan->output();
         check(*right_hash->output_partitioning()==*build_scan->output_partitioning(),"RightOuter BHJ changed right partitioning");
-        for(size_t i=0;i<right_bhj_left.size();++i)check(right_bhj_output[i]->fast_equals(*right_bhj_left[i]->with_nullability(true)),"RightOuter BHJ lost left NULL extension");
-        for(size_t i=0;i<right_bhj_right.size();++i)check(right_bhj_output[right_bhj_left.size()+i]->fast_equals(*right_bhj_right[i]),"RightOuter BHJ changed right identity");
+        for(size_t i=0;i<right_bhj_left.size();++i)check(right_bhj_output.at(i)->fast_equals(*right_bhj_left.at(i)->with_nullability(true)),"RightOuter BHJ lost left NULL extension");
+        for(size_t i=0;i<right_bhj_right.size();++i)check(right_bhj_output.at(right_bhj_left.size()+i)->fast_equals(*right_bhj_right.at(i)),"RightOuter BHJ changed right identity");
         const auto right_compiled=compile_native_rdd_region(*right_broadcast);
         const auto &right_contract=right_compiled.computation->fragment().partitioning;
         check(right_contract.scope==NativePartitionScope::BroadcastJoin && right_contract.broadcast &&
@@ -407,7 +428,7 @@ void exercise(const TableDefinition &fixed) {
             *inner_left_rdd->partitions()==*inner_left_rdd->stream()->partitions(),"Inner BuildLeft BHJ lost actual right streamed dependency");
         const auto inner_left_output=inner_left->output();
         auto inner_expected=probe_scan->output();const auto inner_rhs=build_scan->output();inner_expected.insert(inner_expected.end(),inner_rhs.begin(),inner_rhs.end());
-        for(size_t i=0;i<inner_expected.size();++i)check(inner_left_output[i]->fast_equals(*inner_expected[i]),"Inner BuildLeft BHJ changed logical output identity/nullable");
+        for(size_t i=0;i<inner_expected.size();++i)check(inner_left_output.at(i)->fast_equals(*inner_expected.at(i)),"Inner BuildLeft BHJ changed logical output identity/nullable");
         const auto inner_left_fragment=compile_native_rdd_region(*inner_left_rdd).computation->fragment();
         check(inner_left_fragment.partitioning.scope==NativePartitionScope::BroadcastJoin && inner_left_fragment.partitioning.broadcast &&
             *inner_left_fragment.partitioning.broadcast==NativeBroadcastJoin{1,2},"Inner BuildLeft BHJ lost left build/right probe ports");
@@ -420,8 +441,8 @@ void exercise(const TableDefinition &fixed) {
         outer_broadcast->validate();
         const auto attrs=outer_broadcast->region()->output(),left_attrs=probe_scan->output(),right_attrs=build_scan->output();
         check(attrs.size()==left_attrs.size()+right_attrs.size(),"LeftOuter BHJ output width changed");
-        for(size_t i=0;i<left_attrs.size();++i)check(attrs[i]->fast_equals(*left_attrs[i]),"LeftOuter BHJ changed left identity");
-        for(size_t i=0;i<right_attrs.size();++i)check(attrs[left_attrs.size()+i]->fast_equals(*right_attrs[i]->with_nullability(true)),
+        for(size_t i=0;i<left_attrs.size();++i)check(attrs.at(i)->fast_equals(*left_attrs.at(i)),"LeftOuter BHJ changed left identity");
+        for(size_t i=0;i<right_attrs.size();++i)check(attrs.at(left_attrs.size()+i)->fast_equals(*right_attrs.at(i)->with_nullability(true)),
             "LeftOuter BHJ lost right NULL extension/identity");
         const auto outer_broadcast_fragment=compile_native_rdd_region(*outer_broadcast);
         check(outer_broadcast_fragment.computation->fragment().partitioning.scope==NativePartitionScope::BroadcastJoin &&
@@ -443,7 +464,7 @@ void exercise(const TableDefinition &fixed) {
             const auto output=rdd->region()->output(),left_output=probe_scan->output();
             check(output.size()==left_output.size() && rdd->dependencies()->size()==1 &&
                 *rdd->partitions()==*rdd->stream()->partitions(),"Semi/Anti BHJ changed left output or stream dependency");
-            for(size_t i=0;i<output.size();++i)check(output[i]->fast_equals(*left_output[i]),"Semi/Anti BHJ changed left identity/type/nullable");
+            for(size_t i=0;i<output.size();++i)check(output.at(i)->fast_equals(*left_output.at(i)),"Semi/Anti BHJ changed left identity/type/nullable");
             const auto fragment=compile_native_rdd_region(*rdd);
             check(fragment.computation->fragment().partitioning.scope==NativePartitionScope::BroadcastJoin &&
                 fragment.computation->fragment().sources.size()==2 &&
@@ -464,7 +485,7 @@ void exercise(const TableDefinition &fixed) {
         auto predicate_session = services->open_compile_session();
         CatalystExpressionCompiler predicate_compiler(predicate_session->connection(), c::AttributeSeq(predicate_inputs));
         const auto condition = predicate_compiler.bind_comparison(
-            test::native_rdd::make<c::LessThan>(probe_scan->output()[0], build_inputs[0]));
+            test::native_rdd::make<c::LessThan>(probe_scan->output().at(0), build_inputs.at(0)));
         auto bnlj=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,
             test::native_rdd::make<c::Inner>(),condition);
         bnlj->bind_rdd_backend(backend);
@@ -492,8 +513,8 @@ void exercise(const TableDefinition &fixed) {
         auto left_rdd=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(left_loop->execute());left_rdd->validate();
         const auto lhs=left_loop->left()->output(),rhs=left_loop->right()->output(),output=left_loop->output();
         check(*left_loop->output_partitioning()==*left_loop->left()->output_partitioning(),"LeftOuter BNLJ lost left partitioning");
-        for(size_t i=0;i<lhs.size();++i)check(output[i]->fast_equals(*lhs[i]),"LeftOuter BNLJ changed left metadata");
-        for(size_t i=0;i<rhs.size();++i)check(output[lhs.size()+i]->fast_equals(*rhs[i]->with_nullability(true)),
+        for(size_t i=0;i<lhs.size();++i)check(output.at(i)->fast_equals(*lhs.at(i)),"LeftOuter BNLJ changed left metadata");
+        for(size_t i=0;i<rhs.size();++i)check(output.at(lhs.size()+i)->fast_equals(*rhs.at(i)->with_nullability(true)),
             "LeftOuter BNLJ lost NULL extension/identity");
         const auto left_fragment=compile_native_rdd_region(*left_rdd).computation->fragment();
         check(left_fragment.format_version==34 && left_fragment.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
@@ -509,7 +530,7 @@ void exercise(const TableDefinition &fixed) {
             const auto output=selected->output(),input=selected->left()->output();
             check(output.size()==input.size() && *selected->output_partitioning()==*selected->left()->output_partitioning(),
                 "existence BNLJ lost left-only output/partitioning");
-            for(size_t i=0;i<output.size();++i)check(output[i]->fast_equals(*input[i]),"existence BNLJ changed left metadata");
+            for(size_t i=0;i<output.size();++i)check(output.at(i)->fast_equals(*input.at(i)),"existence BNLJ changed left metadata");
             const auto fragment=compile_native_rdd_region(*rdd).computation->fragment();
             check(fragment.format_version==34 && fragment.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
                 fragment.partitioning.keys.empty() && fragment.partitioning.broadcast &&
@@ -529,9 +550,9 @@ void exercise(const TableDefinition &fixed) {
         check(right_loop_rdd->declaration().parent()==right_loop_rdd->build()->native_core(),"RightOuter BNLJ lost left build declaration");
         const auto right_loop_output=right_loop->output(),right_loop_lhs=probe_scan->output(),right_loop_rhs=build_scan->output();
         check(*right_loop->output_partitioning()==*build_scan->output_partitioning(),"RightOuter BNLJ lost right partitioning");
-        for(size_t i=0;i<right_loop_lhs.size();++i)check(right_loop_output[i]->fast_equals(*right_loop_lhs[i]->with_nullability(true)),
+        for(size_t i=0;i<right_loop_lhs.size();++i)check(right_loop_output.at(i)->fast_equals(*right_loop_lhs.at(i)->with_nullability(true)),
             "RightOuter BNLJ lost left NULL extension");
-        for(size_t i=0;i<right_loop_rhs.size();++i)check(right_loop_output[right_loop_lhs.size()+i]->fast_equals(*right_loop_rhs[i]),
+        for(size_t i=0;i<right_loop_rhs.size();++i)check(right_loop_output.at(right_loop_lhs.size()+i)->fast_equals(*right_loop_rhs.at(i)),
             "RightOuter BNLJ changed right metadata");
         const auto right_loop_fragment=compile_native_rdd_region(*right_loop_rdd).computation->fragment();
         check(right_loop_fragment.format_version==34 && right_loop_fragment.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
@@ -556,7 +577,7 @@ void exercise(const TableDefinition &fixed) {
             inner_loop_rdd->dependencies()->size()==1 && inner_loop_rdd->dependencies()->front()->rdd_node()==inner_loop_rdd->stream()->native_core() &&
             *inner_loop_rdd->partitions()==*inner_loop_rdd->stream()->partitions(),"Inner BuildLeft BNLJ lost right streamed domain");
         const auto inner_loop_output=inner_loop_left->output();
-        for(size_t i=0;i<inner_expected.size();++i)check(inner_loop_output[i]->fast_equals(*inner_expected[i]),"Inner BuildLeft BNLJ changed logical output metadata");
+        for(size_t i=0;i<inner_expected.size();++i)check(inner_loop_output.at(i)->fast_equals(*inner_expected.at(i)),"Inner BuildLeft BNLJ changed logical output metadata");
         const auto inner_loop_fragment=compile_native_rdd_region(*inner_loop_rdd).computation->fragment();
         check(inner_loop_fragment.format_version==64 && inner_loop_fragment.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
             inner_loop_fragment.partitioning.broadcast && *inner_loop_fragment.partitioning.broadcast==NativeBroadcastJoin{1,2},
@@ -578,14 +599,16 @@ void exercise(const TableDefinition &fixed) {
             check(result && result->parents().size()==2,"Full BNLJ must lower business and unmatched-build branches");
             const auto original=full->output(),actual=result->region()->output();
             check(actual.size()==original.size(),"Full BNLJ Union changed width");
-            for(size_t i=0;i<original.size();++i)check(actual[i]->fast_equals(*original[i]) && actual[i]->nullable(),
+            for(size_t i=0;i<original.size();++i)check(actual.at(i)->fast_equals(*original.at(i)) && actual.at(i)->nullable(),
                 "Full BNLJ changed logical column order/identity/NULL extension");
         }
         auto core=test::native_rdd::export_core<NativeJoinRDD>(join);
         native_actions.push_back([core,services] {
             const auto compiled_count=services->compilations;
             auto context=std::make_shared<Context>();
-            rejects([&]{core->compute(*core->partitions()->front(),*context);},"actual local Shuffle IO");
+            const auto parts=core->partitions();
+            check(parts && parts->size()==2,"exported Join lost its actual reducer domain");
+            rejects([&]{core->compute(*parts->at(0),*context);},"actual local Shuffle IO");
             check(services->compilations==compiled_count,"Join Task entered planning compilation");
     });
     auto execution=plan->clone();execution->bind_rdd_backend(backend);
@@ -601,21 +624,18 @@ void exercise(const TableDefinition &fixed) {
 }
 
 static int run_contract() {
-    fs::path directory;
     try {
         auto binding = lemo::util::ThreadContext::bind_root();
         lemo::test::initialize_planner_conf();
-        auto pattern = (fs::temp_directory_path()/"lemo-native-join-rdd-XXXXXX").string();
-        if (!mkdtemp(pattern.data())) throw std::runtime_error("fixture directory"); directory = pattern;
+        Directory fixture;const auto &directory=fixture.path;
         DuckDBExecutor writer((directory/"writer").string());
         auto a = directory/"a.parquet", b = directory/"b.parquet";
         writer.query("COPY (SELECT 1::BIGINT key, NULL::VARCHAR value) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
         writer.query("COPY (SELECT 2::BIGINT key, 'b'::VARCHAR value) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
         exercise(discover_parquet_table({a,b}));
-        fs::remove_all(directory);
         std::cout << "native Join zip RDD and typed native region cutoff contracts passed\n"; return 0;
     } catch (const std::exception &error) {
-        ADD_FAILURE() << error.what() << " fixture retained: " << directory << '\n'; return 1;
+        ADD_FAILURE() << error.what() << '\n'; return 1;
     }
     return 0;
 }

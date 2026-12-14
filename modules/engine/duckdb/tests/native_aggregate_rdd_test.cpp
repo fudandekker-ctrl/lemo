@@ -21,6 +21,8 @@
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
+#include <cstdlib>
+#include <exception>
 namespace {
 using namespace lemo;
 namespace c=catalyst; namespace e=execution; namespace d=duckdb; namespace a=e::aggregate;
@@ -31,6 +33,23 @@ template<class F>void rejects(F action,const std::string &text){
         throw std::runtime_error("expected aggregate refusal '" + text + "', got: " + error.what());}
     throw std::runtime_error("expected aggregate refusal: "+text);
 }
+struct Directory {
+    fs::path path;
+    Directory() {
+        auto pattern=(fs::temp_directory_path()/"lemo-aggregate-rdd-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("aggregate fixture directory");
+        path=created;
+    }
+    ~Directory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"retained aggregate metadata fixture: "<<path<<'\n';return;
+        }
+        std::error_code error;fs::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove aggregate metadata fixture "<<path<<": "<<error.message();
+    }
+};
 class Compile final : public NativeRDDCompileSession {
 public:
     explicit Compile(bool nocase=false) : database_(nullptr), owner_(NativePlanningConnection::create(std::make_unique<d::Connection>(database_))) {
@@ -114,15 +133,15 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
         auto sampled = test::native_rdd::make<e::SampleExec>(0.0,fraction,false,int64_t(123),input);
         auto metadata = services->open_compile_session();
         auto count = zero_columns ? bind_native_count_star(metadata->connection())->to_aggregate_expression() :
-            bind_native_count(metadata->connection(),sampled->output()[1])->to_aggregate_expression();
+            bind_native_count(metadata->connection(),sampled->output().at(1))->to_aggregate_expression();
         a::AggUtils::AggregateList calls{count};
-        if (!zero_columns) calls.push_back(bind_native_sum(metadata->connection(),sampled->output()[1])->to_aggregate_expression());
+        if (!zero_columns) calls.push_back(bind_native_sum(metadata->connection(),sampled->output().at(1))->to_aggregate_expression());
         a::AggUtils::NamedList groups,results;
-        if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+        if (grouped) { groups.push_back(sampled->output().at(0)); results.push_back(sampled->output().at(0)); }
         results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
         if (!zero_columns) results.push_back(test::native_rdd::make<c::Alias>(calls[1]->result_attribute(),"s"));
         a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
-        auto planned = utils.plan_aggregate_without_distinct(groups,calls,results,sampled).front();
+        auto planned = utils.plan_aggregate_without_distinct(groups,calls,results,sampled).at(0);
         e::exchange::EnsureRequirementsOptions options; options.num_shuffle_partitions = options.default_num_shuffle_partitions = 2;
         auto prepared = test::native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options)->apply(planned);
         prepared->foreach([&](const e::SparkPlan::Ptr &part) { part->bind_rdd_backend(backend); });
@@ -142,7 +161,7 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
             check(program.sample.seed == 123 && program.sample.partitions == 3 && program.sample.fraction == fraction,
                 "Partial changed Sample controls or used its reducer domain");
         }
-        check(samples == 1 && compiled.computation->region()->nodes.back().fragment.partitioning.scope == NativePartitionScope::PartialAggregate,
+        check(samples == 1 && compiled.computation->region()->nodes.at(compiled.computation->region()->nodes.size()-1).fragment.partitioning.scope == NativePartitionScope::PartialAggregate,
             "Sample Partial duplicated its sampler or lost the native state-producing body");
         const auto encoded = encode_native_task_fragment(compiled.computation->fragment());
         check(same_native_task_fragment(decode_native_task_fragment(encoded),compiled.computation->fragment()),
@@ -150,10 +169,10 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
         auto final_code = compile_native_rdd_region(*final);
         check(final_code.computation->required_protocol() != 109, "Final recompiled its sampled source instead of consuming states");
         const auto &producer = *partial->phase_binding(); const auto &consumer = *final->phase_binding();
-        check(producer.states().size() == (zero_columns ? 1U : 2U) && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),
+        check(producer.states().size() == (zero_columns ? 1U : 2U) && consumer.states().size()==producer.states().size() && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),
             "Sample aggregate changed the complete state slot layout");
         for (size_t i = 0; i < producer.states().size(); ++i)
-            check(producer.states()[i]->equals(*consumer.states()[i]), "Sample Final changed native state identity");
+            check(producer.states().at(i)->equals(*consumer.states().at(i)), "Sample Final changed native state identity");
         execution::seal_native_rdd_compute(partial);
         check(splits.value() == 1, "Sample Partial sealing replanned the fixed input splits");
     });
@@ -170,10 +189,10 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         auto services = Services::create(context); auto backend = test::native_rdd::backend(services);
         auto splits = Counter::create(); auto scan = physical_scan(fixed,splits);
         auto sampled = test::native_rdd::make<e::SampleExec>(0.0,fraction,false,int64_t(123),scan);
-        auto metadata = services->open_compile_session(); const auto value = sampled->output()[1];
+        auto metadata = services->open_compile_session(); const auto value = sampled->output().at(1);
         auto count = test::native_rdd::make<c::AggregateExpression>(bind_native_count(metadata->connection(),value),c::AggregateMode::Complete,true);
         a::AggUtils::NamedList groups,results;
-        if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+        if (grouped) { groups.push_back(sampled->output().at(0)); results.push_back(sampled->output().at(0)); }
         results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
         a::AggUtils::AggregateList ordinary;
         if (mixed) {
@@ -183,7 +202,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
             results.push_back(test::native_rdd::make<c::Alias>(rows->result_attribute(),"rows"));
         }
         a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
-        auto planned = utils.plan_aggregate_with_one_distinct(groups,{count},ordinary,{value},{value},results,sampled).front();
+        auto planned = utils.plan_aggregate_with_one_distinct(groups,{count},ordinary,{value},{value},results,sampled).at(0);
         e::exchange::EnsureRequirementsOptions options; options.num_shuffle_partitions = options.default_num_shuffle_partitions = 2;
         auto prepared = test::native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options)->apply(planned);
         prepared->foreach([&](const e::SparkPlan::Ptr &part) { part->bind_rdd_backend(backend); });
@@ -216,7 +235,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
                 "LocalKeys rebound Sample to its dedup reducer domain");
         }
         check(samplers == 1,"LocalKeys duplicated or omitted its sampler");
-        const auto &keys_body = compiled.computation->region()->nodes.back().fragment;
+        const auto &keys_body = compiled.computation->region()->nodes.at(compiled.computation->region()->nodes.size()-1).fragment;
         check(keys_body.partitioning.scope == (mixed ? NativePartitionScope::PartialAggregate : NativePartitionScope::PartialGroups) && keys_body.output_lineage.empty() &&
             keys_body.output_schema == native_rdd_task_output_schema(*local_keys),
             "sampled LocalKeys lost its complete local tuple or claimed a global dedup bucket");
@@ -230,7 +249,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         check(producer.states().size() == ordinary_width+1 && consumer.states().size() == ordinary_width+1 &&
             producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),"Sample DISTINCT Final lost its actual COUNT state slots");
         for (size_t i = 0; i < producer.states().size(); ++i)
-            check(producer.states()[i]->equals(*consumer.states()[i]),"Sample DISTINCT Final changed native COUNT state identity");
+            check(producer.states().at(i)->equals(*consumer.states().at(i)),"Sample DISTINCT Final changed native COUNT state identity");
         if (mixed) {
             const auto &local = *local_keys->phase_binding(), &global = *global_keys->phase_binding();
             const auto local_request = local.request(), global_request = global.request(), partial_request = producer.request();
@@ -238,42 +257,42 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
             const std::vector<uint32_t> count_slots{uint32_t(grouped ? 1 : 0),uint32_t(grouped ? 2 : 1)};
             check(local_request.aggregate_expressions.size() == 1 && global_request.aggregate_expressions.size() == 1 &&
                 partial_request.aggregate_expressions.size() == 2 &&
-                local_request.aggregate_expressions[0]->mode() == c::AggregateMode::Partial &&
-                global_request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge &&
-                partial_request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge &&
-                !partial_request.aggregate_expressions[0]->is_distinct() &&
-                partial_request.aggregate_expressions[1]->mode() == c::AggregateMode::Partial &&
-                partial_request.aggregate_expressions[1]->is_distinct(),
+                local_request.aggregate_expressions.at(0)->mode() == c::AggregateMode::Partial &&
+                global_request.aggregate_expressions.at(0)->mode() == c::AggregateMode::PartialMerge &&
+                partial_request.aggregate_expressions.at(0)->mode() == c::AggregateMode::PartialMerge &&
+                !partial_request.aggregate_expressions.at(0)->is_distinct() &&
+                partial_request.aggregate_expressions.at(1)->mode() == c::AggregateMode::Partial &&
+                partial_request.aggregate_expressions.at(1)->is_distinct(),
                 "Sample mixed COUNT lost ordinary merges or its independent DISTINCT update");
             check(local.buffer_output_ordinals() == ordinary_slot && global.buffer_input_ordinals() == ordinary_slot &&
                 global.buffer_output_ordinals() == ordinary_slot && producer.buffer_input_ordinals() == ordinary_slot &&
                 producer.buffer_output_ordinals() == count_slots &&
-                local.states()[0]->equals(*global.states()[0]) && global.states()[0]->equals(*producer.states()[0]),
+                local.states().at(0)->equals(*global.states().at(0)) && global.states().at(0)->equals(*producer.states().at(0)),
                 "Sample mixed COUNT dropped or rebound its ordinary state across dedup");
             if (mixed == 3) {
                 const auto other = sampled->output().at(2);
                 check(sampled->output().size() == 3 && other->expr_id() != value->expr_id() &&
-                    local_request.aggregate_expressions[0]->aggregate_function()->children().size() == 1 &&
-                    local_request.aggregate_expressions[0]->aggregate_function()->children()[0]->fast_equals(*other),
+                    local_request.aggregate_expressions.at(0)->aggregate_function()->children().size() == 1 &&
+                    local_request.aggregate_expressions.at(0)->aggregate_function()->children()[0]->fast_equals(*other),
                     "different-column COUNT did not consume its actual sampled u occurrence");
                 for (const auto &owner : {local_keys,global_keys})
                     for (const auto &field : owner->region()->output())
                         check(field->expr_id() != other->expr_id(),"raw COUNT(u) argument leaked into the dedup key/state output");
             }
             if (mixed >= 2) {
-                check(native_count_role(*local_request.aggregate_expressions[0]->aggregate_function()) == NativeCountRole::Arguments &&
-                    producer.states()[0]->equals(*producer.states()[1]),
+                check(native_count_role(*local_request.aggregate_expressions.at(0)->aggregate_function()) == NativeCountRole::Arguments &&
+                    producer.states().at(0)->equals(*producer.states().at(1)),
                     "mixed COUNT(v) fixture must use argument COUNTs with the same native state definition");
-                const auto ordinary_buffer = partial->region()->output()[count_slots[0]];
-                const auto distinct_buffer = partial->region()->output()[count_slots[1]];
+                const auto ordinary_buffer = partial->region()->output().at(count_slots.at(0));
+                const auto distinct_buffer = partial->region()->output().at(count_slots.at(1));
                 const auto final_request = consumer.request();
                 check(ordinary_buffer->expr_id() != distinct_buffer->expr_id() &&
-                    final_request.aggregate_expressions[0]->aggregate_function()->input_agg_buffer_attributes()[0]->fast_equals(*ordinary_buffer) &&
-                    final_request.aggregate_expressions[1]->aggregate_function()->input_agg_buffer_attributes()[0]->fast_equals(*distinct_buffer),
+                    final_request.aggregate_expressions.at(0)->aggregate_function()->input_agg_buffer_attributes().at(0)->fast_equals(*ordinary_buffer) &&
+                    final_request.aggregate_expressions.at(1)->aggregate_function()->input_agg_buffer_attributes().at(0)->fast_equals(*distinct_buffer),
                     "same-definition COUNT states lost their separate buffer occurrences");
                 auto wrong = final_request;
-                std::swap(wrong.aggregate_expressions[0],wrong.aggregate_expressions[1]);
-                std::swap(wrong.aggregate_attributes[0],wrong.aggregate_attributes[1]);
+                std::swap(wrong.aggregate_expressions.at(0),wrong.aggregate_expressions.at(1));
+                std::swap(wrong.aggregate_attributes.at(0),wrong.aggregate_attributes.at(1));
                 const auto actual = test::native_rdd::cast<a::HashAggregateExec>(final->region());
                 auto rebound = node(wrong,actual->native_support());
                 rejects([&] { test::native_rdd::make<NativeAggregatePhaseBinding>(metadata->connection(),rebound,final->parent(),
@@ -294,14 +313,14 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         auto services=Services::create(context);auto backend=test::native_rdd::backend(services);
         auto splits=Counter::create();auto scan=physical_scan(fixed,splits);
         auto metadata=services->open_compile_session();
-        auto count=bind_native_count(metadata->connection(),scan->output()[1])->to_aggregate_expression();
-        auto sum=bind_native_sum(metadata->connection(),scan->output()[1])->to_aggregate_expression();
+        auto count=bind_native_count(metadata->connection(),scan->output().at(1))->to_aggregate_expression();
+        auto sum=bind_native_sum(metadata->connection(),scan->output().at(1))->to_aggregate_expression();
         a::AggUtils::NamedList groups,results;
-        if(grouped){groups.push_back(scan->output()[0]);results.push_back(scan->output()[0]);}
+        if(grouped){groups.push_back(scan->output().at(0));results.push_back(scan->output().at(0));}
         results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
         results.push_back(test::native_rdd::make<c::Alias>(sum->result_attribute(),"s"));
         a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
-        auto planned=utils.plan_aggregate_without_distinct(groups,{count,sum},results,scan).front();
+        auto planned=utils.plan_aggregate_without_distinct(groups,{count,sum},results,scan).at(0);
         e::exchange::EnsureRequirementsOptions options;options.num_shuffle_partitions=options.default_num_shuffle_partitions=2;
         auto prepared=test::native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options)->apply(planned);
         prepared->foreach([&](const e::SparkPlan::Ptr &part){part->bind_rdd_backend(backend);});
@@ -327,12 +346,12 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         check(bool(shuffle->hash_binding())==grouped && (grouped || shuffle->get_num_partitions()==1),
             "original grouped Hash/global Single requirement was not retained");
         const auto &pb=*partial->phase_binding(),&fb=*final->phase_binding();
-        check(pb.states().size()==2 && fb.states().size()==2 && pb.states()[0]->equals(*fb.states()[0]) &&
+        check(pb.states().size()==2 && fb.states().size()==2 && pb.states().at(0)->equals(*fb.states().at(0)) &&
             pb.buffer_output_ordinals()==fb.buffer_input_ordinals(),"state producer and consumer occurrence proofs differ");
         const auto schema=native_rdd_task_output_schema(*partial);
         for(size_t i=0;i<pb.states().size();++i) {
-            const auto slot=pb.buffer_output_ordinals()[i];
-            check(decode_duckdb_type(schema[slot].type).EqualsIncludingCollation(pb.states()[i]->carrier_type()),
+            const auto slot=pb.buffer_output_ordinals().at(i);
+            check(decode_duckdb_type(schema.at(slot).type).EqualsIncludingCollation(pb.states().at(i)->carrier_type()),
                 "Partial sealed schema must expose native storage carrier rather than erase state identity");
         }
         auto partial_code=compile_native_rdd_region(*partial),final_code=compile_native_rdd_region(*final);
@@ -344,12 +363,12 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         auto bad=request(*actual_physical);bad.initial_input_buffer_offset+=1;
         rejects([&]{backend->hash_aggregate(node(bad,actual_physical->native_support()),shuffle);},"buffer");
         bad=request(*test::native_rdd::cast<a::HashAggregateExec>(partial->region()));
-        bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::PartialMerge,false);
+        bad.aggregate_expressions.at(0)=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions.at(0)->aggregate_function(),c::AggregateMode::PartialMerge,false);
         rejects([&]{backend->hash_aggregate(node(bad,test::native_rdd::cast<a::HashAggregateExec>(partial->region())->native_support()),source);}, grouped ? "DISTINCT global keys require their actual local key producer" :
             "native state PartialMerge requires its actual complete key producer");
         bad=request(*actual_physical);
         auto star=bind_native_count_star(metadata->connection());
-        bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(star,c::AggregateMode::Final,false);
+        bad.aggregate_expressions.at(0)=test::native_rdd::make<c::AggregateExpression>(star,c::AggregateMode::Final,false);
         auto wrong_state_support=qualify_native_hash_aggregate(metadata->connection(),bad);
         rejects([&]{backend->hash_aggregate(node(bad,wrong_state_support),shuffle);},"buffer");
         bad=request(*actual_physical);bad.is_streaming=true;
@@ -357,32 +376,32 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         auto foreign_services=Services::create(context);auto foreign=test::native_rdd::backend(foreign_services);
         rejects([&]{foreign->hash_aggregate(actual_physical,shuffle);},"same-query");
         auto partial_node=test::native_rdd::cast<a::HashAggregateExec>(partial->region());
-        bad=request(*partial_node);bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::Partial,true);
+        bad=request(*partial_node);bad.aggregate_expressions.at(0)=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions.at(0)->aggregate_function(),c::AggregateMode::Partial,true);
         rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"DISTINCT COUNT lost its complete deduplicated key input");
         bad=request(*partial_node);
-        bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions[0]->aggregate_function(),c::AggregateMode::Complete,false);
+        bad.aggregate_expressions.at(0)=test::native_rdd::make<c::AggregateExpression>(bad.aggregate_expressions.at(0)->aggregate_function(),c::AggregateMode::Complete,false);
         rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"native aggregate RDD requires certified phase functions");
         bad=request(*partial_node);bad.aggregate_expressions.clear();bad.aggregate_attributes.clear();
         auto no_functions=qualify_native_hash_aggregate(metadata->connection(),bad);
         rejects([&]{backend->hash_aggregate(node(bad,no_functions),source);},"native grouping Partial must preserve its complete key tuple");
         if(grouped) {
             bad=request(*partial_node);
-            const auto key=test::native_rdd::cast<c::AttributeReference>(bad.grouping_expressions[0]);
-            bad.grouping_expressions[0]=test::native_rdd::make<c::AttributeReference>(key->name(),key->data_type(),key->nullable());
+            const auto key=test::native_rdd::cast<c::AttributeReference>(bad.grouping_expressions.at(0));
+            bad.grouping_expressions.at(0)=test::native_rdd::make<c::AttributeReference>(key->name(),key->data_type(),key->nullable());
             rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"actual input occurrence");
             if(key->nullable()) {
-                bad=request(*partial_node);bad.grouping_expressions[0]=test::native_rdd::cast<c::NamedExpression>(key->with_nullability(false));
+                bad=request(*partial_node);bad.grouping_expressions.at(0)=test::native_rdd::cast<c::NamedExpression>(key->with_nullability(false));
                 rejects([&]{backend->hash_aggregate(node(bad,partial_node->native_support()),source);},"actual input occurrence");
             }
         }
         auto changed_input=final->parent()->region()->output();
-        changed_input[0]=changed_input[0]->with_nullability(!changed_input[0]->nullable());
+        changed_input.at(0)=changed_input.at(0)->with_nullability(!changed_input.at(0)->nullable());
         rejects([&]{fb.validate(*actual_physical,changed_input,native_rdd_task_output_schema(*shuffle));},"frozen actual request/input");
         bad=request(*partial_node);
-        auto ordered=bind_native_first(metadata->connection(),scan->output()[1],false);
+        auto ordered=bind_native_first(metadata->connection(),scan->output().at(1),false);
         check(ordered->order_dependent() && native_source_combinable_aggregate(metadata->connection(), *ordered),
             "First fixture must have certified merging despite its order dependence");
-        bad.aggregate_expressions[0]=test::native_rdd::make<c::AggregateExpression>(ordered,c::AggregateMode::Partial,false);
+        bad.aggregate_expressions.at(0)=test::native_rdd::make<c::AggregateExpression>(ordered,c::AggregateMode::Partial,false);
         auto ordered_support=qualify_native_hash_aggregate(metadata->connection(),bad);
         rejects([&]{backend->hash_aggregate(node(bad,ordered_support),source);},"native Partial output does not preserve its exact input buffer occurrence");
         // Explicit selected aggregate cutoffs must name a real parent or actual
@@ -393,13 +412,13 @@ void exercise(const TableDefinition &fixed,bool grouped) {
         NativeRDDRegionSelection computed_source{partial,{{partial->region()->children()[0],source,source_output,
             NativeRDDRegionInputRole::SourceComputationOutput}}};
         const auto computed=compile_native_rdd_region(computed_source);
-        check(computed.computation && computed.computation->fragment().sources[0].schema==source_output,
+        check(computed.computation && computed.computation->fragment().sources.at(0).schema==source_output,
             "actual Source computation output lost its sealed positional layout");
-        auto wrong_source=computed_source;wrong_source.inputs[0].storage_schema->at(0).name="wrong_source_slot";
+        auto wrong_source=computed_source;wrong_source.inputs.at(0).storage_schema->at(0).name="wrong_source_slot";
         rejects([&]{compile_native_rdd_region(wrong_source);},"complete positional schema");
-        auto physical_source=computed_source;physical_source.inputs[0].role=NativeRDDRegionInputRole::Boundary;
+        auto physical_source=computed_source;physical_source.inputs.at(0).role=NativeRDDRegionInputRole::Boundary;
         rejects([&]{compile_native_rdd_region(physical_source);},"fixed schema");
-        auto self_source=computed_source;self_source.root=source;self_source.inputs[0].boundary=source->region();
+        auto self_source=computed_source;self_source.root=source;self_source.inputs.at(0).boundary=source->region();
         rejects([&]{compile_native_rdd_region(self_source);},"selected immediate Sort/Aggregate/Limit parent");
         e::ProjectExec::NamedList visible;
         for(const auto &output:partial->region()->output()) visible.push_back(output);
@@ -416,43 +435,64 @@ void exercise(const TableDefinition &fixed,bool grouped) {
 }
 }
 
-static int run_contract() {
-    try{
-        auto root=util::ThreadContext::bind_root();
-        std::string pattern=(fs::temp_directory_path()/"lemo-aggregate-rdd-XXXXXX").string();
-        if(!mkdtemp(pattern.data()))throw std::runtime_error("aggregate fixture directory");
-        const fs::path directory=pattern;
-        DuckDBExecutor writer((directory/"writer").string());
-        const auto first=directory/"a.parquet",second=directory/"b.parquet";
+static void run_contract(int scenario) {
+    auto root=util::ThreadContext::bind_root();
+    Directory fixture;const auto &directory=fixture.path;
+    DuckDBExecutor writer((directory/"writer").string());
+    const auto first=directory/"a.parquet",second=directory/"b.parquet";
+    if(scenario==4) {
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,1::BIGINT),(1,10,NULL),(1,10,2),"
+            "(1,NULL,3),(2,20,NULL),(3,NULL,4),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,NULL::BIGINT),(1,10,5),"
+            "(1,NULL,NULL),(2,20,6),(3,NULL,7),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
+    } else {
         writer.query("COPY (SELECT i%3::BIGINT k,CASE WHEN i%4=0 THEN NULL ELSE i END::BIGINT v FROM range(8)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
         writer.query("COPY (SELECT NULL::BIGINT k,NULL::BIGINT v) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
-        auto fixed=discover_parquet_table({first,second});
-        exercise(fixed,false);exercise(fixed,true);
-        const auto sampled_fixed = discover_parquet_table({first,second,first});
-        for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
+    }
+    const auto fixed=discover_parquet_table({first,second});
+    const auto sampled_fixed=discover_parquet_table({first,second,first});
+    if(scenario==0) {
+        for(bool grouped:{false,true}) {
+            SCOPED_TRACE(grouped);exercise(fixed,grouped);
+        }
+    } else if(scenario==1) {
+        for(bool grouped:{false,true})for(double fraction:{0.0,0.5,1.0}) {
+            SCOPED_TRACE("grouped="+std::to_string(grouped)+" fraction="+std::to_string(fraction));
             sample_aggregate_metadata(sampled_fixed,grouped,fraction);
-        for (double fraction : {0.0,0.5,1.0}) sample_aggregate_metadata(sampled_fixed,false,fraction,true);
-        for (unsigned mixed : {0U,1U,2U}) for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
-            sample_distinct_metadata(sampled_fixed,grouped,fraction,mixed);
-        const auto other_first = directory/"other-a.parquet", other_second = directory/"other-b.parquet";
-        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,1::BIGINT),(1,10,NULL),(1,10,2),"
-            "(1,NULL,3),(2,20,NULL),(3,NULL,4),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(other_first.string())+" (FORMAT PARQUET)");
-        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,NULL::BIGINT),(1,10,5),"
-            "(1,NULL,NULL),(2,20,6),(3,NULL,7),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(other_second.string())+" (FORMAT PARQUET)");
-        const auto other_fixed = discover_parquet_table({other_first,other_second,other_first});
-        for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
-            sample_distinct_metadata(other_fixed,grouped,fraction,3);
-        std::error_code error;fs::remove_all(directory,error);
-        std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
-    }catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
-    return 0;
+        }
+    } else if(scenario==2) {
+        for(double fraction:{0.0,0.5,1.0}) {
+            SCOPED_TRACE(fraction);sample_aggregate_metadata(sampled_fixed,false,fraction,true);
+        }
+    } else if(scenario==3 || scenario==4) {
+        for(unsigned mixed:{0U,1U,2U,3U}) {
+            if((mixed==3)!=(scenario==4))continue;
+            for(bool grouped:{false,true})for(double fraction:{0.0,0.5,1.0}) {
+                SCOPED_TRACE("mixed="+std::to_string(mixed)+" grouped="+std::to_string(grouped)+" fraction="+std::to_string(fraction));
+                sample_distinct_metadata(sampled_fixed,grouped,fraction,mixed);
+            }
+        }
+    } else throw std::invalid_argument("unknown aggregate metadata scenario");
 }
 
 TEST(NativeAggregateRdd, PartialAggregateBindingsAndSampledMetadata) {
-    const int status = run_contract();
-    if (!HasFailure()) {
-        EXPECT_EQ(status, 0);
-    }
+    EXPECT_NO_THROW(run_contract(0));
+}
+
+TEST(NativeAggregateRdd, SampledPartialAndFinalMetadata) {
+    EXPECT_NO_THROW(run_contract(1));
+}
+
+TEST(NativeAggregateRdd, ZeroColumnSampledCountMetadata) {
+    EXPECT_NO_THROW(run_contract(2));
+}
+
+TEST(NativeAggregateRdd, SampledDistinctCountMetadata) {
+    EXPECT_NO_THROW(run_contract(3));
+}
+
+TEST(NativeAggregateRdd, SampledDistinctDifferentColumnCountMetadata) {
+    EXPECT_NO_THROW(run_contract(4));
 }
 
 int main(int argc, char **argv) {

@@ -16,6 +16,7 @@ protected:
     CommitContext context{"operation", "payload", "table-id", "analytics", "orders"};
     void SetUp() override {
         CatalogSqliteFixture::SetUp();
+        if (HasFatalFailure()) return;
         store = std::make_unique<SqliteStore>(database, "catalog", context);
         require_ok(store->InitializeSchema()); require_ok(store->Initialize());
     }
@@ -230,7 +231,8 @@ TEST_F(IcebergStoreUnit, DropFencesPendingWritesAndDoesNotForgetReadersOrImmutab
     require_ok(store->retry_drop_object(*job, "/data", "storage unavailable")); EXPECT_EQ(take(store->drop_objects(*job)).size(), 1u);
     require_ok(store->complete_drop(*job)); EXPECT_EQ(take(store->pending_drops()).size(), 1u);
     require_ok(store->finish_drop_object(*job, "/data")); require_ok(store->complete_drop(*job)); EXPECT_TRUE(take(store->pending_drops()).empty());
-    EXPECT_EQ(take(store->drop_job("drop"))->state, "done");
+    const auto done = take(store->drop_job("drop")); ASSERT_TRUE(done);
+    EXPECT_EQ(done->state, "done");
 }
 TEST_F(IcebergStoreUnit, SqlDropAbortBeforeAdmissionPreventsLateIrreversibleDirectoryChange) {
     create(); EXPECT_TRUE(take(store->sql_drop_aborted("drop", true))); EXPECT_TRUE(take(store->sql_drop_aborted("drop")));
@@ -248,9 +250,12 @@ TEST_F(IcebergStoreUnit, GcGenerationRequiresPublishedPlanAndConfirmedOwnershipB
     EXPECT_FALSE(take(writer.version_readable("/metadata/v1"))); EXPECT_EQ(take(writer.gc_objects("expire")).size(), 2u);
     EXPECT_FALSE(writer.fence_gc("expire", "/unknown")); require_ok(writer.fence_gc("expire", "/data"));
     const auto late = update("late"); preparing(late); EXPECT_FALSE(store->reserve_object(late, "/data"));
-    require_ok(writer.finish_gc_object("expire", "/data")); require_ok(writer.checkpoint_gc("expire", "/data")); EXPECT_EQ(take(writer.maintenance_jobs())[0].state, "published");
+    require_ok(writer.finish_gc_object("expire", "/data")); require_ok(writer.checkpoint_gc("expire", "/data"));
+    const auto published_jobs = take(writer.maintenance_jobs()); ASSERT_EQ(published_jobs.size(), 1u);
+    EXPECT_EQ(published_jobs[0].state, "published");
     require_ok(writer.finish_gc_object("expire", "/unknown")); require_ok(writer.checkpoint_gc("expire", "/unknown")); EXPECT_TRUE(take(writer.maintenance_jobs()).empty());
-    EXPECT_EQ(take(writer.maintenance_jobs(false))[0].state, "done");
+    const auto done_jobs = take(writer.maintenance_jobs(false)); ASSERT_EQ(done_jobs.size(), 1u);
+    EXPECT_EQ(done_jobs[0].state, "done");
 }
 TEST_F(IcebergStoreUnit, SchemaClientReceiptsPreserveBinaryPayloadAndBoundPendingBudgetUntilAcknowledged) {
     SqliteStore::SchemaClient client{"schema-op", "origin", "mapping", "source", std::string("binary\0request", 14), "", "payload"};
@@ -260,6 +265,31 @@ TEST_F(IcebergStoreUnit, SchemaClientReceiptsPreserveBinaryPayloadAndBoundPendin
     require_ok(store->acknowledge_schema_client("origin", "schema-op")); EXPECT_TRUE(take(store->schema_clients("origin", "")).empty()); EXPECT_EQ(take(store->schema_clients("origin", "schema-op")).size(), 1u);
     auto oversized = client; oversized.operation = "oversized"; oversized.request.assign(256 * 1024, 'x'); EXPECT_FALSE(store->prepare_schema_client(nullptr, oversized));
     EXPECT_TRUE(take(store->schema_clients("origin", "")).empty());
+}
+TEST_F(IcebergStoreUnit, DefaultAndExplicitEmptySchemaClientFiltersReturnOnlyPendingOriginReceipts) {
+    SqliteStore::SchemaClient pending{"pending", "origin", "mapping", "source", "request", "", "payload"};
+    auto acknowledged = pending; acknowledged.operation = "acknowledged";
+    auto foreign = pending; foreign.operation = "foreign"; foreign.origin = "other-origin";
+    require_ok(store->prepare_schema_client(nullptr, pending));
+    require_ok(store->prepare_schema_client(nullptr, acknowledged));
+    require_ok(store->prepare_schema_client(nullptr, foreign));
+    require_ok(store->acknowledge_schema_client("origin", "acknowledged"));
+    // Omitted, null-backed and non-null-backed empty views are the same text filter.
+    for (const auto operation : {std::string_view{}, std::string_view{""}}) {
+        const auto rows = take(store->schema_clients("origin", operation));
+        ASSERT_EQ(rows.size(), 1u); EXPECT_EQ(rows[0].operation, "pending");
+        EXPECT_TRUE(rows[0].base.empty());
+    }
+    const auto rows = take(store->schema_clients("origin"));
+    ASSERT_EQ(rows.size(), 1u); EXPECT_EQ(rows[0].operation, "pending");
+    const auto historical = take(store->schema_clients("origin", "acknowledged"));
+    ASSERT_EQ(historical.size(), 1u); EXPECT_EQ(historical[0].operation, "acknowledged");
+    EXPECT_TRUE(take(store->schema_clients("origin", "missing")).empty());
+    EXPECT_TRUE(take(store->schema_clients("origin", "foreign")).empty());
+    require_ok(store->acknowledge_schema_client("origin", "pending"));
+    EXPECT_TRUE(take(store->schema_clients("origin")).empty());
+    const auto other = take(store->schema_clients("other-origin"));
+    ASSERT_EQ(other.size(), 1u); EXPECT_EQ(other[0].operation, "foreign");
 }
 TEST_F(IcebergStoreUnit, QueryOnlyReaderNeverMutatesExistingStoreState) {
     create(); SqliteStore reader(database, "catalog"); require_ok(reader.Initialize()); require_ok(reader.enable_query_only());

@@ -34,22 +34,22 @@ template<class Callback,class Captures,class Fn>Callback closure(const Captures 
 using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;
 void check(bool v,const char *m){if(!v)throw std::runtime_error(m);}
 template<class T,class U> auto as(const PlanningBorrow<const U> &p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected domain rewrite node");return r;}
-template<class F>void rejects(F f,const char *m){bool rejected=false;try{f();}catch(const std::exception &){rejected=true;}check(rejected,m);}
+template<class Error=std::invalid_argument,class F>void rejects(F f,const char *m){bool rejected=false;try{f();}catch(const Error &){rejected=true;}check(rejected,m);}
 auto attr(const std::string &name,bool nullable=false){return make<AttributeReference>(name,duckdb::LogicalType::INTEGER,nullable);}
 auto row(){return make<OneRowRelation>();}
 auto relation(LogicalPlan::Attributes attrs){return make<LocalRelation>(std::move(attrs));}
 Expr eq(Expr l,Expr r,const DomainJoinRewriteOptions &options){return options.bind_comparison(make<EqualNullSafe>(l,r));}
 void node_contract(){
     auto d=attr("domain"),x=attr("x");auto child=relation({x});auto inner=make<DomainJoin>(LogicalPlan::Attributes{d},child);
-    check(inner->output().size()==2 && inner->output()[0]==d && inner->output()[1]==x,"domain attrs precede child");
+    check(inner->output().size()==2 && inner->output().at(0)==d && inner->output().at(1)==x,"domain attrs precede child");
     check(inner->produced_attributes()==AttributeSet(d) && inner->missing_input().empty(),"domain attributes locally produced");
     auto left=make<DomainJoin>(LogicalPlan::Attributes{d},child,make<LeftOuter>());
-    check(!left->output()[0]->nullable() && left->output()[1]->nullable() && left->output()[1]->expr_id()==x->expr_id(),"LeftOuter only widens child nullability, retaining ExprId");
+    check(!left->output().at(0)->nullable() && left->output().at(1)->nullable() && left->output().at(1)->expr_id()==x->expr_id(),"LeftOuter only widens child nullability, retaining ExprId");
     auto duplicate=make<DomainJoin>(LogicalPlan::Attributes{d},child);
     check(inner->fast_equals(*duplicate) && inner->hash_code()==duplicate->hash_code(),"structural equality and hash");
     auto replacement=attr("replacement");auto copied=as<DomainJoin>(inner->transform_expressions([&](const Expr&e)->std::optional<Expr>{if(e==d)return replacement;return {};}));
-    check(copied->domain_attrs()[0]==replacement && copied->child()==child,"domain attributes participate in expression rewrite");
-    check(as<DomainJoin>(inner->with_new_children({row()}))->domain_attrs()[0]==d,"child copy preserves domain");
+    check(copied->domain_attrs().at(0)==replacement && copied->child()==child,"domain attributes participate in expression rewrite");
+    check(as<DomainJoin>(inner->with_new_children({row()}))->domain_attrs().at(0)==d,"child copy preserves domain");
     rejects([&]{make<DomainJoin>(LogicalPlan::Attributes{d},child,make<LeftSemi>());},"only Inner and LeftOuter legal");
     rejects([&]{make<DomainJoin>(LogicalPlan::Attributes{nullptr},child);},"null domain attr rejected");
 }
@@ -57,29 +57,29 @@ void rewrite_and_guards(const DomainJoinRewriteOptions &options){
     auto x=attr("outer"),d=attr("domain"),y=attr("inner");auto outer=relation({x}),child=relation({y});
     auto domain=make<DomainJoin>(LogicalPlan::Attributes{d},child);auto condition=eq(d,x,options);
     auto joined=as<Join>(DecorrelateInnerQuery::rewrite_domain_joins(outer,domain,{condition},options));auto aggregate=as<Aggregate>(joined->left());
-    check(aggregate->child()==outer && aggregate->grouping_expressions()[0]==x && aggregate->output()[0]->expr_id()==d->expr_id(),"domain is grouped outer values with original inner output identity");
+    check(aggregate->child()==outer && aggregate->grouping_expressions().at(0)==x && aggregate->output().at(0)->expr_id()==d->expr_id(),"domain is grouped outer values with original inner output identity");
     check(joined->right()==child && dynamic_cast<const Inner*>([&]{const auto local=joined->join_type();return local?&*local:nullptr;}()) && !joined->condition(),"source Inner domain becomes unconditional join");
     auto one=make<DomainJoin>(LogicalPlan::Attributes{d},row());
     check(bool(planning_cast<const Aggregate>(DecorrelateInnerQuery::rewrite_domain_joins(outer,one,{condition},options))),"OneRowRelation special case elides join");
     auto null_group=as<Aggregate>(DecorrelateInnerQuery::rewrite_domain_joins(outer,one,{make<IsNull>(d)},options));
-    auto null_value=as<Literal>(null_group->grouping_expressions()[0]);check(null_value->value().IsNull() && null_value->data_type()==d->data_type(),"IsNull reconstructs typed NULL domain value");
+    auto null_value=as<Literal>(null_group->grouping_expressions().at(0));check(null_value->value().IsNull() && null_value->data_type()==d->data_type(),"IsNull reconstructs typed NULL domain value");
     auto list_type=duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
     auto annotations=TypeAnnotations::collection(list_type,false);
     auto list_attr=make<AttributeReference>("list_domain",list_type,false,Metadata{},ExprId::new_expr_id(),std::vector<std::string>{},annotations);
     auto list_domain=make<DomainJoin>(LogicalPlan::Attributes{list_attr},row());
     auto list_group=as<Aggregate>(DecorrelateInnerQuery::rewrite_domain_joins(outer,list_domain,{make<IsNull>(list_attr)},options));
-    check(same_type_annotations(list_group->grouping_expressions()[0]->type_annotations(),annotations) &&
-          same_type_annotations(list_group->output()[0]->type_annotations(),annotations),"typed NULL domain preserves nested planning attachments");
-    rejects([&]{DecorrelateInnerQuery::rewrite_domain_joins(outer,domain,{},options);},"incomplete domain conditions rejected");
+    check(same_type_annotations(list_group->grouping_expressions().at(0)->type_annotations(),annotations) &&
+          same_type_annotations(list_group->output().at(0)->type_annotations(),annotations),"typed NULL domain preserves nested planning attachments");
+    rejects<std::logic_error>([&]{DecorrelateInnerQuery::rewrite_domain_joins(outer,domain,{},options);},"incomplete domain conditions rejected");
     auto nested_inner=make<DomainJoin>(LogicalPlan::Attributes{d},one);
-    rejects([&]{DecorrelateInnerQuery::rewrite_domain_joins(outer,nested_inner,{condition},options);},"Inner domain child cannot enclose another domain");
+    rejects<std::logic_error>([&]{DecorrelateInnerQuery::rewrite_domain_joins(outer,nested_inner,{condition},options);},"Inner domain child cannot enclose another domain");
     auto missing_condition=make<DomainJoin>(LogicalPlan::Attributes{d},child,make<LeftOuter>());
-    rejects([&]{DecorrelateInnerQuery::rewrite_domain_joins(outer,missing_condition,{condition},options);},"LeftOuter requires explicit condition");
+    rejects<std::logic_error>([&]{DecorrelateInnerQuery::rewrite_domain_joins(outer,missing_condition,{condition},options);},"LeftOuter requires explicit condition");
     auto inside=attr("inside");auto nested=make<DomainJoin>(LogicalPlan::Attributes{inside},row());
     auto left=make<DomainJoin>(LogicalPlan::Attributes{d},nested,make<LeftOuter>(),eq(inside,d,options));
     auto left_result=as<Join>(DecorrelateInnerQuery::rewrite_domain_joins(outer,left,{condition},options));
     check(dynamic_cast<const LeftOuter*>([&]{const auto local=left_result->join_type();return local?&*local:nullptr;}()) && left_result->condition()==left->condition(),"COUNT-bug outer join preserves actual join condition");
-    auto nested_aggregate=as<Aggregate>(left_result->right());check(nested_aggregate->grouping_expressions()[0]==x && nested_aggregate->output()[0]->expr_id()==inside->expr_id(),"outer domain condition supplies recursive inner mapping");
+    auto nested_aggregate=as<Aggregate>(left_result->right());check(nested_aggregate->grouping_expressions().at(0)==x && nested_aggregate->output().at(0)->expr_id()==inside->expr_id(),"outer domain condition supplies recursive inner mapping");
     rejects([&]{DecorrelateInnerQuery::rewrite_domain_joins(nullptr,one,{condition},options);},"null outer plan rejected");
     check(DecorrelateInnerQuery::rewrite_domain_joins(outer,child,{},options)==child,"ordinary leaf unchanged");
 }
@@ -90,7 +90,7 @@ void set_ops(const DomainJoinRewriteOptions &options){
     auto mapped=DecorrelateInnerQuery::push_domain_conditions_through_set_operation({condition,make<IsNull>(l)},united,dr,options.bind_comparison);
     auto m=as<EqualNullSafe>(mapped.at(0));check(mapped.size()==1 && m->left()==r && m->right()==x && m->binding_matches_input(),"set op remaps inner lhs only, retaining native equality binding");
     auto rewritten=as<Union>(DecorrelateInnerQuery::rewrite_domain_joins(outer,united,{condition},options));
-    check(as<Aggregate>(rewritten->children()[0])->output()[0]->expr_id()==l->expr_id() && as<Aggregate>(rewritten->children()[1])->output()[0]->expr_id()==r->expr_id(),"Union children retain individual domain output identities");
+    check(as<Aggregate>(rewritten->children()[0])->output().at(0)->expr_id()==l->expr_id() && as<Aggregate>(rewritten->children()[1])->output().at(0)->expr_id()==r->expr_id(),"Union children retain individual domain output identities");
     for(bool intersect:{false,true}){
         Plan set=intersect?Plan(make<Intersect>(dl,dr,false)):Plan(make<Except>(dl,dr,false));
         auto rewritten_set=DecorrelateInnerQuery::rewrite_domain_joins(outer,set,{condition},options);
@@ -112,10 +112,10 @@ void set_ops(const DomainJoinRewriteOptions &options){
 void deduplicate_contract(const DomainJoinRewriteOptions &options){
     auto a=attr("a"),b=attr("b");auto inner=relation({a,a,b});auto condition=eq(a,b,options);
     auto result=DecorrelateInnerQuery::deduplicate(inner,{condition},AttributeSet(a));auto project=as<Project>(result.first);
-    check(project->project_list()[0]==project->project_list()[1] && project->output()[0]->expr_id()!=a->expr_id() && project->output()[2]==b,"duplicate outputs share one fresh alias, other output untouched");
-    auto eq_result=as<EqualNullSafe>(result.second[0]);check(eq_result->left()->semantic_equals(*project->output()[0]) && eq_result->right()==b,"conditions remapped to aliased output");
+    check(project->project_list()[0]==project->project_list()[1] && project->output().at(0)->expr_id()!=a->expr_id() && project->output().at(2)==b,"duplicate outputs share one fresh alias, other output untouched");
+    auto eq_result=as<EqualNullSafe>(result.second.at(0));check(eq_result->left()->semantic_equals(*project->output().at(0)) && eq_result->right()==b,"conditions remapped to aliased output");
     auto identity=DecorrelateInnerQuery::deduplicate(inner,{condition},AttributeSet(attr("other")));
-    check(identity.first==inner && identity.second[0]==condition,"no collision returns original plan/conditions");
+    check(identity.first==inner && identity.second.at(0)==condition,"no collision returns original plan/conditions");
 }
 }
 

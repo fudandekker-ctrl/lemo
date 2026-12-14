@@ -30,6 +30,7 @@
 #include "lemo/catalyst/optimizer/eval_inline_tables.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/common/types/timestamp.hpp>
+#include <duckdb/common/exception.hpp>
 #include <iostream>
 #include <utility>
 namespace {
@@ -62,6 +63,7 @@ void contracts(lemo::NativePlanningConnection owner) {
         "timezone('Asia/Kathmandu', TIMESTAMPTZ '2020-03-08 00:30:00.123456+00'), "
         "CAST(timezone('America/Los_Angeles', TIMESTAMPTZ '2020-03-08 00:30:00.123456+00') AS DATE)");
     check(!oracle->HasError(),"fixed native timezone oracle"); auto expected=oracle->Fetch();
+    check(expected && expected->size() == 1 && expected->ColumnCount() == 3, "fixed timezone oracle row and columns");
     auto fixed=make_node<FixedProvider>(lemo::native_current_time_snapshot(access,owner,expected->GetValue(0,0),d::Value("UTC")));
     auto compute=make_node<ComputeCurrentTime>(fixed);auto resolve=make_node<ResolveTimeZone>(std::string("UTC"));
     auto zone_reads=make_node<ZoneReads>();
@@ -108,7 +110,7 @@ void contracts(lemo::NativePlanningConnection owner) {
     check(resolve->apply(analyzed)==analyzed,"resolution respects analyzed barrier");
     bool bad_zone=false;
     try { compute->apply(project({make_node<LocalTimestamp>("not/a/time_zone")})); }
-    catch(const std::exception &) { bad_zone=true; }
+    catch(const d::Exception &) { bad_zone=true; }
     check(bad_zone,"unknown native timezone rejected");
     auto backend=make_node<lemo::NativeInlineTableEvaluator>(owner);
     auto inline_input=make_node<UnresolvedInlineTable>(std::vector<std::string>{"time"},
@@ -126,6 +128,7 @@ void contracts(lemo::NativePlanningConnection owner) {
     auto transaction_result=connection->Query("SELECT current_timestamp");
     check(!transaction_result->HasError(),"native transaction clock oracle");
     auto transaction_chunk=transaction_result->Fetch();
+    check(transaction_chunk && transaction_chunk->size() == 1 && transaction_chunk->ColumnCount() == 1, "native transaction clock oracle row");
     check(provider->capture()->timestamp()==transaction_chunk->GetValue(0,0),"provider retains DuckDB transaction timestamp semantics");
     check(!connection->Query("ROLLBACK")->HasError(),"native explicit transaction closes");
     const auto before=d::Timestamp::GetCurrentTimestamp(); const auto snapshot=provider->capture(); const auto after=d::Timestamp::GetCurrentTimestamp();

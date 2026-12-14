@@ -3,10 +3,9 @@
 #include "lemo/rdd/operation_scope.hpp"
 #include "lemo/rdd/rdd_info.hpp"
 #include <algorithm>
+#include <future>
 #include <iostream>
-#include <mutex>
 #include <set>
-#include <thread>
 #include <type_traits>
 namespace {
 using Scope = lemo::rdd::RDDOperationScope;
@@ -30,14 +29,15 @@ void call_sites() {
     check(a != CallSite{a.short_form, ""}, "long form is independently compared");
 }
 void identity_and_ancestry() {
-    check(Scope::next_scope_id() == 0, "source counter starts at zero");
+    const int64_t first = Scope::next_scope_id();
     auto explicit_id = std::make_shared<Scope>("", Scope::Parent{}, "not-an-integer");
     check(explicit_id->name.empty() && explicit_id->id == "not-an-integer" &&
-        Scope::next_scope_id() == 1, "explicit IDs bypass counter and have no source integer/nonempty gate");
+        Scope::next_scope_id() == first + 1, "explicit IDs bypass counter and have no source integer/nonempty gate");
     auto root = std::make_shared<Scope>("scope1");
     auto child = std::make_shared<Scope>("scope2", root);
     auto leaf = std::make_shared<Scope>("scope3", child);
-    check(root->id == "2" && child->id == "3" && leaf->id == "4", "source default ID string conversion");
+    check(root->id == std::to_string(first + 2) && child->id == std::to_string(first + 3) &&
+        leaf->id == std::to_string(first + 4), "source default ID string conversion from this case's counter position");
     check(root->get_all_scopes() == std::vector<Scope::Ptr>{root} &&
         child->get_all_scopes() == std::vector<Scope::Ptr>({root, child}) &&
         leaf->get_all_scopes() == std::vector<Scope::Ptr>({root, child, leaf}),
@@ -60,15 +60,19 @@ void identity_and_ancestry() {
     rejects([] { Scope::from_json("{}"); }, "JSON mapping is not connected");
 }
 void concurrent_ids() {
-    std::mutex lock;std::vector<int32_t> ids;std::vector<std::thread> workers;
-    for (int i = 0; i < 4; ++i) workers.emplace_back([&] {
+    const int64_t first = Scope::next_scope_id();
+    std::vector<int32_t> ids;std::vector<std::future<std::vector<int32_t>>> workers;
+    for (int i = 0; i < 4; ++i) workers.push_back(std::async(std::launch::async, [] {
         std::vector<int32_t> local;
         for (int j = 0; j < 500; ++j) local.push_back(Scope::next_scope_id());
-        std::lock_guard<std::mutex> guard(lock);ids.insert(ids.end(), local.begin(), local.end());
-    });
-    for (auto &worker : workers) worker.join();
+        return local;
+    }));
+    for (auto &worker : workers) {
+        const auto local = worker.get();
+        ids.insert(ids.end(), local.begin(), local.end());
+    }
     std::sort(ids.begin(), ids.end());
-    check(ids.size() == 2000 && ids.front() == 5 && ids.back() == 2004 &&
+    check(ids.size() == 2000 && ids.front() == first + 1 && ids.back() == first + 2000 &&
         std::adjacent_find(ids.begin(), ids.end()) == ids.end(), "one process counter across callers, no lost or duplicated allocation");
 }
 }

@@ -1,0 +1,111 @@
+"""Adapter for the existing Spark pytest writer fixture; no new process host."""
+import json
+import hashlib
+import shlex
+import subprocess
+import time
+from pathlib import Path
+from e2e_shared_environment import catalog_fixture_snapshot
+
+
+class SharedSparkWriter:
+    def __init__(self, resource_factory, *, success_cases=()):
+        self.resource_factory=resource_factory
+        self.generator=None
+        self.runner=None
+        self.info={}
+        self.broken=False
+        self.members=None
+        self.success_cases=tuple(success_cases)
+        self.mode=None
+        self.current_case=None
+        self.used_cases=set()
+
+    def command(self, verb):
+        result=subprocess.run([str(self.info['binary']),verb,self.info['settings']['LEMO_SPARK_SQL_MASTER']],
+                              capture_output=True,text=True,timeout=15)
+        assert result.returncode==0,(verb,result.stdout,result.stderr)
+        return result.stdout
+
+    def drained(self):
+        deadline=time.monotonic()+10
+        while True:
+            assert all(child.poll() is None for child in self.info['children']), 'Shared Spark service exited'
+            diagnostics=self.command('cluster-diagnostics')
+            text=self.command('cluster-members')
+            rows=[shlex.split(line) for line in text.splitlines()[1:]]
+            assert len(rows)==2 and all(row[4]=='alive' for row in rows),text
+            identity=sorted(tuple(row[:4]) for row in rows)
+            if self.members is None:self.members=identity
+            assert identity==self.members,'Shared Spark membership changed'
+            if 'LEMO_QUERIES 1 0' in diagnostics and all(row[8:10]==['0','0'] for row in rows):return
+            assert time.monotonic()<deadline,(diagnostics,text)
+            time.sleep(.02)
+
+    def snapshot(self):
+        return catalog_fixture_snapshot(self.info['root']/'catalog.sqlite',self.info['root']/'warehouse')
+
+    def acquire(self, case=None):
+        from resident_shared_cases import SHARED_SPARK_SUCCESSES
+        if self.broken:raise RuntimeError('Shared Spark cleanup requires intervention')
+        writing=case in SHARED_SPARK_SUCCESSES
+        mode='writes' if writing else 'rejections'
+        if self.runner is not None and (self.mode!=mode or case in self.used_cases):
+            self.close()
+        if self.runner is None:
+            self.info={'success_cases':self.success_cases if writing else ()}
+            self.mode=mode
+            self.current_case=None
+            self.used_cases=set()
+            self.members=None
+            self.generator=self.resource_factory(self.info)
+            try:
+                self.runner=next(self.generator)
+                self.drained()
+                self.baseline=self.snapshot()
+                self.source_baseline={str(path):hashlib.sha256(path.read_bytes()).hexdigest()
+                                      for path in self.info.get('facts',())}
+            except BaseException:
+                self.broken=True
+                self.close()
+                raise
+        self.verify()
+        if writing:
+            assert case in self.info['case_runners'], 'Unprepared Spark success case'
+            self.current_case=case
+            return self.info['case_runners'][case]
+        return self.runner
+
+    def verify(self):
+        self.drained()
+        assert all(hashlib.sha256(Path(path).read_bytes()).hexdigest()==digest
+                   for path,digest in self.source_baseline.items()), 'Shared Spark input changed'
+        current=self.snapshot()
+        if self.current_case is not None:
+            from spark_sql_write_state import validate_write_transition
+            validate_write_transition(self.baseline,current,self.current_case)
+            self.used_cases.add(self.current_case)
+            self.current_case=None
+            self.baseline=current
+        else:
+            assert current==self.baseline,'Spark fixture changed outside the selected case'
+
+    def close(self):
+        if self.generator is None:return
+        try:
+            self.generator.close()
+            if not self.info.get('cleanup_confirmed',False):
+                raise RuntimeError('Shared Spark cleanup is unconfirmed')
+        except BaseException:
+            self.broken=True
+            raise
+        self.generator=self.runner=None
+        self.members=None
+        self.mode=self.current_case=None
+        self.used_cases=set()
+
+    def discard(self):
+        try:self.close()
+        except BaseException:
+            self.broken=True
+            raise

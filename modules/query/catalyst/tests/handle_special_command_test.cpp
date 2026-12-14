@@ -90,7 +90,7 @@ void traits_and_rule_contract() {
     auto hidden=lemo::execution::CurrentAccess::get().cast<const OnlyCommand>(command->mark_as_analyzed(*c::AnalysisContext::get()));
     check(hidden->children().empty()&&hidden->inner_children().size()==1&&hidden->children_to_analyze()[0]==leaf,"source SPARK-34701 retains analyzed subplan as inner child");
     auto clone=lemo::execution::CurrentAccess::get().cast<const OnlyCommand>(hidden->clone());
-    check(clone->children().empty()&&clone->inner_children()[0]==leaf,"copy retains hidden plan ownership");
+    check(clone->children().empty()&&clone->inner_children().at(0)==leaf,"copy retains hidden plan ownership");
     auto unresolved=make_node<c::UnresolvedRelation>(std::vector<std::string>{"missing"});
     auto host=make_node<Host>();auto batch=host->command_batch();
     check(batch.name=="HandleSpecialCommand"&&batch.strategy.kind==Host::Strategy::Kind::Once&&batch.rules.size()==1,"source Analyzer Once group contains its real rule");
@@ -113,7 +113,7 @@ void traits_and_rule_contract() {
     auto write=make_node<KeepCommand>(query,query);
     auto normalized=lemo::execution::CurrentAccess::get().cast<const KeepCommand>(c::NormalizePlan::apply(write));
     check(normalized&&normalized->child()!=query&&normalized->saved()==normalized->child(),"normalization refreshes saved analyzed query after expression identity normalization");
-    check(normalized->saved()->output()[0]->expr_id().id==0,"saved query receives normalized output ExprId");
+    check(normalized->saved()->output().at(0)->expr_id().id==0,"saved query receives normalized output ExprId");
     auto plain=make_node<c::LocalRelation>(c::LogicalPlan::Attributes{});check(batch.rules[0]->apply(plain)==plain,"non-command tree unchanged");
 }
 void execution_failure_and_tree_boundary() {

@@ -427,15 +427,19 @@ void fixed_statistics_and_cbo() {
     auto optimized = make<c::CostBasedJoinReorder>(cbo)->apply(original);
     check(searches->value() == 1 && optimized->output() == original->output(),
         "three real fixed Scan LPs must enter original CBO search and preserve ordered output identity");
-    unsigned leaves = 0;
+    unsigned leaves = 0, left_leaves = 0, middle_leaves = 0, right_leaves = 0;
     optimized->foreach([&](const c::LogicalPlan::Ptr &node) {
         if (auto leaf = cast<const c::DataSourceV2ScanRelation>(node)) {
             ++leaves;
+            left_leaves += leaf->scan() == left->scan();
+            middle_leaves += leaf->scan() == middle->scan();
+            right_leaves += leaf->scan() == right->scan();
             check(leaf->scan() == left->scan() || leaf->scan() == middle->scan() || leaf->scan() == right->scan(),
                 "CBO must retain the actual fixed scan objects");
         }
     });
-    check(leaves == 3, "CBO lost or duplicated a fixed source occurrence");
+    check(leaves == 3 && left_leaves == 1 && middle_leaves == 1 && right_leaves == 1,
+        "CBO must retain each of the three original fixed source occurrences exactly once");
     right_source.statistics->rows_known = false;
     auto unknown = statistics_scan(right_source);
     auto unknown_condition = compiler.bind_equality(make<c::EqualTo>(middle->output()[0], unknown->output()[0]));

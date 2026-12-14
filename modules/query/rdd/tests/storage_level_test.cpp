@@ -20,6 +20,7 @@
 
 #include <array>
 #include <atomic>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -90,7 +91,10 @@ void constants() {
     for (const auto &name : {"", "none", "memory_only", " MEMORY_ONLY", "MEMORY_ONLY ", "UNKNOWN"}) {
         rejects([&] { Level::from_string(name); }, "lookup rejects non-source names");
     }
-    try { Level::from_string("unknown"); }
+    try {
+        Level::from_string("unknown");
+        throw std::runtime_error("unknown storage level must be rejected");
+    }
     catch (const std::invalid_argument &error) {
         check(std::string(error.what()) == "Invalid StorageLevel: unknown", "source error message");
     }
@@ -144,19 +148,24 @@ void concurrency() {
     std::array<Level::Ptr, count> results;
     std::atomic<size_t> ready{0};
     std::atomic<bool> start{false};
-    std::vector<std::thread> threads;
+    std::vector<std::future<void>> threads;
+    threads.reserve(count);
+    struct ReleaseStart {
+        std::atomic<bool> &start;
+        ~ReleaseStart() { start.store(true); }
+    } release{start};
     for (size_t i = 0; i < count; ++i) {
-        threads.emplace_back([&, i] {
+        threads.push_back(std::async(std::launch::async, [&, i] {
             ready.fetch_add(1);
             while (!start.load()) std::this_thread::yield();
             for (size_t repeat = 0; repeat < 100; ++repeat) {
                 results[i] = Level::create(true, false, true, false, 37);
             }
-        });
+        }));
     }
     while (ready.load() != count) std::this_thread::yield();
     start.store(true);
-    for (auto &thread : threads) thread.join();
+    for (auto &thread : threads) thread.get();
     for (const auto &result : results) check(result == results.front(), "concurrent cache identity");
 }
 }

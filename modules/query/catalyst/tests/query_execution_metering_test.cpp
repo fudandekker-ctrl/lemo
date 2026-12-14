@@ -105,6 +105,10 @@ private:
 void failed_validation_visibility() {
     auto &meter = QueryExecutionMetering::global();
     meter.reset_metrics();
+    struct ResetMetrics {
+        QueryExecutionMetering &meter;
+        ~ResetMetrics() { meter.reset_metrics(); }
+    } reset{meter};
     // Spark RuleExecutor.scala:245-275 records effective metrics before validation,
     // then total time/runs only after validation succeeds. Exercise that real path.
     try {

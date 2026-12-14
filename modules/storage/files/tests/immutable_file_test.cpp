@@ -1,6 +1,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <atomic>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -27,9 +28,12 @@ void collision(const fs::path &source, const fs::path &target) {
 }
 
 static int run_contract() {
-    const auto root = fs::temp_directory_path() / ("lemo-immutable-" + std::to_string(getpid()));
+    fs::path root;
     try {
-        require(fs::create_directory(root), "test directory already exists");
+        auto pattern = (fs::temp_directory_path() / "lemo-immutable-XXXXXX").string();
+        const auto created = mkdtemp(pattern.data());
+        require(created != nullptr, "test directory creation failed");
+        root = created;
         const auto source = root / "source", target = root / "published";
         std::string original(200000, 'a'); original[65536] = '\0';
         lemo::FingerprintStream stream;
@@ -166,7 +170,9 @@ static int run_contract() {
         fs::remove_all(root);
         std::cout << "PASS exclusive durable local publication, collisions, concurrency, binary and empty files\n";
     } catch (const std::exception &error) {
-        ADD_FAILURE() << error.what() << '\n'; fs::remove_all(root); return 1;
+        ADD_FAILURE() << error.what() << '\n';
+        if (!root.empty()) std::cerr << "Immutable file fixture retained: " << root << '\n';
+        return 1;
     }
     return 0;
 }

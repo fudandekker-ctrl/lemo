@@ -5,6 +5,15 @@
 namespace {
 using namespace lemo::pg_detail;
 
+struct ReleasePromise {
+    std::promise<void> &promise;
+    bool released = false;
+    void signal() {
+        if (!released) { promise.set_value(); released = true; }
+    }
+    ~ReleasePromise() { signal(); }
+};
+
 bool readable(int fd) {
     pollfd event{fd, POLLIN, 0};
     return ::poll(&event, 1, 0) == 1 && (event.revents & POLLIN);
@@ -32,8 +41,12 @@ TEST(PgGatewayEvents, PipeOwnershipFlagsAndDestruction) {
         read_fd = completion.descriptors[0];
         write_fd = completion.descriptors[1];
         for (int fd : {read_fd, write_fd}) {
-            EXPECT_TRUE(::fcntl(fd, F_GETFL, 0) & O_NONBLOCK);
-            EXPECT_TRUE(::fcntl(fd, F_GETFD, 0) & FD_CLOEXEC);
+            const int status_flags = ::fcntl(fd, F_GETFL, 0);
+            ASSERT_NE(status_flags, -1);
+            EXPECT_TRUE(status_flags & O_NONBLOCK);
+            const int descriptor_flags = ::fcntl(fd, F_GETFD, 0);
+            ASSERT_NE(descriptor_flags, -1);
+            EXPECT_TRUE(descriptor_flags & FD_CLOEXEC);
         }
     }
     errno = 0;
@@ -75,13 +88,14 @@ TEST(PgGatewayRpc, PendingThenSuccessAndRepeatedPollKeepsOwnedResponse) {
         gate.wait();
         return std::string("owned response");
     });
-    ready.wait();
+    ReleasePromise release_guard{release};
+    ASSERT_EQ(ready.wait_for(std::chrono::seconds(2)), std::future_status::ready);
     const char *response = "unchanged";
     LemoPgError error{};
     EXPECT_EQ(rpc.poll(&error, &response), 0);
     EXPECT_STREQ(response, "unchanged");
     EXPECT_FALSE(readable(rpc.completion->descriptors[0]));
-    release.set_value();
+    release_guard.signal();
     rpc.worker.wait();
     EXPECT_TRUE(readable(rpc.completion->descriptors[0]));
     ASSERT_EQ(rpc.poll(&error, &response), 1);
@@ -137,16 +151,19 @@ TEST(PgGatewayRpc, DestructionJoinsHelperBeforeReleasingCompletionPipe) {
     auto rpc=std::make_unique<RpcHandle>("127.0.0.1:1",[&](lemo::ClusterClient &) {
         entered.set_value();release_gate.wait();callback_exited=true;return std::string("finished");
     });
-    entered_future.wait();std::weak_ptr<RpcCompletion> completion=rpc->completion;
+    std::future<void> destroyer;
+    ReleasePromise release_guard{release};
+    ASSERT_EQ(entered_future.wait_for(std::chrono::seconds(2)),std::future_status::ready);
+    std::weak_ptr<RpcCompletion> completion=rpc->completion;
     const int fd=rpc->completion->descriptors[0];
-    std::thread destroyer([owned=std::move(rpc),&destroying,&returned]() mutable {
-        destroying.set_value();owned.reset();returned.set_value();
+    destroyer=std::async(std::launch::async,[&] {
+        destroying.set_value();rpc.reset();returned.set_value();
     });
-    destroying_future.wait();
+    ASSERT_EQ(destroying_future.wait_for(std::chrono::seconds(2)),std::future_status::ready);
     EXPECT_EQ(returned_future.wait_for(std::chrono::milliseconds(0)),std::future_status::timeout);
     EXPECT_FALSE(completion.expired());
     EXPECT_NE(::fcntl(fd,F_GETFD),-1);
-    release.set_value();destroyer.join();
+    release_guard.signal();destroyer.get();
     EXPECT_TRUE(callback_exited.load());EXPECT_TRUE(completion.expired());
     errno=0;EXPECT_EQ(::fcntl(fd,F_GETFD),-1);EXPECT_EQ(errno,EBADF);
 }

@@ -20,10 +20,29 @@
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
+#include <cstdlib>
+#include <exception>
 namespace {
 using namespace lemo;namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::filesystem;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("missing Limit refusal: "+text);}
+struct Directory {
+    fs::path path;
+    Directory() {
+        auto pattern=(fs::temp_directory_path()/"lemo-collect-limit-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("CollectLimit fixture directory");
+        path=created;
+    }
+    ~Directory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"retained CollectLimit metadata fixture: "<<path<<'\n';return;
+        }
+        std::error_code error;fs::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove CollectLimit metadata fixture "<<path<<": "<<error.message();
+    }
+};
 class Compile final : public NativeRDDCompileSession {
 public:
     explicit Compile(bool nocase=false) : database_(nullptr), connection_(database_) {
@@ -109,6 +128,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             "Collect phases did not retain actual computed input owner layouts");
         check(*candidate->partitions()==*source->partitions() && final->get_num_partitions()==1 && shuffle->collect_origin()->fast_equals(*node),
             "Collect actual partition domains changed");
+        check(shuffle->dependency() && shuffle->handle(),"Collect retains its dependency and handle");
         check(dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()) &&
             shuffle->dependency()->rdd()==candidate->core() && shuffle->dependency()->rdd()->get_num_partitions()==source->get_num_partitions(),"Collect internal Shuffle lost actual producer domain");
         shuffle->handle()->validate(shuffle->dependency());
@@ -123,7 +143,7 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         // it is not this Collect's internal Candidate Gather.
         for (const bool hash : {false, true}) {
             c::PartitioningPtr distribution=c::SinglePartition::instance();
-            if (hash) distribution=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{scan->output()[0]},1);
+            if (hash) distribution=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{scan->output().at(0)},1);
             auto exchange=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(distribution,scan);
             auto reader=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(exchange,source));
             auto after_exchange=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(
@@ -146,8 +166,8 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         check(offset_shuffle && offset_shuffle->parent()==source && !offset->phase_binding()->count() && offset->phase_binding()->skip()==4 &&
             compile_native_rdd_region(*offset).computation,"offset-only Collect inserted a Candidate or lost drop");
         auto projected=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(
-            e::ProjectExec::NamedList{source->region()->output()[1]},source->region()),source));
-        auto order=test::native_rdd::make<c::SortOrder>(projected->region()->output()[0],c::SortDirection::ascending());
+            e::ProjectExec::NamedList{source->region()->output().at(1)},source->region()),source));
+        auto order=test::native_rdd::make<c::SortOrder>(projected->region()->output().at(0),c::SortDirection::ascending());
         auto sorted=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->sort(test::native_rdd::make<e::SortExec>(
             c::SortOrder::Ordering{order},false,projected->region()),projected));
         auto after_sort=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(
@@ -155,9 +175,9 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         auto sorted_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(after_sort->parent());
         auto sorted_candidate=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(sorted_shuffle->parent());
         check(sorted_candidate->parent()==sorted && sorted_candidate->phase_binding()->input_layout()->owner()==sorted &&
-            sorted_candidate->task_inputs()[0].owner==sorted && compile_native_rdd_region(*sorted_candidate).computation,
+            sorted_candidate->task_inputs().at(0).owner==sorted && compile_native_rdd_region(*sorted_candidate).computation,
             "Collect Candidate recompiled file source instead of actual Project/Sort computed output");
-        auto one=discover_parquet_table({fixed.files.front()});
+        auto one=discover_parquet_table({fixed.files.at(0)});
         auto single_scan=physical_scan(one,splits);auto single_source=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(single_scan));
         auto single_node=test::native_rdd::make<e::CollectLimitExec>(5,single_scan,2);
         auto single=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(single_node,single_source));
@@ -188,16 +208,12 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
 TEST(NativeCollectLimitRdd, CollectLimitFromFixedParquetPartitions) {
     lemo::test::initialize_planner_conf();
     auto root=util::ThreadContext::bind_root();
-    std::string pattern=(fs::temp_directory_path()/"lemo-base-limit-XXXXXX").string();
-    if(!mkdtemp(pattern.data()))throw std::runtime_error("Limit fixture directory");
-    const fs::path directory=pattern;
+    Directory fixture;const auto &directory=fixture.path;
     DuckDBExecutor writer((directory/"writer").string());
     auto first=directory/"a.parquet",second=directory/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT i::BIGINT k,NULL::BIGINT v FROM range(4)t(i)) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
     exercise(discover_parquet_table({first,second}),directory);
-    std::error_code error;
-    fs::remove_all(directory,error);
 }
 
 int main(int argc, char **argv) {

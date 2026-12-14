@@ -105,7 +105,7 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children c) const override { return make<Offset>(c[0], c[1], c[2]); }
+    Ptr copy_with_children(Children c) const override { return make<Offset>(c.at(0), c.at(1), c.at(2)); }
 private: PlanningFields<StoredChildren> fields_;
 };
 auto unspecified() { return make<UnspecifiedFrame>(); }

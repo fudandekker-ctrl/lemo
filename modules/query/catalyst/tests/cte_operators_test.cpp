@@ -6,7 +6,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include <iostream>
-#include <thread>
+#include <future>
 #include <set>
 #include <mutex>
 namespace {
@@ -112,9 +112,10 @@ void definitions_and_recursive_shapes() {
     auto changed=make<CTERelationDef>(leaf,7,CTERelationDef::OriginalPlanWithPredicates{recursive,{Literal::false_literal()}},true);
     check(!def->fast_equals(*changed),"hidden predicates are still case-class structural parameters");
     for(const Plan &p:std::vector<Plan>{def,loop_def,loop}){auto clone=p->clone();check(clone->fast_equals(*p)&&clone->hash_code()==p->hash_code(),"definition/loop clone retains complete identity");}
-    std::set<int64_t> ids;std::mutex mutex;std::vector<std::thread> threads;
-    for(int t=0;t<4;++t)threads.emplace_back([&]{for(int i=0;i<100;++i){auto id=CTERelationDef::new_id();std::lock_guard<std::mutex> lock(mutex);ids.insert(id);}});
-    for(auto &thread:threads)thread.join();check(ids.size()==400,"definition allocator is unique across threads");
+    std::set<int64_t> ids;std::mutex mutex;std::vector<std::future<void>> workers;
+    workers.reserve(4);
+    for(int t=0;t<4;++t)workers.push_back(std::async(std::launch::async,[&]{for(int i=0;i<100;++i){auto id=CTERelationDef::new_id();std::lock_guard<std::mutex> lock(mutex);ids.insert(id);}}));
+    for(auto &worker:workers)worker.get();check(ids.size()==400,"definition allocator is unique across threads");
 }
 void wrappers_and_visitors() {
     auto a=attribute("a"),b=attribute("b");auto source=make<Source>(Attrs{a},Statistics(80,BigInt(5),{},true),9,2);

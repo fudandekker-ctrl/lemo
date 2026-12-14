@@ -476,7 +476,7 @@ WaitQuery 在登记锁下原子检查终态并接纳等待者，成功接纳时�
 类型化提交起即有消费租约，默认 30 秒。WaitQuery、QueryStatus/QueryArtifact、OpenResult、FetchBatch 等后续操作在原查询身份上续租；frontend 等待执行时有界重发 WaitQuery，Portal 挂起时定期 QueryStatus 续租。Submit 创建新查询，不能用作原查询的续租；重发提交、回复丢失及释放后的身份处理统一遵循[提交身份合同](#query-submission-identity)。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。
 
 
-写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。
+写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。 PG Session 校验回执的 operation 与目标 table_id 必须匹配本次提交；通常 revision 必须大于本次刷新后的固定版本。合法空 append、分区覆盖（含 typed overwrite_scope）及无变化 DELETE/UPDATE 可以返回原 revision，但 rows 必须为零且 metadata URI 必须与固定版本相同。文件重写（含固定分区文件重写）不采用这条原版本空回执例外。拒绝回执不重提写入，也不打开结果游标；原 Query 仍按既有退出流程释放。
 
 `LookupWriteReceipt` 是只读的原operation查询，与 DescribeNative/ExplainPlan/ReadContext 共用两线程、64排队项的元信息执行池。登记锁繁忙或池满为 RESOURCE_EXHAUSTED，停止接纳为 UNAVAILABLE；已接纳请求的协作式取消为 ResultError SQLSTATE57014，不改写业务写入状态，客户端取消/期限的传输结果仍由gRPC决定。取消和停服传至内部Metadata回执查询等待，原5000ms期限不变；未知或取消后继续按原operation查询，不能据此改用新身份重放写入。排队取消跳过resolver，迟到回执在取消检查后丢弃；停服排空已接纳查询再销毁回调。SchemaControl及写入提交/恢复行为不由此扩展。
 

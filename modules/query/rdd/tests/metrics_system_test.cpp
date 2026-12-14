@@ -7,6 +7,7 @@
 #include "lemo/configuration/internal_config.hpp"
 #include <iostream>
 #include <functional>
+#include <future>
 #include <type_traits>
 
 namespace {
@@ -181,9 +182,9 @@ void source_monitor_and_mutation() {
     source->on_name = [&] { system.remove_source(late); };
     check(system.get_sources_by_name("first").size() == 1, "absent removal does not spuriously reject query");
     auto second = std::make_shared<Source>("other");
-    std::thread writer([&] { for (int i = 0; i < 20; ++i) system.register_source(second); });
+    auto writer = std::async(std::launch::async, [&] { for (int i = 0; i < 20; ++i) system.register_source(second); });
     for (int i = 0; i < 20; ++i) check(system.get_sources_by_name("first").size() == 1, "source query serializes list mutation");
-    writer.join();
+    writer.get();
     check(system.get_sources_by_name("other").size() == 20, "source lock retains all duplicate appends");
 }
 void polling() {

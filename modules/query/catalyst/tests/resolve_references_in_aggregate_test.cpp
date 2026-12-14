@@ -88,25 +88,25 @@ static int run_contract() {
         const auto total = make_node<Alias>(native_shape, "total");
         auto basic = make_node<Aggregate>(LogicalPlan::Expressions{attr("a")}, Aggregate::AggregateList{attr("a"),total}, data);
         const auto resolved = helper->apply(basic);
-        check(resolved->resolved() && resolved->grouping_expressions()[0] == a && resolved->aggregate_expressions()[0] == a,
+        check(resolved->resolved() && resolved->grouping_expressions().at(0) == a && resolved->aggregate_expressions().at(0) == a,
               "basic group/select names resolve to child attributes");
         const auto key = make_node<Alias>(a,"key");
         auto alias_group = make_node<Aggregate>(LogicalPlan::Expressions{attr("key")}, Aggregate::AggregateList{key,total}, data);
         const auto alias_result = helper->apply(alias_group);
-        check(alias_result->grouping_expressions()[0] == a && alias_result->aggregate_expressions()[0] == key,
+        check(alias_result->grouping_expressions().at(0) == a && alias_result->aggregate_expressions().at(0) == key,
               "GROUP BY alias resolves after SELECT then trims grouping alias only");
         auto alias_disabled=make_node<ResolveReferencesInAggregate>(manager,settings,false);
-        check(!alias_disabled->apply(alias_group)->grouping_expressions()[0]->resolved(), "GROUP BY alias config false stays unresolved");
+        check(!alias_disabled->apply(alias_group)->grouping_expressions().at(0)->resolved(), "GROUP BY alias config false stays unresolved");
         auto shadow = make_node<Aggregate>(LogicalPlan::Expressions{attr("a")}, Aggregate::AggregateList{make_node<Alias>(b,"a"),total}, data);
-        check(helper->apply(shadow)->grouping_expressions()[0] == a, "child attribute takes priority over SELECT alias");
+        check(helper->apply(shadow)->grouping_expressions().at(0) == a, "child attribute takes priority over SELECT alias");
         auto already_resolved = make_node<Aggregate>(LogicalPlan::Expressions{make_node<Alias>(a,"group")}, Aggregate::AggregateList{a,total}, data);
         check(already_resolved->resolved(), "resolved grouping alias counterexample setup");
-        check(helper->apply(already_resolved)->grouping_expressions()[0] == a, "resolved Aggregate still cleans grouping alias");
+        check(helper->apply(already_resolved)->grouping_expressions().at(0) == a, "resolved Aggregate still cleans grouping alias");
         const auto literal = make_node<Alias>(make_node<Literal>(duckdb::Value::INTEGER(99)), "constant");
         auto all = make_node<Aggregate>(LogicalPlan::Expressions{attr("aLl")}, Aggregate::AggregateList{key,literal,total}, data);
         const auto all_result = helper->apply(all);
-        check(all_result->grouping_expressions().size() == 2 && all_result->grouping_expressions()[0] == a &&
-              IntegerLiteral::unapply(*all_result->grouping_expressions()[1]) == std::optional<int32_t>(2),
+        check(all_result->grouping_expressions().size() == 2 && all_result->grouping_expressions().at(0) == a &&
+              IntegerLiteral::unapply(*all_result->grouping_expressions().at(1)) == std::optional<int32_t>(2),
               "ALL infers nonaggregates and rewrites integer grouping to one-based expansion index");
         check(helper->apply(all_result)->fast_equals(*all_result), "ALL expansion is stable across reanalysis");
         auto only_aggregate = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{total}, data);
@@ -116,7 +116,7 @@ static int run_contract() {
         const auto mixed = make_node<Alias>(make_node<Coalesce>(Expression::Children{a,native_shape}), "mixed");
         auto cannot_infer = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{mixed}, data);
         const auto retained_all = helper->apply(cannot_infer);
-        check(!retained_all->grouping_expressions()[0]->resolved(), "ALL with outside attribute inside aggregate-containing expression stays unresolved");
+        check(!retained_all->grouping_expressions().at(0)->resolved(), "ALL with outside attribute inside aggregate-containing expression stays unresolved");
         bool failed_inference = false;
         try { helper->check_unresolved_group_by_all(retained_all); }
         catch (const AnalysisException &error) { failed_inference = error.condition == "UNRESOLVED_ALL_IN_GROUP_BY" && error.sql_state == "42803"; }
@@ -124,22 +124,22 @@ static int run_contract() {
         auto all_column = make_node<AttributeReference>("ALL", duckdb::LogicalType::INTEGER);
         auto all_data = make_node<LocalRelation>(LogicalPlan::Attributes{all_column,b});
         auto real_all = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{total}, all_data);
-        check(helper->apply(real_all)->grouping_expressions()[0] == all_column, "real ALL column is never mistaken for GROUP BY ALL syntax");
+        check(helper->apply(real_all)->grouping_expressions().at(0) == all_column, "real ALL column is never mistaken for GROUP BY ALL syntax");
         auto alias_all = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")},
             Aggregate::AggregateList{make_node<Alias>(b,"ALL"),key,total}, data);
-        check(helper->apply(alias_all)->grouping_expressions().size() == 1 && helper->apply(alias_all)->grouping_expressions()[0] == b,
+        check(helper->apply(alias_all)->grouping_expressions().size() == 1 && helper->apply(alias_all)->grouping_expressions().at(0) == b,
               "SELECT alias ALL takes priority over ALL expansion");
         auto pending_total = make_node<Alias>(make_node<UnresolvedFunction>(std::vector<std::string>{"sum"}, Expression::Children{b}, false), "pending");
         auto pending = make_node<Aggregate>(LogicalPlan::Expressions{attr("key")}, Aggregate::AggregateList{key,pending_total}, data);
         const auto deferred = helper->apply(pending);
-        check(!deferred->grouping_expressions()[0]->resolved(), "group alias waits until every SELECT expression resolves");
+        check(!deferred->grouping_expressions().at(0)->resolved(), "group alias waits until every SELECT expression resolves");
         helper->check_unresolved_group_by_all(make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{pending_total},data));
         auto unresolved_alias = make_node<Alias>(attr("missing"),"pending_group");
         auto unresolved_group = make_node<Aggregate>(LogicalPlan::Expressions{unresolved_alias}, Aggregate::AggregateList{a}, data);
-        check(bool(CurrentAccess::get().cast<const Alias>(helper->apply(unresolved_group)->grouping_expressions()[0])), "unresolved grouping alias is not trimmed prematurely");
+        check(bool(CurrentAccess::get().cast<const Alias>(helper->apply(unresolved_group)->grouping_expressions().at(0))), "unresolved grouping alias is not trimmed prematurely");
         auto rule=make_node<ResolveReferences>(manager,settings,PlanningBorrow<const CollationRulesRunner>{},false);
         const auto integrated = CurrentAccess::get().cast<const Aggregate>(rule->apply(alias_group));
-        check(integrated && integrated->resolved() && integrated->grouping_expressions()[0] == a && !integrated->analyzed(),
+        check(integrated && integrated->resolved() && integrated->grouping_expressions().at(0) == a && !integrated->analyzed(),
               "real parent rule consumes virtual aggregate resolver without certifying analysis");
         });
         std::cout << "ResolveReferencesInAggregate contracts passed\n";

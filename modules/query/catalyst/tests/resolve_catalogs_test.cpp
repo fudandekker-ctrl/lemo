@@ -115,7 +115,7 @@ void namespace_contract() {
     auto explicit_ns = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod", "ns"}, false)));
     check(explicit_ns->catalog() == prod && explicit_ns->name_space() == std::vector<std::string>{"ns"} && prod->loads() == 0, "fetch false performs no metadata existence validation");
     auto fetched = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod", "ns"}, true)));
-    check(fetched->metadata().at("comment") == "owned metadata" && prod->loaded().back() == std::vector<std::string>{"ns"}, "load metadata only through capability and explicit fetch flag");
+    check(fetched->metadata().at("comment") == "owned metadata" && prod->loaded().at(0) == std::vector<std::string>{"ns"}, "load metadata only through capability and explicit fetch flag");
     prod->comment("changed"); check(fetched->metadata().at("comment") == "owned metadata", "resolved metadata is an owned snapshot");
     auto explicit_root = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod"}, true)));
     check(explicit_root->catalog() == prod && explicit_root->name_space().empty(), "one-part namespace selects registered catalog root");
@@ -138,7 +138,7 @@ void namespace_contract() {
     auto show_ns = f.rule->apply(make_node<ShowNamespaces>(make_node<UnresolvedNamespace>(std::vector<std::string>{}), std::nullopt));
     auto show_tables = f.rule->apply(make_node<ShowTables>(CurrentNamespace::instance(), std::nullopt));
     check(expect<ResolvedNamespace>(show_ns->children()[0])->name_space().empty() && expect<ResolvedNamespace>(show_tables->children()[0])->name_space() == std::vector<std::string>{"db1"}, "real command children retain root/current parser distinction");
-    check(make_node<KeepLegacyOutputs>(true)->apply(show_tables)->output()[0]->name() == "database", "catalog targets and output compatibility compose without execution");
+    check(make_node<KeepLegacyOutputs>(true)->apply(show_tables)->output().at(0)->name() == "database", "catalog targets and output compatibility compose without execution");
 }
 void identifier_contract() {
     Fixture f; auto prod = make_node<Plugin>(); f.add("prod", prod);

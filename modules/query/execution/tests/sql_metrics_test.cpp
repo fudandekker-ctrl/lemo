@@ -12,6 +12,7 @@
 #include "lemo/configuration/spark_conf.hpp"
 #include <iostream>
 #include <limits>
+#include <new>
 namespace {
 using namespace lemo;
 namespace m=execution::metric;
@@ -46,6 +47,7 @@ public:
     std::map<std::string,std::string> attrs;
     mutable int attr_reads=0;
     bool attr_failure=false, status_failure=false;
+    std::exception_ptr attr_error;
     std::optional<int64_t> file_size(const std::string &path) const override {
         if (status_failure) throw std::runtime_error("storage status failure");
         return sizes.at(path);
@@ -53,6 +55,7 @@ public:
     std::optional<std::string> file_length_xattr(const std::string &path,const std::string &key) const override {
         check(key==w::BasicWriteJobStatsTracker::FILE_LENGTH_XATTR,"source magic committer XAttr name");
         ++attr_reads;
+        if (attr_error) std::rethrow_exception(attr_error);
         if (attr_failure) throw std::runtime_error("unsupported XAttr");
         auto it=attrs.find(path);return it==attrs.end()?std::nullopt:std::optional<std::string>(it->second);
     }
@@ -113,7 +116,12 @@ void factories_and_driver(Context &context) {
     auto event=std::dynamic_pointer_cast<const execution::ui::SparkListenerDriverAccumUpdates>(queued.back());
     check(event && event->execution_id==17 && event->accum_updates.size()==6,"driver updates go to original bus as typed source event");
     metrics.at("numFiles")->add(2);
-    for (const auto &item:event->accum_updates) if (item.first==metrics.at("numFiles")->id()) check(item.second==3,"event contains value snapshot not mutable metric alias");
+    const auto files_id=metrics.at("numFiles")->id();
+    check(std::count_if(event->accum_updates.begin(),event->accum_updates.end(),
+        [&](const auto &item) { return item.first==files_id && item.second==3; })==1 &&
+        std::count_if(event->accum_updates.begin(),event->accum_updates.end(),
+        [&](const auto &item) { return item.first==files_id; })==1,
+        "event contains exactly one original file metric with its captured value, not a mutable metric alias");
     for (const auto &id:{std::string(""),std::string(" 1"),std::string("1x"),std::string("9223372036854775808")})
         fails([&] { m::SQLMetrics::post_driver_metric_updates(context,id,metrics); });
     fails([&] { (void)m::SQLMetricMapLease::acquire({{"bad",{}}}); });
@@ -237,6 +245,50 @@ TEST(SqlMetrics, SqlMetricMetadataAndRegistration) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(SqlMetrics, WriteStatusFallbackAndSubmittedFileBoundaries) {
+    ASSERT_EQ(TaskContext::get(), nullptr);
+    const auto files = std::make_shared<Files>();
+    files->sizes = {{"visible", 7}, {"missing", {}}, {"zero", 0}, {"unclosed", 11}};
+    w::BasicWriteTaskStatsTracker tracker(files);
+    const auto allocation_error = std::make_exception_ptr(std::bad_alloc());
+    files->attr_error = allocation_error;
+    EXPECT_EQ(tracker.get_file_size("visible"), std::optional<int64_t>(7));
+    EXPECT_EQ(tracker.get_file_size("missing"), std::nullopt);
+    EXPECT_EQ(files->attr_reads, 0);
+    std::exception_ptr observed;
+    try { (void)tracker.get_file_size("zero"); } catch (...) { observed = std::current_exception(); }
+    EXPECT_EQ(observed, allocation_error);
+    EXPECT_EQ(files->attr_reads, 1);
+    files->attr_error = std::make_exception_ptr(std::runtime_error("unsupported xattr"));
+    EXPECT_EQ(tracker.get_file_size("zero"), std::optional<int64_t>(0));
+    files->attr_error = {};
+    for (const auto &text : {"", "0", "-2", "19x", " 19", "9223372036854775808"}) {
+        files->attrs["zero"] = text;
+        EXPECT_EQ(tracker.get_file_size("zero"), std::optional<int64_t>(0));
+    }
+    files->attrs["zero"] = "+19";
+    EXPECT_EQ(tracker.get_file_size("zero"), std::optional<int64_t>(19));
+
+    tracker.new_file("visible");
+    tracker.new_file("visible"); // Submission occurrences differ from visible file facts.
+    tracker.new_file("missing");
+    tracker.new_file("unclosed");
+    tracker.close_file("visible");
+    tracker.close_file("missing");
+    tracker.new_partition({duckdb::Value::INTEGER(1)});
+    tracker.new_partition({duckdb::Value::INTEGER(1)});
+    tracker.new_row(); tracker.new_row(); tracker.new_row();
+    EXPECT_EQ(tracker.num_submitted_files(), 4);
+    const auto summary = std::dynamic_pointer_cast<w::BasicWriteTaskStats>(tracker.get_final_stats(0));
+    ASSERT_TRUE(summary);
+    EXPECT_EQ(summary->num_files, 1);
+    EXPECT_EQ(summary->num_bytes, 7);
+    EXPECT_EQ(summary->num_rows, 3);
+    ASSERT_EQ(summary->partitions.size(), 2U);
+    EXPECT_EQ(summary->partitions[0][0].GetValue<int32_t>(), 1);
+    EXPECT_EQ(summary->partitions[1][0].GetValue<int32_t>(), 1);
 }
 
 int main(int argc, char **argv) {

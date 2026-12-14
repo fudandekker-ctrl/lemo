@@ -140,7 +140,7 @@ PlanningBorrow<const Literal> literal(const Expr &e) {
 }
 auto wrapped(Plan child) {
     auto function = std::make_shared<SQLFunction>(FunctionIdentifier("identity"), std::nullopt,
-        AnnotatedType(child->output().front()->data_type()), std::string("value"), std::nullopt, std::nullopt,
+        AnnotatedType(child->output().at(0)->data_type()), std::string("value"), std::nullopt, std::nullopt,
         true, std::nullopt, false, std::map<std::string, std::string>{}, std::nullopt, 0);
     return make<SQLFunctionNode>(function, make<SubqueryAlias>("held_alias", std::move(child)));
 }
@@ -151,7 +151,7 @@ void nested_context(const Optimizer::FinishAnalysis &rule) {
     auto outer = make<OuterReference>(outer_attr);
     auto hint = std::make_shared<HintInfo>(); hint->strategy = BROADCAST;
     auto scalar = make<ScalarSubquery>(wrapped(middle), Expression::Children{outer}, ExprId::new_expr_id(), Expression::Children{}, hint);
-    check(scalar->hint() != hint && *scalar->hint() == *hint,"scalar owns the complete native hint value independently of caller control block");
+    check(scalar->hint() && scalar->hint() != hint && *scalar->hint() == *hint,"scalar owns the complete native hint value independently of caller control block");
     auto host = project({scalar, make<CurrentCatalog>()}, make<LocalRelation>(LogicalPlan::Attributes{outer_attr}));
     const auto before = host->output();
     CurrentUserContext::Scope scope(std::string("pg_alice"));
@@ -163,13 +163,13 @@ void nested_context(const Optimizer::FinishAnalysis &rule) {
     check(nested && nested->expr_id() == inner->expr_id(), "held nested scalar identity retained");
     check(literal(selected(nested->plan()))->value().GetValue<std::string>() == "pg_alice", "recursive FinishAnalysis consumes trusted PG user inside held plans");
     check(literal(selected(result, 1))->value().GetValue<std::string>() == "spark_catalog", "current catalog supplied by owning Optimizer");
-    check(result->output()[0]->expr_id() == before[0]->expr_id() && result->output()[1]->expr_id() == before[1]->expr_id(), "outer output identity retained");
+    check(result->output().at(0)->expr_id() == before.at(0)->expr_id() && result->output().at(1)->expr_id() == before.at(1)->expr_id(), "outer output identity retained");
     check(scalar->plan() != done->plan() && inner->plan() != nested->plan() && selected(host) == scalar, "held rewrites leave original immutable plans intact");
 }
 void introduced_subquery(const Optimizer::FinishAnalysis &rule) {
     auto hint = std::make_shared<HintInfo>(); hint->strategy = SHUFFLE_MERGE;
     auto exists = make<Exists>(wrapped(project({make<CurrentCatalog>()})), Expression::Children{}, ExprId::new_expr_id(), Expression::Children{}, hint);
-    check(exists->hint() != hint && *exists->hint() == *hint,"Exists owns the complete native hint value independently of caller control block");
+    check(exists->hint() && exists->hint() != hint && *exists->hint() == *hint,"Exists owns the complete native hint value independently of caller control block");
     const auto result = rule.apply(project({exists}));
     const auto test = cast<const IsNotNull>(selected(result));
     check(bool(test), "source RewriteNonCorrelatedExists lowering used");
@@ -197,7 +197,7 @@ void time_and_inline(const Optimizer::FinishAnalysis &rule, const FinishAnalysis
     auto host = project({make<CurrentTimestamp>()}, table);
     auto finalized = cast<const Project>(rule.apply(host));
     auto local = cast<const LocalRelation>(finalized->child());
-    check(local && local->output()[0] == output && local->data() && local->data()->row_count() == 2, "ComputeCurrentTime precedes real native EvalInlineTables");
+    check(local && local->output().at(0) == output && local->data() && local->data()->row_count() == 2, "ComputeCurrentTime precedes real native EvalInlineTables");
     auto snapshot = literal(selected(finalized));
     auto expected = make<ResolvedInlineTable>(ResolvedInlineTable::Rows{{snapshot}, {snapshot}}, LogicalPlan::Attributes{output});
     check(local->data()->equals(*s.inline_tables->evaluate(*expected)), "native inline payload rows agree with owning finish timestamp snapshot");
@@ -240,24 +240,39 @@ void handler_ownership(lemo::execution::PlanningHeapHost &heap,const lemo::Nativ
 }
 }
 
-static int run_contract() {
- lemo::test::initialize_planner_conf();
+static int run_contract(int scenario) {
+    lemo::test::initialize_planner_conf();
     try {
         d::DuckDB database(nullptr);
         auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
         lemo::execution::PlanningHeapHost heap;
-        heap.invoke([&](PlanningOwnerAccess &){
-        auto manager = make<CatalogManager>(make<Plugin>(),make<Session>(),make<CatalogManagerSettings>());
-        auto owner=make<Owner>(manager); auto s = services(connection);
-        auto rule = make<Optimizer::FinishAnalysis>(*owner,s);
-        check(rule->rule_name() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis", "canonical source rule identity");
-        nested_context(*rule); introduced_subquery(*rule); time_and_inline(*rule, s); map_and_guards(*owner,s,*rule);
-        auto wrapper = make<SubqueryAlias>("batch", project({make<Literal>(d::Value::INTEGER(1))}));
-        const auto result = make<FinishBatch>(rule)->execute(wrapper);
-        check(!dynamic_cast<const SubqueryAlias *>(result.operator->()), "actual source FixedPoint(1) batch consumes composed finish rule");
-        });
-        handler_ownership(heap,connection);
-        std::cout << "Complete FinishAnalysis composition contracts passed\n";
+        if (scenario == 5) {
+            handler_ownership(heap, connection);
+        } else {
+            heap.invoke([&](PlanningOwnerAccess &) {
+                auto manager = make<CatalogManager>(make<Plugin>(), make<Session>(), make<CatalogManagerSettings>());
+                auto owner = make<Owner>(manager);
+                auto s = services(connection);
+                auto rule = make<Optimizer::FinishAnalysis>(*owner, s);
+                check(rule->rule_name() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis",
+                    "canonical source rule identity");
+                switch (scenario) {
+                case 0: nested_context(*rule); break;
+                case 1: introduced_subquery(*rule); break;
+                case 2: time_and_inline(*rule, s); break;
+                case 3: map_and_guards(*owner, s, *rule); break;
+                case 4: {
+                    auto wrapper = make<SubqueryAlias>("batch", project({make<Literal>(d::Value::INTEGER(1))}));
+                    const auto result = make<FinishBatch>(rule)->execute(wrapper);
+                    check(!dynamic_cast<const SubqueryAlias *>(result.operator->()),
+                        "actual source FixedPoint(1) batch consumes composed finish rule");
+                    break;
+                }
+                default: throw std::invalid_argument("unknown FinishAnalysis scenario");
+                }
+            });
+        }
+        heap.close();
         return 0;
     } catch (const std::exception &error) {
         ADD_FAILURE() << error.what() << '\n'; return 1;
@@ -266,7 +281,42 @@ static int run_contract() {
 }
 
 TEST(CatalystFinishAnalysisPipeline, OrderedCleanupAndFailureBeforePublication) {
-    const int status = run_contract();
+    const int status = run_contract(4);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystFinishAnalysisPipeline, NestedContext) {
+    const int status = run_contract(0);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystFinishAnalysisPipeline, IntroducedSubquery) {
+    const int status = run_contract(1);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystFinishAnalysisPipeline, TimeAndInline) {
+    const int status = run_contract(2);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystFinishAnalysisPipeline, MapAndGuards) {
+    const int status = run_contract(3);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystFinishAnalysisPipeline, HandlerOwnershipAcrossCollection) {
+    const int status = run_contract(5);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

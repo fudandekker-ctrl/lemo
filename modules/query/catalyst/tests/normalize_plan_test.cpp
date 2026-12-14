@@ -46,7 +46,7 @@ void identity_and_replacement() {
     auto p=make_node<Project>(Names{make_node<Alias>(a,"result")},input(a));
     auto q=make_node<Project>(Names{make_node<Alias>(b,"result")},input(b));
     check(!p->fast_equals(*q) && normalize(p)->fast_equals(*normalize(q)), "distinct ExprIds normalize to equal source descriptions");
-    check(p->output()[0]->expr_id()!=ExprId(0), "normalization never mutates input identity");
+    check(p->output().at(0)->expr_id()!=ExprId(0), "normalization never mutates input identity");
     auto literal=make_node<Literal>(d::Value(1));
     auto nested=make_node<UnaryPositive>(make_node<UnaryPositive>(literal));
     auto runtime=make_node<Project>(Names{make_node<Alias>(nested,"v")},make_node<OneRowRelation>());
@@ -63,7 +63,7 @@ void identity_and_replacement() {
     auto type=d::LogicalType::STRUCT({{"n",d::LogicalType::INTEGER}});
     auto facts=TypeAnnotations::struct_type(type,{{"n",d::LogicalType::INTEGER,false,MetadataBuilder().put("nested",true).build(),{}}});
     auto annotated=make_node<AttributeReference>("s",type,false,MetadataBuilder().put("root",true).build(),ExprId::new_expr_id(),std::vector<std::string>{"q"},facts);
-    auto result=normalize(input(annotated))->output()[0];
+    auto result=normalize(input(annotated))->output().at(0);
     check(result->metadata().empty() && result->qualifier().empty() && same_type_annotations(result->type_annotations(),facts), "source removes root metadata/qualifier but retains nested dataType facts");
 }
 void predicates_and_sample() {
@@ -99,10 +99,10 @@ void subqueries_and_cte() {
         auto result=CurrentAccess::get().cast<const Project>(NormalizePlan::normalize_expr_ids(project));
         auto alias=CurrentAccess::get().cast<const Alias>(result->project_list()[0]);
         auto sub=CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(alias->child());
-        check(sub && sub->expr_id()==ExprId(0) && sub->plan()->output()[0]->expr_id()==ExprId(0), "concrete subquery identity and embedded plan normalize");
+        check(sub && sub->expr_id()==ExprId(0) && sub->plan()->output().at(0)->expr_id()==ExprId(0), "concrete subquery identity and embedded plan normalize");
     }
     auto outer=make_node<Project>(Names{make_node<OuterReference>(a)},make_node<OneRowRelation>());
-    check(normalize(outer)->output()[0]->expr_id()==ExprId(0), "leaf OuterReference wrapper normalizes nested attribute");
+    check(normalize(outer)->output().at(0)->expr_id()==ExprId(0), "leaf OuterReference wrapper normalizes nested attribute");
     const auto make_cte=[&](int64_t id) -> Plan {
         auto def=make_node<CTERelationDef>(relation,id);
         auto ref=make_node<CTERelationRef>(id,true,def->output(),false);

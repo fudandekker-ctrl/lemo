@@ -52,7 +52,7 @@ void map_contracts() {
     check(node->resolved() && node->nullable() && node->null_intolerant() && !node->foldable(), "missing map key may be NULL even with nonnull inputs");
     check(node->key_type() == duckdb::LogicalType::VARCHAR && node->data_type() == duckdb::LogicalType::INTEGER, "native map key/value types");
     check(dynamic_cast<const BinaryExpression *>(node.operator->()) && dynamic_cast<const ImplicitCastInputTypes *>(node.operator->()) && dynamic_cast<const ExtractValue *>(node.operator->()), "source shape and input/extraction trait identities share one Expression");
-    check(node->input_types().size() == 2 && !node->input_types()[0].native_type() && node->input_types()[1].native_type()->EqualsIncludingCollation(key->data_type()), "input requirements target only map key type");
+    check(node->input_types().size() == 2 && !node->input_types().at(0).native_type() && node->input_types().at(1).native_type().value().EqualsIncludingCollation(key->data_type()), "input requirements target only map key type");
     check(node->tree_pattern_bits().contains_pattern(TreePattern::EXTRACT_VALUE), "map extraction source pattern");
     auto changed = planning_cast<const GetMapValue>(node->with_new_children({map->with_nullability(true), key}));
     check(changed && changed->nullable() && changed->child()->nullable() && !node->child()->nullable(), "immutable map child replacement");

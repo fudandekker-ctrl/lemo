@@ -794,26 +794,101 @@ void wrapper_lifecycle_and_leaf_boundary() {
 }
 } // namespace
 
-static int run_contract() {
-    try {
-        lemo::test::physical::owner_run([] {
-            ordinary_subquery_rejects_bounded_actions(); subquery_tree_rendering(); switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder(); collected_subquery_results(); in_subquery_state();
-            output_remapping(); wrapper_lifecycle_and_leaf_boundary();
-        });
-        adaptive_reuse_across_frames();
-        adaptive_broadcast_placeholder_lifetime();
-        collected_result_lifetime();
-        in_subquery_state_lifetime();
-        std::cout << "reuse_exchange_and_subquery_test passed\n"; return 0;
-    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
-    return 0;
+TEST(SparkReuseExchangeAndSubquery, OrdinarySubqueryRejectsBoundedActions) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        ordinary_subquery_rejects_bounded_actions();
+    });
 }
 
-TEST(SparkReuseExchangeAndSubquery, ExchangeAndSubqueryReuseBoundaries) {
-    const int status = run_contract();
-    if (!HasFailure()) {
-        EXPECT_EQ(status, 0);
-    }
+TEST(SparkReuseExchangeAndSubquery, SubqueryTreeRendering) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        subquery_tree_rendering();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, Switches) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        switches();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, WholePlanAndNestedReuse) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        whole_plan_and_nested_reuse();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, CollisionAndInvocationScope) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        collision_and_invocation_scope();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, AdaptiveSubqueryReuse) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        adaptive_subquery_reuse();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, AdaptiveBroadcastPlaceholder) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        adaptive_broadcast_placeholder();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, CollectedSubqueryResults) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        collected_subquery_results();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, InSubqueryState) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        in_subquery_state();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, OutputRemapping) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        output_remapping();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, WrapperLifecycleAndLeafBoundary) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        wrapper_lifecycle_and_leaf_boundary();
+    });
+}
+
+TEST(SparkReuseExchangeAndSubquery, AdaptiveReuseAcrossFrames) {
+    lemo::test::initialize_planner_conf();
+    adaptive_reuse_across_frames();
+}
+
+TEST(SparkReuseExchangeAndSubquery, AdaptiveBroadcastPlaceholderLifetime) {
+    lemo::test::initialize_planner_conf();
+    adaptive_broadcast_placeholder_lifetime();
+}
+
+TEST(SparkReuseExchangeAndSubquery, CollectedResultLifetime) {
+    lemo::test::initialize_planner_conf();
+    collected_result_lifetime();
+}
+
+TEST(SparkReuseExchangeAndSubquery, InSubqueryStateLifetime) {
+    lemo::test::initialize_planner_conf();
+    in_subquery_state_lifetime();
 }
 
 int main(int argc, char **argv) {

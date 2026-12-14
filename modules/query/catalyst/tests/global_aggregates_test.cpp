@@ -85,7 +85,7 @@ void ordinary_and_unresolved() {
     const TreeNodeTag<int> tag{"global_aggregates_fixture"};
     project->set_tag_value(tag, 12);
     auto result = as<Aggregate>(rule->apply(project));
-    check(result && result->grouping_expressions().empty() && result->aggregate_expressions()[0] == selected &&
+    check(result && result->grouping_expressions().empty() && result->aggregate_expressions().at(0) == selected &&
         result->child() == data, "global Aggregate retains exact select and child");
     check(rule->apply(result) == result && !result->analyzed(), "rewrite is stable and does not mark analysis complete");
     check(result->origin().line == origin.line && result->get_tag_value(tag) == 12,
@@ -101,7 +101,7 @@ void ordinary_and_unresolved() {
     auto analyzed = make<Project>(Project::ProjectList{selected}, data);
     analyzed->set_analyzed();
     check(rule->apply(analyzed) == analyzed, "already analyzed plans are skipped");
-    check(result->output()[0]->expr_id() == selected->expr_id() && !result->hint(), "output identity and empty aggregate hint");
+    check(result->output().at(0)->expr_id() == selected->expr_id() && !result->hint(), "output identity and empty aggregate hint");
 
 }
 void windows_and_structural_identity() {

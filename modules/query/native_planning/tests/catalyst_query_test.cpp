@@ -161,25 +161,25 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     auto relation=alias?planning_cast<const c::DataSourceV2Relation>(alias->child()):execution::PlanningBorrow<const c::DataSourceV2Relation>{};
     check(project && alias && relation && splits->value()==0,"actual fixed-source parser produces the permanent prepared source-to-Project closure without reading/splitting");
     const auto fields=relation->output(),qualified=alias->output(),output=project->output();
-    check(fields.size()==2 && fields[0]->name()=="key" && !fields[0]->nullable() && fields[1]->nullable() &&
-        qualified[0]->expr_id()==fields[0]->expr_id() && qualified[0]->qualifier()==std::vector<std::string>({alias->alias()}),
+    check(fields.size()==2 && fields.at(0)->name()=="key" && !fields.at(0)->nullable() && fields.at(1)->nullable() &&
+        qualified.at(0)->expr_id()==fields.at(0)->expr_id() && qualified.at(0)->qualifier()==std::vector<std::string>({alias->alias()}),
         "prepared fixed source retains typed/nullability fields and actual SubqueryAlias qualifier identity");
     check(project->origin().line==314 && alias->origin().line==314 && relation->origin().line==314 &&
-        fields[0]->origin().object_name==origin.object_name && project->project_list()[0]->origin().line==314,
+        fields.at(0)->origin().object_name==origin.object_name && project->project_list()[0]->origin().line==314,
         "all actual source/AttributeReference/Alias/Project constructors capture the parser Origin");
     auto first=planning_cast<const c::Alias>(project->project_list()[0]);
     auto repeated=planning_cast<const c::Alias>(project->project_list()[2]);
     check(first && repeated && first->expr_id()!=repeated->expr_id() && first->child()->semantic_equals(*repeated->child()) &&
-        first->to_attribute()->expr_id()==first->expr_id() && output[0]->nullable() && !output[1]->nullable() &&
-        c::same_type_annotations(output[0]->type_annotations(),fields[1]->type_annotations()),
+        first->to_attribute()->expr_id()==first->expr_id() && output.at(0)->nullable() && !output.at(1)->nullable() &&
+        c::same_type_annotations(output.at(0)->type_annotations(),fields.at(1)->type_annotations()),
         "separate parser projection occurrences keep fresh Alias identities and native annotations");
     auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(qualified)).compile(first->child());
-    check(native->GetReturnType()==d::LogicalType::VARCHAR,"actual native reference compiler consumes the prepared Alias child");
+    check(native && native->GetReturnType()==d::LogicalType::VARCHAR,"actual native reference compiler consumes the prepared Alias child");
     const c::TreeNodeTag<int> tag{"prepared_fixed_projection"};project->set_tag_value(tag,9);
     auto cloned=planning_cast<const c::Project>(project->clone());
     check(cloned && cloned->get_tag_value(tag)==9 && cloned->origin().line==314 && cloned->child()!=project->child() &&
         cloned->project_list().size()==project->project_list().size() &&
-        std::equal(cloned->project_list().begin(),cloned->project_list().end(),project->project_list().begin()) && cloned->output()[0]->expr_id()==output[0]->expr_id(),
+        std::equal(cloned->project_list().begin(),cloned->project_list().end(),project->project_list().begin()) && cloned->output().at(0)->expr_id()==output.at(0)->expr_id(),
         "actual closure clone retains project occurrence IDs/tags while deep-copying ordinary children");
     check(project->canonicalized()==project->canonicalized() && project->canonicalized()->is_canonicalized_plan() &&
         !project->is_canonicalized_plan(),"actual fixed projection closure retains canonical publication semantics");
@@ -189,7 +189,7 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,malformed,provider);},
         "native query values: native projection signature column=1 expression=VARCHAR output=VARCHAR");
     auto recovered=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
-    check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits->value()==0,
+    check(recovered && recovered->output().size()==3 && recovered->output().at(0)->expr_id()!=output.at(0)->expr_id() && splits->value()==0,
         "native ingress signature failure leaves subsequent real source-to-Project construction usable");
 }
 void grouping_lp_ingress(d::Connection &connection) {
@@ -211,20 +211,20 @@ void grouping_lp_ingress(d::Connection &connection) {
     };
     const auto plan=build_readable_query(connection,query);const auto aggregate=find_aggregate(plan);
     check(aggregate && aggregate->grouping_expressions().size()==1,"grouping analytics remains one standard Aggregate descriptor");
-    const auto sets=planning_cast<const c::GroupingSets>(aggregate->grouping_expressions()[0]);
+    const auto sets=planning_cast<const c::GroupingSets>(aggregate->grouping_expressions().at(0));
     check(sets && sets->group_by_exprs().size()==2 && sets->selected_group_by_exprs().size()==4,
         "declared grouping tuple and every duplicate/empty selected set are retained");
     const auto groups=sets->group_by_exprs();
     const auto selected=sets->selected_group_by_exprs();
-    check(groups[0]->semantic_equals(*aggregate->child()->output()[0]) &&
-        selected[0][0]->semantic_equals(*groups[1]) && selected[2][0]->semantic_equals(*groups[1]) && selected[3].empty(),
+    check(groups.at(0)->semantic_equals(*aggregate->child()->output().at(0)) &&
+        selected.at(0).at(0)->semantic_equals(*groups.at(1)) && selected.at(2).at(0)->semantic_equals(*groups.at(1)) && selected.at(3).empty(),
         "first omitted key does not reorder declared grouping keys or collapse duplicate sets");
     c::AttributePtr first_bit,last_bit;
     for(const auto &output:aggregate->aggregate_expressions()) {
         const auto alias=planning_cast<const c::Alias>(output);
         const auto grouping=alias?planning_cast<const c::Grouping>(alias->child()):execution::PlanningBorrow<const c::Grouping>{};
-        if(grouping && grouping->child()->semantic_equals(*groups[0]))first_bit=alias->to_attribute();
-        if(grouping && grouping->child()->semantic_equals(*groups[1]))last_bit=alias->to_attribute();
+        if(grouping && grouping->child()->semantic_equals(*groups.at(0)))first_bit=alias->to_attribute();
+        if(grouping && grouping->child()->semantic_equals(*groups.at(1)))last_bit=alias->to_attribute();
     }
     bool bit_order=false;
     plan->foreach([&](const c::LogicalPlan::Ptr &node) {
@@ -236,7 +236,7 @@ void grouping_lp_ingress(d::Connection &connection) {
             }
         });
     });
-    check(bit_order && plan->output()[0]->data_type()==d::LogicalType::INTEGER,
+    check(bit_order && plan->output().at(0)->data_type()==d::LogicalType::INTEGER,
         "PG GROUPING combines earlier arguments as high bits and exports INTEGER");
     auto key_only=query;key_only.native_blocks[0].aggregates.clear();key_only.native_blocks[0].having={};
     test::query_outputs(key_only,{{"mask",mask}});
@@ -273,18 +273,18 @@ void values_lp_ingress(d::Connection &connection) {
     const auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
     const auto table=alias?planning_cast<const c::ResolvedInlineTable>(alias->child()):execution::PlanningBorrow<const c::ResolvedInlineTable>{};
     check(table && plan->resolved() && table->rows().size()==3,"VALUES without an evaluator retains a standard inline-table LP");
-    check(table->output().size()==2 && !table->output()[0]->nullable() && table->output()[1]->nullable(),"VALUES retains selected types and output nullability");
-    check(table->rows()[0][0]->fast_equals(*table->rows()[1][0]) &&
-        planning_cast<const c::Literal>(table->rows()[0][1])->value().IsNull(),"VALUES preserves duplicates, NULL cells and row positions");
+    check(table->output().size()==2 && !table->output().at(0)->nullable() && table->output().at(1)->nullable(),"VALUES retains selected types and output nullability");
+    check(table->rows().at(0).at(0)->fast_equals(*table->rows().at(1).at(0)) &&
+        planning_cast<const c::Literal>(table->rows().at(0).at(1))->value().IsNull(),"VALUES preserves duplicates, NULL cells and row positions");
     const auto second=planning_cast<const c::Project>(build_catalyst_query(connection,query));
-    check(second->child()->output()[0]->expr_id()!=alias->output()[0]->expr_id(),"separate VALUES occurrences do not share field identity");
+    check(second->child()->output().at(0)->expr_id()!=alias->output().at(0)->expr_id(),"separate VALUES occurrences do not share field identity");
     auto nullable=query;nullable.native_blocks[0].inputs[0].rows[0][0]=null_expression({TypeKind::BigInt});
-    check(build_catalyst_query(connection,nullable)->output()[0]->nullable(),
+    check(build_catalyst_query(connection,nullable)->output().at(0)->nullable(),
         "unevaluated NULL cell must not publish a false non-nullable output fact");
     auto invalid=query;invalid.native_blocks[0].inputs[0].rows[0].pop_back();
     rejects([&]{build_catalyst_query(connection,invalid);},"VALUES row width");
     invalid=query;invalid.native_blocks[0].inputs[0].rows[0][0]=block.projections[0].expression;
-    rejects([&]{build_catalyst_query(connection,invalid);},"");
+    rejects([&]{build_catalyst_query(connection,invalid);},"native composition column scope");
 
     // PG permits a nonconstant scalar subquery in each VALUES row. Keep
     // each row in its own Project/OneRowRelation instead of extending the
@@ -341,9 +341,9 @@ void scan_filter_project(d::Connection &connection) {
     auto alias=planning_cast<const c::SubqueryAlias>(filter->child());check(bool(alias),"permanent relation alias");
     auto scan=planning_cast<const c::DataSourceV2Relation>(alias->child());check(bool(scan),"permanent DataSourceV2Relation, not temporary LP Scan");
     auto metadata=planning_cast<const NativeQueryTable>(scan->table());check(metadata && metadata->relation().table=="physical_table" && metadata->relation().definition.files.empty() && metadata->capabilities().empty(),"fixed metadata retained and no reader capability fabricated");
-    check(filter->output()[0]->expr_id()==alias->output()[0]->expr_id() && project->output()[0]->expr_id()!=project->output()[2]->expr_id() && project->output()[0]->expr_id()!=second->output()[0]->expr_id(),"filter preserves IDs, PG targets and adapter invocations get fresh alias identities");
-    const auto expressions=project->project_list();auto selected=planning_cast<const c::Alias>(expressions[0]);check(selected && selected->child()->references().contains(*alias->output()[1]),"PG noncontiguous column ID selects actual second attribute without name rebinding");
-    auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(filter->output())).compile(selected->child());check(native->GetReturnType()==d::LogicalType::VARCHAR,"permanent reference is consumed by actual native compiler");
+    check(filter->output().at(0)->expr_id()==alias->output().at(0)->expr_id() && project->output().at(0)->expr_id()!=project->output().at(2)->expr_id() && project->output().at(0)->expr_id()!=second->output().at(0)->expr_id(),"filter preserves IDs, PG targets and adapter invocations get fresh alias identities");
+    const auto expressions=project->project_list();auto selected=planning_cast<const c::Alias>(expressions[0]);check(selected && selected->child()->references().contains(*alias->output().at(1)),"PG noncontiguous column ID selects actual second attribute without name rebinding");
+    auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(filter->output())).compile(selected->child());check(native && native->GetReturnType()==d::LogicalType::VARCHAR,"permanent reference is consumed by actual native compiler");
     rejects([&] { scan->compute_stats(c::StatisticsOptions{}); },"read provider unavailable");
     auto readable=planning_cast<const c::SupportsRead>(scan->table());
     check(bool(readable),"metadata implements the read contract without advertising an absent provider");
@@ -385,14 +385,14 @@ void terminal_clauses(d::Connection &connection) {
             count->value().GetValue<int32_t>()==5 && local_count->value().GetValue<int32_t>()==5 &&
             skip->value().GetValue<int32_t>()==3,"PG counts remain count/skip, not an eagerly inflated upper");
         const auto output=project->output();
-        const auto first=planning_cast<const c::AttributeReference>(sort->order()[0]->child());
-        const auto second=planning_cast<const c::AttributeReference>(sort->order()[1]->child());
-        check(first && second && first->expr_id()==output[1]->expr_id() && second->expr_id()==output[0]->expr_id() &&
-            first->expr_id()!=output[2]->expr_id(),"ORDER keys use actual direct projection identity, never matching labels");
-        check(sort->order()[0]->direction().is_ascending()==!descending &&
-            sort->order()[0]->null_ordering().is_nulls_first()==nulls_first &&
-            sort->order()[1]->direction().is_ascending()==descending &&
-            sort->order()[1]->null_ordering().is_nulls_first()==!nulls_first,
+        const auto first=planning_cast<const c::AttributeReference>(sort->order().at(0)->child());
+        const auto second=planning_cast<const c::AttributeReference>(sort->order().at(1)->child());
+        check(first && second && first->expr_id()==output.at(1)->expr_id() && second->expr_id()==output.at(0)->expr_id() &&
+            first->expr_id()!=output.at(2)->expr_id(),"ORDER keys use actual direct projection identity, never matching labels");
+        check(sort->order().at(0)->direction().is_ascending()==!descending &&
+            sort->order().at(0)->null_ordering().is_nulls_first()==nulls_first &&
+            sort->order().at(1)->direction().is_ascending()==descending &&
+            sort->order().at(1)->null_ordering().is_nulls_first()==!nulls_first,
             "PG explicit per-key direction and NULL ordering survive independently");
         CatalystExpressionCompiler compiler(connection,c::AttributeSeq(output));
         for(const auto &order:sort->order()) {
@@ -426,9 +426,9 @@ void terminal_clauses(d::Connection &connection) {
     const auto ordinary_project=ordinary?planning_cast<const c::Project>(ordinary->child()):execution::PlanningBorrow<const c::Project>{};
     check(ordinary && ordinary_project && ordinary->global() && ordinary->resolved() && ordinary->order().size()==2,
         "ordinary ORDER BY is global Sort(Project) without an invented Limit or Offset");
-    const auto ordinary_key=planning_cast<const c::AttributeReference>(ordinary->order()[0]->child());
-    check(ordinary_key && ordinary_key->expr_id()==ordinary_project->output()[1]->expr_id() &&
-        ordinary->order()[0]->native_binding() && ordinary->order()[0]->binding_matches_input(),
+    const auto ordinary_key=planning_cast<const c::AttributeReference>(ordinary->order().at(0)->child());
+    check(ordinary_key && ordinary_key->expr_id()==ordinary_project->output().at(1)->expr_id() &&
+        ordinary->order().at(0)->native_binding() && ordinary->order().at(0)->binding_matches_input(),
         "ordinary ORDER BY retains the actual projected key identity and native binding");
     auto hidden=query;test::query_outputs(hidden,{{"payload",value}});hidden.native_blocks[0].order={{key,false,false}};
     check(bool(build_catalyst_query(connection,hidden)),"positive LIMIT accepts a direct hidden sort key");
@@ -486,14 +486,14 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
         const auto plan=admitted(query);
         const auto project=planning_cast<const c::Project>(plan);
         const auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
-        check(alias && plan->output().size()==2 && plan->output()[1]->data_type()==d::LogicalType::BIGINT &&
-            !plan->output()[1]->nullable(),"series ordinal is an independent non-NULL BIGINT field");
+        check(alias && plan->output().size()==2 && plan->output().at(1)->data_type()==d::LogicalType::BIGINT &&
+            !plan->output().at(1)->nullable(),"series ordinal is an independent non-NULL BIGINT field");
         const d::LogicalType type=item.type==TypeKind::Integer?d::LogicalType::INTEGER:d::LogicalType::BIGINT;
         const auto sql_number=[](int64_t value) {return "CAST('"+std::to_string(value)+"' AS BIGINT)";};
         auto reference=connection.Query("SELECT CAST(v AS "+type.ToString()+"),o FROM generate_series("+
             sql_number(item.start)+","+sql_number(item.end)+","+sql_number(item.step)+
             ") WITH ORDINALITY AS s(v,o) ORDER BY o");
-        check(!reference->HasError(),"independent native ordinal series must bind");
+        check(reference && !reference->HasError(),"independent native ordinal series must bind");
         const auto rows=reference->Fetch();
         const auto generated=planning_cast<const c::Project>(alias->child());
         if(!rows || !rows->size()) {
@@ -507,13 +507,13 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
             "ordinal Range counts the complete source independently of value direction");
         const auto value=planning_cast<const c::Alias>(generated->project_list()[0])->child();
         const auto ordinal=planning_cast<const c::Alias>(generated->project_list()[1])->child();
-        check(ordinal->fast_equals(*range->output()[0]),"ordinal output keeps the actual global Range field identity");
+        check(ordinal->fast_equals(*range->output().at(0)),"ordinal output keeps the actual global Range field identity");
         // Substitute only test copies at known ordinal values. This checks the
         // constructed native scalar calculation, not execution of the LP/PP.
         for(d::idx_t row=0;row<rows->size();++row) {
             auto scalar=value->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
                 const auto field=planning_cast<const c::AttributeReference>(node);
-                if(field && field->expr_id()==range->output()[0]->expr_id())
+                if(field && field->expr_id()==range->output().at(0)->expr_id())
                     return c::NodeFactory<c::Literal>::make(access,rows->GetValue(1,row));
                 return {};
             });
@@ -555,6 +555,7 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
             tail && tail->data() && tail->data()->row_count()==1 && combined->max_rows()==INT64_MAX,
             "maximum ordinal is appended as one real final row without overflowing a Range end");
         const auto data=native_local_relation_data(*tail->data());
+        check(static_cast<bool>(data), "ordinal tail retains native relation data");
         data->for_each_chunk([&](const d::DataChunk &chunk) {
             check(chunk.size()==1 && chunk.GetValue(0,0).GetValue<int64_t>()==(descending?1:INT64_MAX) &&
                 chunk.GetValue(1,0).GetValue<int64_t>()==INT64_MAX,"ordinal tail contains the exact value and global position");
@@ -576,9 +577,9 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
     });
     check(deferred_count==1,"zero-step FROM retains its actual Generate");
     invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].nullable=true;
-    rejects([&]{build_catalyst_query(owner,invalid);},"");
+    rejects([&]{build_catalyst_query(owner,invalid);},"native generator ordinality schema");
     invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].type={TypeKind::Integer};
-    rejects([&]{build_catalyst_query(owner,invalid);},"");
+    rejects([&]{build_catalyst_query(owner,invalid);},"native generator ordinality schema");
     auto repeated=ordinal_series_query(TypeKind::Integer,1,2,1);auto &block=repeated.native_blocks[0];
     auto second=block.inputs[0];second.alias="again";block.inputs.push_back(second);
     BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
@@ -704,8 +705,8 @@ void expression_slice_counts(d::Connection &connection) {
     // Independent native SQL, not execution of the constructed LP.
     for(const auto &item:std::vector<std::pair<std::string,int64_t>>{{"LIMIT (2+1)::BIGINT OFFSET (1+1)::BIGINT",3},{"LIMIT NULL::BIGINT OFFSET NULL::BIGINT",8},{"LIMIT (SELECT 2::BIGINT)",2}}) {
         auto result=connection.Query("SELECT count(*) FROM (SELECT * FROM range(8) "+item.first+") q");
-        check(!result->HasError(),"independent native expression slice SQL binds");const auto rows=result->Fetch();
-        check(rows && rows->GetValue(0,0)==d::Value::BIGINT(item.second),"native count NULL/offset/subquery semantics retain the reference row domain");
+        check(result && !result->HasError(),"independent native expression slice SQL binds");const auto rows=result->Fetch();
+        check(rows && rows->size()==1 && rows->ColumnCount()==1 && rows->GetValue(0,0)==d::Value::BIGINT(item.second),"native count NULL/offset/subquery semantics retain the reference row domain");
     }
 }
 void sample_lp_ingress(d::Connection &connection) {
@@ -727,14 +728,24 @@ void sample_lp_ingress(d::Connection &connection) {
     BoundExpression division{ExpressionKind::Divide,{TypeKind::Integer},false};
     division.children={integer_expression(1),integer_expression(2)}; // Original PG integer hint is not the native division domain.
     const auto fractional=build_readable_query(connection,test::sample_query_fixture(std::make_shared<const BoundExpression>(division)));
-    fractional->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node))check(sample->fraction()==0.005,"sampling controls use native division rather than PG integer truncation");});
+    size_t fractional_samples=0;
+    fractional->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node)){
+        ++fractional_samples;
+        check(sample->fraction()==0.005,"sampling controls use native division rather than PG integer truncation");
+    }});
+    check(fractional_samples==1,"fractional sampling retains one actual Sample");
     BoundExpression large_seed{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};large_seed.name="9223372036854775808";
     const auto large=build_readable_query(connection,test::sample_query_fixture(integer_expression(25),cast_expression(std::make_shared<const BoundExpression>(large_seed),{TypeKind::Decimal,20,0})));
-    large->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node))check(sample->seed()==INT64_MIN,"unsigned native seed bits survive the standard signed seed field");});
+    size_t large_seed_samples=0;
+    large->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node)){
+        ++large_seed_samples;
+        check(sample->seed()==INT64_MIN,"unsigned native seed bits survive the standard signed seed field");
+    }});
+    check(large_seed_samples==1,"large-seed sampling retains one actual Sample");
     for(const auto &control:{integer_expression(-1),integer_expression(101),null_expression({TypeKind::BigInt})})
         rejects([&]{build_readable_query(connection,test::sample_query_fixture(control));},"sampling percentage");
     rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),null_expression({TypeKind::BigInt})));},"sampling seed");
-    rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),integer_expression(-1)));},"");
+    rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),integer_expression(-1)));},"out of range for the destination type");
     const auto plan=build_readable_query(connection,test::sample_query_fixture(integer_expression(25),{}));
     size_t samples=0;plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node)){++samples;check(sample->seed()>=0,"DuckDB default 32-bit seed belongs to the actual LP");}});
     check(samples==1,"unseeded descriptor still produces one actual standard Sample");
@@ -758,16 +769,16 @@ void recursive_cte_lp_ingress(d::Connection &connection) {
             "recursive CTE definition and standard loop share one actual identity");
         check(uses.size()==size_t(repeated?2:1) && refs.size()==size_t(distinct?2:1) && !loop->limit(),"one symbolic previous-round input and optional accumulated history retain an unlimited loop");
         size_t previous=0,history=0;for(const auto &ref:refs) {
-            check(ref->loop_id()==loop->id() && ref->children().empty() && ref->output()[0]->nullable() && ref->output()[0]->data_type()==loop->anchor()->output()[0]->data_type(),
+            check(ref->loop_id()==loop->id() && ref->children().empty() && ref->output().at(0)->nullable() && ref->output().at(0)->data_type()==loop->anchor()->output().at(0)->data_type(),
                 "working references retain the native anchor type and conservative later-round NULL domain");
             previous+=!ref->accumulated();history+=ref->accumulated();
-            check(ref->output()[0]->expr_id()!=loop->anchor()->output()[0]->expr_id(),"work table occurrence fields are independent from the seed's producer");
+            check(ref->output().at(0)->expr_id()!=loop->anchor()->output().at(0)->expr_id(),"work table occurrence fields are independent from the seed's producer");
         }
         check(previous==1 && history==size_t(distinct),"DISTINCT recursion subtracts accumulated history, not only the final output");
         check(bool(planning_cast<const c::Distinct>(loop->anchor()))==distinct && bool(planning_cast<const c::Except>(loop->recursion()))==distinct,
             "UNION ALL preserves anchor/term while UNION DISTINCT uses standard Distinct plus Except");
         for(const auto &use:uses)check(use->cte_id()==definition->id() && !use->recursive(),"external references share one recursive definition rather than masquerading as work-table refs");
-        if(repeated)check(uses[0]->output()[0]->expr_id()!=uses[1]->output()[0]->expr_id(),"repeated CTE occurrences export independent fields");
+        if(repeated)check(uses.at(0)->output().at(0)->expr_id()!=uses.at(1)->output().at(0)->expr_id(),"repeated CTE occurrences export independent fields");
         const auto clone=planning_cast<const c::UnionLoop>(loop->with_new_children({loop->anchor(),loop->recursion()}));
         check(clone && clone->id()==loop->id() && clone->fast_equals(*loop),"standard loop cloning preserves its identity and children");
         rejects([&]{validate_native_analyzer_read_plan(connection,plan);},"CTE requires a resolved nonrecursive batch definition");
@@ -775,12 +786,12 @@ void recursive_cte_lp_ingress(d::Connection &connection) {
     }
     const auto narrowed=build_readable_query(connection,test::recursive_integer_division_fixture());size_t term_casts=0;
     narrowed->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto loop=planning_cast<const c::UnionLoop>(node)){
-        check(loop->anchor()->output()[0]->data_type()==d::LogicalType::INTEGER,"recursive anchor retains its own INTEGER domain");
+        check(loop->anchor()->output().at(0)->data_type()==d::LogicalType::INTEGER,"recursive anchor retains its own INTEGER domain");
         loop->recursion()->foreach([&](const c::LogicalPlan::Ptr &term){for(const auto &expression:term->expressions())expression->foreach([&](const c::Expression::Ptr &value){
             if(const auto cast=planning_cast<const c::Cast>(value);cast && cast->data_type()==d::LogicalType::INTEGER && cast->child()->data_type()==d::LogicalType::DOUBLE)++term_casts;
         });});
     }});
-    check(term_casts==1 && narrowed->output()[0]->data_type()==d::LogicalType::INTEGER,"a real native Cast returns the DOUBLE recursive result to the INTEGER anchor domain");
+    check(term_casts==1 && narrowed->output().at(0)->data_type()==d::LogicalType::INTEGER,"a real native Cast returns the DOUBLE recursive result to the INTEGER anchor domain");
     // Provisional PG integer division is native DOUBLE. The computed anchor,
     // not a two-sided common type or PG schema hint, owns the work-table type.
     auto native=test::recursive_query_fixture();auto &blocks=native.native_blocks;
@@ -794,8 +805,8 @@ void recursive_cte_lp_ingress(d::Connection &connection) {
     blocks[3].projections[0].expression=cast_expression(bind_column(1,"a",blocks[3].inputs[0].schema,"n"),{TypeKind::Double});
     const auto plan=build_readable_query(connection,native);size_t refs=0;
     plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto ref=planning_cast<const c::UnionLoopRef>(node)){
-        ++refs;check(ref->output()[0]->data_type()==d::LogicalType::DOUBLE,"work table uses the actual native DOUBLE anchor");}});
-    check(refs==1 && plan->output()[0]->data_type()==d::LogicalType::DOUBLE,"recursive native type survives the final public interface");
+        ++refs;check(ref->output().at(0)->data_type()==d::LogicalType::DOUBLE,"work table uses the actual native DOUBLE anchor");}});
+    check(refs==1 && plan->output().at(0)->data_type()==d::LogicalType::DOUBLE,"recursive native type survives the final public interface");
 }
 void materialized_cte_lp_ingress(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
@@ -812,14 +823,14 @@ void materialized_cte_lp_ingress(d::Connection &connection) {
     auto root=use_twice(1,body.output_schema);query.native_blocks={body,root};query.native_root=2;
     const auto plan=build_catalyst_query(connection,query);
     const auto with=planning_cast<const c::WithCTE>(plan);
-    check(with && with->resolved() && with->cte_defs().size()==1 && with->cte_defs()[0]->materialized(),
+    check(with && with->resolved() && with->cte_defs().size()==1 && with->cte_defs().at(0)->materialized(),
         "one lexical owner retains one standard fenced CTE definition");
     std::vector<execution::PlanningBorrow<const c::CTERelationRef>> refs;
     with->plan()->foreach([&](const c::LogicalPlan::Ptr &node) {
         if(const auto reference=planning_cast<const c::CTERelationRef>(node))refs.push_back(reference);
     });
-    check(refs.size()==2 && refs[0]->cte_id()==with->cte_defs()[0]->id() && refs[1]->cte_id()==refs[0]->cte_id() &&
-        refs[0]->output()[0]->expr_id()!=refs[1]->output()[0]->expr_id(),
+    check(refs.size()==2 && refs.at(0)->cte_id()==with->cte_defs().at(0)->id() && refs.at(1)->cte_id()==refs.at(0)->cte_id() &&
+        refs.at(0)->output().at(0)->expr_id()!=refs.at(1)->output().at(0)->expr_id(),
         "CTE uses share definition identity while keeping independent output identities");
     check(c::NodeFactory<c::InlineCTE>::make(access,true)->apply(plan)->fast_equals(*plan),
         "forced optional inlining cannot erase a PG materialized definition");
@@ -831,7 +842,7 @@ void materialized_cte_lp_ingress(d::Connection &connection) {
     const auto ordinary_query=decode_native_composition(encode_native_composition(unfenced));
     const auto ordinary_plan=build_catalyst_query(connection,ordinary_query);
     const auto ordinary=planning_cast<const c::WithCTE>(ordinary_plan);
-    check(ordinary && ordinary->cte_defs().size()==1 && !ordinary->cte_defs()[0]->materialized(),
+    check(ordinary && ordinary->cte_defs().size()==1 && !ordinary->cte_defs().at(0)->materialized(),
         "ordinary CTE survives the wire and reaches Catalyst without a materialization fence");
     check(!c::NodeFactory<c::InlineCTE>::make(access)->apply(ordinary_plan)->exists([](const auto &node) {
         return bool(planning_cast<const c::CTERelationRef>(node));
@@ -875,8 +886,8 @@ void selection_lp_ingress(d::Connection &connection) {
         if(const auto window=planning_cast<const c::Window>(node)) {
             ++partitions;check(window->partition_spec().size()==1 && window->order_spec().size()==2,
                 "DISTINCT ON uses a standard partitioned first-row Window");
-            check(window->order_spec()[0]->null_ordering().is_nulls_first()==false && !window->order_spec()[1]->is_ascending() &&
-                window->order_spec()[1]->null_ordering().is_nulls_first(),"selection keeps direction and explicit NULL order");
+            check(window->order_spec().at(0)->null_ordering().is_nulls_first()==false && !window->order_spec().at(1)->is_ascending() &&
+                window->order_spec().at(1)->null_ordering().is_nulls_first(),"selection keeps direction and explicit NULL order");
         }
         if(const auto projected=planning_cast<const c::Project>(node))if(node!=plan)
             for(const auto &expression:projected->expressions())expression->foreach([&](const c::Expression::Ptr &child) {
@@ -965,15 +976,15 @@ void arithmetic_terminal_order(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
         const auto public_project=planning_cast<const c::Project>(plan);
         const auto sort=public_project?planning_cast<const c::Sort>(public_project->child()):planning_cast<const c::Sort>(plan);
-        check(sort && c::is_bound_bigint_column_offset(*sort->order()[0]->child()) &&
-            sort->order()[0]->direction().is_ascending()==false && sort->order()[0]->null_ordering().is_nulls_first() &&
+        check(sort && c::is_bound_bigint_column_offset(*sort->order().at(0)->child()) &&
+            sort->order().at(0)->direction().is_ascending()==false && sort->order().at(0)->null_ordering().is_nulls_first() &&
             plan->output().size()==1,"logical sort retains checked expression and public schema");
         if(int4) {
             auto invalid=std::make_shared<BoundExpression>(*arithmetic);
             auto literal=std::make_shared<BoundExpression>(*invalid->children[1]);
             literal->integer=std::numeric_limits<int64_t>::max();invalid->children[1]=literal;
             auto bad=query;bad.native_blocks[0].order[0].expression=invalid;
-            rejects([&]{build_readable_query(connection,bad);},"");
+            rejects([&]{build_readable_query(connection,bad);},"out of range");
         }
         auto bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(1));
         check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
@@ -1012,17 +1023,17 @@ void arithmetic_project(d::Connection &connection) {
             check(input && input->output().size()==size_t(order_shape==1?3:4),
                 "projected arithmetic binds its real slot; a different hidden expression retains its source");
             if(order_shape==1) {
-                const auto attribute=planning_cast<const c::AttributeReference>(sort->order()[0]->child());
-                check(attribute && attribute->expr_id()==input->output()[0]->expr_id() &&
-                    attribute->expr_id()!=input->output()[2]->expr_id(),
+                const auto attribute=planning_cast<const c::AttributeReference>(sort->order().at(0)->child());
+                check(attribute && attribute->expr_id()==input->output().at(0)->expr_id() &&
+                    attribute->expr_id()!=input->output().at(2)->expr_id(),
                     "ORDER BY computed alias uses the first actual computed output identity");
-            } else check(c::is_bound_bigint_column_offset(*sort->order()[0]->child()),
+            } else check(c::is_bound_bigint_column_offset(*sort->order().at(0)->child()),
                 "different constants must not match the visible computed alias");
         }
         const auto output=plan->output();
-        check(output.size()==3 && output[0]->name()=="v" && output[1]->name()=="k" &&
-            output[0]->expr_id()!=output[2]->expr_id() && output[0]->nullable() &&
-            output[0]->data_type()==d::LogicalType::BIGINT,"computed Project preserves public aliases/types/NULLs");
+        check(output.size()==3 && output.at(0)->name()=="v" && output.at(1)->name()=="k" &&
+            output.at(0)->expr_id()!=output.at(2)->expr_id() && output.at(0)->nullable() &&
+            output.at(0)->data_type()==d::LogicalType::BIGINT,"computed Project preserves public aliases/types/NULLs");
         if(!order_shape && !limited && !int4) {
             const auto project=planning_cast<const c::Project>(plan);
             const auto alias=planning_cast<const c::Alias>(project->project_list()[0]);
@@ -1089,15 +1100,16 @@ void arithmetic_filter(d::Connection &connection) {
         }
         CatalystExpressionCompiler protected_compiler(connection,c::AttributeSeq(filter->child()->output()),true);
         const auto protected_condition=protected_compiler.compile(condition);
-        check(d::ExpressionBarrier::Contains(*protected_condition),
+        check(protected_condition && d::ExpressionBarrier::Contains(*protected_condition),
             "WHERE checked arithmetic must retain its native error barrier before local optimization");
         if(std::string(op)==">" && !reversed && !int4) {
             const auto snapshot=snapshot_native_expression(connection,*protected_condition);
             const auto restored=restore_native_expression(connection,snapshot);
-            check(d::ExpressionBarrier::Contains(*restored) && restored->GetReturnType()==d::LogicalType::BOOLEAN,
+            check(restored && d::ExpressionBarrier::Contains(*restored) && restored->GetReturnType()==d::LogicalType::BOOLEAN,
                 "native expression serialization must preserve checked WHERE barriers and result type");
             CatalystExpressionCompiler ordinary(connection,c::AttributeSeq(filter->child()->output()));
-            check(d::ExpressionBarrier::Contains(*ordinary.compile(condition)),
+            const auto ordinary_condition=ordinary.compile(condition);
+            check(ordinary_condition && d::ExpressionBarrier::Contains(*ordinary_condition),
                 "value-position comparisons also retain checked operands against native constant movement");
         }
         auto invalid=std::make_shared<BoundExpression>(*comparison);
@@ -1108,7 +1120,7 @@ void arithmetic_filter(d::Connection &connection) {
             auto outside=std::make_shared<BoundExpression>(*threshold);outside->integer=std::numeric_limits<int64_t>::max();
             invalid=std::make_shared<BoundExpression>(*comparison);invalid->children[reversed?0:1]=outside;
             bad=query;bad.native_blocks[0].filter=invalid;
-            rejects([&]{build_readable_query(connection,bad);},"");
+            rejects([&]{build_readable_query(connection,bad);},"out of range");
         }
         for(bool disjunction:{false,true}) {
             auto combined=std::make_shared<BoundExpression>(BoundExpression{disjunction?ExpressionKind::Or:ExpressionKind::And,
@@ -1127,7 +1139,7 @@ void arithmetic_filter(d::Connection &connection) {
         // Raw arithmetic is not a Boolean predicate. IS NULL uses the same
         // bound arithmetic definition and preserves its error domain.
         bad=query;bad.native_blocks[0].filter=offset;
-        rejects([&]{build_readable_query(connection,bad);},"");
+        rejects([&]{build_readable_query(connection,bad);},"native filter type");
         bad=query;bad.native_blocks[0].filter=std::make_shared<BoundExpression>(BoundExpression{
             ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{offset}});
         check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
@@ -1159,7 +1171,8 @@ void typed_scalar_closure(d::Connection &connection) {
         check(arithmetic && arithmetic->binding_matches_input() && arithmetic->data_type()==d::LogicalType::INTEGER,
             "nested arithmetic retains native INTEGER signatures instead of forced BIGINT offsets");
         CatalystExpressionCompiler compiler(connection,c::AttributeSeq(filter->child()->output()),true);
-        check(d::ExpressionBarrier::Contains(*compiler.compile(filter->condition())),
+        const auto native_condition=compiler.compile(filter->condition());
+        check(native_condition && d::ExpressionBarrier::Contains(*native_condition),
             "general checked arithmetic remains protected in the WHERE candidate domain");
         auto ordered=input;ordered.native_blocks[0].filter={};
         test::query_outputs(ordered,{{"visible",j}});
@@ -1168,7 +1181,7 @@ void typed_scalar_closure(d::Connection &connection) {
         auto sort=planning_cast<const c::Sort>(result->child());
         auto evaluated=sort?planning_cast<const c::Project>(sort->child()):execution::PlanningBorrow<const c::Project>{};
         check(evaluated && evaluated->project_list().size()==2 &&
-            sort->order()[0]->child()->fast_equals(*sort->order()[1]->child()) && result->output().size()==1,
+            sort->order().at(0)->child()->fast_equals(*sort->order().at(1)->child()) && result->output().size()==1,
             "repeated hidden computed ordering evaluates one key slot and restores the public schema");
     }
     for (const auto kind : {ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}) {
@@ -1191,13 +1204,15 @@ void typed_scalar_closure(d::Connection &connection) {
     auto invalid=literals;test::query_outputs(invalid,{{"wrong",constant(ExpressionKind::DateLiteral,{TypeKind::Integer},"1")}});
     rejects([&]{build_readable_query(connection,invalid);},"unsupported native composition expression");
     invalid=literals;test::query_outputs(invalid,{{"overflow",constant(ExpressionKind::DecimalLiteral,{TypeKind::Decimal,2,1},"123.4")}});
-    rejects([&]{build_readable_query(connection,invalid);},"");
+    rejects([&]{build_readable_query(connection,invalid);},"Could not convert");
     auto integral=query;test::query_outputs(integral,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Integer},i,j)}});
     check(admitted_scalar_query(connection,integral)->resolved(),"bounded integral division retains its checked output Cast");
     auto unqualified=query;test::query_outputs(unqualified,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Double},floating,floating)}});
     check(admitted_scalar_query(connection,unqualified)->resolved(),"DOUBLE division binds the default native IEEE settings");
     d::DuckDB qualified_database(nullptr);d::Connection qualified(qualified_database);
-    auto config=qualified.Query("SET ieee_floating_point_ops=false");if(config->HasError())config->ThrowError();
+    auto config=qualified.Query("SET ieee_floating_point_ops=false");
+    check(static_cast<bool>(config),"native IEEE setting returns a result");
+    if(config->HasError())config->ThrowError();
     check(admitted_scalar_query(qualified,unqualified)->resolved(),"DOUBLE division also binds explicit non-IEEE native settings");
 }
 void arithmetic_filter_scope(d::Connection &connection) {
@@ -1218,7 +1233,7 @@ void arithmetic_sort_preparation(d::Connection &connection) {
     namespace e=lemo::execution;
     auto range=planning_node<c::Range>(0,10,1,4);
     auto scan=planning_node<e::RangeExec>(range);scan->set_logical_link(range);
-    const auto attribute=scan->output()[0];
+    const auto attribute=scan->output().at(0);
     auto filtered=planning_node<e::FilterExec>(planning_node<c::IsNotNull>(attribute),scan);
     auto expression=bind_native_binary_arithmetic(connection,planning_node<c::Add>(attribute,planning_node<c::Literal>(d::Value::BIGINT(1))));
     auto order=planning_node<c::SortOrder>(expression,c::SortDirection::descending(),c::NullOrdering::nulls_last());
@@ -1237,11 +1252,11 @@ void arithmetic_sort_preparation(d::Connection &connection) {
             check(bool(exchange),"global expression Sort still requires a Range Exchange");input=exchange->child();
         }
         auto keys=planning_cast<const e::ProjectExec>(input);
-        auto alias=keys?planning_cast<const c::Alias>(keys->project_list().back()):e::PlanningBorrow<const c::Alias>{};
+        auto alias=keys && !keys->project_list().empty()?planning_cast<const c::Alias>(keys->project_list().back()):e::PlanningBorrow<const c::Alias>{};
         check(public_project && sorted && keys && alias && keys->child()==filtered &&
             alias->child()->fast_equals(*expression) && keys->output().size()==2 &&
             prepared->output()==sort->output() && sorted->test_spill_frequency()==9 &&
-            sorted->sort_order()[0]->child()->fast_equals(*alias->to_attribute()),
+            sorted->sort_order().at(0)->child()->fast_equals(*alias->to_attribute()),
             "mandatory key slots follow Filter, retain checked arithmetic and restore public output");
         auto again=e::prepare_native_batch_plan(prepared,options);
         check(again->fast_equals(*prepared),"sort key preparation is idempotent");
@@ -1252,7 +1267,7 @@ void arithmetic_sort_preparation(d::Connection &connection) {
     auto keys=prepared?planning_cast<const e::ProjectExec>(prepared->child()):e::PlanningBorrow<const e::ProjectExec>{};
     check(keys && keys->child()==filtered && keys->output().size()==2 && prepared->output()==topk->output() &&
         prepared->limit()==7 && prepared->offset()==2 &&
-        bool(planning_cast<const c::AttributeReference>(prepared->sort_order()[0]->child())),
+        bool(planning_cast<const c::AttributeReference>(prepared->sort_order().at(0)->child())),
         "TopK keeps internal keys in candidates and its original final projection/offset");
 }
 void hidden_terminal_order(d::Connection &connection) {
@@ -1277,23 +1292,23 @@ void hidden_terminal_order(d::Connection &connection) {
         const size_t visible=shape==2?2:1,missing=shape==1 || shape==2?2:1;
         check(output.size()==visible && input.size()==visible+missing,
             "only distinct missing identities are appended, repeated keys do not duplicate columns");
-        for(size_t i=0;i<visible;++i)check(output[i]->fast_equals(*input[i]) &&
+        for(size_t i=0;i<visible;++i)check(output.at(i)->fast_equals(*input.at(i)) &&
             planning_cast<const c::AttributeReference>(final->project_list()[i]),
             "final projection restores exact public ExprId, name, type and nullability");
-        if(shape==2)check(output[0]->name()=="k" && output[0]->expr_id()!=output[1]->expr_id(),
+        if(shape==2)check(output.at(0)->name()=="k" && output.at(0)->expr_id()!=output.at(1)->expr_id(),
             "misleading labels and repeated public values preserve independent output identities");
         const auto source=expanded->child()->output();
         CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
         for(size_t i=0;i<sort->order().size();++i) {
-            const auto reference=planning_cast<const c::AttributeReference>(sort->order()[i]->child());
-            const auto expected=i==1?(shape==0?input[0]:source[1]):(shape==3?input[0]:source[0]);
+            const auto reference=planning_cast<const c::AttributeReference>(sort->order().at(i)->child());
+            const auto expected=i==1?(shape==0?input.at(0):source.at(1)):(shape==3?input.at(0):source.at(0));
             check(reference && reference->expr_id()==expected->expr_id() &&
-                sort->order()[i]->native_binding() && sort->order()[i]->binding_matches_input(),
+                sort->order().at(i)->native_binding() && sort->order().at(i)->binding_matches_input(),
                 "mixed hidden/visible keys bind to actual expanded slots, never output labels");
-            check(sort->order()[i]->direction().is_ascending()==(i==1?descending:!descending) &&
-                sort->order()[i]->null_ordering().is_nulls_first()==(i==1?!nulls_first:nulls_first),
+            check(sort->order().at(i)->direction().is_ascending()==(i==1?descending:!descending) &&
+                sort->order().at(i)->null_ordering().is_nulls_first()==(i==1?!nulls_first:nulls_first),
                 "each hidden and visible key retains independent direction and NULL order");
-            (void)compiler.compile_order(*sort->order()[i]);
+            (void)compiler.compile_order(*sort->order().at(i));
         }
         validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
         for(uint64_t skip:{uint64_t{0},uint64_t{3}}) {
@@ -1353,8 +1368,8 @@ void joins(d::Connection &connection) {
         test::query_outputs(query,{{"lhs",lhs},{"rhs",rhs}});
         auto plan=planning_cast<const c::Project>(build_catalyst_query(connection,query));auto join=planning_cast<const c::Join>(plan->child());
         check(join && join->resolved() && join->duplicate_resolved(),"actual permanent Join with distinct source occurrence IDs");
-        check(plan->output()[0]->nullable()==(kind==NativeJoinKind::Right || kind==NativeJoinKind::Full) && plan->output()[1]->nullable()==(kind==NativeJoinKind::Left || kind==NativeJoinKind::Full),"outer join extension comes from permanent Join outputs, not prejoin PG nullable field");
-        check(join->left()->output()[0]->expr_id()!=join->right()->output()[0]->expr_id(),"equal schemas never merge input identities");
+        check(plan->output().at(0)->nullable()==(kind==NativeJoinKind::Right || kind==NativeJoinKind::Full) && plan->output().at(1)->nullable()==(kind==NativeJoinKind::Left || kind==NativeJoinKind::Full),"outer join extension comes from permanent Join outputs, not prejoin PG nullable field");
+        check(join->left()->output().at(0)->expr_id()!=join->right()->output().at(0)->expr_id(),"equal schemas never merge input identities");
     }
     auto self=test::join_query_fixture(tables,"left","right");self.relational->relations.pop_back();self.native_blocks[0].inputs[1].source=1;
     test::query_outputs(self,{{"left_key",test::query_column(self,1,"k")},{"right_key",test::query_column(self,2,"k")}});
@@ -1362,7 +1377,7 @@ void joins(d::Connection &connection) {
     auto lhs_alias=planning_cast<const c::SubqueryAlias>(join->left()),rhs_alias=planning_cast<const c::SubqueryAlias>(join->right());
     auto lhs_scan=planning_cast<const c::DataSourceV2Relation>(lhs_alias->child()),rhs_scan=planning_cast<const c::DataSourceV2Relation>(rhs_alias->child());
     auto lhs_table=planning_cast<const NativeQueryTable>(lhs_scan->table()),rhs_table=planning_cast<const NativeQueryTable>(rhs_scan->table());
-    check(lhs_table->relation().id==rhs_table->relation().id && lhs_alias->output()[0]->expr_id()!=rhs_alias->output()[0]->expr_id(),"same global source used twice still has distinct local occurrence identities");
+    check(lhs_table->relation().id==rhs_table->relation().id && lhs_alias->output().at(0)->expr_id()!=rhs_alias->output().at(0)->expr_id(),"same global source used twice still has distinct local occurrence identities");
 }
 // PG buildMergedJoinVar/flatten_join_alias_vars produce these owned shapes.
 // This exercises their LP consumption, not the PG parser or alias flattener.
@@ -1394,10 +1409,10 @@ void merged_join_columns(d::Connection &connection) {
         const auto wire=encode_native_query(query);query=decode_native_query(wire);check(encode_native_query(query)==wire,"merged Join columns survive the owned codec");
         const auto plan=admitted_scalar_query(connection,query);validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);
         const auto project=planning_cast<const c::Project>(plan);const auto join=planning_cast<const c::Join>(project->child());
-        check(join && join->duplicate_resolved() && project->output().size()==3 && project->output()[1]->name()=="left_v" &&
-            project->output()[2]->name()=="right_v" && project->output()[1]->expr_id()!=project->output()[2]->expr_id(),"merged key and same-named source payloads preserve output positions and identities");
+        check(join && join->duplicate_resolved() && project->output().size()==3 && project->output().at(1)->name()=="left_v" &&
+            project->output().at(2)->name()=="right_v" && project->output().at(1)->expr_id()!=project->output().at(2)->expr_id(),"merged key and same-named source payloads preserve output positions and identities");
         const auto output=join->output();
-        for(size_t i=0;i<output.size();++i)check(output[i]->nullable()==(i<2?
+        for(size_t i=0;i<output.size();++i)check(output.at(i)->nullable()==(i<2?
             kind==NativeJoinKind::Right || kind==NativeJoinKind::Full:kind==NativeJoinKind::Left || kind==NativeJoinKind::Full),"outer extension belongs to actual Join output fields");
         const auto merged=planning_cast<const c::Alias>(project->project_list()[0])->child();
         check(merged->data_type()==d::LogicalType::BIGINT,"merged key retains its real common type");
@@ -1406,9 +1421,10 @@ void merged_join_columns(d::Connection &connection) {
             const auto left_cast=planning_cast<const c::Cast>(coalesce->children()[0]);
             const auto left_key=left_cast?planning_cast<const c::AttributeReference>(left_cast->child()):execution::PlanningBorrow<const c::AttributeReference>{};
             const auto right_key=planning_cast<const c::AttributeReference>(coalesce->children()[1]);
-            check(left_key && right_key && left_key->nullable() && right_key->nullable() && left_key->expr_id()==output[0]->expr_id() &&
-                right_key->expr_id()==output[2]->expr_id(),"FULL merged key uses null-extended actual fields rather than base schema facts");
-            check(CatalystExpressionCompiler(connection,c::AttributeSeq(output)).compile(coalesce)->GetReturnType()==d::LogicalType::BIGINT,"merged key compiles against both actual Join fields");
+            check(left_key && right_key && left_key->nullable() && right_key->nullable() && left_key->expr_id()==output.at(0)->expr_id() &&
+                right_key->expr_id()==output.at(2)->expr_id(),"FULL merged key uses null-extended actual fields rather than base schema facts");
+            const auto native_key=CatalystExpressionCompiler(connection,c::AttributeSeq(output)).compile(coalesce);
+            check(native_key && native_key->GetReturnType()==d::LogicalType::BIGINT,"merged key compiles against both actual Join fields");
             auto access=execution::CurrentAccess::get();
             const auto literal=[&](d::Value value) {return c::NodeFactory<c::Literal>::make(access,std::move(value));};
             CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
@@ -1436,7 +1452,7 @@ void merged_join_columns(d::Connection &connection) {
         } else {
             const auto cast=planning_cast<const c::Cast>(merged);
             const auto selected=planning_cast<const c::AttributeReference>(cast?cast->child():merged);
-            check(selected && selected->expr_id()==output[kind==NativeJoinKind::Left?0:2]->expr_id(),"merged key chooses the PG-bound side without rebinding by name");
+            check(selected && selected->expr_id()==output.at(kind==NativeJoinKind::Left?0:2)->expr_id(),"merged key chooses the PG-bound side without rebinding by name");
         }
     }
 }
@@ -1459,7 +1475,7 @@ void aggregates(d::Connection &connection) {
         aggregate->aggregate_expressions().size()==2 && aggregate->child()->node_name()=="Filter",
         "global ingress retains real Aggregate/Filter and both occurrence slots");
     const auto function_at=[](execution::PlanningBorrow<const c::Aggregate> node,size_t slot) {
-        auto alias=planning_cast<const c::Alias>(node->aggregate_expressions()[slot]);
+        auto alias=planning_cast<const c::Alias>(node->aggregate_expressions().at(slot));
         auto expression=planning_cast<const c::AggregateExpression>(alias->child());
         check(bool(expression),"aggregate slot is an actual AggregateExpression");
         return planning_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
@@ -1472,16 +1488,16 @@ void aggregates(d::Connection &connection) {
     auto first=planning_cast<const c::Alias>(project->project_list()[0]);
     auto again=planning_cast<const c::Alias>(project->project_list()[2]);
     check(first->child()->fast_equals(*again->child()) && first->expr_id()!=again->expr_id() &&
-        project->output()[0]->name()=="values" && project->output()[2]->name()=="again",
+        project->output().at(0)->name()=="values" && project->output().at(2)->name()=="again",
         "repeated slots share the actual aggregate identity but public aliases remain distinct");
     auto grouped=query;grouped.native_blocks[0].groups={key};
     test::query_outputs(grouped,{{"group_key",key},{"rows",star}});
     auto grouped_project=planning_cast<const c::Project>(build_readable_query(connection,grouped));
     auto grouped_aggregate=planning_cast<const c::Aggregate>(grouped_project->child());
-    auto group=planning_cast<const c::AttributeReference>(grouped_aggregate->grouping_expressions()[0]);
+    auto group=planning_cast<const c::AttributeReference>(grouped_aggregate->grouping_expressions().at(0));
     auto selected=planning_cast<const c::Alias>(grouped_project->project_list()[0]);
     check(group && selected->child()->references().contains(*group) &&
-        group->expr_id()==grouped_aggregate->child()->output()[0]->expr_id(),
+        group->expr_id()==grouped_aggregate->child()->output().at(0)->expr_id(),
         "group output keeps the actual source occurrence identity");
     auto grouped_star=grouped;grouped_star.native_blocks[0].aggregates.erase(grouped_star.native_blocks[0].aggregates.begin());
     test::query_outputs(grouped_star,{{"rows",count}});
@@ -1501,12 +1517,12 @@ void aggregates(d::Connection &connection) {
     auto compound_project=planning_cast<const c::Project>(build_readable_query(connection,compound));
     auto having=planning_cast<const c::Filter>(compound_project->child());
     auto compound_aggregate=planning_cast<const c::Aggregate>(having->child());
-    auto exported_key=compound_aggregate->output()[0];
+    auto exported_key=compound_aggregate->output().at(0);
     auto selected_key=planning_cast<const c::Alias>(compound_project->project_list()[0]);
     auto selected_not=planning_cast<const c::Alias>(compound_project->project_list()[1]);
     check(compound_aggregate->grouping_expressions().size()==2 &&
         compound_aggregate->aggregate_expressions().size()==3 &&
-        planning_cast<const c::IsNull>(compound_aggregate->grouping_expressions()[0]) &&
+        planning_cast<const c::IsNull>(compound_aggregate->grouping_expressions().at(0)) &&
         selected_key->child()->fast_equals(*exported_key) && having->condition()->fast_equals(*exported_key) &&
         planning_cast<const c::Not>(selected_not->child())->child()->fast_equals(*exported_key),
         "compound keys share one aggregate output across projection, nested expressions and HAVING");
@@ -1515,8 +1531,8 @@ void aggregates(d::Connection &connection) {
     auto extracted=planning_cast<const c::Aggregate>(planning_node<c::PullOutGroupingExpressions>()->apply(compound_aggregate));
     auto grouping_project=planning_cast<const c::Project>(extracted->child());
     check(grouping_project && grouping_project->project_list().size()==compound_aggregate->child()->output().size()+1 &&
-        extracted->grouping_expressions()[0]->fast_equals(*extracted->grouping_expressions()[1]) &&
-        extracted->output()[0]->expr_id()==exported_key->expr_id(),
+        extracted->grouping_expressions().at(0)->fast_equals(*extracted->grouping_expressions().at(1)) &&
+        extracted->output().at(0)->expr_id()==exported_key->expr_id(),
         "source extraction owns one canonical pre-aggregate computation and retains public output identity");
     auto escaped=compound;test::query_outputs(escaped,{{"raw",value},{"rows",star}});
     rejects([&]{build_readable_query(connection,escaped);},"escapes its input scope");
@@ -1547,13 +1563,13 @@ void aggregates(d::Connection &connection) {
     auto sum_project=planning_cast<const c::Project>(build_readable_query(connection,sum_query));
     auto native_sum_project=planning_cast<const c::Project>(sum_project->child());
     auto sum_aggregate=planning_cast<const c::Aggregate>(native_sum_project->child());
-    auto sum_alias=planning_cast<const c::Alias>(sum_aggregate->aggregate_expressions()[1]);
+    auto sum_alias=planning_cast<const c::Alias>(sum_aggregate->aggregate_expressions().at(1));
     auto sum_call=planning_cast<const c::AggregateExpression>(sum_alias->child());
     auto public_sum=planning_cast<const c::Alias>(sum_project->project_list()[1]);
     auto export_cast=planning_cast<const c::Cast>(public_sum->child());
     check(sum_call && sum_call->aggregate_function()->data_type()==d::LogicalType::HUGEINT &&
         sum_call->aggregate_function()->children()[0]->data_type()==d::LogicalType::INTEGER &&
-        sum_aggregate->output()[1]->data_type()==d::LogicalType::HUGEINT &&
+        sum_aggregate->output().at(1)->data_type()==d::LogicalType::HUGEINT &&
         export_cast && export_cast->native_binding() && export_cast->child()->data_type()==d::LogicalType::HUGEINT &&
         export_cast->data_type()==d::LogicalType::DECIMAL(38,0),
         "SUM and its slot use DuckDB HUGEINT; only the public projection uses the existing NUMERIC bridge");
@@ -1562,11 +1578,11 @@ void aggregates(d::Connection &connection) {
     auto folded_cast=CatalystExpressionCompiler(connection,c::AttributeSeq(sum_aggregate->child()->output())).bind_cast(
         planning_node<c::Cast>(sum_call,d::LogicalType::DECIMAL(38,0)));
     auto folded=planning_node<c::Aggregate>(sum_aggregate->grouping_expressions(),c::Aggregate::AggregateList{
-        sum_aggregate->aggregate_expressions()[0],planning_node<c::Alias>(folded_cast,"total")},sum_aggregate->child());
+        sum_aggregate->aggregate_expressions().at(0),planning_node<c::Alias>(folded_cast,"total")},sum_aggregate->child());
     validate_native_analyzer_read_plan(connection,folded);
     validate_native_optimizer_read_plan(connection,folded,c::OptimizerReadPhase::Before);
     auto unbound=planning_node<c::Aggregate>(sum_aggregate->grouping_expressions(),c::Aggregate::AggregateList{
-        sum_aggregate->aggregate_expressions()[0],planning_node<c::Alias>(
+        sum_aggregate->aggregate_expressions().at(0),planning_node<c::Alias>(
             planning_node<c::Cast>(sum_call,d::LogicalType::DECIMAL(38,0)),"total")},sum_aggregate->child());
     rejects([&] { validate_native_analyzer_read_plan(connection,unbound); },"analyzed native binding");
     rejects([&] { validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before); },"analyzed native binding");
@@ -1584,7 +1600,7 @@ void aggregates(d::Connection &connection) {
     auto parent_aggregate=planning_cast<const c::Aggregate>(derived_project->child());
     auto parent_call=function_at(parent_aggregate,0);
     check(parent_call && parent_call->children()[0]->data_type()==d::LogicalType::HUGEINT &&
-        parent_aggregate->child()->output()[1]->data_type()==d::LogicalType::HUGEINT &&
+        parent_aggregate->child()->output().at(1)->data_type()==d::LogicalType::HUGEINT &&
         !parent_aggregate->child()->exists([](const auto &node) {
             bool cast=false;for(const auto &expression:node->expressions())
                 cast|=expression->exists([](const auto &child) { return bool(planning_cast<const c::Cast>(child)); });
@@ -1596,13 +1612,13 @@ void aggregates(d::Connection &connection) {
         rejects([&]{build_readable_query(connection,wrong);},"PG output");
     }
     bad=query;bad.native_blocks[0].aggregates[0].function="business.count";
-    rejects([&]{build_readable_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"unsupported native aggregate name/arity");
     bad=query;bad.native_blocks[0].aggregates[0].arguments={integer_expression(1)};
     check(build_readable_query(connection,bad)->resolved(),"COUNT literal preserves its native argument/default contract");
     bad=query;bad.native_blocks[0].aggregates[0].arguments={};
-    rejects([&]{build_readable_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"unsupported native aggregate name/arity");
     bad=query;bad.native_blocks[0].aggregates[1].arguments={value};
-    rejects([&]{build_readable_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"native count_star arguments/distinct");
     bad=query;bad.native_blocks[0].aggregates[0].distinct=true;
     check(build_readable_query(connection,bad)->resolved(),"owned DISTINCT instruction reaches the Spark rewrite/strategy");
     bad=query;bad.native_blocks[0].aggregates[0].filter=block.filter;
@@ -1622,18 +1638,18 @@ void aggregates(d::Connection &connection) {
     auto unused_project=planning_cast<const c::Project>(build_readable_query(connection,unused_value));
     auto unused_aggregate=planning_cast<const c::Aggregate>(unused_project->child());
     check(unused_aggregate && unused_aggregate->aggregate_expressions().size()==2 &&
-        unused_project->references().contains(*unused_aggregate->output()[1]) &&
-        !unused_project->references().contains(*unused_aggregate->output()[0]) &&
+        unused_project->references().contains(*unused_aggregate->output().at(1)) &&
+        !unused_project->references().contains(*unused_aggregate->output().at(0)) &&
         native_count_role(*function_at(unused_aggregate,1))==NativeCountRole::Star,
         "unused value COUNT is not artificially referenced to inhibit default ColumnPruning");
     bad=query;bad.native_blocks[0].inputs.clear();bad.native_blocks[0].joins.clear();bad.native_blocks[0].join_root=0;
-    rejects([&]{build_readable_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"native composition column scope");
     bad=query;bad.native_blocks[0].groups={key,value};
     check(build_readable_query(connection,bad)->resolved(),"Aggregate retains its complete grouping tuple");
     bad=query;test::query_outputs(bad,{{"constant",integer_expression(1)}});
     check(build_readable_query(connection,bad)->resolved(),"unused aggregate instructions do not prevent a legal Project over Aggregate");
     bad=query;bad.native_blocks[0].output_schema[0].name="wrong";
-    rejects([&]{build_readable_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"native projection signature");
     bad=query;auto foreign=std::make_shared<BoundExpression>(*value);foreign->column_id=999;
     bad.native_blocks[0].aggregates[0].arguments={foreign};
     rejects([&]{build_readable_query(connection,bad);},"column");
@@ -1651,7 +1667,7 @@ void aggregates(d::Connection &connection) {
     test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({TypeKind::BigInt},3,false)}});
     auto repeated_project=planning_cast<const c::Project>(build_readable_query(connection,repeated));
     auto repeated_aggregate=planning_cast<const c::Aggregate>(repeated_project->child());
-    check(repeated_aggregate->output()[0]->expr_id()!=repeated_aggregate->output()[2]->expr_id(),
+    check(repeated_aggregate->output().at(0)->expr_id()!=repeated_aggregate->output().at(2)->expr_id(),
         "equal aggregate instructions remain distinct incoming occurrence slots");
 }
 // Deliberately metadata-only scan fixtures: no reader, file discovery or Task.
@@ -1760,9 +1776,9 @@ void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) 
             "self join occurrences own distinct Tables with one fixed source identity");
         check(left->capabilities()==std::set<c::TableCapability>{c::TableCapability::BATCH_READ} &&
             right->capabilities()==left->capabilities(),"only a real read provider advertises batch reads");
-        const auto left_id=join->left()->output()[0]->expr_id(),right_id=join->right()->output()[0]->expr_id();
+        const auto left_id=join->left()->output().at(0)->expr_id(),right_id=join->right()->output().at(0)->expr_id();
         query.relational->relations[0].table="changed_after_ingress";
-        query.relational->relations[0].definition.snapshot->snapshot_id=99;
+        query.relational->relations.at(0).definition.snapshot.value().snapshot_id=99;
         auto first_builder=planning_cast<const FixedReadBuilder>(left->new_scan_builder(options));
         auto second_builder=planning_cast<const FixedReadBuilder>(right->new_scan_builder(options));
         auto repeated_builder=planning_cast<const FixedReadBuilder>(left->new_scan_builder(options));
@@ -1779,7 +1795,7 @@ void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) 
                 fixed.definition.snapshot->metadata_uri=="hdfs://fixed/metadata.json","provider keeps the original fixed snapshot rather than latest");
             check(kept->same_options(i,options),"provider receives identical opaque options with original spelling");
         }
-        check(join->left()->output()[0]->expr_id()==left_id && join->right()->output()[0]->expr_id()==right_id && left_id!=right_id,
+        check(join->left()->output().at(0)->expr_id()==left_id && join->right()->output().at(0)->expr_id()==right_id && left_id!=right_id,
             "read preparation cannot reassign occurrence field identities");
         auto null_provider=NativeQueryTable::ReadBuilder::make(access,std::tuple<>{},
             [](Access &,const std::tuple<> &,const BoundRelation &,const c::CaseInsensitiveStringMap &)->execution::PlanningBorrow<const c::ScanBuilder> { return {}; });
@@ -1793,7 +1809,7 @@ void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) 
     check(ReadTrace::destroyed()==destroyed_before,"returned builders own their required lifetime after the Table is gone");
     host.invoke([&](Access &access) {
         auto result=planning_cast<const FixedReadScan>(access.borrow(first)->build());
-        check(result && result->relation().definition.snapshot->snapshot_id==42 && result->read_schema().fields.size()==schema.size(),
+        check(result && result->relation().definition.snapshot.value().snapshot_id==42 && result->read_schema().fields.size()==schema.size(),
             "scan built after source Table destruction owns its fixed metadata");
         scan=access.export_root(result);
     });
@@ -1848,10 +1864,10 @@ void ranking_window_ingress(d::Connection &connection) {
             const auto ar=planning_cast<const c::AttributeReference>(a->child());
             const auto br=planning_cast<const c::AttributeReference>(b->child());
             check(ar && br && ar->expr_id()==br->expr_id() &&
-                ar->expr_id()==window->window_expressions()[1]->expr_id() && a->expr_id()!=b->expr_id(),
+                ar->expr_id()==window->window_expressions().at(1)->expr_id() && a->expr_id()!=b->expr_id(),
                 "1-based repeated Window slot identity or public Alias identity changed");
-            check(window->order_spec()[0]->direction().is_ascending()==!descending &&
-                window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
+            check(window->order_spec().at(0)->direction().is_ascending()==!descending &&
+                window->order_spec().at(0)->null_ordering().is_nulls_first()==nulls_first,
                 "Window adapter changed resolved ORDER direction or NULL policy");
             for(const auto &named:window->window_expressions()) {
                 const auto alias=planning_cast<const c::Alias>(named);
@@ -1864,7 +1880,7 @@ void ranking_window_ingress(d::Connection &connection) {
                     function && function->binding_matches_input() && function->data_type()==d::LogicalType::BIGINT,
                     "Window adapter did not build the complete canonical native ranking expression");
                 const auto compiled=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(window->child()->output()));
-                check(compiled->GetReturnType()==d::LogicalType::BIGINT,"Window adapter bypassed the private native definition");
+                check(compiled && compiled->GetReturnType()==d::LogicalType::BIGINT,"Window adapter bypassed the private native definition");
             }
             // This is the production application's pre-Session proof, not a
             // probe Analyzer or a promise of later frame/order resolution.
@@ -1873,8 +1889,8 @@ void ranking_window_ingress(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
             check(!plan->analyzed() && !window->analyzed(),"Before proof incorrectly marked its LP analyzed");
         }
-    const auto reject_query=[&](const auto &change) {
-        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},"");
+    const auto reject_query=[&](const auto &change,const char *expected) {
+        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},expected);
     };
     const auto accept_spec=[&](const auto &change) {
         auto changed=query;change(changed);const auto plan=build_catalyst_query(connection,changed,provider);
@@ -1898,17 +1914,17 @@ void ranking_window_ingress(d::Connection &connection) {
     accept_spec([](auto &value){value.native_blocks[0].windows[0].order[0].descending=true;});
     accept_spec([](auto &value){value.native_blocks[0].windows[0].order[0].nulls_first=true;});
     accept_spec([](auto &value){value.native_blocks[0].windows[0].order[0].expression=integer_expression(1);});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].filter=comparison_expression("=",integer_expression(1),integer_expression(1));});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={TypeKind::Double};});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].type={TypeKind::Integer};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].filter=comparison_expression("=",integer_expression(1),integer_expression(1));},"FILTER requires aggregate window");
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={TypeKind::Double};},"native window reference scope/signature");
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].type={TypeKind::Integer};},"native ranking/count return type");
     accept_spec([](auto &bad){bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Groups;});
     accept_spec([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;});
     accept_spec([](auto &bad){bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;});
     accept_spec([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_offset=1;});
     accept_spec([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_expression=integer_expression(1);});
-    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(4)}});});
-    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(0)}});});
+    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(4)}});},"native window reference scope/signature");
+    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(0)}});},"native window reference scope/signature");
     for(unsigned field=0;field<4;++field)reject_query([&](auto &bad){
         auto slot=std::make_shared<BoundExpression>(*window_slot(1));
         if(field==0)slot->relation_id=1;
@@ -1916,16 +1932,16 @@ void ranking_window_ingress(d::Connection &connection) {
         else if(field==2)slot->qualifier="forged";
         else slot->children={integer_expression(1)};
         test::query_outputs(bad,{{"bad",slot}});
-    });
-    reject_query([](auto &bad){auto slot=std::make_shared<BoundExpression>(*window_slot(1));slot->type={TypeKind::Integer};test::query_outputs(bad,{{"bad",slot}});});
-    reject_query([](auto &bad){bad.native_blocks[0].filter=comparison_expression(">",window_slot(1),integer_expression(0));});
-    reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;});
+    },field==3?"native window reference scope/signature":"Catalyst ingress window slot is outside its scope or has forged metadata");
+    reject_query([](auto &bad){auto slot=std::make_shared<BoundExpression>(*window_slot(1));slot->type={TypeKind::Integer};test::query_outputs(bad,{{"bad",slot}});},"native window reference scope/signature");
+    reject_query([](auto &bad){bad.native_blocks[0].filter=comparison_expression(">",window_slot(1),integer_expression(0));},"native window reference scope/signature");
+    reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;},"escapes its input scope");
     // The real Before proof must still reject an invalid typed Window even
     // when a caller bypasses the DTO adapter. Do not weaken it for ingress.
     const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
     const auto window=planning_cast<const c::Window>(project->child());
     const auto original_orders = window->order_spec();
-    const auto original_alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+    const auto original_alias=planning_cast<const c::Alias>(window->window_expressions().at(0));
     const auto original=planning_cast<const c::WindowExpression>(original_alias->child());
     auto wrong_spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},original_orders,
         planning_node<c::UnspecifiedFrame>());
@@ -1936,14 +1952,14 @@ void ranking_window_ingress(d::Connection &connection) {
     c::Window::WindowExpressions unbound_outputs{planning_node<c::Alias>(
         planning_node<c::WindowExpression>(planning_node<c::RowNumber>(),original->window_spec()),"unbound")};
     auto unbound=planning_node<c::Window>(unbound_outputs,c::Expression::Children{},original_orders,window->child());
-    rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"");
+    rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"ranking window requires a native-bound function");
     auto missing_order=bind_native_ranking_window(connection,planning_node<c::Rank>());
     c::Window::WindowExpressions inconsistent_outputs{planning_node<c::Alias>(
         planning_node<c::WindowExpression>(missing_order,original->window_spec()),"missing_internal_order")};
     auto inconsistent=planning_node<c::Window>(inconsistent_outputs,c::Expression::Children{},original_orders,window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,inconsistent,c::OptimizerReadPhase::Before);},"ORDER");
     auto unknown=query;unknown.native_blocks[0].windows.clear();
-    rejects([&]{build_catalyst_query(connection,unknown,provider);},"");
+    rejects([&]{build_catalyst_query(connection,unknown,provider);},"native window reference scope/signature");
     check(splits->value()==0,"Window ingress/Before proof planned fixed source partitions");
 }
 void window_child_ingress(d::Connection &connection) {
@@ -2001,14 +2017,14 @@ void window_terminal_ingress(d::Connection &connection) {
     }
     for(unsigned mode=0;mode<4;++mode) {
         const auto plan=admitted_scalar_query(connection,test::window_terminal_bridge_query(source,mode));
-        check(plan->output()[1]->data_type()==d::LogicalType::DECIMAL(38,0),
+        check(plan->output().at(1)->data_type()==d::LogicalType::DECIMAL(38,0),
             "aggregate Window marker must retain its native type until the final public bridge");
     }
     auto repeated=test::window_terminal_query(source,0);
     auto targets=repeated.native_blocks[0].projections;targets.push_back({"rank_again",targets.back().expression});
     test::query_outputs(repeated,targets);
     const auto repeated_plan=admitted_scalar_query(connection,repeated);
-    check(repeated_plan->output().size()==4 && repeated_plan->output()[2]->expr_id()!=repeated_plan->output()[3]->expr_id(),
+    check(repeated_plan->output().size()==4 && repeated_plan->output().at(2)->expr_id()!=repeated_plan->output().at(3)->expr_id(),
         "repeated Window result references must retain distinct public Alias identities");
     auto upper=test::window_terminal_query(source,4);upper.native_blocks[0].offset=uint64_t(std::numeric_limits<int32_t>::max())-3;
     check(admitted_scalar_query(connection,upper)->resolved(),"Window terminal must admit the exact INTEGER combined upper bound");
@@ -2085,9 +2101,9 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
         const auto plan=build_catalyst_query(connection,query);
         execution::PlanningBorrow<const c::Window> window;
         plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto found=planning_cast<const c::Window>(node))window=found;});
-        check(plan->resolved() && window && plan->output()[0]->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
+        check(plan->resolved() && window && plan->output().at(0)->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
             "controlled value Window admits PG runtime controls with its public result type");
-        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions().at(0))->child());
         const auto function=expression->window_function();
         const bool fixed=profile==0 || profile==7 || (navigation && (profile==3 || profile==5 || (profile==6 && call.function=="lead")));
         const auto pg=planning_cast<const c::BoundValueWindow>(function);
@@ -2105,7 +2121,7 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
         } else if(tile) {
             const auto ntile=planning_cast<const c::NTile>(function);
             check(ntile && ntile->binding_matches_input() && ntile->definition()->uses_runtime_buckets()==!fixed &&
-                window->window_expressions()[0]->data_type()==d::LogicalType::BIGINT,
+                window->window_expressions().at(0)->data_type()==d::LogicalType::BIGINT,
                 "NTILE retains its bucket evaluation mode and uses the native BIGINT result before INTEGER conversion");
         } else if(navigation) {
             const auto offset=planning_cast<const c::LeadLag>(function);
@@ -2113,7 +2129,7 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
             check(offset && offset->binding_matches_input() && frame && offset->accepts_frame(*frame),
                 "frozen navigation uses standard Lead/Lag and its required offset frame");
         } else check(bool(planning_cast<const c::NthValue>(function)),"positive frozen nth control uses standard NthValue");
-        check(plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),"repeated controlled slots keep separate public aliases");
+        check(plan->output().at(0)->expr_id()!=plan->output().at(1)->expr_id(),"repeated controlled slots keep separate public aliases");
         if(navigation)plan->foreach([&](const c::LogicalPlan::Ptr &node) {
             if(planning_cast<const c::Project>(node))for(const auto &expr:node->expressions())expr->foreach([&](const c::Expression::Ptr &child) {
                 check(!planning_cast<const c::Add>(child),"navigation default must not be evaluated in an eager Project");
@@ -2137,8 +2153,8 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
     auto integer_slot=[](uint32_t slot){auto value=std::make_shared<BoundExpression>(*window_slot(slot));value->type={TypeKind::Integer};return value;};
     test::query_outputs(mixed,{{"last_tile",integer_slot(3)},{"first_tile",integer_slot(1)},{"lead",window_slot(2)},{"repeat",integer_slot(1)}});
     const auto result=build_catalyst_query(connection,mixed);
-    check(result->resolved() && result->output().size()==4 && result->output()[0]->data_type()==d::LogicalType::INTEGER &&
-        result->output()[1]->data_type()==d::LogicalType::INTEGER && result->output()[2]->data_type()==d::LogicalType::BIGINT,
+    check(result->resolved() && result->output().size()==4 && result->output().at(0)->data_type()==d::LogicalType::INTEGER &&
+        result->output().at(1)->data_type()==d::LogicalType::INTEGER && result->output().at(2)->data_type()==d::LogicalType::BIGINT,
         "mixed standard Window groups restore positional types after NTILE output conversion");
     rejects([&]{
         auto access=execution::CurrentAccess::get();
@@ -2162,7 +2178,7 @@ void first_last_value_lp_ingress(d::Connection &connection) {
         const auto plan=build_catalyst_query(connection,query);size_t windows=0;
         plan->foreach([&](const c::LogicalPlan::Ptr &node) {
             if(const auto window=planning_cast<const c::Window>(node)) {
-                ++windows;const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+                ++windows;const auto alias=planning_cast<const c::Alias>(window->window_expressions().at(0));
                 const auto expression=planning_cast<const c::WindowExpression>(alias->child());
                 const auto aggregate=planning_cast<const c::AggregateExpression>(expression->window_function());
                 const auto native=aggregate?planning_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):execution::PlanningBorrow<const c::NativeAggregateFunction>{};
@@ -2177,7 +2193,7 @@ void first_last_value_lp_ingress(d::Connection &connection) {
                     "nullable frame value preserves its native result type");
             }
         });
-        check(plan->resolved() && windows==1 && plan->output().size()==2 && plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),
+        check(plan->resolved() && windows==1 && plan->output().size()==2 && plan->output().at(0)->expr_id()!=plan->output().at(1)->expr_id(),
             "repeated first/last slot consumers keep separate public aliases");
     }
     auto expression=test::scan_query_fixture("frame_value_expression",source);
@@ -2199,9 +2215,9 @@ void first_last_value_lp_ingress(d::Connection &connection) {
     auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;test::query_outputs(bridge,{{"value",marker}});
     const auto bridged=build_catalyst_query(connection,bridge);bool actual_type=false;
     bridged->foreach([&](const c::LogicalPlan::Ptr &node) {
-        if(const auto window=planning_cast<const c::Window>(node))actual_type=window->window_expressions()[0]->data_type()==d::LogicalType::HUGEINT;
+        if(const auto window=planning_cast<const c::Window>(node))actual_type=window->window_expressions().at(0)->data_type()==d::LogicalType::HUGEINT;
     });
-    check(actual_type && bridged->output()[0]->data_type()==d::LogicalType::DECIMAL(38,0),"frame value inherits an aggregate's actual native type until final public export");
+    check(actual_type && bridged->output().at(0)->data_type()==d::LogicalType::DECIMAL(38,0),"frame value inherits an aggregate's actual native type until final public export");
 }
 void window_function_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"x",{TypeKind::Double},true},
@@ -2217,10 +2233,10 @@ void window_function_lp_ingress(d::Connection &connection) {
         query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type={TypeKind::Double};
         test::query_outputs(query,{{"fraction",marker}});
         const auto plan=build_catalyst_query(connection,query);const auto window=find_window(plan);
-        const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+        const auto alias=planning_cast<const c::Alias>(window->window_expressions().at(0));
         const auto expression=planning_cast<const c::WindowExpression>(alias->child());
         const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
-        check(plan->resolved() && plan->output()[0]->data_type()==d::LogicalType::DOUBLE && frame &&
+        check(plan->resolved() && plan->output().at(0)->data_type()==d::LogicalType::DOUBLE && frame &&
             frame->frame_type()==(call.function=="cume_dist"?c::RangeFrame:c::RowFrame),
             "fractional ranking retains standard function-required peer frame and native DOUBLE output");
         check(call.function=="cume_dist"?bool(planning_cast<const c::CumeDist>(expression->window_function())):
@@ -2244,7 +2260,7 @@ void window_function_lp_ingress(d::Connection &connection) {
         query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
         test::query_outputs(query,{{"result",marker}});
         const auto plan=build_catalyst_query(connection,query);const auto window=find_window(plan);
-        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions().at(0))->child());
         const auto aggregate=planning_cast<const c::AggregateExpression>(expression->window_function());
         check(plan->resolved() && aggregate && bool(aggregate->filter())==filtered &&
             aggregate->aggregate_function()->children().size()==call.arguments.size(),
@@ -2300,7 +2316,7 @@ void excluded_window_lp_ingress(d::Connection &connection) {
                 const auto expected=exclusion==NativeWindowExclusion::NoOthers?d::WindowExcludeMode::NO_OTHER:
                     exclusion==NativeWindowExclusion::CurrentRow?d::WindowExcludeMode::CURRENT_ROW:
                     exclusion==NativeWindowExclusion::Group?d::WindowExcludeMode::GROUP:d::WindowExcludeMode::TIES;
-                check(compiled->WindowExclude()==expected,"native window binding carries the actual exclusion without another kernel");
+                check(compiled && compiled->WindowExclude()==expected,"native window binding carries the actual exclusion without another kernel");
                 ++found;
             }
         });
@@ -2366,7 +2382,7 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
             ++windows;
             check(window->window_expressions().size()==1 && window->order_spec().size()==size_t(ordered || call.function=="nth_value"),
                 "frame expansion retains each call and the existing unordered NthValue constant order");
-            const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+            const auto alias=planning_cast<const c::Alias>(window->window_expressions().at(0));
             const auto expression=planning_cast<const c::WindowExpression>(alias->child());
             const auto actual=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
             check(actual && actual->frame_type()==c::RowFrame && actual->native_rows_allow_empty() && actual->resolved(),
@@ -2379,11 +2395,11 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
                 check(actual->comparison_matches_input(),"two implicit frame boundaries retain real native comparison evidence");
                 const auto lower=frame.start==B::Preceding?-static_cast<int64_t>(frame.start_offset):static_cast<int64_t>(frame.start_offset);
                 const auto upper=frame.end==B::Preceding?-static_cast<int64_t>(frame.end_offset):static_cast<int64_t>(frame.end_offset);
-                check(actual->native_comparison()->greater==(lower>upper),
+                check(actual->native_comparison().value().greater==(lower>upper),
                     "empty frames retain a true reversed comparison instead of fabricating source validity");
             }
-            if(ordered)check(window->order_spec()[0]->direction().is_ascending()==false &&
-                window->order_spec()[0]->null_ordering().is_nulls_first(),"frame mapping retains DESC and NULL ordering");
+            if(ordered)check(window->order_spec().at(0)->direction().is_ascending()==false &&
+                window->order_spec().at(0)->null_ordering().is_nulls_first(),"frame mapping retains DESC and NULL ordering");
         });
         check(windows==1,"frozen ROWS retains one standard Window node");
         auto invalid=query;invalid.native_blocks[0].windows[0].start=B::UnboundedFollowing;
@@ -2410,7 +2426,7 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
         execution::PlanningBorrow<const c::SpecifiedWindowFrame> frame;
         plan->foreach([&](const c::LogicalPlan::Ptr &node) {
             if(const auto window=planning_cast<const c::Window>(node)) {
-                const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+                const auto alias=planning_cast<const c::Alias>(window->window_expressions().at(0));
                 const auto expression=planning_cast<const c::WindowExpression>(alias->child());
                 frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
             }
@@ -2458,7 +2474,7 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
         "negative ROWS retains its original value and direction for native execution");
     auto reversed=make_query(integer_expression(3),integer_expression(1));reversed.native_blocks[0].windows[0].start=NativeWindowBoundary::Following;
     const auto empty=frame_of(build_catalyst_query(connection,reversed));
-    check(empty && empty->comparison_matches_input() && empty->native_comparison()->greater,"typed ROWS retains a reversed empty frame");
+    check(empty && empty->comparison_matches_input() && empty->native_comparison().value().greater,"typed ROWS retains a reversed empty frame");
     auto dynamic=make_query(integer_expression(1),integer_expression(1));dynamic.native_blocks[0].windows[0].start_expression=test::query_column(dynamic,1,"k");
     rejects([&]{(void)build_catalyst_query(connection,dynamic);},"frozen integral literal");
 }
@@ -2524,9 +2540,9 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
                 const auto prefix=seed+"SELECT id,"+argument+" OVER (ORDER BY "+order+" "+unit_sql+" BETWEEN ";
                 auto native=connection.Query(prefix+lower_sql+" PRECEDING AND CAST(1 < 2 AS BIGINT) FOLLOWING) FROM input ORDER BY id");
                 auto literal=connection.Query(prefix+(null_lower?"0":"2")+" PRECEDING AND 1 FOLLOWING) FROM input ORDER BY id");
-                check(!native->HasError() && !literal->HasError(),"independent native expression and literal frames bind");
+                check(native && literal && !native->HasError() && !literal->HasError(),"independent native expression and literal frames bind");
                 auto actual=native->Fetch(),expected=literal->Fetch();
-                check(actual && expected && actual->size()==5 && expected->size()==5,"frame controls preserve all duplicate and NULL peer rows");
+                check(actual && expected && actual->size()==5 && expected->size()==5 && actual->ColumnCount()==2 && expected->ColumnCount()==2,"frame controls preserve all duplicate and NULL peer rows");
                 for(size_t row=0;row<5;++row)
                     check(actual->GetValue(0,row)==expected->GetValue(0,row) && d::Value::NotDistinctFrom(actual->GetValue(1,row),expected->GetValue(1,row)),
                         "independent native constant-expression frame equals the exact frozen frame");
@@ -2537,6 +2553,7 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
     const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,constant));
     const auto expression=planning_cast<const c::Alias>(project->project_list()[0])->child();
     const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(expression);
+    check(static_cast<bool>(compiled),"total frame control compiles to a native expression");
     const auto proof=native_expression_properties(*compiled);
     check(proof.foldable && proof.consistent && !proof.volatile_expression && !proof.can_throw,
         "newly admitted control is a genuinely total native constant");
@@ -2590,21 +2607,21 @@ void groups_window_lp_ingress(d::Connection &connection) {
         size_t windows=0,ranks=0;execution::PlanningBorrow<const c::Window> consumer;
         plan->foreach([&](const c::LogicalPlan::Ptr &node) {
             if(const auto window=planning_cast<const c::Window>(node)) {
-                ++windows;const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+                ++windows;const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions().at(0))->child());
                 if(planning_cast<const c::DenseRank>(expression->window_function())) {
-                    ++ranks;check(window->order_spec().size()==2 && !window->order_spec()[0]->direction().is_ascending() &&
-                        window->order_spec()[0]->null_ordering().is_nulls_first() && !window->order_spec()[1]->null_ordering().is_nulls_first(),"peer rank retains every original direction and NULL ordering");
+                    ++ranks;check(window->order_spec().size()==2 && !window->order_spec().at(0)->direction().is_ascending() &&
+                        window->order_spec().at(0)->null_ordering().is_nulls_first() && !window->order_spec().at(1)->null_ordering().is_nulls_first(),"peer rank retains every original direction and NULL ordering");
                 } else consumer=window;
             }
         });
         check(plan->resolved() && windows==2 && ranks==1 && consumer && plan->missing_input().empty(),"GROUPS uses standard peer DenseRank and one consuming Window with closed field scopes");
-        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(consumer->window_expressions()[0])->child());
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(consumer->window_expressions().at(0))->child());
         const auto spec=expression->window_spec();const auto frame=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
         check(frame && frame->native_range_semantics() && !frame->native_rows_allow_empty() && spec->resolved() &&
             spec->order_spec().size()==1 && spec->order_spec()[0]->data_type()==d::LogicalType::DECIMAL(38,0) &&
             spec->order_spec()[0]->direction().is_ascending(),"GROUPS counts peers with an ascending DECIMAL(38,0) ordinal RANGE");
         for(const auto &offset:frame->value_boundary())check(offset->data_type()==d::LogicalType::DECIMAL(38,0),"GROUPS extreme boundary arithmetic cannot overflow signed BIGINT");
-        check(plan->output().size()==1 && plan->output()[0]->name()=="n" && plan->output()[0]->data_type()==d::LogicalType::BIGINT,"helper rank and ordinal stay outside public output");
+        check(plan->output().size()==1 && plan->output().at(0)->name()=="n" && plan->output().at(0)->data_type()==d::LogicalType::BIGINT,"helper rank and ordinal stay outside public output");
     }
     // Independent native SQL checks the peer-distance equivalence. This is
     // an oracle for the formula, not execution of the constructed Catalyst LP.
@@ -2619,9 +2636,9 @@ void groups_window_lp_ingress(d::Connection &connection) {
         const std::string keys="PARTITION BY p ORDER BY k DESC NULLS FIRST,s ASC NULLS LAST";
         auto native=connection.Query(seed+"SELECT id,count(*) OVER ("+keys+" GROUPS BETWEEN "+boundary(bounds.start,bounds.lower,false)+" AND "+boundary(bounds.end,bounds.upper,false)+") FROM input ORDER BY id");
         auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER ("+keys+")::DECIMAL(38,0) peer FROM input) SELECT id,count(*) OVER (PARTITION BY p ORDER BY peer RANGE BETWEEN "+boundary(bounds.start,bounds.lower,true)+" AND "+boundary(bounds.end,bounds.upper,true)+") FROM ranked ORDER BY id");
-        check(!native->HasError() && !ordinal->HasError(),"native GROUPS and ordinal RANGE oracle queries bind and execute");
+        check(native && ordinal && !native->HasError() && !ordinal->HasError(),"native GROUPS and ordinal RANGE oracle queries bind and execute");
         auto left=native->Fetch(),right=ordinal->Fetch();
-        check(left && right && left->size()==8 && right->size()==8,"GROUPS oracle retains every duplicate and NULL-key row");
+        check(left && right && left->size()==8 && right->size()==8 && left->ColumnCount()==2 && right->ColumnCount()==2,"GROUPS oracle retains every duplicate and NULL-key row");
         for(size_t row=0;row<8;++row)for(size_t col=0;col<2;++col)
             check(left->GetValue(col,row)==right->GetValue(col,row),"ordinal RANGE matches native GROUPS peers, clipping, empty and extreme frames");
     }
@@ -2675,7 +2692,7 @@ void groups_null_offsets(d::Connection &connection) {
         query=decode_native_query(encode_native_query(query));const auto plan=build_catalyst_query(connection,query);
         execution::PlanningBorrow<const c::SpecifiedWindowFrame> frame;
         plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node)) {
-            const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+            const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions().at(0))->child());
             if(!planning_cast<const c::DenseRank>(expression->window_function()))frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
         }});
         check(frame && frame->native_range_semantics() && frame->resolved() && plan->missing_input().empty(),"fixed NULL GROUPS retains a qualified standard ordinal RANGE");
@@ -2689,13 +2706,13 @@ void groups_null_offsets(d::Connection &connection) {
     const std::string seed="WITH input(id,k) AS (VALUES (1,1),(2,1),(3,2),(4,NULL),(5,NULL)) ";
     auto native=connection.Query(seed+"SELECT id,count(*) OVER (ORDER BY k NULLS FIRST GROUPS BETWEEN NULL::BIGINT PRECEDING AND NULL::BIGINT FOLLOWING) FROM input ORDER BY id");
     auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER (ORDER BY k NULLS FIRST)::DECIMAL(38,0) peer FROM input) SELECT id,count(*) OVER (ORDER BY peer RANGE BETWEEN 0::DECIMAL(38,0) PRECEDING AND 0::DECIMAL(38,0) FOLLOWING) FROM ranked ORDER BY id");
-    check(!native->HasError() && !ordinal->HasError(),"native NULL GROUPS and zero-distance ordinal formula bind and execute");
-    auto left=native->Fetch(),right=ordinal->Fetch();check(left && right && left->size()==5 && right->size()==5,"NULL GROUPS formula retains every peer row");
+    check(native && ordinal && !native->HasError() && !ordinal->HasError(),"native NULL GROUPS and zero-distance ordinal formula bind and execute");
+    auto left=native->Fetch(),right=ordinal->Fetch();check(left && right && left->size()==5 && right->size()==5 && left->ColumnCount()==2 && right->ColumnCount()==2,"NULL GROUPS formula retains every peer row");
     for(size_t row=0;row<5;++row)check(left->GetValue(0,row)==right->GetValue(0,row) && left->GetValue(1,row)==right->GetValue(1,row),"native NULL GROUPS selects the complete current peer group");
     for(const auto *direction:{"PRECEDING","FOLLOWING"}) {
         const std::string sql=direction;
         auto rows=connection.Query(seed+"SELECT count(*) OVER (ORDER BY k ROWS BETWEEN "+(sql=="PRECEDING"?"NULL::BIGINT PRECEDING AND CURRENT ROW":"CURRENT ROW AND NULL::BIGINT FOLLOWING")+") FROM input");
-        check(rows->HasError() && rows->GetError().find("cannot be NULL")!=std::string::npos,"native ROWS NULL remains an error rather than a zero-row offset");
+        check(rows && rows->HasError() && rows->GetError().find("cannot be NULL")!=std::string::npos,"native ROWS NULL remains an error rather than a zero-row offset");
     }
 }
 void frozen_range_window_lp_ingress(d::Connection &connection) {
@@ -2761,7 +2778,7 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
             const auto window=planning_cast<const c::Window>(node);if(!window)return;++windows;
             check(window->window_expressions().size()==1 && window->order_spec().size()==1,
                 "RANGE keeps one native call and the actual ORDER tuple");
-            const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+            const auto alias=planning_cast<const c::Alias>(window->window_expressions().at(0));
             const auto expression=planning_cast<const c::WindowExpression>(alias->child());
             const auto spec=expression->window_spec();
             const auto actual=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
@@ -2769,18 +2786,18 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
                 actual->resolved() && !actual->native_rows_allow_empty(),"RANGE uses its explicit native semantics without changing ROWS");
             boundary(actual->lower(),frame.start,frame.lower);boundary(actual->upper(),frame.end,frame.upper);
             if(frame.lower || frame.upper) {
-                check(spec->binding_matches_input() && spec->native_binding()->accepted &&
-                    spec->native_binding()->order_type==d::LogicalType::INTEGER,
+                check(spec->binding_matches_input() && spec->native_binding().value().accepted &&
+                    spec->native_binding().value().order_type==d::LogicalType::INTEGER,
                     "RANGE binds actual ORDER arithmetic instead of casting its offsets to ORDER");
                 const auto first=frame.lower?frame.lower:frame.upper;
-                check(spec->native_binding()->offset_type.EqualsIncludingCollation(decode_duckdb_type(first->type)),
+                check(spec->native_binding().value().offset_type.EqualsIncludingCollation(decode_duckdb_type(first->type)),
                     "RANGE records the first bound's real type");
-                if(frame.lower && frame.upper)check(spec->native_binding()->second_offset_type &&
-                    spec->native_binding()->second_offset_type->EqualsIncludingCollation(decode_duckdb_type(frame.upper->type)),
+                if(frame.lower && frame.upper)check(spec->native_binding().value().second_offset_type &&
+                    spec->native_binding().value().second_offset_type.value().EqualsIncludingCollation(decode_duckdb_type(frame.upper->type)),
                     "RANGE separately authenticates the second bound's real type");
             }
-            check(window->order_spec()[0]->direction().is_ascending()==!descending &&
-                window->order_spec()[0]->null_ordering().is_nulls_first()==descending,
+            check(window->order_spec().at(0)->direction().is_ascending()==!descending &&
+                window->order_spec().at(0)->null_ordering().is_nulls_first()==descending,
                 "RANGE retains ASC/DESC and NULL placement independently of signed offsets");
         });
         check(windows==1,"frozen RANGE must not duplicate the standard Window");
@@ -2839,17 +2856,17 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
         const auto query=decode_native_query(encode_native_query(fixture(offset,sides,descending)));
         const auto plan=build_catalyst_query(connection,query);
         const auto window=planning_cast<const c::Window>(planning_cast<const c::Project>(plan)->child());
-        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions().at(0))->child());
         const auto spec=expression->window_spec();const auto frame=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
         auto leaf=offset;while(leaf->kind==ExpressionKind::Cast)leaf=leaf->children[0];
         const auto lower=planning_cast<const c::Literal>(frame->lower()),upper=planning_cast<const c::Literal>(frame->upper());
-        check(plan->resolved() && frame->native_range_semantics() && spec->binding_matches_input() && spec->native_binding()->accepted,
+        check(plan->resolved() && frame->native_range_semantics() && spec->binding_matches_input() && spec->native_binding().value().accepted,
             "safe integer Cast carriers reach a qualified standard RANGE frame");
         check(lower && upper && lower->data_type()==decode_duckdb_type(sides&1?offset->type:DataType{TypeKind::BigInt}) &&
             upper->data_type()==decode_duckdb_type(sides&2?offset->type:DataType{TypeKind::BigInt}) &&
             lower->value().GetValue<int64_t>()==-(sides&1?leaf->integer:1) && upper->value().GetValue<int64_t>()==(sides&2?leaf->integer:1),
             "RANGE keeps both actual Cast target types and native signed endpoint values");
-        check(window->order_spec()[0]->direction().is_ascending()==!descending && plan->missing_input().empty(),
+        check(window->order_spec().at(0)->direction().is_ascending()==!descending && plan->missing_input().empty(),
             "integer Cast admission preserves original order direction and input identity");
         check(native_basic_window_frame_supported(*frame,true),"normalized integer RANGE controls retain the existing basic consumer qualification");
     }
@@ -3142,8 +3159,18 @@ void window_scope_lp_ingress(d::Connection &connection) {
     const auto singleton=build_catalyst_query(connection,source_free);
     check(singleton->resolved() && singleton->output().size()==3 && singleton->exists([](const auto &node){return bool(planning_cast<const c::OneRowRelation>(node));}),
         "Window without FROM uses its real one-row logical input");
+    size_t singleton_calls=0;
+    std::set<c::RankingWindowKind> singleton_kinds;
     singleton->foreach([&](const c::LogicalPlan::Ptr &node) {
         if(const auto window=planning_cast<const c::Window>(node)) {
+            for(const auto &named:window->window_expressions()) {
+                const auto alias=planning_cast<const c::Alias>(named);
+                const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+                const auto ranking=planning_cast<const c::RankingWindowFunction>(expression->window_function());
+                check(static_cast<bool>(ranking),"source-free Window retains an actual ranking call");
+                ++singleton_calls;
+                singleton_kinds.insert(ranking->kind());
+            }
             check(window->order_spec().size()==1 && window->order_spec()[0]->child()->foldable(),
                 "PG unordered ranking uses a constant internal order with all rows peers");
             check(window->order_spec()[0]->native_binding() && window->order_spec()[0]->binding_matches_input(),
@@ -3151,6 +3178,9 @@ void window_scope_lp_ingress(d::Connection &connection) {
         }
         check(!planning_cast<const c::Sort>(node),"unordered Window does not invent public output ordering");
     });
+    check(singleton_calls==3 && singleton_kinds==std::set<c::RankingWindowKind>{
+        c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank},
+        "source-free Window preserves all three declared ranking functions");
     auto query=test::scan_query_fixture("computed_window",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
 
     const auto key=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
@@ -4051,6 +4081,10 @@ void lateral_values_lp_ingress(d::Connection &connection) {
             } else if(i==2) {
                 const auto null=planning_cast<const c::Literal>(alias->child());
                 check(null && null->value().IsNull(),"typed NULL row remains a row rather than disappearing");
+            } else {
+                const auto literal=planning_cast<const c::Literal>(alias->child());
+                check(literal && literal->value()==d::Value::BIGINT(-1),
+                    "the independent literal VALUES row retains its fixed value and position");
             }
         }
         check(rows->children()[0]->output()[0]->expr_id()!=rows->children()[1]->output()[0]->expr_id(),
@@ -5350,13 +5384,15 @@ void left_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
-void remainder_lp_ingress(d::Connection &connection) {
+void remainder_lp_ingress(d::Connection &) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    lemo::initialize_builtin_identities(connection);
     const auto text=[](const std::string &s)->Expression{BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=s;return std::make_shared<const BoundExpression>(e);};
     const auto call=[](std::vector<Expression> args,DataType type)->Expression{BoundExpression e{ExpressionKind::Scalar,type,true};e.name="mod";e.children=std::move(args);return std::make_shared<const BoundExpression>(e);};
     const auto query_for=[](Expression e){NativeQuery q;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
     const auto value_of=[](const c::LogicalPlan::Ptr &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();};
     const auto set=[&](bool ieee,bool zero_error){auto a=connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));auto b=connection.Query(std::string("SET error_on_division_by_zero=")+(zero_error?"true":"false"));check(!a->HasError() && !b->HasError(),"remainder settings accepted");};
-    struct Restore {d::Connection &connection;bool ieee,zero;~Restore(){connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));connection.Query(std::string("SET error_on_division_by_zero=")+(zero?"true":"false"));}} restore{connection,d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)};
     const DataType bigint{TypeKind::BigInt},dbl{TypeKind::Double};
     const auto number=[&](const std::string &s){return cast_expression(text(s),dbl);};
     for(bool ieee:{false,true})for(bool zero_error:{false,true}) {
@@ -8826,10 +8862,13 @@ void integer_series_generator_lp_contract(d::Connection &connection) {
     check(!series::is_integer_series_generator(*ordinary),"another standard Generator cannot impersonate the private native series provider");
     // These independent kernel queries describe inclusive/NULL/demand behavior;
     // they do not execute the newly constructed Generate LP or its arguments.
-    for(const auto *sql:{"SELECT * FROM generate_series(1::BIGINT,3::BIGINT,1::BIGINT)",
-            "SELECT * FROM generate_series(3::BIGINT,1::BIGINT,-1::BIGINT)"}) {
-        auto result=connection.Query(sql);check(!result->HasError(),"native series oracle binds");
-        const auto rows=result->Fetch();check(rows && rows->size()==3 && rows->GetValue(0,1)==d::Value::BIGINT(2),"fixed native table series retains inclusive endpoints and negative steps");
+    for(const auto &item:std::vector<std::pair<std::string,std::vector<int64_t>>>{
+            {"SELECT * FROM generate_series(1::BIGINT,3::BIGINT,1::BIGINT)",{1,2,3}},
+            {"SELECT * FROM generate_series(3::BIGINT,1::BIGINT,-1::BIGINT)",{3,2,1}}}) {
+        auto result=connection.Query(item.first);check(!result->HasError(),"native series oracle binds");
+        const auto rows=result->Fetch();check(rows && rows->size()==3,"fixed native table series has three rows");
+        for(size_t i=0;i<item.second.size();++i)
+            check(rows->GetValue(0,i)==d::Value::BIGINT(item.second[i]),"fixed native table series retains inclusive endpoints and negative steps");
     }
     auto null=connection.Query("SELECT * FROM generate_series(NULL::BIGINT,3::BIGINT,0::BIGINT)");
     check(!null->HasError() && null->RowCount()==0,"fixed native NULL arguments suppress rows before checking zero step");
@@ -8896,6 +8935,11 @@ void source_free(d::Connection &connection) {
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
     auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));check(project && project->child()->node_name()=="OneRowRelation" && !project->output()[0]->nullable() && project->output()[1]->nullable(),"source-free query uses permanent OneRowRelation and typed literals");
     auto alias=planning_cast<const c::Alias>(project->project_list()[0]);auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(alias->child());check(native->GetReturnType()==d::LogicalType::BIGINT,"source-free literal consumed by native compiler");
+    const auto missing=planning_cast<const c::Alias>(project->project_list()[1]);
+    const auto constant_literal=planning_cast<const c::Literal>(alias->child());
+    const auto null_literal=planning_cast<const c::Literal>(missing->child());
+    check(constant_literal && constant_literal->value()==d::Value::BIGINT(42),"source-free query preserves the fixed constant value");
+    check(null_literal && null_literal->value().type()==d::LogicalType::BIGINT && null_literal->value().IsNull(),"source-free query preserves the typed NULL literal");
 }
 }
 

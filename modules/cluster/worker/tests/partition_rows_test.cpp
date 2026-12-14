@@ -36,13 +36,14 @@ static int run_contract() {
                     uint32_t active_rows=0;
                     for(auto partition:splitter.active_partitions()) {
                         const auto selected=splitter.selection(partition);
-                        require(selected.count>0,"active bucket is empty");active_rows+=selected.count;
+                        require(selected.count>0 && selected.count<=count,"active bucket dimensions are invalid");active_rows+=selected.count;
                     }
                     require(active_rows==count,"active bucket coverage differs");
                     std::vector<bool> seen(count, false);
                     uint32_t total = 0;
                     for (uint32_t partition = 0; partition < partitions; ++partition) {
                         const auto selected = splitter.selection(partition);
+                        require(selected.count<=count && (!selected.count || selected.rows), "invalid selection dimensions");
                         for (uint32_t i = 0; i < selected.count; ++i) {
                             const auto row = selected.rows[i];
                             require(row < count && !seen[row], "partition split duplicated or invented a row");
@@ -75,12 +76,13 @@ static int run_contract() {
         const std::vector<std::vector<uint32_t>> expected{{1,4}, {3}, {0,2,5}};
         for (uint32_t i=0;i<3;++i) {
             const auto selection = known.selection(i);
+            require(selection.count==expected[i].size() && selection.rows,"known bucket dimensions");
             require(std::vector<uint32_t>(selection.rows,selection.rows+selection.count) == expected[i], "known bucket coverage");
         }
         const int64_t dictionary[]={2,99,0};const uint32_t selected[]={2,0,2};
         known.split_partitions(dictionary,3,selected);
         auto zero=known.selection(0),two=known.selection(2);
-        require(zero.count==2 && zero.rows[0]==0 && zero.rows[1]==2 && two.count==1 && two.rows[0]==1,
+        require(zero.count==2 && zero.rows && zero.rows[0]==0 && zero.rows[1]==2 && two.count==1 && two.rows && two.rows[0]==1,
             "selected bucket batch copied, reordered or validated unselected values");
         std::cout << "PASS engine-neutral partition row coverage, stable order, empty/skew and failed-batch isolation\n";
     } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }

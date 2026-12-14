@@ -32,6 +32,14 @@ void round_robin_retry(const std::filesystem::path &directory) {
         for (const auto &output : manifest.outputs) require(output.rows == 1500,"RoundRobin did not distribute rows evenly");
         manifests.push_back(std::move(manifest));
     }
+    std::string combined;
+    for (const auto &output : manifests[0].outputs) {
+        if (!combined.empty()) combined += " UNION ALL ";
+        combined += "SELECT * FROM read_parquet(" + sql_string(output.path.string()) + ")";
+    }
+    const auto original = "SELECT * FROM read_parquet(" + sql_string((directory / "round-robin-0.parquet").string()) + ")";
+    require(executor.query("((" + combined + ") EXCEPT ALL (" + original + ")) UNION ALL ((" + original + ") EXCEPT ALL (" + combined + "))").rows == 0,
+        "RoundRobin changed the complete input multiset");
     for (size_t bucket = 0; bucket < 4; ++bucket) {
         const auto lhs = "SELECT * FROM read_parquet(" + sql_string(manifests[0].outputs[bucket].path.string()) + ")";
         const auto rhs = "SELECT * FROM read_parquet(" + sql_string(manifests[1].outputs[bucket].path.string()) + ")";
@@ -108,7 +116,12 @@ void native_execution_contract(const std::filesystem::path &directory) {
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"input VALUES row expansion/NULL/duplicate/chunk mismatch");
             require(values_executor.query(bind_input(plan,empty)).rows==0,"empty input VALUES emitted literal rows");
             const auto constants=fragment_for(true);
-            require(values_executor.query(bind_input(constants,source)).rows==12000,"constant VALUES ignored input cardinality");
+            const auto constant_output=directory/"constant-input-values-output.parquet";
+            {ParquetOutputWriter writer(values_executor,output_schema,{constant_output});values_executor.query(bind_input(constants,source),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const auto constant_actual="SELECT * FROM read_parquet("+sql_string(constant_output.string())+")";
+            const auto constant_expected="SELECT 7::BIGINT FROM "+scan+" UNION ALL SELECT 8::BIGINT FROM "+scan;
+            require(executor.query("("+constant_actual+" EXCEPT ALL ("+constant_expected+")) UNION ALL (("+constant_expected+") EXCEPT ALL "+constant_actual+")").rows==0,"constant VALUES changed values or multiplicities");
+            require(executor.query(constant_actual).rows==12000,"constant VALUES ignored input cardinality");
             require(values_executor.query(bind_input(constants,empty)).rows==0,"constant VALUES ignored empty input");
         }
         {

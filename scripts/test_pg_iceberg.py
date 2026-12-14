@@ -28,6 +28,7 @@ import pyarrow.parquet as pq
 from pyiceberg.table import StaticTable
 from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, forward
 from test_fixture_cleanup import cleanup_frontend
+from e2e_shared_environment import FixtureTimings, rejection_session, announce_fixture_root
 from test_pg_custom_scan import packet
 from test_pg_internal import TaggedClient, assert_native_table_handoff
 from test_worker_resources import rpc
@@ -320,6 +321,25 @@ OVERWRITE_CASES = (
 )
 
 def main():
+    shared_rejections = '--shared-ddl-admission' in sys.argv
+    shared_reads = '--shared-read-cases' in sys.argv
+    if shared_reads:
+        sys.argv.remove('--shared-read-cases')
+        if shared_rejections or '--case' in sys.argv:
+            raise ValueError('Shared Iceberg reads require one reviewed seed group without a fixed case')
+    shared_family = 'create'
+    if '--shared-family' in sys.argv:
+        index = sys.argv.index('--shared-family')
+        shared_family = sys.argv[index + 1]
+        del sys.argv[index:index + 2]
+    if shared_rejections:
+        sys.argv.remove('--shared-ddl-admission')
+        if '--sql-ddl-only' not in sys.argv or '--case' in sys.argv or shared_family not in ('create', 'add-column'):
+            raise ValueError('Shared DDL fixture requires a reviewed SQL DDL environment')
+    if shared_reads:
+        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
+        if shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
+            raise ValueError('Unknown shared Iceberg read group')
     master_scan = None
     if '--master-scan' in sys.argv:
         i = sys.argv.index('--master-scan')
@@ -432,6 +452,9 @@ def main():
         os.environ.setdefault('LEMO_FRONTEND_PG_RPC_TIMEOUT_MS', '5000')
     binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--pg-partition-overwrite-types', '--local-partition-overwrite-types', '--local-partition-rewrite-types', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
+    timings = FixtureTimings(root)
+    if shared_rejections or shared_reads:
+        announce_fixture_root(root)
     sockets = Path(tempfile.mkdtemp(prefix='lemo-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
     q55_source = os.environ.get('LEMO_MASTER_SCAN_Q55_SOURCE') if master_scan else None
@@ -447,6 +470,7 @@ def main():
     compact_source = os.environ.get('LEMO_TPCDS_COMPACT_SOURCE') if tpcds_partition and not tpcds_nightly else None
     print('artifacts=' + str(root), flush=True)
     children, logs = [], []
+    shared_workers = []
     client, proxy, pg_started = None, None, False
     faults = {'drop': False, 'lost': False, 'fail': None, 'drop_read_begin': False, 'drop_read_end': False, 'block_read_end': False, 'read_end_blocked': False, 'ddl_before': None, 'ddl_after': None, 'ddl_block_ack': False, 'ddl_block_recover': False}
     rewrite_checks = []
@@ -500,6 +524,10 @@ def main():
             assert p.poll() is None, Path(log.name).read_text()
             for line in Path(log.name).read_text().splitlines():
                 if line.startswith(label + '='):
+                    if shared_reads and label == 'worker':
+                        address=line.split()[0].split('=', 1)[1]
+                        incarnation=next(token.split('=',1)[1] for token in line.split() if token.startswith('incarnation='))
+                        shared_workers.append((address,incarnation))
                     return p, line.split()[0].split('=', 1)[1]
             time.sleep(.02)
         raise AssertionError('startup timed out: ' + str(log.name))
@@ -531,6 +559,142 @@ def main():
                 return
             assert time.monotonic() < deadline, ('execution read scopes did not drain', active)
             time.sleep(.05)
+
+    def run_shared_reads():
+        nonlocal client
+        from iceberg_read_environment import shared_read_cases, close_connection
+        from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
+        from iceberg_read_cases import prepare_typed_pruning, check_cow_case, check_basic_read_case, check_read_fault_case
+        from metadata_master_scan_cases import (exercise_partition_key_operations, seed_partition_cases,
+                                               partition_cases, typed_partition_cases)
+        from metadata_partition_sql_cases import exercise_multi_partition
+        from test_worker_resources import rpc as fixture_rpc
+        allowed = frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items() if group == shared_family)
+        representative = min(allowed)
+        local_head = None
+        if shared_family.startswith('ddl:'):
+            assert sql_only and not master_scan and not schema_recovery_only
+        elif shared_family == 'cow' or shared_family.startswith('basic:'):
+            assert not master_scan and not sql_only
+            assert shared_family != 'cow' or not hdfs_mode
+        else:
+            assert master_scan and not benchmark_source and not tpcds_nightly and not sql_only
+            assert partition_key_operations == shared_family.startswith('keys:')
+        def health():
+            assert all(process.poll() is None for process in children), 'Shared Iceberg service exited'
+            assert len(shared_workers) == len(workers) == 2, 'Shared Iceberg Worker identities missing'
+            assert not any(faults.get(name) for name in ('drop','lost','fail','drop_read_begin','drop_read_end',
+                'block_read_end','read_end_blocked','ddl_before','ddl_after','ddl_block_ack','ddl_block_recover',
+                'legacy_master_read')), 'Fault remains armed'
+            assert 'scan_counts' not in faults, 'Scan observation remains armed'
+            if master_scan and real_hdfs and not webhdfs_read:
+                assert not any(q.get('user.name') == ['metadata-user'] for _, _, q in fixture.requests)
+        def drained():
+            reads_drained()
+            deadline = time.monotonic() + 10
+            while True:
+                health()
+                diagnostic = fixture_rpc(master_ep, 6, 'LEMO_CLUSTER 1 diagnostics')
+                capacities = [list(map(int, fixture_rpc(address, 7, json.dumps(incarnation)).split()))
+                              for address, incarnation in shared_workers]
+                with sqlite3.connect(store/'catalog.db') as db:
+                    pins = db.execute('SELECT count(*) FROM ice_reads WHERE released=0').fetchone()[0]
+                if pins == 0 and 'LEMO_QUERIES 1 0' in diagnostic and all(running == queued == 0 for _, running, queued in capacities):
+                    return
+                assert time.monotonic() < deadline, (pins, diagnostic, capacities)
+                time.sleep(.02)
+        def prepare(peer):
+            nonlocal client, local_head
+            client = peer
+            if shared_family == 'ddl:drop':
+                from metadata_drop_sql_cases import exercise as drop_case
+                drop_case(binary, endpoint, store, root, schema, run, object_path, query, peer,
+                          frontend, reads_drained, new_ddl_client, faults, restart_ddl_frontend,
+                          fixture, case='drop_reject_transaction', prepare_only=True)
+            elif shared_family in ('ddl:add-reader', 'ddl:add-portal'):
+                from metadata_schema_cases import prepare_add_column_environment
+                local_head = prepare_add_column_environment(binary, endpoint, store, root, schema,
+                    run, query, frontend, reads_drained)
+                if shared_family == 'ddl:add-portal':
+                    query('INSERT INTO business.schema_orders SELECT user_id,amount FROM business.input')
+            elif shared_family in ('ddl:privilege', 'ddl:inherits'):
+                query('CREATE SCHEMA created')
+                if shared_family == 'ddl:inherits':
+                    query('CREATE TABLE created.lifecycle (user_id bigint NOT NULL, amount numeric(38,6))')
+            elif shared_family.startswith('basic:'):
+                assert query('SELECT COUNT(*) FROM business.orders') == [['0' if shared_family == 'basic:empty' else '3']]
+            elif shared_family == 'legacy-read':
+                from metadata_master_scan_cases import prepare_master_read_seed
+                original = prepare_master_read_seed(query, reads_drained, location)
+                assert len({task.file.file_path for task in original.scan().plan_files()}) == 3
+            elif shared_family.startswith('keys:'):
+                exercise_partition_key_operations(root, query, location, peer, case=representative, prepare_only=True)
+            elif shared_family.startswith('typed:'):
+                prepare_typed_pruning(query, location, peer, case=representative)
+            elif shared_family == 'static':
+                seed_partition_cases(query)
+            elif shared_family.startswith('multi:'):
+                query('CREATE SCHEMA dates')
+                if shared_family != 'multi:invalid':
+                    exercise_multi_partition(query, location, next(root.glob('coordinator-*.log')),
+                                             peer, case=representative, prepare_only=True)
+        def execute(case, peer, case_root):
+            nonlocal client
+            client = peer
+            if shared_family == 'ddl:drop':
+                from metadata_drop_sql_cases import exercise as drop_case
+                drop_case(binary, endpoint, store, root, schema, run, object_path, query, peer,
+                          frontend, reads_drained, new_ddl_client, faults, restart_ddl_frontend,
+                          fixture, case=case, prepared=True)
+                if case == 'drop_reject_not_owner':
+                    query('DROP OWNED BY drop_denied; DROP ROLE drop_denied')
+            elif shared_family in ('ddl:add-reader', 'ddl:add-portal'):
+                from metadata_schema_cases import check_add_column_session
+                check_add_column_session(case, store, query, peer, local_head, new_ddl_client)
+                if case == 'add_column_reject_reader':
+                    query('DROP OWNED BY ddl_reader; DROP ROLE ddl_reader')
+            elif shared_family == 'ddl:privilege':
+                from metadata_create_sql_cases import check_create_privileges
+                check_create_privileges(case, query, failed)
+                query('DROP OWNED BY ddl_owner; DROP ROLE ddl_owner')
+            elif shared_family == 'ddl:inherits':
+                from metadata_create_sql_cases import check_create_rejections
+                def catalog_rows(sql, args=()):
+                    with sqlite3.connect(store/'catalog.db') as db:
+                        return db.execute(sql, args).fetchall()
+                def table(name):
+                    return catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
+                check_create_rejections(case, query, peer, failed, table, catalog_rows, prepared=True)
+            elif shared_family == 'basic:seeded' and case in ('read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
+                check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
+                                      store=store, faults=faults, expected=bag)
+            elif shared_family == 'legacy-read':
+                from metadata_master_scan_cases import check_legacy_master_read
+                check_legacy_master_read(query, faults)
+            elif shared_family.startswith('basic:'):
+                check_basic_read_case(case, query=query, failed=failed, location=location,
+                                      first=first, faults=faults)
+            elif shared_family.startswith('keys:'):
+                exercise_partition_key_operations(case_root, query, location, peer, case=case,
+                                                  prepared=True, fixture_root=root)
+            elif shared_family.startswith('typed:'):
+                typed_partition_cases(next(root.glob('coordinator-*.log')), query, case=case)
+            elif shared_family == 'static':
+                partition_cases(case_root, query, case=case, prepared=True, fixture_root=root)
+            elif shared_family.startswith('multi:'):
+                exercise_multi_partition(query, location, next(root.glob('coordinator-*.log')),
+                                         peer, case=case, prepared=True)
+            else:
+                check_cow_case(client=peer, failed=failed, json=json, location=location, oracle=oracle,
+                               query=query, read_write_case=case, reads_drained=reads_drained)
+        initial, client = client, None
+        try:
+            close_connection(initial)
+            timings.switch('shared_environment')
+            shared_read_cases(root, store, new_ddl_client, prepare, execute, drained, health, object_path, allowed)
+        finally:
+            # The shared host owns all case connections, including failed cases.
+            client = None
 
     def new_ddl_client():
         value = TaggedClient(sockets / '.s.PGSQL.55442')
@@ -594,7 +758,9 @@ def main():
             result = subprocess.run([str(metadata), '127.0.0.1:0', str(store)], env=wrong, capture_output=True, timeout=20)
             assert result.returncode != 0, 'invalid first-boot HDFS configuration accepted'
             # Correcting an unsuccessful first boot must work in the same ROOT.
+        timings.switch('metadata_start')
         service, endpoint = start([metadata, '127.0.0.1:0', store], 'metadata', child_env)
+        timings.switch('data_preparation')
         schema = root / 'schema.txt'
         schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 1 38 6 1\n')
         if not compact_source and (not benchmark_source or benchmark_prepare) and (not pruning_suite or not experiment['previous']):
@@ -881,7 +1047,9 @@ def main():
                 for path in sorted((benchmark_dataset / dimension).glob('*.parquet')):
                     coordinator_args += ['--shared-table', f'{dimension}={path}']
         coordinator_env = dict(child_env, LEMO_QUERY_TRACE_ENABLED='1') if master_scan else child_env
+        timings.switch('master_start')
         master, master_ep = start(coordinator_args, 'coordinator', coordinator_env)
+        timings.switch('worker_start')
         workers, worker_endpoints = [], []
         worker_env = dict(child_env, LEMO_WORKER_SLOTS='10' if use_default_auto_budget else '1',
                           LEMO_STORAGE_HDFS_USER='worker-reader')
@@ -900,19 +1068,46 @@ def main():
                   'worker', worker_env)
             workers.append(worker)
             worker_endpoints.append(worker_endpoint)
+        timings.switch('frontend_init')
         password = root / 'password'
         password.write_text('iceberg-test\n')
         password.chmod(0o600)
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--deps', deps,
              '--module', module, '--master', master_ep, '--port', '55442', '--socket-dir', sockets,
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+        timings.switch('frontend_start_bootstrap')
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend])
         pg_started = True
+        timings.switch('source_binding')
         for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
             bound_source = 'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name
             run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = new_ddl_client()
+        timings.switch('scenario_execution')
+        if shared_reads and shared_family not in ('cow', 'basic:seeded'):
+            run_shared_reads()
+            return
+        if shared_rejections:
+            def check_shared_health():
+                assert all(process.poll() is None for process in children), 'Shared service exited'
+                assert not any(faults.get(name) for name in ('drop', 'lost', 'fail', 'drop_read_begin',
+                    'drop_read_end', 'block_read_end', 'read_end_blocked', 'ddl_before', 'ddl_after',
+                    'ddl_block_ack', 'ddl_block_recover')), 'Fault injection remains active'
+            timings.switch('shared_environment')
+            if shared_family == 'add-column':
+                from metadata_schema_cases import prepare_add_column_environment, check_add_column_admission
+                from iceberg_shared_cases import SHARED_ADD_COLUMN_ADMISSION
+                head = prepare_add_column_environment(binary, endpoint, store, root, schema, run, query, frontend, reads_drained)
+                query('ALTER TABLE IF EXISTS business.schema_orders ADD COLUMN extra bigint NULL')
+                def execute_admission(case, case_query, peer):
+                    check_add_column_admission(case, store, case_query, peer, head)
+                rejection_session(root, store, new_ddl_client, reads_drained, check_shared_health,
+                                  execute_case=execute_admission, allowed_cases=SHARED_ADD_COLUMN_ADMISSION,
+                                  create_schema=False)
+            else:
+                rejection_session(root, store, new_ddl_client, reads_drained, check_shared_health)
+            return
         if sql_only and not schema_recovery_only and (ddl_case is None or ddl_case.startswith('identity_')):
             from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
                                                       exercise_interleaved_append, exercise_temporal_binary_float,
@@ -1016,23 +1211,8 @@ def main():
                         exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint,
                     )
                     typed_case = scan_case if scan_case and scan_case.startswith('typed_pruning_') else None
-                    table_filter = typed_case.removeprefix('typed_pruning_').split('__', 1)[0] if typed_case else None
-                    if table_filter in (None, 'events'):
-                        exercise_date(query, location)
-                    else:
-                        query('CREATE SCHEMA dates')
-                    if table_filter in (None, 'day_timestamps', 'day_instants'):
-                        exercise_day(query, location)
-                    if table_filter in (None, 'integers'):
-                        exercise_integer(query, location)
-                    if table_filter in (None, 'strings'):
-                        exercise_text(query, location)
-                    if table_filter in (None, 'booleans', 'decimals38'):
-                        exercise_boolean_decimal(query, location)
-                    if table_filter in (None, 'timestamps', 'instants', 'blobs', 'reals', 'doubles'):
-                        exercise_temporal_binary_float(query, location)
-                    if table_filter in (None, 'times', 'uuids', 'shortints'):
-                        exercise_time_uuid_smallint(query, location, client)
+                    from iceberg_read_cases import prepare_typed_pruning
+                    prepare_typed_pruning(query, location, client, case=typed_case)
                     typed_partition_cases(next(root.glob('coordinator-*.log')), query, case=typed_case)
                 if scan_case in (None, 'multi_field_partitions') or scan_case.startswith('multi_partition_'):
                     from metadata_partition_sql_cases import exercise_multi_partition
@@ -2314,12 +2494,12 @@ def main():
         insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
         assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
         if read_write_case in (None, 'insert_explain_admission'):
-            query('EXPLAIN ' + insert)
-            assert location() == first
-            failed('EXPLAIN ANALYZE ' + insert, '0A000')
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('insert_explain_admission', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case is not None:
                 return
-        losing_attempt = real_hdfs and read_write_case in (
+        losing_attempt = not shared_reads and real_hdfs and read_write_case in (
             None, 'losing_attempt_cleanup_after_restart',
         )
         if read_write_case == 'losing_attempt_cleanup_after_restart' and not real_hdfs:
@@ -2373,6 +2553,10 @@ def main():
                 return
         reads_drained()
         after_first = location()
+        if shared_reads:
+            assert shared_family in ('cow', 'basic:seeded')
+            run_shared_reads()
+            return
         if read_write_case in (None, 'initial_append_and_snapshot'):
             md = json.loads(object_path(after_first).read_text())
             assert md['format-version'] == 2 and md['current-snapshot-id'] > 0
@@ -2382,14 +2566,15 @@ def main():
             if read_write_case is not None:
                 return
         if read_write_case in (None, 'out_of_range_pruning'):
-            faults['scan_counts'] = []
-            assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 999::bigint') == [['0']]
-            scan_counts = faults.pop('scan_counts')
-            assert scan_counts == [(True, 0)], ('Iceberg planned a file outside its BIGINT bounds', scan_counts)
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('out_of_range_pruning', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case is not None:
                 return
         if read_write_case in (None, 'matching_key_read'):
-            assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 1::bigint') == [['1']]
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('matching_key_read', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case is not None:
                 return
         expected = bag.copy()
@@ -2623,8 +2808,9 @@ def main():
             if read_write_case == 'historical_snapshot_after_self_append':
                 return
         if read_write_case in (None, 'read_write_transaction_rejection'):
-            failed('BEGIN; ' + insert, '25006')
-            query('ROLLBACK')
+            from iceberg_read_cases import check_basic_read_case
+            check_basic_read_case('read_write_transaction_rejection', query=query, failed=failed, location=location,
+                                  first=first, faults=faults)
             if read_write_case == 'read_write_transaction_rejection':
                 return
         if read_write_case in (None, 'repeat_portal_execute'):
@@ -2888,30 +3074,23 @@ def main():
                 return
 
         if read_write_case in (None, 'read_execution_abort'):
-            reads_drained()
-            with sqlite3.connect(store / 'catalog.db') as db:
-                aborted_before = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0]
-            _, errors, _, _ = client.query("SELECT user_id + 9223372036854775807 FROM business.orders")
-            assert errors, 'source-dependent integer overflow unexpectedly succeeded'
-            reads_drained()
-            with sqlite3.connect(store / 'catalog.db') as db:
-                assert db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0] > aborted_before, 'failed source execution did not abort its acquired read'
+            from iceberg_read_cases import check_read_fault_case
+            check_read_fault_case('read_execution_abort', client=client, query=query, reads_drained=reads_drained,
+                                  store=store, faults=faults, expected=expected)
             if read_write_case is not None:
                 return
 
         if read_write_case in (None, 'read_begin_response_loss'):
-            faults['drop_read_begin'] = True
-            rows, errors, _, _ = client.query('SELECT COUNT(*) FROM business.orders')
-            assert errors and not rows and not faults['drop_read_begin'], 'lost acquisition did not fail planning'
-            reads_drained()
+            from iceberg_read_cases import check_read_fault_case
+            check_read_fault_case('read_begin_response_loss', client=client, query=query, reads_drained=reads_drained,
+                                  store=store, faults=faults, expected=expected)
             if read_write_case is not None:
                 return
 
         if read_write_case in (None, 'read_end_response_loss'):
-            faults['drop_read_end'] = True
-            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
-            reads_drained()
-            assert not faults['drop_read_end'], 'read end response loss not injected'
+            from iceberg_read_cases import check_read_fault_case
+            check_read_fault_case('read_end_response_loss', client=client, query=query, reads_drained=reads_drained,
+                                  store=store, faults=faults, expected=expected)
 
             if read_write_case is not None:
                 return
@@ -3059,256 +3238,8 @@ def main():
                 return
 
         if not hdfs_mode and (read_write_case is None or read_write_case.startswith('cow_')):
-            before_cow = oracle()
-            before_plan = location()
-            unchanged = before_plan
-            expected = before_cow.copy()
-            if read_write_case is None or read_write_case.startswith('cow_statement_scope_'):
-                for case_id, (statement, scope) in (
-                    ('cow_statement_scope_update', ('UPDATE business.orders SET amount=0.00 WHERE user_id=1', None)),
-                    ('cow_statement_scope_delete', ('DELETE FROM business.orders WHERE user_id=2', 'DELETE retained-row query')),
-                ):
-                    if read_write_case not in (None, case_id):
-                        continue
-                    plan = json.loads(query('EXPLAIN (FORMAT JSON) ' + statement)[0][0])[0]
-                    assert plan['Planning Path'] == 'native' and 'Distributed Plan' in plan, (statement, plan)
-                    if scope is not None:
-                        assert plan['Planning Scope'] == scope, (statement, plan)
-                    assert 'Actual Rows' not in plan and location() == before_plan, (statement, plan)
-                    failed('EXPLAIN ANALYZE ' + statement, '0A000')
-                    assert location() == before_plan and oracle() == before_cow, statement
-            if read_write_case in (
-                None, 'cow_update_integer_key', 'cow_update_bigint_key_without_value_change',
-                'cow_update_smallint_key_to_null', 'cow_delete_smallint_key', 'cow_delete_integer_key',
-            ):
-                updated = sum(count for (key, _), count in before_cow.items() if key == 1)
-            if read_write_case in (None, 'cow_update_integer_key', 'cow_update_bigint_key_without_value_change'):
-                sql = 'UPDATE business.orders SET amount=0.00 WHERE user_id=1::INTEGER'
-                rows, errors, description, _ = client.query(sql)
-                assert not errors and rows == [] and description is None, (sql, rows, errors, description)
-                assert client.tags == ['UPDATE ' + str(updated)], client.tags
-                expected = Counter()
-                for (key, amount), count in before_cow.items():
-                    expected[(key, Decimal('0') if key == 1 else amount)] += count
-                assert oracle() == expected
-                assert updated > 0
-            if read_write_case in (None, 'cow_update_bigint_key_without_value_change'):
-                query('UPDATE business.orders SET amount=0.00 WHERE user_id=1::BIGINT')
-                assert client.tags == ['UPDATE ' + str(updated)] and oracle() == expected
-            if read_write_case in (None, 'cow_update_smallint_key_to_null', 'cow_delete_smallint_key', 'cow_delete_integer_key'):
-                query('UPDATE business.orders AS target SET amount=NULL::NUMERIC WHERE target.user_id=1::SMALLINT')
-                assert client.tags == ['UPDATE ' + str(updated)], client.tags
-                expected = Counter({row: count for row, count in expected.items() if row[0] != 1})
-                expected[(1, None)] = updated
-                assert oracle() == expected
-                assert query('SELECT COUNT(*) FROM business.orders WHERE user_id=1 AND amount IS NULL') == [
-                    [str(updated)],
-                ]
-            if read_write_case in (None, 'cow_delete_bigint_key', 'cow_delete_no_match_after_removal'):
-                deleted = sum(count for (key, _), count in expected.items() if key == 2)
-                assert deleted > 0
-                query('DELETE FROM business.orders AS target WHERE target.user_id=2::BIGINT')
-                assert client.tags == ['DELETE ' + str(deleted)], client.tags
-                expected = Counter({row: count for row, count in expected.items() if row[0] != 2})
-                assert oracle() == expected
-            if read_write_case in (None, 'cow_delete_smallint_key', 'cow_delete_integer_key'):
-                for case_id, key, key_type in (
-                    ('cow_delete_smallint_key', 9001, 'SMALLINT'),
-                    ('cow_delete_integer_key', 9002, 'INTEGER'),
-                ):
-                    if read_write_case not in (None, case_id):
-                        continue
-                    assert all(existing_key != key for existing_key, _ in expected), key
-                    query(f'INSERT INTO business.orders SELECT {key}::BIGINT,amount '
-                          'FROM business.orders WHERE user_id=1')
-                    assert client.tags == [f'INSERT 0 {updated}'], client.tags
-                    assert oracle() == expected + Counter({(key, None): updated}), (key, key_type)
-                    sql = f'DELETE FROM business.orders WHERE user_id={key}::{key_type}'
-                    rows, errors, description, _ = client.query(sql)
-                    assert not errors and rows == [] and description is None, (sql, rows, errors, description)
-                    assert client.tags == [f'DELETE {updated}'], client.tags
-                    assert oracle() == expected, (key, key_type)
-            unchanged = location()
-            if read_write_case in (None, 'cow_delete_no_match_after_removal'):
-                unchanged = location()
-                query('DELETE FROM business.orders WHERE user_id=2::SMALLINT')
-                assert client.tags == ['DELETE 0'] and location() == unchanged and oracle() == expected
-            if read_write_case is None or read_write_case.startswith('cow_unsupported_statement_'):
-                for case_id, statement in (
-                    ('cow_unsupported_statement_delete_without_predicate', 'DELETE FROM business.orders'),
-                    ('cow_unsupported_statement_delete_returning_key', 'DELETE FROM business.orders WHERE user_id=1 RETURNING user_id'),
-                    ('cow_unsupported_statement_delete_returning_star', 'DELETE FROM business.orders WHERE user_id=1 RETURNING *'),
-                    ('cow_unsupported_statement_delete_returning_no_match', 'DELETE FROM business.orders WHERE user_id=999::BIGINT RETURNING *'),
-                    ('cow_unsupported_statement_delete_returning_expression', 'DELETE FROM business.orders WHERE user_id=1 RETURNING amount + 1 AS next_amount'),
-                    ('cow_unsupported_statement_delete_subquery_key', 'DELETE FROM business.orders WHERE user_id=(SELECT 1::BIGINT)'),
-                    ('cow_unsupported_statement_delete_is_null', 'DELETE FROM business.orders WHERE user_id IS NULL'),
-                    ('cow_unsupported_statement_delete_false', 'DELETE FROM business.orders WHERE FALSE'),
-                    ('cow_unsupported_statement_delete_null_boolean', 'DELETE FROM business.orders WHERE NULL::BOOLEAN'),
-                    ('cow_unsupported_statement_delete_equals_null', 'DELETE FROM business.orders WHERE user_id=NULL::BIGINT'),
-                    ('cow_unsupported_statement_delete_reverse_equality', 'DELETE FROM business.orders WHERE 1::BIGINT=user_id'),
-                    ('cow_unsupported_statement_delete_range', 'DELETE FROM business.orders WHERE user_id>1'),
-                    ('cow_unsupported_statement_delete_conjunction', 'DELETE FROM business.orders WHERE user_id=1 AND amount IS NULL'),
-                    ('cow_unsupported_statement_delete_disjunction', 'DELETE FROM business.orders WHERE user_id=1 OR user_id=2'),
-                    ('cow_unsupported_statement_delete_in', 'DELETE FROM business.orders WHERE user_id IN (1,2)'),
-                    ('cow_unsupported_statement_delete_between', 'DELETE FROM business.orders WHERE user_id BETWEEN 1 AND 2'),
-                    ('cow_unsupported_statement_delete_null_safe_equality', 'DELETE FROM business.orders WHERE user_id IS NOT DISTINCT FROM 1::BIGINT'),
-                    ('cow_unsupported_statement_merge_matched_update', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN MATCHED THEN UPDATE SET amount=0.00'),
-                    ('cow_unsupported_statement_merge_matched_delete', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN MATCHED THEN DELETE'),
-                    ('cow_unsupported_statement_merge_unmatched_insert', 'MERGE INTO business.orders AS target USING (VALUES (999::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN NOT MATCHED THEN INSERT (user_id,amount) VALUES (source.id,0.00)'),
-                    ('cow_unsupported_statement_merge_matched_noop', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN MATCHED THEN DO NOTHING'),
-                    ('cow_unsupported_statement_merge_unmatched_target_noop', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN NOT MATCHED BY TARGET THEN DO NOTHING'),
-                    ('cow_unsupported_statement_merge_unmatched_source_noop', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN NOT MATCHED BY SOURCE THEN DO NOTHING'),
-                    ('cow_unsupported_statement_merge_unmatched_source_update', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN NOT MATCHED BY SOURCE THEN UPDATE SET amount=0.00'),
-                    ('cow_unsupported_statement_merge_unmatched_source_delete', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN NOT MATCHED BY SOURCE THEN DELETE'),
-                    ('cow_unsupported_statement_merge_unmatched_target_insert', 'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
-                    'ON target.user_id=source.id WHEN NOT MATCHED BY TARGET THEN INSERT (user_id,amount) VALUES (source.id,0.00)'),
-                    ('cow_unsupported_statement_truncate_plain', 'TRUNCATE business.orders'),
-                    ('cow_unsupported_statement_truncate_continue_identity', 'TRUNCATE TABLE business.orders CONTINUE IDENTITY'),
-                    ('cow_unsupported_statement_truncate_restart_identity', 'TRUNCATE TABLE business.orders RESTART IDENTITY'),
-                    ('cow_unsupported_statement_truncate_restrict', 'TRUNCATE TABLE business.orders RESTRICT'),
-                    ('cow_unsupported_statement_truncate_cascade', 'TRUNCATE TABLE business.orders CASCADE'),
-                    ('cow_unsupported_statement_truncate_only', 'TRUNCATE TABLE ONLY business.orders RESTART IDENTITY RESTRICT'),
-                    ('cow_unsupported_statement_truncate_star', 'TRUNCATE TABLE business.orders *'),
-                    ('cow_unsupported_statement_truncate_managed_first', 'TRUNCATE TABLE business.orders, business.input'),
-                    ('cow_unsupported_statement_truncate_input_first', 'TRUNCATE TABLE business.input, business.orders'),
-                    ('cow_unsupported_statement_update_without_predicate', 'UPDATE business.orders SET amount=0.00'),
-                    ('cow_unsupported_statement_update_returning_key', 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 RETURNING user_id'),
-                    ('cow_unsupported_statement_update_returning_star', 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 RETURNING *'),
-                    ('cow_unsupported_statement_update_returning_no_match', 'UPDATE business.orders SET amount=0.00 WHERE user_id=999::BIGINT RETURNING *'),
-                    ('cow_unsupported_statement_update_returning_expression', 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 RETURNING amount + 1 AS next_amount'),
-                    ('cow_unsupported_statement_update_subquery_key', 'UPDATE business.orders SET amount=0.00 WHERE user_id=(SELECT 1::BIGINT)'),
-                    ('cow_unsupported_statement_update_is_null', 'UPDATE business.orders SET amount=0.00 WHERE user_id IS NULL'),
-                    ('cow_unsupported_statement_update_false', 'UPDATE business.orders SET amount=0.00 WHERE FALSE'),
-                    ('cow_unsupported_statement_update_null_boolean', 'UPDATE business.orders SET amount=0.00 WHERE NULL::BOOLEAN'),
-                    ('cow_unsupported_statement_update_equals_null', 'UPDATE business.orders SET amount=0.00 WHERE user_id=NULL::BIGINT'),
-                    ('cow_unsupported_statement_update_reverse_equality', 'UPDATE business.orders SET amount=0.00 WHERE 1::BIGINT=user_id'),
-                    ('cow_unsupported_statement_update_range', 'UPDATE business.orders SET amount=0.00 WHERE user_id>1'),
-                    ('cow_unsupported_statement_update_conjunction', 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 AND amount IS NULL'),
-                    ('cow_unsupported_statement_update_disjunction', 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 OR user_id=2'),
-                    ('cow_unsupported_statement_update_in', 'UPDATE business.orders SET amount=0.00 WHERE user_id IN (1,2)'),
-                    ('cow_unsupported_statement_update_between', 'UPDATE business.orders SET amount=0.00 WHERE user_id BETWEEN 1 AND 2'),
-                    ('cow_unsupported_statement_update_null_safe_equality', 'UPDATE business.orders SET amount=0.00 WHERE user_id IS NOT DISTINCT FROM 1::BIGINT'),
-                    ('cow_unsupported_statement_update_key', 'UPDATE business.orders SET user_id=3 WHERE user_id=1'),
-                    ('cow_unsupported_statement_update_value_expression', 'UPDATE business.orders SET amount=amount+1 WHERE user_id=1'),
-                    ('cow_unsupported_statement_update_multiple_columns', 'UPDATE business.orders SET amount=0.00,user_id=3 WHERE user_id=1'),
-                    ('cow_unsupported_statement_update_from', 'UPDATE business.orders AS target SET amount=0.00 '
-                    'FROM (VALUES (1)) AS source(id) WHERE target.user_id=1'),
-                    ('cow_unsupported_statement_delete_using', 'DELETE FROM business.orders AS target USING (VALUES (1)) AS source(id) WHERE target.user_id=1'),
-                    ('cow_unsupported_statement_update_with_cte', 'WITH source AS (SELECT 1) UPDATE business.orders SET amount=0.00 WHERE user_id=1'),
-                    ('cow_unsupported_statement_delete_with_cte', 'WITH source AS (SELECT 1) DELETE FROM business.orders WHERE user_id=1'),
-                ):
-                    if read_write_case not in (None, case_id):
-                        continue
-                    rows, errors, description, _ = client.query(statement)
-                    assert [error['C'] for error in errors] == ['0A000'], (statement, errors)
-                    assert not rows and description is None and client.tags == [], (
-                        statement, rows, description, client.tags,
-                    )
-                    assert location() == unchanged and oracle() == expected, statement
-            if read_write_case is None or read_write_case.startswith('cow_binding_error_'):
-                for case_id, (statement, state) in (
-                    ('cow_binding_error_update_missing_target', ('UPDATE business.orders SET missing_amount=0.00 WHERE user_id=1', '42703')),
-                    ('cow_binding_error_update_missing_key', ('UPDATE business.orders SET amount=0.00 WHERE missing_key=1', '42703')),
-                    ('cow_binding_error_delete_missing_key', ('DELETE FROM business.orders WHERE missing_key=1', '42703')),
-                    ('cow_binding_error_update_quoted_target', ('UPDATE business.orders SET "AMOUNT"=0.00 WHERE user_id=1', '42703')),
-                    ('cow_binding_error_update_quoted_key', ('UPDATE business.orders SET amount=0.00 WHERE "USER_ID"=1', '42703')),
-                    ('cow_binding_error_delete_quoted_key', ('DELETE FROM business.orders WHERE "USER_ID"=1', '42703')),
-                    ('cow_binding_error_update_hidden_table_name', ('UPDATE business.orders AS target SET amount=0.00 WHERE orders.user_id=1', '42P01')),
-                    ('cow_binding_error_delete_hidden_table_name', ('DELETE FROM business.orders AS target WHERE orders.user_id=1', '42P01')),
-                    ('cow_binding_error_update_alias_case_mismatch', ('UPDATE business.orders AS "Target" SET amount=0.00 WHERE target.user_id=999', '42P01')),
-                    ('cow_binding_error_delete_alias_case_mismatch', ('DELETE FROM business.orders AS "Target" WHERE target.user_id=999', '42P01')),
-                ):
-                    if read_write_case not in (None, case_id):
-                        continue
-                    rows, errors, description, _ = client.query(statement)
-                    assert [error['C'] for error in errors] == [state], (statement, errors)
-                    assert not rows and description is None and client.tags == [], (
-                        statement, rows, description, client.tags,
-                    )
-                    assert location() == unchanged and oracle() == expected, statement
-            if read_write_case is None or read_write_case.startswith('cow_typed_no_match_'):
-                for operation, prefix, tag in (
-                    ('update', 'UPDATE business.orders SET amount=0.00', 'UPDATE 0'),
-                    ('delete', 'DELETE FROM business.orders', 'DELETE 0'),
-                ):
-                    for kind in ('smallint', 'integer', 'bigint'):
-                        if read_write_case not in (None, f'cow_typed_no_match_{operation}_{kind}'):
-                            continue
-                        key = '999::'+kind.upper()
-                        statement = f'{prefix} WHERE user_id={key}'
-                        rows, errors, description, _ = client.query(statement)
-                        assert not errors and rows == [] and description is None, (statement, rows, errors, description)
-                        assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
-            if read_write_case is None or read_write_case.startswith('cow_identifier_no_match_'):
-                for case_id, (statement, tag) in (
-                    ('cow_identifier_no_match_update_casefold', ('UPDATE business.orders SET AMOUNT=0.00 WHERE USER_ID=999', 'UPDATE 0')),
-                    ('cow_identifier_no_match_update_quoted', ('UPDATE business.orders SET "amount"=0.00 WHERE "user_id"=999', 'UPDATE 0')),
-                    ('cow_identifier_no_match_delete_casefold', ('DELETE FROM business.orders WHERE USER_ID=999', 'DELETE 0')),
-                    ('cow_identifier_no_match_delete_quoted', ('DELETE FROM business.orders WHERE "user_id"=999', 'DELETE 0')),
-                    ('cow_identifier_no_match_update_alias_casefold', ('UPDATE business.orders AS TARGET SET amount=0.00 WHERE target.user_id=999', 'UPDATE 0')),
-                    ('cow_identifier_no_match_delete_alias_casefold', ('DELETE FROM business.orders AS TARGET WHERE target.user_id=999', 'DELETE 0')),
-                    ('cow_identifier_no_match_update_quoted_alias', ('UPDATE business.orders AS "Target" SET amount=0.00 WHERE "Target".user_id=999', 'UPDATE 0')),
-                    ('cow_identifier_no_match_delete_quoted_alias', ('DELETE FROM business.orders AS "Target" WHERE "Target".user_id=999', 'DELETE 0')),
-                ):
-                    if read_write_case not in (None, case_id):
-                        continue
-                    rows, errors, description, _ = client.query(statement)
-                    assert not errors and rows == [] and description is None, (statement, rows, errors, description)
-                    assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
-            if read_write_case is None or read_write_case.startswith('cow_explicit_transaction_'):
-                for mode, begin in (('default', 'BEGIN'), ('read_only', 'BEGIN READ ONLY')):
-                    for operation, statement in (
-                        ('update', 'UPDATE business.orders SET amount=1.00 WHERE user_id=1'),
-                        ('delete', 'DELETE FROM business.orders WHERE user_id=1'),
-                    ):
-                        if read_write_case not in (None, f'cow_explicit_transaction_{mode}_{operation}'):
-                            continue
-                        query(begin)
-                        try:
-                            failed(statement, '25006')
-                            assert client.tags == [], (begin, statement, client.tags)
-                        finally:
-                            query('ROLLBACK')
-                        assert location() == unchanged and oracle() == expected, (begin, statement)
-            if read_write_case in (None, 'cow_permissions'):
-                assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
-                reads_drained()
-                query('CREATE ROLE basic_cow_writer; GRANT USAGE ON SCHEMA business TO basic_cow_writer')
-                no_match_update = 'UPDATE business.orders SET amount=0.00 WHERE user_id=999'
-                no_match_delete = 'DELETE FROM business.orders WHERE user_id=999'
-                query('GRANT UPDATE (amount) ON business.orders TO basic_cow_writer')
-                query('SET ROLE basic_cow_writer')
-                try:
-                    failed(no_match_update, '42501')
-                finally:
-                    query('RESET ROLE')
-                query('GRANT SELECT (user_id) ON business.orders TO basic_cow_writer')
-                query('SET ROLE basic_cow_writer')
-                try:
-                    query(no_match_update)
-                    assert client.tags == ['UPDATE 0'], client.tags
-                    failed(no_match_delete, '42501')
-                finally:
-                    query('RESET ROLE')
-                query('GRANT DELETE ON business.orders TO basic_cow_writer')
-                query('REVOKE UPDATE (amount) ON business.orders FROM basic_cow_writer')
-                query('SET ROLE basic_cow_writer')
-                try:
-                    failed(no_match_update, '42501')
-                    query(no_match_delete)
-                    assert client.tags == ['DELETE 0'], client.tags
-                finally:
-                    query('RESET ROLE')
-                assert location() == unchanged and oracle() == expected
-                query('DROP OWNED BY basic_cow_writer; DROP ROLE basic_cow_writer')
+            from iceberg_read_cases import check_cow_case
+            check_cow_case(client=client, failed=failed, json=json, location=location, oracle=oracle, query=query, read_write_case=read_write_case, reads_drained=reads_drained)
             if read_write_case is not None:
                 return
 
@@ -3328,6 +3259,7 @@ def main():
         print('PASS PG Iceberg append/NULL/DECIMAL/empty/self-read, standard oracle, durable replay and response loss')
     finally:
         succeeded = sys.exc_info()[0] is None
+        timings.switch('environment_cleanup')
         cleanup_errors = []
         def attempt(action):
             try:
@@ -3358,6 +3290,11 @@ def main():
         for log in logs:
             attempt(log.close)
         attempt(lambda: cleanup_frontend(root, frontend, succeeded=succeeded and not cleanup_errors))
+        if shared_rejections or shared_reads:
+            (root / 'environment-cleanup.json').write_text(json.dumps({
+                'cleanup_confirmed': not cleanup_errors, 'body_passed': succeeded,
+            }) + '\n')
+        timings.finish('passed' if succeeded and not cleanup_errors else 'failed')
         if cleanup_errors:
             (root / 'cleanup-errors.json').write_text(json.dumps([str(e) for e in cleanup_errors], indent=2) + '\n')
             raise RuntimeError('test cleanup failed; see cleanup-errors.json') from cleanup_errors[0]

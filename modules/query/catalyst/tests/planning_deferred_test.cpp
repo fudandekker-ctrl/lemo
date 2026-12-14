@@ -81,26 +81,34 @@ void deferred_contracts() {
                 return {};
             });
         check(calls->calls==2,"sequence producer eager");
-        check(sequence.take(1).front()->value==1 && calls->calls==3,"take probed beyond requested prefix");
-        check(sequence.take(1).front()->value==1 && calls->calls==3,"prefix was not replayed");
+        check(sequence.take(1).at(0)->value==1 && calls->calls==3,"take probed beyond requested prefix");
+        check(sequence.take(1).at(0)->value==1 && calls->calls==3,"prefix was not replayed");
         auto flattened=sequence.flat_map<Item>(a,std::tuple<>{},
             [](PlanningOwnerAccess &access,const std::tuple<> &,const Item &item) {
                 return Sequence::singleton(access,item);
             });
-        check(flattened.take(2).size()==2,"sequence flat map");
+        const auto flattened_prefix=flattened.take(2);
+        check(flattened_prefix.size()==2 && flattened_prefix.at(0)->value==1 && flattened_prefix.at(1)->value==2,
+            "sequence flat map");
         root=a.export_root(sequence.state());expired=sequence;
         using Provider=PlanningClosure<Sequence()>;
         using Elements=std::tuple<Sequence>;
         auto provider=Provider::make(a,Elements(Sequence::from_values(a,{one,two})),
             [](PlanningOwnerAccess &,const Elements &data){return std::get<0>(data);});
         const auto product=generate_planning_cartesian_product<Item>(a,{provider,provider}).take(4);
-        check(product.size()==4 && product[0][0]->value==1 && product[1][0]->value==2 &&
-            product[2][0]->value==1 && product[2][1]->value==2,"Cartesian tail must be outer loop");
+        check(product.size()==4 && product.at(0).at(0)->value==1 && product.at(1).at(0)->value==2 &&
+            product.at(2).at(0)->value==1 && product.at(2).at(1)->value==2,"Cartesian tail must be outer loop");
+        const std::vector<std::vector<int>> expected{{1,1},{2,1},{1,2},{2,2}};
+        for(size_t row=0;row<expected.size();++row) {
+            check(product.at(row).size()==expected.at(row).size(),"Cartesian tuple width changed");
+            for(size_t column=0;column<expected.at(row).size();++column)
+                check(product.at(row).at(column)->value==expected.at(row).at(column),"Cartesian product changed a fixed input combination");
+        }
     });
     host.collect();
     host.invoke([&](PlanningOwnerAccess &a) {
         auto sequence=Sequence(a.borrow(root));
-        check(sequence.take(2)[1]->value==2,"sequence graph fields did not survive collection");
+        check(sequence.take(2).at(1)->value==2,"sequence graph fields did not survive collection");
         bool rejected=false;try { expired->take(1); }catch(const std::logic_error &){rejected=true;}
         check(rejected,"escaped sequence facade was revived in another frame");
         auto counter=a.make_local<Counter>();
@@ -190,9 +198,13 @@ void failure_and_publication_contracts() {
             [](PlanningOwnerAccess &,const std::tuple<> &,size_t &cursor)->std::optional<TestPublicationValue> {
                 return TestPublicationValue{int(cursor++)};
             });
+        struct RestorePublicationFault {
+            const bool previous=fail_test_publication;
+            ~RestorePublicationFault() { fail_test_publication=previous; }
+        } publication_fault;
         fail_test_publication=true;
         bool failed=false;try { publication.at(0); }catch(const std::bad_alloc &) { failed=true; }
-        check(failed && publication.at(0)->value==0 && publication.at(1)->value==1,
+        check(failed && publication.at(0).value().value==0 && publication.at(1).value().value==1,
             "failed closed publication consumed uncommitted native cursor");
     });
     host.collect();

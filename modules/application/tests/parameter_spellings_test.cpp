@@ -78,6 +78,31 @@ TEST(ParameterSpellingsTest, unknown) {
     ASSERT_EQ(run_contract_scenario(2, arguments), 0);
 }
 
+TEST(ParameterSpellingsTest, EveryDeclaredAliasNormalizesAndRetainsItsRepetitionPolicy) {
+    using lemo::application_detail::ParameterSpellings;
+    const std::set<std::string> repeatable{"--frontend-role", "--shared-table", "--object-table",
+        "--catalog-table", "--internal-table", "--managed-namespace", "--native-optimizer-rule", "--aqe-rule"};
+    for (const auto &entry : lemo::cli_parameter_names) {
+        SCOPED_TRACE(std::string(entry.role) + " " + entry.name);
+        ParameterSpellings parser(entry.role);
+        EXPECT_EQ(parser.parse(entry.name), entry.old_name);
+        if (repeatable.count(entry.old_name)) {
+            EXPECT_EQ(parser.parse(entry.old_name), entry.old_name);
+            EXPECT_EQ(parser.parse(entry.name), entry.old_name);
+        } else {
+            EXPECT_THROW(parser.parse(entry.old_name), std::invalid_argument);
+            EXPECT_THROW(parser.parse(entry.name), std::invalid_argument);
+        }
+    }
+}
+TEST(ParameterSpellingsTest, RejectionDoesNotConsumeAnotherOptionOrAnotherParser) {
+    lemo::application_detail::ParameterSpellings first("master"), second("master");
+    EXPECT_EQ(first.parse("--master-advertise-host"), "--advertise-host");
+    EXPECT_THROW(first.parse("--advertise-host"), std::invalid_argument);
+    EXPECT_EQ(first.parse("--master-metadata-endpoint"), "--metadata");
+    EXPECT_EQ(second.parse("--advertise-host"), "--advertise-host");
+    EXPECT_EQ(first.parse(""), ""); EXPECT_EQ(first.parse(""), "");
+}
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();

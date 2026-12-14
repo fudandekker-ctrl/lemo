@@ -338,7 +338,7 @@ void output_and_subquery_contracts() {
         if (dynamic_cast<const Relation *>(p.operator->())) return std::make_pair(make<Relation>(Attrs{b}), Plan::AttrMapping{{a, b}});
         return {};
     });
-    check(!changed->resolved() && changed->children()[0]->output()[0]->expr_id() == b->expr_id(), "unresolved nodes must not expose output during resolution");
+    check(!changed->resolved() && changed->children()[0]->output().at(0)->expr_id() == b->expr_id(), "unresolved nodes must not expose output during resolution");
     auto nested = project(source());
     auto subquery = make<SubqueryProbe>(nested, Exprs{a}, ExprId(42), Exprs{b});
     check(subquery->children().size() == 2 && subquery->references().contains(*a) && !subquery->references().contains(*b) && subquery->is_correlated(),
@@ -346,10 +346,10 @@ void output_and_subquery_contracts() {
     check(subquery->resolved() && !subquery->with_new_plan(unbound)->resolved(), "subquery resolution includes plan state");
     auto hint = std::make_shared<const HintInfo>(HintInfo{BROADCAST});
     auto hinted = make<SubqueryProbe>(nested, Exprs{a}, ExprId(43), Exprs{b}, hint);
-    check(hinted->hint() != hint && hinted->hint()->strategy == BROADCAST, "subquery normalizes caller-owned HintInfo to its own immutable value");
+    check(hinted->hint() && hinted->hint() != hint && hinted->hint()->strategy == BROADCAST, "subquery normalizes caller-owned HintInfo to its own immutable value");
     auto replacement_hint = std::make_shared<const HintInfo>(HintInfo{NO_BROADCAST_HASH});
     auto rehinted = hinted->with_new_hint(replacement_hint);
-    check(rehinted->hint() != replacement_hint && rehinted->hint()->strategy == NO_BROADCAST_HASH && rehinted->plan() == nested && rehinted->expr_id() == hinted->expr_id() &&
+    check(rehinted->hint() && rehinted->hint() != replacement_hint && rehinted->hint()->strategy == NO_BROADCAST_HASH && rehinted->plan() == nested && rehinted->expr_id() == hinted->expr_id() &&
         rehinted->outer_attrs() == hinted->outer_attrs() && rehinted->join_cond() == hinted->join_cond(), "hint replacement preserves all subquery fields");
     check(!hinted->with_new_hint({})->hint() && hinted->hint()->strategy == BROADCAST, "removing hint keeps original subquery immutable");
     auto outer = make<Project>(Exprs{subquery}, source());

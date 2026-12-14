@@ -65,7 +65,7 @@ void fields_and_lca() {
     auto ordinary=attr("same");auto priority=make_node<NameScope>(std::vector<AttributePtr>{ordinary});
     priority->lca_registry()->with_new_lca_scope([] { return make_node<Alias>(make_node<Literal>(d::Value(1)),"same"); });
     auto local=priority->resolve_multipart_name({"same"});
-    check(!local.lateral_attribute_reference && local.candidates[0]->semantic_equals(*ordinary),"ordinary column wins over lateral alias even when registry has same name");
+    check(!local.lateral_attribute_reference && local.candidates.at(0)->semantic_equals(*ordinary),"ordinary column wins over lateral alias even when registry has same name");
     NameScopeSettings disabled;disabled.lateral_column_alias_implicit_enabled=false;auto no_lca=make_node<NameScope>(std::vector<AttributePtr>{ordinary},disabled);
     check(no_lca->resolve_multipart_name({"missing"},false).candidates.empty(),"disabled caller bypasses registry on miss");
     try { no_lca->resolve_multipart_name({"missing"});throw std::runtime_error("prohibited registry accessed silently"); } catch (const CatalystInternalError &) {}
@@ -90,8 +90,10 @@ void stacks() {
     check(initial!=outer && initial->output().empty(),"overwrite creates immutable scope snapshot");
     const auto value=stack->with_new_scope([&] { check(stack->top()->output().empty(),"fresh child starts empty");stack->overwrite_top({b});return 7; });
     check(value==7 && stack->top()==outer && stack->top()->output()==std::vector<AttributePtr>{a},"normal scope exit restores overwritten outer snapshot");
-    try { stack->with_new_scope([&] { stack->overwrite_top({b});throw std::runtime_error("expected"); }); } catch (const std::runtime_error &) {}
-    check(stack->top()==outer,"exception restores name scope stack");
+    bool propagated = false;
+    try { stack->with_new_scope([&] { stack->overwrite_top({b});throw std::runtime_error("expected"); }); }
+    catch (const std::runtime_error &error) { propagated = std::string(error.what()) == "expected"; }
+    check(propagated && stack->top()==outer,"exception propagates and restores name scope stack");
 }
 }
 

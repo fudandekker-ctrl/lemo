@@ -225,8 +225,7 @@ def check_add_column_recovery(case, store, query, client, head, new_client, faul
     return client
 
 
-def exercise(binary, metadata, endpoint, store, root, schema, env, service, start, run,
-             object_path, query, client, frontend, reads_drained, new_client, faults, restart_frontend, enable_sql=True, *, case=None, admission_runner=None):
+def prepare_add_column_environment(binary, endpoint, store, root, schema, run, query, frontend, reads_drained):
     table = 'local.default.schema_orders'
     quoted = '"local" "default" "schema_orders"'
     run([binary, 'metadata-create', endpoint, table, 'schema-create', schema])
@@ -239,6 +238,14 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     def head():
         with sqlite3.connect(store / 'catalog.db') as db:
             return db.execute("SELECT metadata FROM ice_tables WHERE name='schema_orders'").fetchone()[0]
+    return head
+
+
+def exercise(binary, metadata, endpoint, store, root, schema, env, service, start, run,
+             object_path, query, client, frontend, reads_drained, new_client, faults, restart_frontend, enable_sql=True, *, case=None, admission_runner=None):
+    table = 'local.default.schema_orders'
+    quoted = '"local" "default" "schema_orders"'
+    head = prepare_add_column_environment(binary, endpoint, store, root, schema, run, query, frontend, reads_drained)
     if case in ('add_column_reject_reader', 'add_column_suspended_portal_lock', 'add_column_owner_search_path', 'add_column_prepared_plan_invalidation'):
         if case in ('add_column_suspended_portal_lock', 'add_column_prepared_plan_invalidation'):
             query('INSERT INTO business.schema_orders SELECT user_id,amount FROM business.input')

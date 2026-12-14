@@ -171,7 +171,9 @@ TEST(InternalMetadata, SnapshotSchemaRejectsInvalidDomainsAndDuplicateFieldIdent
         EXPECT_THROW(decode_internal_snapshot(wire),std::invalid_argument);
     }
     auto boundary=snapshot();boundary.schema[0].id=std::numeric_limits<uint32_t>::max();
-    EXPECT_EQ(decode_internal_snapshot(encode_internal_snapshot(boundary)).schema[0].id,std::numeric_limits<uint32_t>::max());
+    const auto restored=decode_internal_snapshot(encode_internal_snapshot(boundary));
+    ASSERT_EQ(restored.schema.size(),1u);
+    EXPECT_EQ(restored.schema[0].id,std::numeric_limits<uint32_t>::max());
 }
 
 TEST(InternalMetadata, SchemaWidthAcceptsTenThousandAndRejectsTheNextField) {
@@ -221,9 +223,11 @@ TEST(InternalMetadata, DataFilesRequireNormalizedAbsoluteUniquePathsAndParquetKi
     EXPECT_THROW(decode_internal_manifest(raw_manifest(duplicate)),std::invalid_argument);
     EXPECT_THROW(decode_internal_manifest(replace_one(manifest_wire,"\"parquet\"","\"orc\"")),std::invalid_argument);
     auto legal=manifest();legal.files[0].path="/data/a b.parquet";
-    EXPECT_EQ(decode_internal_manifest(encode_internal_manifest(legal)).files[0].path,"/data/a b.parquet");
+    const auto spaced=decode_internal_manifest(encode_internal_manifest(legal)); ASSERT_EQ(spaced.files.size(),1u);
+    EXPECT_EQ(spaced.files[0].path,"/data/a b.parquet");
     legal.files[0].path="/"+std::string(16383,'p');
-    EXPECT_EQ(decode_internal_manifest(encode_internal_manifest(legal)).files[0].path.size(),16384u);
+    const auto longest=decode_internal_manifest(encode_internal_manifest(legal)); ASSERT_EQ(longest.files.size(),1u);
+    EXPECT_EQ(longest.files[0].path.size(),16384u);
 }
 
 TEST(InternalMetadata, DataFileRowsBytesAndDigestKeepTheirIndependentBounds) {
@@ -241,10 +245,11 @@ TEST(InternalMetadata, DataFileRowsBytesAndDigestKeepTheirIndependentBounds) {
         EXPECT_THROW(encode_internal_manifest(value),std::invalid_argument);
     }
     auto boundary=manifest();boundary.files[0].rows=0;boundary.files[0].fingerprint.bytes=signed_limit;
-    auto result=decode_internal_manifest(encode_internal_manifest(boundary));
+    auto result=decode_internal_manifest(encode_internal_manifest(boundary)); ASSERT_EQ(result.files.size(),1u);
     EXPECT_EQ(result.files[0].rows,0u);EXPECT_EQ(result.files[0].fingerprint.bytes,signed_limit);
     boundary.files[0].rows=signed_limit;
-    EXPECT_EQ(decode_internal_manifest(encode_internal_manifest(boundary)).files[0].rows,signed_limit);
+    result=decode_internal_manifest(encode_internal_manifest(boundary)); ASSERT_EQ(result.files.size(),1u);
+    EXPECT_EQ(result.files[0].rows,signed_limit);
 }
 
 TEST(InternalMetadata, ManifestFileCountAcceptsTheLimitAndRejectsEmptyOrOversizedLists) {

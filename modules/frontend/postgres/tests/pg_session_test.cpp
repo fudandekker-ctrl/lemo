@@ -27,6 +27,7 @@ TEST(PgSession, RefreshFixesNewVersionAndRetainsTableIdentity) {
     ASSERT_TRUE(scope.state->submitted);
     const auto *relations=bound_relations(scope.state->submitted->query);
     ASSERT_NE(relations,nullptr);
+    ASSERT_FALSE(relations->empty());
     ASSERT_TRUE(relations->front().definition.snapshot);
     EXPECT_EQ(relations->front().definition.snapshot->catalog_revision,7);
     EXPECT_EQ(relations->front().definition.snapshot->table_id,"orders-id");
@@ -205,7 +206,21 @@ TEST(PgSession, CloseCancelsAndDrainsInflightFetchBeforeReleasingResources) {
     auto session=std::make_unique<Session>("127.0.0.1:1",wire,"reader",1,ResultLimits{1,256});
     auto pending=scope.state->fetch();auto cancellation=pending->cancelled.get_future();
     std::promise<void> returned;auto exit=returned.get_future();
-    std::thread closer([owned=std::move(session),&returned]() mutable {owned.reset();returned.set_value();});
+    std::future<void> closer;
+    struct CompleteFetch {
+        std::shared_ptr<PendingFetch> pending;
+        std::future<void> &returned;
+        bool completed=false;
+        void finish() {
+            if(completed)return;
+            // A completed destructor no longer owns a callable completion.
+            if(returned.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
+                pending->fail(std::make_exception_ptr(Cancelled()));
+            completed=true;
+        }
+        ~CompleteFetch(){finish();}
+    } complete_fetch{pending,exit};
+    closer=std::async(std::launch::async,[&] {session.reset();returned.set_value();});
     const auto cancelled=cancellation.wait_for(std::chrono::seconds(5));
     EXPECT_EQ(cancelled,std::future_status::ready);
     const auto finished=exit.wait_for(std::chrono::milliseconds(0));
@@ -213,9 +228,8 @@ TEST(PgSession, CloseCancelsAndDrainsInflightFetchBeforeReleasingResources) {
     EXPECT_FALSE(pending->done.load());
     EXPECT_EQ(scope.state->count("cancel:query-1"),0u);
     EXPECT_EQ(scope.state->count("release:query-1"),0u);
-    // Do not call a stale completion if a broken destructor has already exited.
-    if(finished!=std::future_status::ready)pending->fail(std::make_exception_ptr(Cancelled()));
-    closer.join();
+    complete_fetch.finish();
+    closer.get();
     EXPECT_TRUE(pending->done.load());
     EXPECT_EQ(pg_detail::active_sessions.load(),before);
     EXPECT_EQ(scope.state->count("cancel:query-1"),1u);
@@ -291,49 +305,153 @@ TEST(PgSession, CellValuesDistinguishNullEmptyAndEmbeddedNul) {
     EXPECT_EQ(session->cell(0,0,&value,nullptr),-1);
 }
 
-enum class WriteCase { Advance, NoopOverwrite, AppendSameRevision, WrongOperation,
-                       WrongTable, OldRevision, NoopWrongMetadata, NonzeroSameRevision };
-class PgWriteConfirmation : public ::testing::TestWithParam<WriteCase> {};
-TEST_P(PgWriteConfirmation, AcceptsOnlyMatchingCommitOrLegalNoop) {
-    TransportScope scope;const auto target=source();
-    scope.state->bindings={target};
-    StatementPlan statement{rewrite_files_query(target),target};
-    const auto mode=GetParam();
-    if(mode==WriteCase::NoopOverwrite || mode==WriteCase::NoopWrongMetadata || mode==WriteCase::NonzeroSameRevision)
-        statement.overwrite_partitions={7};
-    WriteResult result{"operation-test","orders-id","/tmp/v4",2,4};
-    if(mode==WriteCase::NoopOverwrite || mode==WriteCase::AppendSameRevision || mode==WriteCase::NoopWrongMetadata) {
-        result.rows=0;result.revision=3;result.metadata="/tmp/v3";
+enum class WriteMode { Append, PartitionOverwrite, TypedOverwrite, Delete, Update, Rewrite, PartitionRewrite };
+enum class ReceiptCase { Advance, ZeroRowAdvance, Noop, WrongOperation, WrongTable,
+                         OldRevision, NoopWrongMetadata, NonzeroSameRevision, NoopWrongOperation,
+                         NoopWrongTable, NoopRefreshedSnapshot, NoopStaleSnapshot };
+struct WriteConfirmationCase {
+    WriteMode mode;
+    ReceiptCase receipt;
+    bool accepted;
+    std::string name;
+};
+
+StatementPlan write_statement(WriteMode mode, const SourceBinding &target) {
+    StatementPlan statement{rewrite_files_query(target), target};
+    if (mode == WriteMode::PartitionOverwrite) statement.overwrite_partitions = {7};
+    if (mode == WriteMode::TypedOverwrite) {
+        SourceBinding literal_source{"scope", {target.source_schema.front()}, {}};
+        auto literals = rewrite_files_query(literal_source);
+        literals.relational->relations.clear();
+        auto &input = literals.native_blocks.front().inputs.front();
+        input.source = 0;
+        input.kind = NativeQueryInputKind::Values;
+        input.rows = {{integer_expression(7)}};
+        statement.overwrite_scope = std::move(literals);
     }
-    if(mode==WriteCase::WrongOperation)result.operation="another-operation";
-    if(mode==WriteCase::WrongTable)result.table_id="recreated-orders";
-    if(mode==WriteCase::OldRevision)result.revision=2;
-    if(mode==WriteCase::NoopWrongMetadata)result.metadata="/tmp/foreign";
-    if(mode==WriteCase::NonzeroSameRevision)result.revision=3;
-    scope.state->write=result;
-    auto session=std::make_unique<Session>("127.0.0.1:1",encode_statement(statement),"writer",1,
-                                           ResultLimits{1,256},"operation-test");
-    const bool accepted=mode==WriteCase::Advance || mode==WriteCase::NoopOverwrite;
-    LemoPgError error{};EXPECT_EQ(wait(*session,error),accepted?1:-1);
-    if(accepted){EXPECT_TRUE(session->batch.end);EXPECT_EQ(session->affected,result.rows);}
-    else {EXPECT_STREQ(error.sqlstate,"0A000");EXPECT_STREQ(error.message,"INSERT confirmation mismatch");}
+    if (mode == WriteMode::Rewrite || mode == WriteMode::PartitionRewrite) {
+        statement.rewrite_files = {"/tmp/input-a.parquet", "/tmp/input-b.parquet"};
+        if (mode == WriteMode::PartitionRewrite) statement.rewrite_partition = 7;
+    }
+    if (mode == WriteMode::Delete || mode == WriteMode::Update) {
+        statement.cow_delete = StatementPlan::DeleteEquality{42, -7};
+        statement.cow_update = mode == WriteMode::Update;
+        auto &block = statement.query.native_blocks.front();
+        BoundExpression predicate{ExpressionKind::Compare, {TypeKind::Boolean}, true};
+        predicate.name = "=";
+        predicate.children = {block.projections[0].expression, integer_expression(-7)};
+        const auto match = std::make_shared<const BoundExpression>(predicate);
+        if (mode == WriteMode::Update) {
+            BoundExpression assignment{ExpressionKind::Case, {TypeKind::BigInt}, true};
+            assignment.children = {match, integer_expression(9), block.projections[1].expression};
+            block.projections[1].expression = std::make_shared<const BoundExpression>(assignment);
+            block.projections.push_back({"match", match});
+            block.output_schema.push_back({100, "match", {TypeKind::Boolean}, false});
+        } else {
+            BoundExpression truth{ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false};
+            truth.integer = 1;
+            BoundExpression keep{ExpressionKind::Scalar, {TypeKind::Boolean}, false};
+            keep.name = "distinct_from";
+            keep.children = {match, std::make_shared<const BoundExpression>(truth)};
+            block.filter = std::make_shared<const BoundExpression>(keep);
+        }
+    }
+    return statement;
+}
+
+std::vector<WriteConfirmationCase> write_confirmation_cases() {
+    // Independent contract table: empty append / overwrite / unchanged row
+    // writes can retain the fixed head; file rewrites require a new revision.
+    struct Mode { WriteMode value; const char *name; bool permits_noop; };
+    const Mode modes[] = {{WriteMode::Append, "Append", true},
+        {WriteMode::PartitionOverwrite, "PartitionOverwrite", true},
+        {WriteMode::TypedOverwrite, "TypedOverwrite", true},
+        {WriteMode::Delete, "Delete", true}, {WriteMode::Update, "Update", true},
+        {WriteMode::Rewrite, "Rewrite", false}, {WriteMode::PartitionRewrite, "PartitionRewrite", false}};
+    struct Receipt { ReceiptCase value; const char *name; bool advanced; };
+    const Receipt receipts[] = {{ReceiptCase::Advance, "Advance", true},
+        {ReceiptCase::ZeroRowAdvance, "ZeroRowAdvance", true}, {ReceiptCase::Noop, "Noop", false},
+        {ReceiptCase::WrongOperation, "WrongOperation", false}, {ReceiptCase::WrongTable, "WrongTable", false},
+        {ReceiptCase::OldRevision, "OldRevision", false}, {ReceiptCase::NoopWrongMetadata, "NoopWrongMetadata", false},
+        {ReceiptCase::NonzeroSameRevision, "NonzeroSameRevision", false},
+        {ReceiptCase::NoopWrongOperation, "NoopWrongOperation", false},
+        {ReceiptCase::NoopWrongTable, "NoopWrongTable", false},
+        {ReceiptCase::NoopRefreshedSnapshot, "NoopRefreshedSnapshot", false},
+        {ReceiptCase::NoopStaleSnapshot, "NoopStaleSnapshot", false}};
+    std::vector<WriteConfirmationCase> cases;
+    for (const auto &mode : modes) for (const auto &receipt : receipts) {
+        cases.push_back({mode.value, receipt.value,
+            receipt.advanced || ((receipt.value == ReceiptCase::Noop || receipt.value == ReceiptCase::NoopRefreshedSnapshot) && mode.permits_noop),
+            std::string(mode.name) + "_" + receipt.name});
+    }
+    return cases;
+}
+class PgWriteConfirmation : public ::testing::TestWithParam<WriteConfirmationCase> {};
+TEST_P(PgWriteConfirmation, AcceptsOnlyMatchingCommitOrLegalNoop) {
+    TransportScope scope;
+    auto target = source();
+    target.source_schema.push_back({99, "value", {TypeKind::BigInt}, true});
+    scope.state->bindings = {target};
+    const auto &test = GetParam();
+    const auto statement = write_statement(test.mode, target);
+    const auto wire = encode_statement(statement);
+    const auto decoded = decode_statement(wire);
+    ASSERT_EQ(decoded.cow_update, test.mode == WriteMode::Update);
+    ASSERT_EQ(bool(decoded.cow_delete), test.mode == WriteMode::Delete || test.mode == WriteMode::Update);
+    ASSERT_EQ(bool(decoded.overwrite_scope), test.mode == WriteMode::TypedOverwrite);
+    ASSERT_EQ(decoded.rewrite_files.size(),
+        test.mode == WriteMode::Rewrite || test.mode == WriteMode::PartitionRewrite ? 2u : 0u);
+    ASSERT_EQ(decoded.overwrite_partitions, test.mode == WriteMode::PartitionOverwrite ? std::vector<int64_t>{7} : std::vector<int64_t>{});
+    ASSERT_EQ(decoded.rewrite_partition, test.mode == WriteMode::PartitionRewrite ? std::optional<int64_t>{7} : std::optional<int64_t>{});
+    WriteResult result{"operation-test", "orders-id", "/tmp/v4", 2, 4};
+    if (test.receipt == ReceiptCase::ZeroRowAdvance) result.rows = 0;
+    if (test.receipt == ReceiptCase::Noop || test.receipt == ReceiptCase::NoopWrongMetadata ||
+        test.receipt == ReceiptCase::NoopWrongOperation || test.receipt == ReceiptCase::NoopWrongTable ||
+        test.receipt == ReceiptCase::NoopRefreshedSnapshot || test.receipt == ReceiptCase::NoopStaleSnapshot) {
+        result.rows = 0; result.revision = 3; result.metadata = "/tmp/v3";
+    }
+    if (test.receipt == ReceiptCase::WrongOperation || test.receipt == ReceiptCase::NoopWrongOperation) result.operation = "another-operation";
+    if (test.receipt == ReceiptCase::WrongTable || test.receipt == ReceiptCase::NoopWrongTable) result.table_id = "recreated-orders";
+    if (test.receipt == ReceiptCase::OldRevision) result.revision = 2;
+    if (test.receipt == ReceiptCase::NoopWrongMetadata) result.metadata = "/tmp/foreign";
+    if (test.receipt == ReceiptCase::NonzeroSameRevision) { result.revision = 3; result.metadata = "/tmp/v3"; }
+    if (test.receipt == ReceiptCase::NoopRefreshedSnapshot || test.receipt == ReceiptCase::NoopStaleSnapshot) {
+        scope.state->bindings[0].snapshot = SourceSnapshot{"orders-id", 7, "/tmp/v7", 7};
+        if (test.receipt == ReceiptCase::NoopRefreshedSnapshot) {
+            result.revision = 7; result.metadata = "/tmp/v7";
+        }
+    }
+    scope.state->write = result;
+    auto session = std::make_unique<Session>(scope.endpoint, wire, "writer", 1,
+                                            ResultLimits{1, 256}, "operation-test");
+    LemoPgError error{};
+    EXPECT_EQ(wait(*session, error), test.accepted ? 1 : -1) << error.message;
+    if (test.accepted) {
+        EXPECT_TRUE(session->batch.end);
+        EXPECT_EQ(session->affected, result.rows);
+        EXPECT_EQ(session->batch.columns, 0u);
+        EXPECT_TRUE(session->batch.rows.empty());
+    } else {
+        EXPECT_STREQ(error.sqlstate, "0A000");
+        EXPECT_STREQ(error.message, "INSERT confirmation mismatch");
+        EXPECT_EQ(session->affected, 0u);
+        EXPECT_FALSE(session->ready);
+    }
     session.reset();
     EXPECT_TRUE(scope.state->receipt_mode);
-    EXPECT_EQ(scope.state->submitted_operation,"operation-test");
-    EXPECT_EQ(scope.state->count("submit"),1u);
-    EXPECT_EQ(scope.state->count("open:query-1"),0u);
-    EXPECT_EQ(scope.state->count("close:query-1"),0u);
-    EXPECT_EQ(scope.state->count("release:query-1"),1u);
+    EXPECT_EQ(scope.state->submitted_operation, "operation-test");
+    EXPECT_EQ(scope.state->submitted_principal, "writer");
+    EXPECT_EQ(scope.state->count("read"), 1u);
+    EXPECT_EQ(scope.state->count("submit"), 1u);
+    EXPECT_EQ(scope.state->count("write:query-1"), 1u);
+    EXPECT_EQ(scope.state->count("open:query-1"), 0u);
+    EXPECT_EQ(scope.state->count("fetch:query-1"), 0u);
+    EXPECT_EQ(scope.state->count("close:query-1"), 0u);
+    EXPECT_EQ(scope.state->count("cancel:query-1"), 1u);
+    EXPECT_EQ(scope.state->count("release:query-1"), 1u);
 }
-std::string write_case_name(const ::testing::TestParamInfo<WriteCase> &info) {
-    const char *names[]={"Advance","NoopOverwrite","AppendSameRevision","WrongOperation",
-        "WrongTable","OldRevision","NoopWrongMetadata","NonzeroSameRevision"};
-    return names[static_cast<unsigned>(info.param)];
-}
-INSTANTIATE_TEST_SUITE_P(CommitIdentity,PgWriteConfirmation,::testing::Values(
-    WriteCase::Advance,WriteCase::NoopOverwrite,WriteCase::AppendSameRevision,WriteCase::WrongOperation,
-    WriteCase::WrongTable,WriteCase::OldRevision,WriteCase::NoopWrongMetadata,WriteCase::NonzeroSameRevision),
-    write_case_name);
+INSTANTIATE_TEST_SUITE_P(CommitIdentity, PgWriteConfirmation,
+    ::testing::ValuesIn(write_confirmation_cases()), [](const auto &info) { return info.param.name; });
 
 TEST(PgSession, WriteConfirmationTransportLossKeepsOriginalOperationAndUnknownOutcome) {
     TransportScope scope;const auto target=source();scope.state->bindings={target};

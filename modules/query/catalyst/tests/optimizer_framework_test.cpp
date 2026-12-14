@@ -77,7 +77,7 @@ void native_serialization_identity_contract() {
     const auto optimized = cast<const Project>(rule->apply(identity));
     check(optimized && optimized->child() == leaf && optimized->output().size() == 1,
         "a proved pass-through codec may eliminate serialization");
-    check(optimized->output()[0]->fast_equals(*output),
+    check(optimized->output().at(0)->fast_equals(*output),
         "codec elimination retains full output identity, name, qualifier, metadata and nullability");
     const auto alias = cast<const Alias>(optimized->project_list()[0]);
     check(alias && alias->child()->fast_equals(*input), "the identity codec projects the actual original object");
@@ -144,7 +144,7 @@ void object_rule_source_contracts() {
             for (size_t i=0; i<names.size(); ++i) {
                 const auto name = CurrentAccess::get().cast<const Literal>(names[i])->value().GetValue<std::string>();
                 binding.name_expressions.push_back(names[i]); binding.names.push_back(name);
-                binding.value_types.push_back(values[i]->data_type()); fields.emplace_back(name, values[i]->data_type());
+                binding.value_types.push_back(values.at(i)->data_type()); fields.emplace_back(name, values.at(i)->data_type());
             }
             binding.result_type = duckdb::LogicalType::STRUCT(std::move(fields));
             return s->with_native_binding(std::move(binding));
@@ -160,7 +160,7 @@ void object_rule_source_contracts() {
     const auto after = cast<const Project>(pruning->apply(before));
     const auto pruned = cast<const SerializeFromObject>(after->child());
     check(pruned && pruned->serializer().size() == 1, "unused root serializer removed");
-    const auto pruned_branch = cast<const If>(cast<const Alias>(pruned->serializer()[0])->child());
+    const auto pruned_branch = cast<const If>(cast<const Alias>(pruned->serializer().at(0))->child());
     check(pruned_branch && duckdb::StructType::GetChildCount(pruned_branch->false_value()->data_type()) == 1 &&
         pruned_branch->true_value()->data_type() == pruned_branch->false_value()->data_type(),
         "nested named-struct pruning aligns NULL type after children");
@@ -169,7 +169,7 @@ void object_rule_source_contracts() {
     const auto conf = lemo::sql::internal::SQLConf::get();
     conf->set_conf_string("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled","false");
     const auto disabled = cast<const SerializeFromObject>(cast<const Project>(pruning->apply(before))->child());
-    check(disabled->serializer().size() == 1 && disabled->serializer()[0]->data_type() == payload->data_type(),
+    check(disabled->serializer().size() == 1 && disabled->serializer().at(0)->data_type() == payload->data_type(),
         "disabled nested pruning still prunes individual serializers");
     conf->unset_conf("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled");
     std::vector<AnnotatedType> structs;
@@ -552,7 +552,7 @@ void native_batch_assembly() {
         "ReplaceDistinctWithAggregate", "ReplaceDeduplicateWithAggregate"};
     check(replacements.rules.size() == replacement_names.size(), "complete seven-rule Replace Operators group");
     for (size_t i = 0; i < replacement_names.size(); ++i)
-        check(replacements.rules[i]->rule_name() == "org.apache.spark.sql.catalyst.optimizer." + replacement_names[i],
+        check(replacements.rules.at(i)->rule_name() == "org.apache.spark.sql.catalyst.optimizer." + replacement_names[i],
             "Replace Operators preserves fixed source order");
     check(replacements.strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
         replacements.strategy.max_iterations == 9, "Replace Operators uses configured fixed point");
@@ -564,23 +564,23 @@ void native_batch_assembly() {
     const std::vector<size_t> sizes{1, 1, 1, 3, 3, 3, 2, 2, 1, 1, 1, 2, 1, 3, 1, 1, 7, 2, 2, 1, 1};
     check(groups.size() == names.size() && sizes.size() == names.size(), "complete available group expectations");
     for (size_t i = 0; i < groups.size(); ++i) {
-        check(groups[i].name == names[i] && groups[i].rules.size() == sizes[i], "original available batch names and group sizes");
-        for (const auto &rule : groups[i].rules) check(bool(rule), "assembled groups contain actual rules");
+        check(groups.at(i).name == names[i] && groups.at(i).rules.size() == sizes[i], "original available batch names and group sizes");
+        for (const auto &rule : groups.at(i).rules) check(bool(rule), "assembled groups contain actual rules");
     }
     check(groups.back().strategy.kind == Optimizer::Strategy::Kind::Once &&
-        groups.back().rules[0]->rule_name() == "org.apache.spark.sql.catalyst.optimizer.NormalizeFloatingNumbers",
+        groups.back().rules.at(0)->rule_name() == "org.apache.spark.sql.catalyst.optimizer.NormalizeFloatingNumbers",
         "native floating normalization retains its original Once group and concrete rule");
-    check(groups[10].strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
-        groups[10].strategy.max_iterations == 1, "CBO batch is FixedPoint(1), not Once");
-    check(groups[7].strategy.max_iterations == 9 && groups[7].strategy.max_iterations_setting ==
+    check(groups.at(10).strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
+        groups.at(10).strategy.max_iterations == 1, "CBO batch is FixedPoint(1), not Once");
+    check(groups.at(7).strategy.max_iterations == 9 && groups.at(7).strategy.max_iterations_setting ==
         "spark.sql.optimizer.maxIterations", "normal fixed points use query configuration");
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
-    check(groups[3].rules[0]->rule_name() == prefix + "RemoveNoopOperators" &&
-        groups[3].rules[1]->rule_name() == prefix + "CombineUnions" &&
-        groups[3].rules[2]->rule_name() == prefix + "RemoveNoopUnion", "Union source order");
-    check(groups[4].rules[0]->rule_name() == prefix + "ConvertToLocalRelation" &&
-        groups[4].rules[1]->rule_name() == prefix + "PropagateEmptyRelation" &&
-        groups[4].rules[2]->rule_name() == "org.apache.spark.sql.catalyst.analysis.UpdateAttributeNullability",
+    check(groups.at(3).rules.at(0)->rule_name() == prefix + "RemoveNoopOperators" &&
+        groups.at(3).rules.at(1)->rule_name() == prefix + "CombineUnions" &&
+        groups.at(3).rules.at(2)->rule_name() == prefix + "RemoveNoopUnion", "Union source order");
+    check(groups.at(4).rules.at(0)->rule_name() == prefix + "ConvertToLocalRelation" &&
+        groups.at(4).rules.at(1)->rule_name() == prefix + "PropagateEmptyRelation" &&
+        groups.at(4).rules.at(2)->rule_name() == "org.apache.spark.sql.catalyst.analysis.UpdateAttributeNullability",
         "native conversion precedes empty propagation and nullability repair");
     auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
     auto input = make<LocalRelation>(LogicalPlan::Attributes{a});
@@ -588,11 +588,11 @@ void native_batch_assembly() {
     auto aggregate=custom({probe->aggregate_batch()}, settings);
     auto reduced = cast<const Aggregate>(aggregate->execute(agg));
     check(reduced && reduced->grouping_expressions().size() == 1 &&
-        reduced->grouping_expressions()[0]->semantic_equals(*a), "real two-rule Aggregate batch removes constants and repetition");
+        reduced->grouping_expressions().at(0)->semantic_equals(*a), "real two-rule Aggregate batch removes constants and repetition");
     auto local_project = make<Project>(Project::ProjectList{a}, input);
     auto local=custom({probe->local_relation_early_batch()}, settings);
     auto converted = cast<const LocalRelation>(local->execute(local_project));
-    check(converted && converted->max_rows() == 0 && converted->output()[0]->expr_id() == a->expr_id(),
+    check(converted && converted->max_rows() == 0 && converted->output().at(0)->expr_id() == a->expr_id(),
         "real early batch uses native evaluator while preserving empty output identity");
     bool rejected = false;
     auto join = make<Join>(row(), row(), make<Inner>(), std::nullopt, JoinHint{});
@@ -713,22 +713,22 @@ void explicit_native_assembly_exclusions() {
         if (std::find(missing.begin(), missing.end(), name) == missing.end()) expected.push_back(prefix + name);
     check(operators.size() == 46 && operators.size() == expected.size(), "only the seven explicitly excluded optional source rules are absent");
     for (size_t i = 0; i < expected.size(); ++i)
-        check(operators[i] && operators[i]->rule_name() == expected[i], "actual Operator order matches fixed Spark");
+        check(operators.at(i) && operators.at(i)->rule_name() == expected[i], "actual Operator order matches fixed Spark");
     const auto batches = optimizer->operator_optimization_batches();
-    check(batches.size() == 4 && batches[0].name == "Operator Optimization before Inferring Filters" &&
-        batches[2].name == "Operator Optimization after Inferring Filters" && batches[0].rules == batches[2].rules,
+    check(batches.size() == 4 && batches.at(0).name == "Operator Optimization before Inferring Filters" &&
+        batches.at(2).name == "Operator Optimization after Inferring Filters" && batches.at(0).rules == batches.at(2).rules,
         "both fixed-point rounds share concrete rule objects in source order");
-    check(batches[0].strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
-        batches[1].strategy.kind == Optimizer::Strategy::Kind::Once, "Operator and Infer Filters strategies retained");
+    check(batches.at(0).strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
+        batches.at(1).strategy.kind == Optimizer::Strategy::Kind::Once, "Operator and Infer Filters strategies retained");
     auto extension_calls=make<Counter>();
     auto extension = make<TraceRule>("native.assembly.extension", extension_calls);
     optimizer->add_extension(extension);
     const auto extended = optimizer->operator_optimization_batches();
-    check(extended[0].rules.back() == extension && extended[2].rules == extended[0].rules,
+    check(!extended.at(0).rules.empty() && extended.at(0).rules.back() == extension && extended.at(2).rules == extended.at(0).rules,
         "source extension remains after native built-ins and is shared across both rounds");
     auto boolean = make<And>(make<Literal>(duckdb::Value::BOOLEAN(true)),
         make<Literal>(duckdb::Value::BOOLEAN(false)));
-    auto actual=custom({extended[0], extended[2]}, settings);
+    auto actual=custom({extended.at(0), extended.at(2)}, settings);
     auto optimized = cast<const Project>(actual->execute(project(boolean)));
     check(bool(optimized), "real Operator batches preserve the result projection");
     auto value = cast<const Literal>(
@@ -757,7 +757,7 @@ void explicit_native_assembly_exclusions() {
     auto object_rules = optimizer->object_expressions_optimization_batch().rules;
     check(object_rules.size() == objects.size(), "object batch constructs the complete source rules before central exclusion filtering");
     for (size_t i = 0; i < objects.size(); ++i)
-        check(object_rules[i]->rule_name() == prefix + objects[i], "object rules retain source batch order");
+        check(object_rules.at(i)->rule_name() == prefix + objects[i], "object rules retain source batch order");
     conf->unset_conf(key);
     check(optimizer->object_expressions_optimization_batch().rules.size() == 4,
         "object rule algorithms assemble without a placeholder or native executor requirement");
@@ -769,7 +769,7 @@ void explicit_native_assembly_exclusions() {
     OptimizerSettings complete_settings;
     complete_settings.services = make<OptimizerServices>(complete_args);
     auto complete = make<BatchProbe>(complete_settings)->replace_operators_batch();
-    check(complete.rules.size() == 7 && complete.rules[3]->rule_name() == prefix + "ReplaceExceptWithFilter",
+    check(complete.rules.size() == 7 && complete.rules.at(3)->rule_name() == prefix + "ReplaceExceptWithFilter",
         "protected rule remains constructed with its actual backend despite exclusion request");
     auto no_window_args=native_args;no_window_args.window_functions={};
     auto no_window=make<OptimizerServices>(no_window_args);
@@ -807,9 +807,12 @@ void assembly_exclusion_snapshot() {
     try { probe->batches(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
     check(rejected, "next assembly reads new configuration");
     conf->set_conf_string(key, rule); probe->set_fail();
+    bool assembly_failed = false;
     try { probe->batches(); } catch (const std::runtime_error &error) {
+        assembly_failed = true;
         check(std::string(error.what()) == "assembly snapshot probe", "assembly failure retains its error");
     }
+    check(assembly_failed, "assembly failure must propagate to its caller");
     rejected = false;
     try { probe->decimal_optimizations_batch(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
     check(rejected, "failed assembly restores exclusion scope before independent construction");
@@ -833,23 +836,23 @@ void exclusion_and_flattening() {
         settings.log_sink=decltype(settings.log_sink)::make(access,Captures(logs),[](PlanningOwnerAccess &,const Captures &captures,PlanChangeLogLevel level,const std::string &text){std::get<0>(captures)->entries().emplace_back(level,text);});}
     auto opt=custom(original, settings);
     const auto batches = opt->batches();
-    check(batches.size() == 2 && batches[0].name == "first" && batches[1].name == "custom empty", "remove all occurrences and fully excluded batch, preserve pre-existing empty batch");
-    check(batches[0].rules == Optimizer::RuleList({required, b}) && batches[0].strategy.max_iterations == 7 &&
-        batches[0].strategy.max_iterations_setting == "test.maximum", "preserve retained order and complete strategy");
-    check(logs->entries().size() == 4 && logs->entries()[0].first == PlanChangeLogLevel::Warn, "one protected warning, two removed occurrences and one removed batch");
+    check(batches.size() == 2 && batches.at(0).name == "first" && batches.at(1).name == "custom empty", "remove all occurrences and fully excluded batch, preserve pre-existing empty batch");
+    check(batches.at(0).rules == Optimizer::RuleList({required, b}) && batches.at(0).strategy.max_iterations == 7 &&
+        batches.at(0).strategy.max_iterations_setting == "test.maximum", "preserve retained order and complete strategy");
+    check(logs->entries().size() == 4 && logs->entries().at(0).first == PlanChangeLogLevel::Warn, "one protected warning, two removed occurrences and one removed batch");
     opt->execute(row());
     check(a_calls->value() == 0 && b_calls->value() == 1 && c_calls->value() == 1, "excluded optional rule never executes, required fixture does");
     configuration->set_conf_string(exclusion_key, "optional.b");
     const auto changed_batches = opt->batches();
     check(changed_batches.size() == original.size() &&
-        changed_batches[0].rules == Optimizer::RuleList({a, required}) &&
-        batches[0].rules == Optimizer::RuleList({required, b}),
+        changed_batches.at(0).rules == Optimizer::RuleList({a, required}) &&
+        batches.at(0).rules == Optimizer::RuleList({required, b}),
         "same Optimizer reassembles from live exclusions while prior batches retain their snapshot");
     opt->execute(row());
     check(a_calls->value() == 2 && b_calls->value() == 1 && c_calls->value() == 2,
         "updated exclusions change actual execution on the same Optimizer");
     configuration->unset_conf(exclusion_key);
-    check(opt->batches()[0].rules == original[0].rules && opt->batches().size() == original.size(),
+    check(opt->batches().at(0).rules == original[0].rules && opt->batches().size() == original.size(),
         "clearing exclusions restores the same Optimizer default batches");
     opt->execute(row());
     check(a_calls->value() == 4 && b_calls->value() == 2 && c_calls->value() == 3,
@@ -862,9 +865,9 @@ void exclusion_and_flattening() {
     check(empty_config->batches().size() == original.size() && empty_config->protected_calls() == 0, "Java trim and empty token semantics");
     configuration->set_conf_string(exclusion_key, "optional.a, optional.b");
     auto protected_custom=custom(original, {}, std::vector<std::string>{"optional.a"});
-    check(protected_custom->batches()[0].rules == Optimizer::RuleList({a, required}), "custom nonExcludableRules override retains exact identities");
+    check(protected_custom->batches().at(0).rules == Optimizer::RuleList({a, required}), "custom nonExcludableRules override retains exact identities");
     const auto flat = Optimizer::flatten_batches({original[0], std::vector<Batch>{original[1], original[2]}, std::vector<Batch>{}});
-    check(flat.size() == 3 && flat[0].name == "first" && flat[1].name == "removed" && flat[2].rules.empty(), "one-level typed flatten preserves order and empty batches");
+    check(flat.size() == 3 && flat.at(0).name == "first" && flat.at(1).name == "removed" && flat.at(2).rules.empty(), "one-level typed flatten preserves order and empty batches");
     const auto names = unconfigured->Optimizer::non_excludable_rules();
     check(names.size() == 16 && names.front() == protected_name && names.back() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", "fixed source non-excludable list");
     check(unconfigured->excluded_once_batches() == std::set<std::string>({"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"}), "source Once exemptions");
@@ -989,10 +992,10 @@ void cte_stats() {
     auto original = make<WithCTE>(ref2, WithCTE::Definitions{one, two});
     auto update=make<Optimizer::UpdateCTERelationStats>();
     auto result = cast<const WithCTE>(update->apply(original));
-    auto first_ref = cast<const CTERelationRef>(result->cte_defs()[1]->child());
+    auto first_ref = cast<const CTERelationRef>(result->cte_defs().at(1)->child());
     auto final_ref = cast<const CTERelationRef>(result->plan());
     check(first_ref && final_ref && first_ref->stats_opt() && final_ref->stats_opt() &&
-        *first_ref->stats_opt() == one->stats({}) && *final_ref->stats_opt() == result->cte_defs()[1]->stats({}), "definition-order stats flow through CTE reference chain");
+        *first_ref->stats_opt() == one->stats({}) && *final_ref->stats_opt() == result->cte_defs().at(1)->stats({}), "definition-order stats flow through CTE reference chain");
     check(!ref1->stats_opt() && !ref2->stats_opt(), "original CTE descriptors unmodified");
     auto unknown = make<CTERelationRef>(99, true, source->output(), false, Statistics(77));
     check(update->apply(unknown) == unknown && update->apply(source) == source, "unknown ref keeps existing stats and CTE-free root is untouched");
@@ -1019,34 +1022,130 @@ void retained_callback(lemo::execution::PlanningHeapHost &heap){
         check(bool(result),"Root retains stored batches and closed action graph captures across frames");
         auto value=cast<const Literal>(cast<const Alias>(result->project_list()[0])->child());
         check(value && value->value()==duckdb::Value::INTEGER(7),"retained action yields the independently specified literal result");
-        auto rule=cast<const TraceRule>(optimizer->batches()[0].rules[0]);
+        auto rule=cast<const TraceRule>(optimizer->batches().at(0).rules.at(0));
         check(rule && rule->calls()==1,"retained rule increments its actual managed counter exactly once");
     });
 }
 
 }
 
-static int run_contract() {
+static int run_contract(size_t scenario) {
     try {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        heap.invoke([&](PlanningOwnerAccess &){
-        for (const auto scenario : {native_serialization_identity_contract, object_rule_source_contracts, ordered_filter_native_contracts, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
-                 explicit_native_assembly_exclusions, assembly_exclusion_snapshot,
-                 exclusion_and_flattening, real_rule_and_validation, iterations_and_once, cte_stats}) {
-            Conf::with_existing_conf(std::make_shared<Conf>(),scenario);
+        if (scenario == 12) {
+            retained_callback(heap);
+        } else {
+            heap.invoke([scenario](PlanningOwnerAccess &) {
+                const std::vector<void (*)()> scenarios{
+                    native_serialization_identity_contract,
+                    object_rule_source_contracts,
+                    ordered_filter_native_contracts,
+                    optimize_rand_source_contracts,
+                    inherited_configuration_scope,
+                    native_batch_assembly,
+                    explicit_native_assembly_exclusions,
+                    assembly_exclusion_snapshot,
+                    exclusion_and_flattening,
+                    real_rule_and_validation,
+                    iterations_and_once,
+                    cte_stats
+                };
+                Conf::with_existing_conf(std::make_shared<Conf>(), scenarios.at(scenario));
+            });
         }
-        });
-        retained_callback(heap);
-    }
-    catch (const std::exception &e) { ADD_FAILURE() << e.what() << '\n'; return 1; }
-    return 0;
+        heap.close();
+    } catch (const std::exception &e) { ADD_FAILURE() << e.what() << '\n'; return 1; }
     return 0;
 }
 
+TEST(CatalystOptimizerFramework, NativeSerializationIdentity) {
+    const int status = run_contract(0);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, ObjectRuleSourceContracts) {
+    const int status = run_contract(1);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, OrderedFilterNativeContracts) {
+    const int status = run_contract(2);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, OptimizeRandSourceContracts) {
+    const int status = run_contract(3);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, InheritedConfigurationScope) {
+    const int status = run_contract(4);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, NativeBatchAssembly) {
+    const int status = run_contract(5);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, ExplicitNativeAssemblyExclusions) {
+    const int status = run_contract(6);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, AssemblyExclusionSnapshot) {
+    const int status = run_contract(7);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, ExclusionAndFlattening) {
+    const int status = run_contract(8);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
 TEST(CatalystOptimizerFramework, OptimizerBatchesValidationAndRunAccounting) {
-    const int status = run_contract();
+    const int status = run_contract(9);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, IterationsAndOnce) {
+    const int status = run_contract(10);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, CteStats) {
+    const int status = run_contract(11);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, RetainedCallbackAcrossCollection) {
+    const int status = run_contract(12);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

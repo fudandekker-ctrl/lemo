@@ -45,7 +45,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <atomic>
 #include <iostream>
-#include <thread>
+#include <future>
 #include <type_traits>
 #include "managed_physical_fixture.hpp"
 
@@ -1872,13 +1872,16 @@ void whole_stage_codegen_definition() {
         check(Stage::is_too_many_fields(*conf, duckdb::LogicalType::STRUCT({})), "empty struct has zero fields even at negative threshold");
     });
     using StageTime = Stage;
+    struct ResetCodeGenTime {
+        ~ResetCodeGenTime() { StageTime::reset_code_gen_time(); }
+    } reset_code_gen_time;
     StageTime::reset_code_gen_time();
     StageTime::increase_code_gen_time(INT64_MAX); StageTime::increase_code_gen_time(1);
     check(StageTime::code_gen_time() == INT64_MIN, "AtomicLong diagnostic counter has source signed wrap");
     StageTime::reset_code_gen_time();
-    std::vector<std::thread> increments;
-    for (int i = 0; i < 8; ++i) increments.emplace_back([] { for (int j = 0; j < 100; ++j) StageTime::increase_code_gen_time(1); });
-    for (auto &thread : increments) thread.join();
+    std::vector<std::future<void>> increments;
+    for (int i = 0; i < 8; ++i) increments.push_back(std::async(std::launch::async, [] { for (int j = 0; j < 100; ++j) StageTime::increase_code_gen_time(1); }));
+    for (auto &increment : increments) increment.get();
     check(StageTime::code_gen_time() == 800, "source companion accumulation is atomic and independent of plan owner frames");
     StageTime::reset_code_gen_time();
 }
@@ -2580,9 +2583,9 @@ void run() {
 void concurrent_lifecycle() {
     e::PlanningHeapHost host;
     auto concurrent = host.export_root([](e::PlanningOwnerAccess &) { return make<Probe>("concurrent"); });
-    std::vector<std::thread> threads;
-    for (int i = 0; i < 12; ++i) threads.emplace_back([&] { host.invoke([&](e::PlanningOwnerAccess &access) { access.borrow(concurrent)->execute(); }); });
-    for (auto &thread : threads) thread.join();
+    std::vector<std::future<void>> executions;
+    for (int i = 0; i < 12; ++i) executions.push_back(std::async(std::launch::async, [&] { host.invoke([&](e::PlanningOwnerAccess &access) { access.borrow(concurrent)->execute(); }); }));
+    for (auto &execution : executions) execution.get();
     host.invoke([&](e::PlanningOwnerAccess &access) {
         auto plan = access.borrow(concurrent);
         check(plan->state()->prepares() == 1 && plan->state()->rows() == 1, "concurrent preparation and execution initialize once");

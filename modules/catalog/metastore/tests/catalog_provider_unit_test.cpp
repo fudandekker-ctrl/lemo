@@ -61,7 +61,8 @@ protected:
     std::unique_ptr<CatalogRouter> router;
     fs::path warehouse;
     void SetUp() override {
-        CatalogSqliteFixture::SetUp(); database = root / "catalog.db";
+        CatalogSqliteFixture::SetUp();
+        if (HasFatalFailure()) return; database = root / "catalog.db";
         sql("CREATE TABLE ice_catalogs(id TEXT,name TEXT); INSERT INTO ice_catalogs VALUES('internal-id','local'); CREATE TABLE ice_management(operation TEXT PRIMARY KEY,payload TEXT NOT NULL)");
         warehouse = root / "warehouse"; fs::create_directory(warehouse);
         router = std::make_unique<CatalogRouter>(internal, root, (root / "absent-bridge").string());
@@ -75,7 +76,8 @@ TEST_F(CatalogRouterUnit, InternalCallsDelegateWithoutMountingOrChangingCapabili
     router->namespaces("local"); EXPECT_EQ(internal.called, "namespaces"); router->database("local", "ns"); EXPECT_EQ(internal.called, "database"); router->tables("local", "ns"); EXPECT_EQ(internal.called, "tables");
     router->table({"local", "ns", "table"}); EXPECT_EQ(internal.called, "table"); router->table_layout({"local", "ns", "table"}, "/version"); EXPECT_EQ(internal.called, "layout"); router->refresh("local"); EXPECT_EQ(internal.called, "refresh");
     router->manage("op", "namespace-create", "local", "ns", {}); EXPECT_EQ(internal.called, "manage");
-    const auto catalog = router->catalog("local"); EXPECT_EQ(catalog.capabilities.front(), "read"); EXPECT_NE(std::find(catalog.capabilities.begin(), catalog.capabilities.end(), "catalog.attach.hudi-cow-local"), catalog.capabilities.end());
+    const auto catalog = router->catalog("local"); ASSERT_FALSE(catalog.capabilities.empty());
+    EXPECT_EQ(catalog.capabilities.front(), "read"); EXPECT_NE(std::find(catalog.capabilities.begin(), catalog.capabilities.end(), "catalog.attach.hudi-cow-local"), catalog.capabilities.end());
 }
 TEST_F(CatalogRouterUnit, MountAndDetachAreDurableIdempotentAndPayloadBound) {
     attach(); const auto id = router->catalog("external").catalog.id; EXPECT_FALSE(id.empty()); attach(); EXPECT_EQ(router->catalog("external").catalog.id, id);

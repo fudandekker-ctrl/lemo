@@ -79,7 +79,7 @@ void order_visibility_and_identity() {
     auto q = grouped(rule->apply(with(qualified, {{"a", value(1)}})));
     check(q->plan() == qualified, "multipart table names do not bind as CTE");
     auto forward = grouped(rule->apply(with(table("a"), {{"a", table("b")}, {"b", value(2)}})));
-    check(forward->cte_defs()[0]->child()->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_RELATION), "forward reference left for relation resolution, never bound to later def");
+    check(forward->cte_defs().at(0)->child()->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_RELATION), "forward reference left for relation resolution, never bound to later def");
     auto isolation = rule->apply(make<Union>(LogicalPlan::Children{with(table("a"), {{"a", value(1)}}), table("a")}));
     auto union_plan = cast<const Union>(isolation);
     check(union_plan && dynamic_cast<const WithCTE *>([&] { const auto local = union_plan->children()[0]; return local ? &*local : nullptr; }()) &&
@@ -152,9 +152,9 @@ void commands_and_recursion() {
         make<CommandFixture<true>>(table("a")), make<CommandFixture<true>>(table("a"))}), {{"a", value(1)}}));
     check(!multi->tree_pattern_bits().contains_pattern(TreePattern::CTE), "multiple commands force inline independently of marker");
     auto recursive = grouped(rule->apply(with(table("r"), {{"r", table("r")}}, true)));
-    auto defs = recursive->cte_defs(); auto self = refs(defs[0]);
+    auto defs = recursive->cte_defs(); auto self = refs(defs.at(0));
     check(self.size() == 1 && self[0]->recursive() && self[0]->cte_id() == defs[0]->id() &&
-          !refs(recursive->plan())[0]->recursive(), "self reference has definition identity and recursive marker; external reference ordinary");
+          !refs(recursive->plan()).at(0)->recursive(), "self reference has definition identity and recursive marker; external reference ordinary");
     settings.precedence_policy = LegacyBehaviorPolicy::LEGACY;
     try { make<CTESubstitution>(settings)->apply(with(table("r"), {{"r", table("r")}}, true)); throw std::runtime_error("recursive legacy accepted"); }
     catch (const AnalysisException &e) { check(e.condition == "RECURSIVE_CTE_IN_LEGACY_MODE", "legacy recursive error identity"); }
@@ -166,12 +166,14 @@ void expression_subqueries() {
     auto scalar = make<ScalarSubquery>(with(table("a"), {{"a", value(2)}}));
     auto outer = with(make<Project>(Project::ProjectList{make<Alias>(scalar, "x")}, make<OneRowRelation>()), {{"a", value(1)}});
     auto result = grouped(rule->apply(outer)); auto subqueries = result->plan()->subqueries();
-    check(subqueries.size() == 1 && grouped(subqueries[0])->cte_defs().size() == 1 &&
-          refs(subqueries[0]).back()->cte_id() != result->cte_defs()[0]->id(), "subquery owns separate WithCTE and inner name wins");
+    check(subqueries.size() == 1, "exactly one expression subquery");
+    const auto inner_refs = refs(subqueries.at(0));
+    check(!inner_refs.empty() && grouped(subqueries.at(0))->cte_defs().size() == 1 &&
+          inner_refs.back()->cte_id() != result->cte_defs().at(0)->id(), "subquery owns separate WithCTE and inner name wins");
     auto inherited = make<ScalarSubquery>(table("a"));
     auto inherited_result = grouped(rule->apply(with(make<Project>(Project::ProjectList{make<Alias>(inherited, "x")},
         make<OneRowRelation>()), {{"a", value(1)}})));
-    check(refs(inherited_result->plan())[0]->cte_id() == inherited_result->cte_defs()[0]->id(), "outer CTE remains visible in expression subquery");
+    check(refs(inherited_result->plan()).at(0)->cte_id() == inherited_result->cte_defs().at(0)->id(), "outer CTE remains visible in expression subquery");
 }
 } // namespace
 
@@ -188,6 +190,43 @@ TEST(CatalystCteSubstitution, GroupingAndPrecedence) {
 TEST(CatalystCteSubstitution, CommandsAndRecursion) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) { commands_and_recursion(); });
+}
+
+TEST(CatalystCteSubstitution, ConfiguredResolverControlsReferenceMatchingAndNestedConflicts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        const auto input = with(table("MiXeD"), {{"mixed", value(1)}});
+        const auto insensitive = grouped(make<CTESubstitution>()->apply(input));
+        ASSERT_EQ(refs(insensitive->plan()).size(), 1U);
+        EXPECT_EQ(refs(insensitive->plan())[0]->cte_id(), insensitive->cte_defs()[0]->id());
+        const auto name_alias = cast<const SubqueryAlias>(insensitive->plan());
+        ASSERT_TRUE(name_alias);
+        EXPECT_EQ(name_alias->alias(), "MiXeD");
+        CTESubstitutionSettings exact;
+        exact.resolver = closure<CTESubstitutionSettings::Resolver>(std::tuple<>{},
+            [](PlanningOwnerAccess &, const std::tuple<> &, const std::string &left, const std::string &right) {
+                return left == right;
+            });
+        const auto sensitive = grouped(make<CTESubstitution>(exact)->apply(input));
+        EXPECT_TRUE(refs(sensitive->plan()).empty());
+        EXPECT_TRUE(cast<const UnresolvedRelation>(sensitive->plan()));
+        EXPECT_FALSE(input->analyzed());
+        const auto nested = with(table("inner"), {
+            {"mixed", value(1)}, {"inner", with(table("MIXED"), {{"MIXED", value(2)}})}});
+        CTESubstitutionSettings insensitive_conflict;
+        insensitive_conflict.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
+        try {
+            (void)make<CTESubstitution>(insensitive_conflict)->apply(nested);
+            FAIL() << "expected resolver-based nested CTE conflict";
+        } catch (const AnalysisException &error) {
+            EXPECT_EQ(error.condition, "AMBIGUOUS_ALIAS_IN_NESTED_CTE");
+            EXPECT_EQ(error.sql_state, "42KD0");
+        }
+        exact.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
+        const auto distinct_names = grouped(make<CTESubstitution>(exact)->apply(nested));
+        ASSERT_EQ(distinct_names->cte_defs().size(), 3U);
+        EXPECT_EQ(refs(distinct_names->cte_defs()[2])[0]->cte_id(), distinct_names->cte_defs()[1]->id());
+    });
 }
 
 TEST(CatalystCteSubstitution, ExpressionSubqueries) {

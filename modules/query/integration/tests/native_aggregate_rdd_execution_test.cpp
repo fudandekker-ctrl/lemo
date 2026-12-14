@@ -1,4 +1,5 @@
 #include <future>
+#include "../../../../tests/support/shared_worker_fixture.hpp"
 #include <functional>
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -66,12 +67,14 @@ template<class F> void rejects(F action, int line = __builtin_LINE()) {
     throw std::runtime_error("expected unsupported/invalid Aggregate boundary to reject at line " + std::to_string(line));
 }
 struct Directory {
-    fs::path path; bool success=false;
+    fs::path path; bool success=false; bool owned=true;
+    explicit Directory(fs::path borrowed) : path(std::move(borrowed)), owned(false) {}
     Directory() {
         auto text=(fs::temp_directory_path()/"lemo-aggregate-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Aggregate fixture directory");path=text;
     }
     ~Directory() {
+        if(!owned)return;
         if(success){std::error_code error;fs::remove_all(path,error);}
         else std::cerr<<"Aggregate fixture retained: "<<path<<'\n';
     }
@@ -1192,13 +1195,17 @@ std::string oracle_sql(const std::string &source,bool grouped,bool projected,boo
     sql+=" FROM "+source;if(empty)sql+=" WHERE value < -1000";
     if(grouped)sql+=composite?" GROUP BY key,grouping_id":" GROUP BY key";return sql;
 }
-void run(const Directory &directory, const std::string &group) {
+void run(const Directory &directory, const std::string &group,test::SharedWorkerFixture *shared=nullptr,
+        bool prepare_only=false,DuckDBExecutor *input_oracle=nullptr) {
     std::string case_group = "basic";
     if (group == case_group) check_global_grouping_preparation();
-    DuckDBExecutor oracle((directory.path/"oracle").string());
-    const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
-    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(1,20),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    std::unique_ptr<DuckDBExecutor> owned_oracle;
+    if(!shared && !input_oracle)owned_oracle=std::make_unique<DuckDBExecutor>((directory.path/"oracle").string());
+    auto &oracle=shared?shared->oracle():input_oracle?*input_oracle:*owned_oracle;
+    const auto data=shared?shared->inputs:directory.path;
+    const auto a=data/"a.parquet",b=data/"b.parquet";
+    if(!shared)oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    if(!shared)oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(1,20),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     // Three grouping values (including NULL) and four actual reducers force at
@@ -1276,14 +1283,14 @@ void run(const Directory &directory, const std::string &group) {
         add_case([&] { return compile(fixed,false,false,empty,false,false,false,false,false,0,true); });
         if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(), "DISTINCT retained planning/runtime owners");
     }
-    const auto a32 = directory.path/"a32.parquet", b32 = directory.path/"b32.parquet";
-    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(a32.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(b32.string())+" (FORMAT PARQUET)");
+    const auto a32 = data/"a32.parquet", b32 = data/"b32.parquet";
+    if(!shared)oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(a32.string())+" (FORMAT PARQUET)");
+    if(!shared)oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(b32.string())+" (FORMAT PARQUET)");
     const auto fixed32 = discover_parquet_table({a32,b32,a32});
     add_case([&] { return compile(fixed32,false,false,false,false,false,false,false,false,0,true); });
     add_case([&] { return compile(fixed,false,false,true,false,false,false,false,true,0,true); });
-    const auto nulls = directory.path/"nulls.parquet";
-    oracle.query("COPY (SELECT key,NULL::BIGINT AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
+    const auto nulls = data/"nulls.parquet";
+    if(!shared)oracle.query("COPY (SELECT key,NULL::BIGINT AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_nulls = discover_parquet_table({nulls,nulls,nulls});
     add_case([&] { return compile(fixed_nulls,false,false,false,false,false,false,false,false,0,true); });
     if (auto &plan = plans.back()) plan->all_null = true;
@@ -1325,11 +1332,11 @@ void run(const Directory &directory, const std::string &group) {
     pending_cases.back().all_null = true;
     queue_case(fixed,false,false,false,false,false,false,false,false,0,true,false,1,1);
     for (bool string_key : {false,true}) {
-        const auto left = directory.path/(string_key?"varchar-a.parquet":"double-a.parquet");
-        const auto right = directory.path/(string_key?"varchar-b.parquet":"double-b.parquet");
+        const auto left = data/(string_key?"varchar-a.parquet":"double-a.parquet");
+        const auto right = data/(string_key?"varchar-b.parquet":"double-b.parquet");
         const std::string projection = string_key ? "key::VARCHAR AS key,value" : "key,value::DOUBLE AS value";
-        oracle.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
-        oracle.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+        if(!shared)oracle.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+        if(!shared)oracle.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
         queue_case(discover_parquet_table({left,right,left}),true,false,false);
     }
     const size_t multi_count_begin = plans.size() + pending_cases.size();
@@ -1343,9 +1350,9 @@ void run(const Directory &directory, const std::string &group) {
     pending_cases.back().all_null = true;
     queue_case(fixed_nulls,true,false,false,false,false,false,false,false,0,true,false,4,4);
     pending_cases.back().all_null = true;
-    const auto two_a = directory.path/"two-a.parquet", two_b = directory.path/"two-b.parquet";
-    oracle.query("COPY (SELECT key,value,1::BIGINT AS group_key FROM read_parquet("+sql_string(a.string())+") UNION ALL SELECT 1::BIGINT,1::BIGINT,NULL::BIGINT) TO "+sql_string(two_a.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT key,value,1::BIGINT AS group_key FROM read_parquet("+sql_string(b.string())+") UNION ALL SELECT * FROM (VALUES (2::BIGINT,30::BIGINT,2::BIGINT),(NULL,1,NULL),(1,2,NULL)) t(key,value,group_key)) TO "+sql_string(two_b.string())+" (FORMAT PARQUET)");
+    const auto two_a = data/"two-a.parquet", two_b = data/"two-b.parquet";
+    if(!shared)oracle.query("COPY (SELECT key,value,1::BIGINT AS group_key FROM read_parquet("+sql_string(a.string())+") UNION ALL SELECT 1::BIGINT,1::BIGINT,NULL::BIGINT) TO "+sql_string(two_a.string())+" (FORMAT PARQUET)");
+    if(!shared)oracle.query("COPY (SELECT key,value,1::BIGINT AS group_key FROM read_parquet("+sql_string(b.string())+") UNION ALL SELECT * FROM (VALUES (2::BIGINT,30::BIGINT,2::BIGINT),(NULL,1,NULL),(1,2,NULL)) t(key,value,group_key)) TO "+sql_string(two_b.string())+" (FORMAT PARQUET)");
     const auto fixed_two = discover_parquet_table({two_a,two_b,two_a});
     const auto two_source = "read_parquet(["+sql_string(two_a.string())+","+sql_string(two_b.string())+","+sql_string(two_a.string())+"])";
     case_group = "distinct_pairs";
@@ -1362,13 +1369,13 @@ void run(const Directory &directory, const std::string &group) {
         queue_case(fixed_two,true,false,empty,false,false,false,false,false,0,true,false,4,0,true);
     queue_case(fixed_two,true,false,true,false,false,false,false,true,0,true,false,4,0,true);
     queue_case(fixed_two,true,false,false,false,false,false,false,false,0,true,false,1,0,true);
-    const auto grouped_two32 = directory.path/"grouped-two32.parquet";
-    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key FROM " +
+    const auto grouped_two32 = data/"grouped-two32.parquet";
+    if(!shared)oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key FROM " +
         two_source + ") TO "+sql_string(grouped_two32.string())+" (FORMAT PARQUET)");
     const auto fixed_grouped_two32 = discover_parquet_table({grouped_two32});
     queue_case(fixed_grouped_two32,true,false,false,false,false,false,false,false,0,true,false,4,0,true);
-    const auto grouped_two_nulls = directory.path/"grouped-two-nulls.parquet";
-    oracle.query("COPY (SELECT key,NULL::BIGINT AS value,group_key FROM " + two_source +
+    const auto grouped_two_nulls = data/"grouped-two-nulls.parquet";
+    if(!shared)oracle.query("COPY (SELECT key,NULL::BIGINT AS value,group_key FROM " + two_source +
         ") TO "+sql_string(grouped_two_nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_grouped_two_nulls = discover_parquet_table({grouped_two_nulls});
     queue_case(fixed_grouped_two_nulls,true,false,false,false,false,false,false,false,0,true,false,4,0,true);
@@ -1387,16 +1394,16 @@ void run(const Directory &directory, const std::string &group) {
     queue_case(fixed_two,true,false,false,false,false,false,false,false,0,true,false,1,1,true);
     queue_case(fixed_grouped_two32,true,false,false,false,false,false,false,false,0,true,false,4,1,true);
     queue_case(fixed_grouped_two_nulls,true,false,false,false,false,false,false,false,0,true,false,4,1,true);
-    const auto column_a = directory.path/"column-a.parquet", column_b = directory.path/"column-b.parquet";
+    const auto column_a = data/"column-a.parquet", column_b = data/"column-b.parquet";
     for (const auto &files : std::vector<std::pair<fs::path,fs::path>>{{two_a,column_a},{two_b,column_b}})
-        oracle.query("COPY (SELECT *, CASE WHEN group_key=2 OR key IS NULL OR value IS NULL THEN NULL::BIGINT ELSE value END AS regular_value FROM read_parquet("+
+        if(!shared)oracle.query("COPY (SELECT *, CASE WHEN group_key=2 OR key IS NULL OR value IS NULL THEN NULL::BIGINT ELSE value END AS regular_value FROM read_parquet("+
             sql_string(files.first.string())+")) TO "+sql_string(files.second.string())+" (FORMAT PARQUET)");
     const auto fixed_column = discover_parquet_table({column_a,column_b,column_a});
     const auto column_source = "read_parquet(["+sql_string(column_a.string())+","+sql_string(column_b.string())+","+sql_string(column_a.string())+"])";
-    const auto column32 = directory.path/"column32.parquet", column_nulls = directory.path/"column-nulls.parquet";
-    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key,regular_value::INTEGER AS regular_value FROM "+
+    const auto column32 = data/"column32.parquet", column_nulls = data/"column-nulls.parquet";
+    if(!shared)oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key,regular_value::INTEGER AS regular_value FROM "+
         column_source+") TO "+sql_string(column32.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT key,value,group_key,NULL::BIGINT AS regular_value FROM "+column_source+
+    if(!shared)oracle.query("COPY (SELECT key,value,group_key,NULL::BIGINT AS regular_value FROM "+column_source+
         ") TO "+sql_string(column_nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_column32 = discover_parquet_table({column32}), fixed_column_nulls = discover_parquet_table({column_nulls});
     case_group = "distinct_mixed_counts";
@@ -1418,16 +1425,16 @@ void run(const Directory &directory, const std::string &group) {
         queue_case(fixed_column32,grouped,false,false,false,false,false,false,false,0,true,false,4,ordinary,true);
         queue_case(fixed_column_nulls,grouped,false,false,false,false,false,false,false,0,true,false,4,ordinary,true);
     }
-    const auto arity_a = directory.path/"arity-a.parquet", arity_b = directory.path/"arity-b.parquet";
+    const auto arity_a = data/"arity-a.parquet", arity_b = data/"arity-b.parquet";
     for (const auto &files : std::vector<std::pair<fs::path,fs::path>>{{column_a,arity_a},{column_b,arity_b}})
-        oracle.query("COPY (SELECT *, CASE WHEN key IS NULL OR value IS NULL THEN NULL::BIGINT ELSE value%3 END AS extra_value FROM read_parquet("+
+        if(!shared)oracle.query("COPY (SELECT *, CASE WHEN key IS NULL OR value IS NULL THEN NULL::BIGINT ELSE value%3 END AS extra_value FROM read_parquet("+
             sql_string(files.first.string())+")) TO "+sql_string(files.second.string())+" (FORMAT PARQUET)");
     const auto fixed_arity = discover_parquet_table({arity_a,arity_b,arity_a});
     const auto arity_source = "read_parquet(["+sql_string(arity_a.string())+","+sql_string(arity_b.string())+","+sql_string(arity_a.string())+"])";
-    const auto arity32 = directory.path/"arity32.parquet", arity_nulls = directory.path/"arity-nulls.parquet";
-    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key,regular_value::INTEGER AS regular_value,extra_value::INTEGER AS extra_value FROM "+
+    const auto arity32 = data/"arity32.parquet", arity_nulls = data/"arity-nulls.parquet";
+    if(!shared)oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key,regular_value::INTEGER AS regular_value,extra_value::INTEGER AS extra_value FROM "+
         arity_source+") TO "+sql_string(arity32.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT key,value,group_key,NULL::BIGINT AS regular_value,extra_value FROM "+arity_source+
+    if(!shared)oracle.query("COPY (SELECT key,value,group_key,NULL::BIGINT AS regular_value,extra_value FROM "+arity_source+
         ") TO "+sql_string(arity_nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_arity32 = discover_parquet_table({arity32}), fixed_arity_nulls = discover_parquet_table({arity_nulls});
     case_group = "distinct_arity";
@@ -1443,17 +1450,17 @@ void run(const Directory &directory, const std::string &group) {
     const size_t multiple_distinct_supplement = plans.size() + pending_cases.size();
     for (unsigned arity : {3U,4U}) for (bool grouped : {false,true}) for (unsigned ordinary : {1U,2U})
         queue_case(fixed_arity,grouped,false,false,false,false,false,false,false,0,true,false,4,ordinary,true,arity);
-    const auto groups_a = directory.path/"groups-a.parquet", groups_b = directory.path/"groups-b.parquet";
+    const auto groups_a = data/"groups-a.parquet", groups_b = data/"groups-b.parquet";
     for (const auto &files : std::vector<std::pair<fs::path,fs::path>>{{arity_a,groups_a},{arity_b,groups_b}})
-        oracle.query("COPY (SELECT *, CASE WHEN value IS NULL THEN NULL::BIGINT ELSE key%2 END AS group_key2, "
+        if(!shared)oracle.query("COPY (SELECT *, CASE WHEN value IS NULL THEN NULL::BIGINT ELSE key%2 END AS group_key2, "
             "CASE WHEN value=1 THEN NULL::BIGINT ELSE value%2 END AS group_key3 FROM read_parquet("+
             sql_string(files.first.string())+")) TO "+sql_string(files.second.string())+" (FORMAT PARQUET)");
     const auto fixed_groups = discover_parquet_table({groups_a,groups_b,groups_a});
     const auto groups_source = "read_parquet(["+sql_string(groups_a.string())+","+sql_string(groups_b.string())+","+sql_string(groups_a.string())+"])";
-    const auto groups32 = directory.path/"groups32.parquet", groups_nulls = directory.path/"groups-nulls.parquet";
-    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key,group_key2::INTEGER AS group_key2,group_key3::INTEGER AS group_key3,"
+    const auto groups32 = data/"groups32.parquet", groups_nulls = data/"groups-nulls.parquet";
+    if(!shared)oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value,group_key::INTEGER AS group_key,group_key2::INTEGER AS group_key2,group_key3::INTEGER AS group_key3,"
         "regular_value::INTEGER AS regular_value,extra_value::INTEGER AS extra_value FROM "+groups_source+") TO "+sql_string(groups32.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT key,value,group_key,group_key2,group_key3,NULL::BIGINT AS regular_value,extra_value FROM "+groups_source+
+    if(!shared)oracle.query("COPY (SELECT key,value,group_key,group_key2,group_key3,NULL::BIGINT AS regular_value,extra_value FROM "+groups_source+
         ") TO "+sql_string(groups_nulls.string())+" (FORMAT PARQUET)");
     const auto fixed_groups32 = discover_parquet_table({groups32}), fixed_groups_nulls = discover_parquet_table({groups_nulls});
     const size_t multiple_groups_begin = plans.size() + pending_cases.size();
@@ -1497,17 +1504,17 @@ void run(const Directory &directory, const std::string &group) {
         if (result)
             check(result->owner_closed && result->runtime.expired(), "queued Aggregate retained its planning owner");
     const auto queued_end = queued_begin + compiled_cases.size();
-    const auto decimal_a=directory.path/"rewrite-decimal-a.parquet",decimal_b=directory.path/"rewrite-decimal-b.parquet";
+    const auto decimal_a=data/"rewrite-decimal-a.parquet",decimal_b=data/"rewrite-decimal-b.parquet";
     for(const auto &files:std::vector<std::pair<fs::path,fs::path>>{{a,decimal_a},{b,decimal_b}})
-        oracle.query("COPY (SELECT key,value::DECIMAL(18,0) AS value FROM read_parquet("+sql_string(files.first.string())+
+        if(!shared)oracle.query("COPY (SELECT key,value::DECIMAL(18,0) AS value FROM read_parquet("+sql_string(files.first.string())+
             ")) TO "+sql_string(files.second.string())+" (FORMAT PARQUET)");
     const auto fixed_decimal=discover_parquet_table({decimal_a,decimal_b,decimal_a});
     const auto decimal_source="read_parquet(["+sql_string(decimal_a.string())+","+sql_string(decimal_b.string())+","+sql_string(decimal_a.string())+"])";
     case_group = "distinct_rewrite";
     const auto representative_begin=plans.size() + compiled_cases.size();
-    const auto text_a=directory.path/"text-a.parquet",text_b=directory.path/"text-b.parquet";
-    oracle.query("COPY (SELECT * FROM (VALUES ('Ab'::VARCHAR,1::BIGINT),(NULL,2),('ab',3)) t(key,value)) TO "+sql_string(text_a.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT * FROM (VALUES ('AB'::VARCHAR,4::BIGINT),('Z',5),('z',6)) t(key,value)) TO "+sql_string(text_b.string())+" (FORMAT PARQUET)");
+    const auto text_a=data/"text-a.parquet",text_b=data/"text-b.parquet";
+    if(!shared)oracle.query("COPY (SELECT * FROM (VALUES ('Ab'::VARCHAR,1::BIGINT),(NULL,2),('ab',3)) t(key,value)) TO "+sql_string(text_a.string())+" (FORMAT PARQUET)");
+    if(!shared)oracle.query("COPY (SELECT * FROM (VALUES ('AB'::VARCHAR,4::BIGINT),('Z',5),('z',6)) t(key,value)) TO "+sql_string(text_b.string())+" (FORMAT PARQUET)");
     const auto fixed_text=discover_parquet_table({text_a,text_b,text_a});
     const auto text_source="read_parquet(["+sql_string(text_a.string())+","+sql_string(text_b.string())+","+sql_string(text_a.string())+"])";
     for (unsigned variant:{7U,8U}) for (bool empty:{false,true}) {
@@ -1520,8 +1527,10 @@ void run(const Directory &directory, const std::string &group) {
         if (auto &plan = plans.back(); plan && (variant == 1 || variant == 2)) plan->rewrite_source=decimal_source;
         if (const auto &plan = plans.back()) check(plan->owner_closed && plan->runtime.expired(),"DISTINCT rewrite EP retained planning owners");
     }
-    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
-    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    if(prepare_only)return;
+    std::unique_ptr<test::FixtureWorkers> owned_workers;
+    if(!shared)owned_workers=std::make_unique<test::FixtureWorkers>(directory.path);
+    const auto workers=shared?shared->endpoints():owned_workers->endpoints();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{representative_begin,representative_begin+1,representative_begin+2,representative_begin+3,rewrite_begin,rewrite_begin+4,rewrite_begin+8,rewrite_begin+12,rewrite_begin+16,rewrite_begin+20,rewrite_begin+24,0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
@@ -1543,7 +1552,7 @@ void run(const Directory &directory, const std::string &group) {
         const auto &plan = plan_at(plan_index);
         if (!plan) return;
         const auto &built = *plan;
-        test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
+        test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{workers[0],workers[1]});
         const auto result=coordinator.execute(built.execution.query);
         const auto expected_source = built.all_null ? "read_parquet(["+sql_string(nulls.string())+","+
             sql_string(nulls.string())+","+sql_string(nulls.string())+"])" : built.two_distinct && plan_index >= multiple_groups_begin ?
@@ -1697,13 +1706,30 @@ void run(const Directory &directory, const std::string &group) {
     execute_interval(plan_count, plan_count + replay.size());
 }
 }
+namespace {
+void run_shared_aggregate_cases() {
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="aggregate")cases.emplace(#name,[](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        Directory work(root);run(work,selector,&fixture); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([](test::SharedWorkerFixture &fixture) {
+        Directory inputs(fixture.inputs);run(inputs,"__prepare_inputs",nullptr,true,&fixture.oracle());
+    },cases);
+}
+} // namespace
+
 int main(int argc, char **argv) {
     try {
         if (argc != 2) throw std::invalid_argument("native Aggregate fixture requires a case group");
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto binding=util::ThreadContext::bind_root();Directory directory;run(directory, argv[1]);directory.success=true;
+        auto binding=util::ThreadContext::bind_root();
+        if(std::string(argv[1])=="--shared-aggregate-cases") {run_shared_aggregate_cases();return 0;}
+        Directory directory;run(directory,argv[1]);directory.success=true;
         std::cout<<"Native Aggregate LP/default Session/two-Worker EP row bags and replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

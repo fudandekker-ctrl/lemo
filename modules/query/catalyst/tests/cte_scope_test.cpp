@@ -65,9 +65,10 @@ void scopes() {
         check(registry->resolve_cte_name("NAME")==opaque,"opaque scope can resolve own names");
     });
     check(root->get_known_ctes().size()==4,"opacity alone does not terminate collection");
+    bool propagated = false;
     auto failed=definition();try { registry->with_new_scope([&] { registry->current_scope()->register_cte("failed",failed);throw std::runtime_error("expected"); }); }
-    catch (const std::runtime_error &e) { check(std::string(e.what())=="expected","original body error propagates"); }
-    check(registry->current_scope()==root && !registry->resolve_cte_name("failed") && root->get_known_ctes().back()==failed,"source finally merges known definitions even on body failure");
+    catch (const std::runtime_error &e) { propagated = std::string(e.what())=="expected"; }
+    check(propagated && registry->current_scope()==root && !registry->resolve_cte_name("failed") && !root->get_known_ctes().empty() && root->get_known_ctes().back()==failed,"source finally merges known definitions even on body failure");
     root->register_cte("NAME",inner);check(registry->resolve_cte_name("name")==inner,"parser owns duplicate names; registry retains source overwrite behavior");
 }
 class ChildrenHelper final : public ResolvesOperatorChildren { public: using ResolvesOperatorChildren::with_resolved_children; };
@@ -81,9 +82,10 @@ void children() {
     check(seen==LogicalPlan::Children{left,right} && changed->left()==right && changed->right()==left && join->left()==left,"source child resolution is ordered and copies original shape");
     auto same=helper.with_resolved_children<Join>(join,[](const LogicalPlan::Ptr &p) { return p; });
     check(same==join,"unchanged children retain original operator");
+    bool propagated = false;
     int calls=0;try { helper.with_resolved_children<Join>(join,[&](const LogicalPlan::Ptr &p) { if (++calls==2) throw std::runtime_error("child failure");return p; }); }
-    catch (const std::runtime_error &) {}
-    check(calls==2 && join->left()==left && join->right()==right,"child failure prevents parent replacement");
+    catch (const std::runtime_error &error) { propagated = std::string(error.what())=="child failure"; }
+    check(propagated && calls==2 && join->left()==left && join->right()==right,"child failure prevents parent replacement");
 }
 }
 

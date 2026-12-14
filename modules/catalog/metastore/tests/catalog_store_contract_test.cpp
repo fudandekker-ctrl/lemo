@@ -329,7 +329,9 @@ TEST_F(CatalogStoreContract, FailedBackfillLeavesNoPartialHistoricalIndexAndCanR
     EXPECT_THROW(store->backfill_references(value.table_id, 1, "/wrong", {"/wrong"}), CatalogConflict);
     EXPECT_THROW(store->backfill_references(value.table_id, 1, value.metadata_uri,
                  {value.metadata_uri, "/extra"}), CatalogConflict);
-    EXPECT_EQ(store->snapshot_reference_index(value.table_id, 1)->roots, index->roots);
+    const auto retained = store->snapshot_reference_index(value.table_id, 1);
+    ASSERT_TRUE(retained);
+    EXPECT_EQ(retained->roots, index->roots);
 }
 
 TEST_F(CatalogStoreContract, GroupRegistrationRequiresExactPublicationAndRejectsNesting) {

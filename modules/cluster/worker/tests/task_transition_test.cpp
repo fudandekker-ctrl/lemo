@@ -24,6 +24,7 @@ void run_contract(const std::string &name) {
             const auto key = lemo::remote_task_key(task.spec.identity);
             const auto context = [](auto &, const auto &) {};
             const auto entry = runtime.admit_locked(task, "canonical", gate, context).entry;
+            require(entry && runtime.has_queued_locked(), "admission returned no queued receipt");
             require(runtime.start_next_locked() == entry, "wrong queued Attempt started");
             if (cancel_first) runtime.cancel_locked(key);
             lemo::TaskFailure failure{category, "original cause", {}, {}};
@@ -46,7 +47,7 @@ void run_contract(const std::string &name) {
                 "terminal observation released capacity before execution exit");
             runtime.execution_exited_locked(*entry);
             require(runtime.running_locked() == 0 && runtime.active_locked().empty() &&
-                entry->artifacts->cleanup_pending_locked() && runtime.receipts_locked().size() == 1,
+                entry->artifacts && entry->artifacts->cleanup_pending_locked() && runtime.receipts_locked().size() == 1,
                 "execution exit confused slot release and receipt cleanup");
             const auto replay = runtime.admit_locked(task, "canonical", gate, context);
             require(!replay.inserted && replay.entry == entry && !runtime.has_queued_locked() &&

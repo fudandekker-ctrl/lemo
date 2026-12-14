@@ -441,6 +441,57 @@ void exchange_writer_contract() {
         }
     }
 }
+void shared_boundary_writer_contract() {
+    for (auto mode : {p::ExchangeMode::Hash, p::ExchangeMode::Gather}) {
+        p::DraftPhysicalPlan draft({p::PlanId(41),0},p::SessionId(41));
+        source(draft,1,false,2);
+        const auto fields = draft.plan().output({p::NodeId(1),0}).columns;
+        p::NodeDescription boundary{p::NodeId(4),{edge(draft,0,1)},
+            {{0,p::DatasetId(4),fields}},{},{}};
+        draft.add_node(std::make_unique<p::SharedBoundaryNode>(boundary,p::SharedSpec{p::SharedId(1),true}));
+        p::ExchangeSpec spec; spec.mode=mode; spec.buckets=mode==p::ExchangeMode::Hash?3:1;
+        if (mode==p::ExchangeMode::Hash) {
+            spec.keys={{{p::NodeId(4),0},0,fields[0].value}};
+            spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+                {fields[0].type},{fields[0].comparison}};
+        }
+        p::NodeDescription exchange{p::NodeId(2),{edge(draft,0,4)},
+            {{0,p::DatasetId(2),fields}},{},{}};
+        draft.add_node(std::make_unique<p::ExchangeNode>(exchange,spec));
+        const p::RegionRef region{p::SessionId(41),p::RegionId(1)};
+        p::NodeDescription root{p::NodeId(3),{edge(draft,0,2)},
+            {{0,p::DatasetId(3),fields}},{region},{}};
+        p::LocalRegionSpec local; local.steps={{p::LocalStepKind::Project,region}};
+        draft.add_node(std::make_unique<p::PartitionLocalNode>(root,local));
+        result(draft,{p::NodeId(3),0});
+        const auto prepared=p::prepare_physical_plan(std::move(draft));
+        const auto partitioned=p::lower_physical_partitions(prepared,splits);
+        bool encoded_boundary=false, encoded_exchange=false;
+        const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if (request.node.id==p::NodeId(4)) {
+                encoded_boundary=true;
+                check(request.kind==p::PhysicalNodeKind::SharedBoundary,
+                    "shared boundary lost its own computation request");
+            }
+            if (request.node.id==p::NodeId(2)) {
+                encoded_exchange=true;
+                check(request.kind==p::PhysicalNodeKind::Exchange,
+                    "shared boundary writer lost the Exchange computation request");
+            }
+            return fragment(request);
+        });
+        validate_plan(lowered.execution);
+        const auto boundary_trace=std::find_if(lowered.traces.begin(),lowered.traces.end(),
+            [](const auto &trace) { return trace.node==p::NodeId(4); });
+        const auto exchange_trace=std::find_if(lowered.traces.begin(),lowered.traces.end(),
+            [](const auto &trace) { return trace.node==p::NodeId(2); });
+        // Region selection may subsequently fuse these computations as a
+        // native shared CTE. The writer must first preserve both computations.
+        check(encoded_boundary && encoded_exchange && boundary_trace!=lowered.traces.end() &&
+            exchange_trace!=lowered.traces.end() && boundary_trace->computation!=exchange_trace->computation,
+            "Exchange writer replaced a single-consumer SharedBoundary computation");
+    }
+}
 void read_is(const p::PartitionedPhysicalPlan &plan, p::OutputRef root, uint32_t port,
              uint32_t partition, uint32_t expected) {
     const auto reads = plan.reads(root,port,partition);
@@ -765,6 +816,59 @@ void mapped_columns_contract() {
             "terminal fragment confused producer storage width and public result width");
         check(!prepared.plan().output({p::NodeId(3),0}).columns[1].nullable,
             "public mapping overwrote an internal nonnull proof");
+    }
+}
+void mapped_exchange_writer_contract() {
+    for (const bool subset : {false,true}) {
+        auto draft=mapped_columns_plan(false);
+        const auto &local=dynamic_cast<const p::PartitionLocalNode &>(draft.plan().node(p::NodeId(3)));
+        auto description=local.description();
+        auto mapping=description.inputs.front();
+        if (!subset) {
+            const auto &fields=draft.plan().output({p::NodeId(1),0}).columns;
+            mapping.columns.push_back(fields[1]);
+            mapping.bindings.push_back({1,2,fields[1].value});
+        }
+        p::NodeDescription exchange{p::NodeId(2),{mapping},
+            {{0,p::DatasetId(2),mapping.columns}},{},{}};
+        p::ExchangeSpec spec; spec.mode=p::ExchangeMode::Gather; spec.buckets=1;
+        draft.add_node(std::make_unique<p::ExchangeNode>(exchange,spec));
+        description.inputs.front().producer={p::NodeId(2),0};
+        description.inputs.front().columns=mapping.columns;
+        description.inputs.front().bindings.clear();
+        for (size_t i=0;i<mapping.columns.size();++i)
+            description.inputs.front().bindings.push_back({static_cast<uint32_t>(i),
+                static_cast<uint32_t>(i),mapping.columns[i].value});
+        std::vector<p::PhysicalNodePtr> replacements;
+        replacements.push_back(std::make_unique<p::PartitionLocalNode>(description,local.parameters()));
+        draft.replace_nodes(std::move(replacements));
+        const auto prepared=p::prepare_physical_plan(std::move(draft));
+        const auto partitioned=p::lower_physical_partitions(prepared,splits);
+        bool mapped=false;
+        const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if (request.node.id==p::NodeId(2)) {
+                mapped=true;
+                const auto &input=request.inputs.at(0);
+                check(input.schema.size()==3 && input.columns.size()==(subset?2u:3u),
+                    "Exchange writer confused producer storage and selected slots");
+                check(input.bindings.size()==input.columns.size() &&
+                    input.bindings[0].source_ordinal==2 && input.bindings[0].target_ordinal==0 &&
+                    input.bindings[1].source_ordinal==0 && input.bindings[1].target_ordinal==1,
+                    "Exchange writer discarded its input projection/permutation");
+                if (!subset)
+                    check(input.bindings[2].source_ordinal==1 && input.bindings[2].target_ordinal==2,
+                        "Exchange writer lost the remaining permuted column");
+            }
+            return fragment(request);
+        });
+        validate_plan(lowered.execution);
+        const auto producer=std::find_if(lowered.traces.begin(),lowered.traces.end(),
+            [](const auto &trace) { return trace.node==p::NodeId(1); });
+        const auto sink=std::find_if(lowered.traces.begin(),lowered.traces.end(),
+            [](const auto &trace) { return trace.node==p::NodeId(2); });
+        check(mapped && producer!=lowered.traces.end() && sink!=lowered.traces.end() &&
+            producer->computation!=sink->computation,
+            "Exchange projection/permutation did not retain its computation");
     }
 }
 void window_tuple_contract() {
@@ -1581,6 +1685,7 @@ TEST(PhysicalLayout, RddPartitionCapacityDiagnostic) {
 
 TEST(PhysicalLayout, MappedColumnsContract) {
     mapped_columns_contract();
+    mapped_exchange_writer_contract();
 }
 
 TEST(PhysicalDistribution, WindowTupleContract) {
@@ -1613,6 +1718,7 @@ TEST(PhysicalDistribution, HashReusePreparationBoundary) {
 
 TEST(PhysicalDistribution, ExchangeWriterContract) {
     exchange_writer_contract();
+    shared_boundary_writer_contract();
 }
 
 TEST(PhysicalDistribution, OrderedLocalContract) {

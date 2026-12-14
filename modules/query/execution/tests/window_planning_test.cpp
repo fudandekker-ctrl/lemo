@@ -11,6 +11,8 @@
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include <duckdb.hpp>
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
@@ -223,6 +225,57 @@ TEST(SparkWindowPlanning, LogicalAndPlanner) {
 TEST(SparkWindowPlanning, PhysicalRequirements) {
     lemo::test::physical::owner_run([] {
         physical_requirements();
+    });
+}
+
+TEST(SparkWindowPlanning, GlobalNtilePhaseMetadataAndCopyBoundaries) {
+    duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
+    lemo::test::physical::owner_run([&] {
+        auto key=attribute("k"), replacement=attribute("replacement");
+        const auto orders=order(key);
+        auto source=make<Input>(Attributes{key},make<c::HashPartitioning>(c::Expression::Children{key},3),orders);
+        auto call=lemo::bind_native_ranking_window(connection,
+            make<c::NTile>(make<c::Literal>(duckdb::Value::INTEGER(3))));
+        auto frame=make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>());
+        auto spec=make<c::WindowSpecDefinition>(c::Expression::Children{},orders,frame);
+        auto named=make<c::Alias>(make<c::WindowExpression>(call,spec),"bucket");
+        const w::WindowExec::NamedList windows{named};
+        auto phased=make<w::WindowExec>(windows,c::Expression::Children{},orders,source,false,true);
+        auto ordinary=make<w::WindowExec>(windows,c::Expression::Children{},orders,source,false,false);
+        EXPECT_TRUE(phased->uses_global_ntile_phases());
+        EXPECT_FALSE(ordinary->uses_global_ntile_phases());
+        EXPECT_FALSE(phased->fast_equals(*ordinary));
+        auto required=cast<c::OrderedDistribution>(phased->required_child_distribution().at(0));
+        ASSERT_TRUE(required);
+        EXPECT_TRUE(required->ordering().front()->fast_equals(*orders.front()));
+        EXPECT_TRUE(phased->required_child_ordering().front().front()->fast_equals(*orders.front()));
+        EXPECT_TRUE(phased->output_ordering().empty());
+        EXPECT_TRUE(cast<c::UnknownPartitioning>(phased->output_partitioning()));
+        EXPECT_EQ(phased->output_partitioning()->num_partitions(),3);
+        EXPECT_TRUE(cast<c::AllTuples>(ordinary->required_child_distribution().front()));
+        EXPECT_EQ(ordinary->output_partitioning(),source->output_partitioning());
+        EXPECT_TRUE(ordinary->output_ordering().front()->fast_equals(*orders.front()));
+        auto alternate=make<Input>(Attributes{key},make<c::RoundRobinPartitioning>(5),orders);
+        auto copied=cast<w::WindowExec>(phased->with_new_children({alternate}));
+        ASSERT_TRUE(copied); EXPECT_TRUE(copied->uses_global_ntile_phases());
+        EXPECT_EQ(copied->child(),alternate);
+        EXPECT_EQ(copied->output_partitioning()->num_partitions(),5);
+        EXPECT_TRUE(cast<c::UnknownPartitioning>(copied->output_partitioning()));
+        auto cloned=cast<w::WindowExec>(phased->clone());
+        ASSERT_TRUE(cloned); EXPECT_TRUE(cloned->uses_global_ntile_phases());
+        EXPECT_TRUE(cloned->fast_equals(*phased)); EXPECT_EQ(cloned->hash_code(),phased->hash_code());
+        auto rewritten=cast<w::WindowExec>(phased->transform_expressions_down(
+            [&](const c::Expression::Ptr &expression) -> std::optional<c::Expression::Ptr> {
+                if (expression->fast_equals(*key)) return replacement;
+                return {};
+            }));
+        ASSERT_TRUE(rewritten); EXPECT_TRUE(rewritten->uses_global_ntile_phases());
+        EXPECT_EQ(rewritten->order_spec().front()->child(),replacement);
+        EXPECT_TRUE(rewritten->references().contains(*replacement));
+        EXPECT_FALSE(rewritten->references().contains(*key));
+        EXPECT_THROW(make<w::WindowExec>(w::WindowExec::NamedList{},c::Expression::Children{},orders,source,false,true),std::invalid_argument);
+        EXPECT_THROW(make<w::WindowExec>(windows,c::Expression::Children{},c::SortOrder::Ordering{},source,false,true),std::invalid_argument);
+        EXPECT_THROW(make<w::WindowExec>(windows,c::Expression::Children{key},orders,source,false,true),std::invalid_argument);
     });
 }
 

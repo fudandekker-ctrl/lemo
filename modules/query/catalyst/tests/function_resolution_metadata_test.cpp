@@ -21,6 +21,7 @@
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/expressions/lambda_function.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include <utility>
 namespace {
@@ -43,7 +44,7 @@ private:mutable PlanningFields<int,bool> fields_;
 };
 class Session final:public SessionCatalog {
     struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;
-    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry={},PlanningBorrow<const FunctionRegistry> builtin={}){return {prepare_base(access,registry,builtin)};}
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry={},PlanningBorrow<const FunctionRegistry> builtin={},PlanningBorrow<const TableFunctionRegistry> tables={},PlanningBorrow<const TableFunctionRegistry> builtin_tables={}){return {prepare_base(access,registry,builtin,tables,builtin_tables)};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
     std::string get_current_database()const override{return "default";}
@@ -178,6 +179,107 @@ TEST(CatalystFunctionResolutionMetadata, ViewContext) {
 TEST(CatalystFunctionResolutionMetadata, DispatchAndRejection) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) { dispatch_and_rejection(); });
+}
+
+
+TEST(CatalystFunctionResolutionMetadata, TemporaryDropRequiresCompleteRegistriesAndProtectsBuiltins) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        const auto scalars = make_node<Registry>(), builtins = make_node<Registry>();
+        const auto tables = make_node<SimpleTableFunctionRegistry>();
+        const auto original = Fixture::add(*scalars, "temporary");
+        const auto incomplete = make_node<Session>(scalars, builtins);
+        EXPECT_THROW(incomplete->drop_temporary_function("temporary", true), UnsupportedAnalysisPath);
+        EXPECT_EQ(scalars->lookup_function(FunctionIdentifier("temporary")), original);
+        const auto session = make_node<Session>(scalars, builtins, tables);
+        Fixture::add(*builtins, "protected");
+        const auto protected_info = Fixture::add(*scalars, "protected");
+        try {
+            session->drop_temporary_function("protected", true);
+            FAIL() << "IF EXISTS removed a built-in function";
+        } catch (const AnalysisException &error) {
+            EXPECT_EQ(error.condition, "_LEGACY_ERROR_TEMP_1255");
+            EXPECT_EQ(error.parameters.at("functionName"), "protected");
+        }
+        EXPECT_EQ(scalars->lookup_function(FunctionIdentifier("protected")), protected_info);
+        EXPECT_TRUE(builtins->function_exists(FunctionIdentifier("protected")));
+        session->drop_temporary_function("temporary", false);
+        EXPECT_FALSE(scalars->function_exists(FunctionIdentifier("temporary")));
+        EXPECT_NO_THROW(session->drop_temporary_function("temporary", true));
+        try {
+            session->drop_temporary_function("missing`name", false);
+            FAIL() << "missing temporary function accepted without IF EXISTS";
+        } catch (const AnalysisException &error) {
+            EXPECT_EQ(error.condition, "ROUTINE_NOT_FOUND");
+            EXPECT_EQ(error.sql_state, "42883");
+            EXPECT_EQ(error.parameters.at("routineName"), "`missing``name`");
+        }
+    });
+}
+
+
+TEST(CatalystFunctionResolutionMetadata, TableFunctionViewGateAndDescriptionFallbackUseActualRegistries) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &access) {
+        AnalysisContext::with_new_analysis_context([&] {
+            const auto scalars = make_node<Registry>(), builtins = make_node<Registry>();
+            const auto tables = make_node<SimpleTableFunctionRegistry>();
+            const auto builtin_tables = make_node<SimpleTableFunctionRegistry>();
+            const auto session = make_node<Session>(scalars, builtins, tables, builtin_tables);
+            const auto plan = make_node<OneRowRelation>();
+            using Build = PlanningClosure<LogicalPlan::Ptr(const Expression::Children &)>;
+            const auto builder = make_node<TableFunctionRegistry::Builder>("TableMetadataFixture",
+                Build::make(access, LogicalPlan::Ptr(plan),
+                    [](PlanningOwnerAccess &, const LogicalPlan::Ptr &captured, const Expression::Children &args) {
+                        if (!args.empty()) throw std::invalid_argument("table fixture takes no arguments");
+                        return captured;
+                    }));
+            const auto info = make_node<ExpressionInfo>("TableMetadataFixture", "TvF");
+            tables->register_function(FunctionIdentifier("TvF"), info, builder);
+            const auto refs = AnalysisContext::get()->values().referred_temp_function_names;
+            EXPECT_EQ(session->lookup_builtin_or_temp_table_function("TvF"), info);
+            EXPECT_EQ(*refs, std::set<std::string>{"TvF"});
+            EXPECT_EQ(session->resolve_builtin_or_temp_table_function("TvF", {}), plan);
+            EXPECT_FALSE(session->lookup_builtin_or_temp_table_function("missing"));
+            EXPECT_EQ(refs->count("missing"), 0U);
+            const auto scalar_info = Fixture::add(*scalars, "TvF");
+            EXPECT_EQ(session->lookup_registered_function_description("TvF"), scalar_info);
+            scalars->drop_function(FunctionIdentifier("TvF"));
+            EXPECT_EQ(session->lookup_registered_function_description("TvF"), info);
+            AnalysisContext::ViewMetadata view;
+            view.catalog_and_namespace = {"cat", "db"};
+            view.referred_temp_function_names = {"TvF"};
+            AnalysisContext::with_analysis_context(view, 10, [&] {
+                EXPECT_EQ(session->lookup_builtin_or_temp_table_function("TvF"), info);
+                EXPECT_FALSE(session->lookup_builtin_or_temp_table_function("tvf"));
+                EXPECT_FALSE(session->resolve_builtin_or_temp_table_function("tvf", {}));
+                EXPECT_EQ(session->resolve_builtin_or_temp_table_function("TvF", {}), plan);
+                builtin_tables->register_function(FunctionIdentifier("TvF"), info, builder);
+                EXPECT_EQ(session->lookup_builtin_or_temp_table_function("tvf"), info);
+                EXPECT_EQ(session->resolve_builtin_or_temp_table_function("tvf", {}), plan);
+                EXPECT_EQ(*AnalysisContext::get()->values().referred_temp_function_names,
+                          std::set<std::string>{"TvF"});
+            });
+            EXPECT_EQ(AnalysisContext::get()->values().referred_temp_function_names, refs);
+            session->drop_temporary_function("TvF", false);
+            EXPECT_FALSE(tables->function_exists(FunctionIdentifier("TvF")));
+        });
+    });
+}
+
+
+TEST(CatalystFunctionResolutionMetadata, UnconfiguredPersistentAndPartitionCapabilitiesRefuseExplicitly) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        const auto session = make_node<Session>();
+        EXPECT_THROW(session->resolve_persistent_function(FunctionIdentifier("f", "db"), {}), UnsupportedAnalysisPath);
+        EXPECT_THROW(session->resolve_persistent_table_function(FunctionIdentifier("f", "db"), {}), UnsupportedAnalysisPath);
+        EXPECT_THROW(session->lookup_function(FunctionIdentifier("f", "db"), {}), UnsupportedAnalysisPath);
+        EXPECT_THROW(session->get_raw_local_or_global_temp_view({"v"}), UnsupportedAnalysisPath);
+        EXPECT_THROW(session->is_temp_view({"v"}), UnsupportedAnalysisPath);
+        EXPECT_THROW(session->list_partitions(TableIdentifier("t", "db"), std::nullopt), UnsupportedAnalysisPath);
+        EXPECT_THROW(session->list_partitions_by_filter(TableIdentifier("t", "db"), {}), UnsupportedAnalysisPath);
+    });
 }
 
 int main(int argc, char **argv) {

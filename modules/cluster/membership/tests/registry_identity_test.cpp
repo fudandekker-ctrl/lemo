@@ -25,7 +25,9 @@ void run_contract(const std::string &name) {
         });
         const lemo::Endpoint endpoint{"127.0.0.1", 12345};
         const auto registration = registry.register_worker("worker-a", "incarnation-a", endpoint);
-        const auto before = registry.members().front();
+        const auto initial = registry.members();
+        require(initial.size() == 1, "registration did not create exactly one member");
+        const auto before = initial.front();
         if (name == "retry") {
             require(registry.register_worker("worker-a", "incarnation-a", endpoint) == registration &&
                 reads == 1, "lost ACK retry replaced registration or repeated verification");
@@ -36,7 +38,8 @@ void run_contract(const std::string &name) {
                 name == "stale-incarnation" ? "incarnation-old" : "incarnation-a",
                 name == "stale-registration" ? "registration-old" : registration, inventory),
                 "stale sender updated the live member");
-            require(registry.members().front().inventory.resource_revision == before.inventory.resource_revision &&
+            const auto reported = registry.members();
+            require(reported.size() == 1 && reported.front().inventory.resource_revision == before.inventory.resource_revision &&
                 reads == 1, "stale report changed inventory or invoked reverse verification");
         } else {
             bool rejected = false;

@@ -276,41 +276,19 @@ void closed_owner_transaction_drains() {
     check(nested_completed, "external close joins admitted transaction with inline reentry");
 }
 }
-static int run_contract_scenario(int argc, char **argv) {
-    try {
-        if (argc == 2 && std::string(argv[1]) == "nested-failure") {
-            nested_failure_preserves_admitted_transaction();
-            std::cout << "PASS nested-failure\n";
-            return 0;
-        }
-        check(argc == 1, "unknown planning owner case");
-        nested_failure_preserves_admitted_transaction();
-        owner_serialization_and_reentry();
-        close_racing_admission();
-        owner_close_and_last_release();
-        closed_owner_transaction_drains();
-        captures_released_before_completion();
-        lifecycle_startup_handshake_and_failure();
-        lifecycle_capture_and_last_facade_order();
-        std::cout << "planning owner executor tests passed\n";
-        return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << '\n';
-        return 1;
-    }
-    return 0;
-}
-
-TEST(PlanningOwnerExecutorTest, nested_failure) {
-    char program[] = "planning_owner_executor_test";
-    char scenario[] = "nested-failure";
-    char *arguments[] = {program, scenario, nullptr};
-    ASSERT_EQ(run_contract_scenario(2, arguments), 0);
-}
-
+TEST(PlanningOwnerExecutorContract, lifecycle_startup_handshake_and_failure) { lifecycle_startup_handshake_and_failure(); }
+TEST(PlanningOwnerExecutorContract, lifecycle_capture_and_last_facade_order) { lifecycle_capture_and_last_facade_order(); }
+TEST(PlanningOwnerExecutorContract, captures_released_before_completion) { captures_released_before_completion(); }
+TEST(PlanningOwnerExecutorContract, owner_serialization_and_reentry) { owner_serialization_and_reentry(); }
+TEST(PlanningOwnerExecutorContract, nested_failure_preserves_admitted_transaction) { nested_failure_preserves_admitted_transaction(); }
+TEST(PlanningOwnerExecutorContract, close_racing_admission) { close_racing_admission(); }
+TEST(PlanningOwnerExecutorContract, owner_close_and_last_release) { owner_close_and_last_release(); }
+TEST(PlanningOwnerExecutorContract, closed_owner_transaction_drains) { closed_owner_transaction_drains(); }
 int main(int argc, char **argv) {
-    if (argc == 1 || std::string(argv[1]) == "nested-failure")
-        return run_contract_scenario(argc, argv);
+    if (argc == 2 && std::string(argv[1]) == "nested-failure") {
+        testing::GTEST_FLAG(filter) = "PlanningOwnerExecutorContract.nested_failure_preserves_admitted_transaction";
+        argc = 1;
+    }
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();
 }

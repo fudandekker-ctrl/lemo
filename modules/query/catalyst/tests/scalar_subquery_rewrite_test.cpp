@@ -29,6 +29,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
+#include <duckdb/common/exception.hpp>
 #include <iostream>
 #include <type_traits>
 namespace {
@@ -39,7 +40,7 @@ template<class Callback,class Captures,class Fn>Callback closure(const Captures 
 using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
 void check(bool v,const char*m){if(!v)throw std::runtime_error(m);}
 template<class T,class U>auto as(const PlanningBorrow<const U>&p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected scalar rewrite shape");return r;}
-template<class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const std::exception&){bad=true;}check(bad,m);}
+template<class Error,class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const Error&){bad=true;}check(bad,m);}
 auto attr(const std::string&n){return make<AttributeReference>(n,duckdb::LogicalType::INTEGER,true);}
 auto lit(int n){return make<Literal>(duckdb::Value::INTEGER(n));}
 // Unknown cardinality metadata only, without a data source or row evaluation.
@@ -91,15 +92,15 @@ void single_and_duplicates(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto inner=make<Project>(Names{a},make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a})));
  auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});auto s=scalar(inner,x,hint);auto original=host(s,input);
  auto result=f.rewrite(f.pull(original));no_scalar(result);auto j=joins(result);
- check(j.size()==1&&dynamic_cast<const LeftSingle*>([&]{const auto local=j[0]->join_type();return local?&*local:nullptr;}()),"unknown scalar cardinality consumes LEFT_SINGLE annotation");
- check(j[0]->hint().right_hint==std::optional<HintInfo>(*hint)&&!j[0]->hint().left_hint,"scalar hint is right-side only");
- check(result->output()[0]->expr_id()==original->output()[0]->expr_id()&&result->output()[0]->nullable(),"public scalar alias identity and nullable result retained");
+ check(j.size()==1&&dynamic_cast<const LeftSingle*>([&]{const auto local=j.at(0)->join_type();return local?&*local:nullptr;}()),"unknown scalar cardinality consumes LEFT_SINGLE annotation");
+ check(j.at(0)->hint().right_hint==std::optional<HintInfo>(*hint)&&!j.at(0)->hint().left_hint,"scalar hint is right-side only");
+ check(result->output().at(0)->expr_id()==original->output().at(0)->expr_id()&&result->output().at(0)->nullable(),"public scalar alias identity and nullable result retained");
  check(f.rewrite(result)==result,"already lowered scalar rule returns identity");
  auto repeated=make<Project>(Names{make<Alias>(s,"one"),make<Alias>(s,"two")},input);
  auto pulled=f.pull(repeated);check(joins(f.rewrite(pulled)).size()==1,"same original scalar result reused rather than second join");
  auto legacy=f.options;legacy.legacy_duplicate_between_input=true;check(joins(make<RewriteCorrelatedScalarSubquery>(legacy)->apply(pulled)).size()==2,"legacy duplicate option preserves source duplicate behavior");
  auto uncorrelated=host(make<ScalarSubquery>(inner),input);check(f.rewrite(uncorrelated)==uncorrelated,"uncorrelated scalar retained for its own physical consumer");
- auto unknown=host(s,input);rejects([&]{f.rewrite(unknown);},"testing mode requires Pullup count-bug annotation");
+ auto unknown=host(s,input);rejects<std::logic_error>([&]{f.rewrite(unknown);},"testing mode requires Pullup count-bug annotation");
 }
 void count_project_filter(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto filter=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
@@ -108,9 +109,9 @@ void count_project_filter(Fixture&f){
  auto correction=as<Project>(result->child());auto corrected=as<Alias>(correction->project_list().back());auto choice=as<If>(corrected->child());
  check(as<Literal>(choice->true_value())->value()==duckdb::Value::BIGINT(0),"COUNT unmatched default comes from native aggregate result");
  auto alias=as<Alias>(result->project_list()[0]);check(as<Attribute>(alias->child())->expr_id()==corrected->expr_id()&&corrected->expr_id()!=count->expr_id(),"fresh COUNT result mapping reaches host expression");
- auto j=joins(result);check(j.size()==1&&dynamic_cast<const LeftOuter*>([&]{const auto local=j[0]->join_type();return local?&*local:nullptr;}()),"scalar global COUNT uses LEFT_OUTER with correction");
+ auto j=joins(result);check(j.size()==1&&dynamic_cast<const LeftOuter*>([&]{const auto local=j.at(0)->join_type();return local?&*local:nullptr;}()),"scalar global COUNT uses LEFT_OUTER with correction");
  auto filtered=make<Filter>(gt(s,make<Literal>(duckdb::Value::BIGINT(0)),f.services),input);
- auto filtered_result=as<Project>(f.rewrite(f.pull(filtered)));check(filtered_result->output().size()==1&&filtered_result->output()[0]->expr_id()==x->expr_id(),"Filter rewrite restores original public columns");
+ auto filtered_result=as<Project>(f.rewrite(f.pull(filtered)));check(filtered_result->output().size()==1&&filtered_result->output().at(0)->expr_id()==x->expr_id(),"Filter rewrite restores original public columns");
  check(as<Filter>(filtered_result->child())->condition()->references().size()==1,"Filter references updated corrected scalar result");
  auto sum=make<Alias>(lemo::bind_native_sum(*f.connection,a)->to_aggregate_expression(),"sum");
  auto sum_result=f.rewrite(f.pull(host(scalar(make<Aggregate>(Expression::Children{},Names{sum},filter),x),input)));
@@ -127,16 +128,16 @@ void having_and_wrappers(Fixture&f){
  auto having=make<Filter>(condition,aggregate);auto projected=make<Project>(Names{count->to_attribute()},having);auto aliased=make<SubqueryAlias>("sq",projected);
  auto source=host(scalar(aliased,x),input);auto result=f.rewrite(f.pull(source,true));no_scalar(result);
  auto correction=as<Project>(as<Project>(result)->child());auto expression=as<CaseWhen>(as<Alias>(correction->project_list().back())->child());
- check(expression->branches().size()==2&&bool(planning_cast<const IsNull>(expression->branches()[0].first))&&
-       as<Not>(expression->branches()[1].first)->child()->semantic_equals(*condition),"HAVING moved to ordered marker/NOT(HAVING) CASE");
- check(as<Literal>(expression->branches()[1].second)->value().IsNull()&&expression->branches()[1].second->data_type()==count->data_type(),"HAVING failure emits typed NULL");
- auto right=joins(result)[0]->right();check(!right->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"original HAVING removed from right side of join");
+ check(expression->branches().size()==2&&bool(planning_cast<const IsNull>(expression->branches().at(0).first))&&
+       as<Not>(expression->branches().at(1).first)->child()->semantic_equals(*condition),"HAVING moved to ordered marker/NOT(HAVING) CASE");
+ check(as<Literal>(expression->branches().at(1).second)->value().IsNull()&&expression->branches().at(1).second->data_type()==count->data_type(),"HAVING failure emits typed NULL");
+ auto right=joins(result).at(0)->right();check(!right->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"original HAVING removed from right side of join");
  check(right->exists([](const Plan&p){return bool(planning_cast<const SubqueryAlias>(p));}),"top alias preserved while rebuilding HAVING inputs");
  auto false_having=make<Filter>(gt(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(0)),f.services),aggregate);
  auto false_result=f.rewrite(f.pull(host(scalar(false_having,x),input),true));
- check(joins(false_result)[0]->right()->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"empty-input HAVING false keeps original filtered subquery without correction");
+ check(joins(false_result).at(0)->right()->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"empty-input HAVING false keeps original filtered subquery without correction");
  auto null_having=make<Filter>(make<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN)),aggregate);
- auto null_result=f.rewrite(f.pull(host(scalar(null_having,x),input),true));check(joins(null_result)[0]->right()->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"native NULL HAVING is false on empty input");
+ auto null_result=f.rewrite(f.pull(host(scalar(null_having,x),input),true));check(joins(null_result).at(0)->right()->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"native NULL HAVING is false on empty input");
  auto addition=lemo::bind_native_binary_arithmetic(*f.connection,make<Add>(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(3))));
  auto plus=make<Alias>(addition,"plus");auto higher=make<Project>(Names{plus},aggregate);
  auto default_plus=f.rewrite(f.pull(host(scalar(higher,x),input),true));auto corrected=as<If>(as<Alias>(as<Project>(as<Project>(default_plus)->child())->project_list().back())->child());
@@ -146,12 +147,12 @@ void aggregate_host_and_failures(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto filtered=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
  auto sum=make<Alias>(lemo::bind_native_sum(*f.connection,a)->to_aggregate_expression(),"sum");auto inner=make<Aggregate>(Expression::Children{},Names{sum},filtered);auto s=scalar(inner,x);
  auto outer=make<Aggregate>(Expression::Children{s},Names{make<Alias>(s,"grouped_scalar")},input);
- auto result=as<Aggregate>(f.rewrite(f.pull(outer)));no_scalar(result);check(bool(planning_cast<const Attribute>(result->grouping_expressions()[0]))&&joins(result).size()==1,"Aggregate host replaces whole scalar grouping and result");
- ScalarSubqueryRewriteOptions empty;rejects([&]{make<RewriteCorrelatedScalarSubquery>(empty);},"native evaluator dependency mandatory");rejects([&]{f.rewrite(nullptr);},"null plan rejected");
+ auto result=as<Aggregate>(f.rewrite(f.pull(outer)));no_scalar(result);check(bool(planning_cast<const Attribute>(result->grouping_expressions().at(0)))&&joins(result).size()==1,"Aggregate host replaces whole scalar grouping and result");
+ ScalarSubqueryRewriteOptions empty;rejects<std::invalid_argument>([&]{make<RewriteCorrelatedScalarSubquery>(empty);},"native evaluator dependency mandatory");rejects<std::invalid_argument>([&]{f.rewrite(nullptr);},"null plan rejected");
  auto cast=lemo::CatalystExpressionCompiler(*f.connection,AttributeSeq({})).bind_cast(make<Cast>(make<Literal>(duckdb::Value("invalid_integer")),duckdb::LogicalType::INTEGER,CastMode::Native));
  auto bad=make<Alias>(cast,"bad");auto invalid=make<Aggregate>(Expression::Children{},Names{bad},relation({a}));
  auto preannotated=make<ScalarSubquery>(invalid,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},nullptr,true,false);
- rejects([&]{f.rewrite(host(preannotated,input));},"actual native error during empty-input evaluation propagates");
+ rejects<duckdb::Exception>([&]{f.rewrite(host(preannotated,input));},"actual native error during empty-input evaluation propagates");
 }
 }
 

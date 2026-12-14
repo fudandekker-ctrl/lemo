@@ -975,6 +975,9 @@ public:
     auto submit(PP physical,StageList stages) const { return materialize_new_stages({physical,false,std::move(stages)}); }
     auto advance(aq::ResultQueryStageExec::Handler handler) const { return process_materialization_events(handler); }
     auto continue_stages(aq::ResultQueryStageExec::Handler handler) const { return create_query_stages(handler,executed_plan(),false); }
+    void retire(const std::vector<e::PlanningBorrow<const aq::ShuffleQueryStageExec>> &stages) const {
+        retire_shuffle_stages(stages);
+    }
     void bind_shuffle(e::PlanningBorrow<const aq::ShuffleQueryStageExec> source) const {
         shuffle_source_ = c::CurrentAccess::get().member(source);
     }
@@ -1706,6 +1709,46 @@ void adaptive_materialization_events() {
 // Source withFinalPlanUpdate: initial preparation, completion-driven stage
 // creation, final resultOption consumption, and a fresh result action on reuse.
 // Explicit fixture collaborators isolate the still-uninstalled default rules.
+void reused_shuffle_recovery() {
+    lemo::test::initialize_planner_conf(); auto access=c::CurrentAccess::get();
+    duckdb::DuckDB database(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto key=attribute(), occurrence=make<c::AttributeReference>("occurrence",duckdb::LogicalType::INTEGER);
+    auto logical=make<c::LocalRelation>(c::LogicalPlan::Attributes{occurrence});
+    auto input=make<Input>(Attributes{key});
+    auto shuffle=make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),input);
+    shuffle->set_logical_link(make<c::LocalRelation>(c::LogicalPlan::Attributes{key}));
+    ShuffleSource original(1300,shuffle,shuffle->canonicalized());
+    auto stats=aq::NativeMaterializationMapStats::create(shuffle->id(),{10});
+    original.finish(stats); aq::ShuffleQueryStageCompletion::success(*original.stage,stats);
+    auto reused=access.cast<const aq::ShuffleQueryStageExec>(original.stage->new_reuse_instance(1301,{occurrence}));
+    check(bool(reused),"fixture needs actual reused Shuffle Stage"); reused->set_logical_link(logical);
+    auto root=make<Input>(Attributes{occurrence},Children{reused}); root->set_logical_link(logical);
+    auto session=make<CreationSession>();
+    auto context=make<aq::AdaptiveExecutionContext>(session,make<e::QueryExecution>(session,logical));
+    context->cache_stage(shuffle->canonicalized(),original.stage);
+    aq::AQEOptimizerInputs optimizer_inputs; optimizer_inputs.local_relations=make<lemo::NativeLocalRelationEvaluator>(lease);
+    auto controller=make<ReplanController>(root,context,
+        make<aq::AQEOptimizer>(c::NativeSQLConfLease::acquire(session->configuration()),optimizer_inputs),
+        make<ReplanPlanner>(make<ReplanStrategy>()),make<aq::SimpleCostEvaluator>(false),make<ReplanTrace>());
+    controller->start(root); controller->retire({reused});
+    check(!context->find_stage(shuffle->canonicalized()),"retired shared outcome remains in Stage cache");
+    auto restored=access.cast<const e::exchange::ReusedExchangeExec>(controller->executed_plan()->children()[0]);
+    check(restored && restored->output()==Attributes{occurrence} && restored->logical_link()==logical,
+        "retired reuse must reconstruct caller output and its exact logical link");
+    ShuffleSource replacement(1302,shuffle,shuffle->canonicalized());
+    controller->bind_shuffle(replacement.stage);
+    auto progress=controller->continue_stages({});
+    check(progress.new_stages.size()==1 && !progress.all_child_stages_materialized,
+        "restored reuse must create one pending source Stage before Result");
+    auto renewed=access.cast<const aq::ShuffleQueryStageExec>(progress.new_stages.front());
+    check(renewed && renewed->outcome()==replacement.outcome && renewed->outcome()!=reused->outcome() &&
+        renewed->runtime()==replacement.stage->runtime() && renewed->output()==Attributes{occurrence} &&
+        renewed->logical_link()==logical,"renewed reuse lost native outcome, caller identity or logical occurrence");
+    check(reused->is_materialized() && !renewed->is_materialized(),
+        "old selected publication must not settle renewed Stage");
+}
+
 void adaptive_final_plan_action() {
     lemo::test::initialize_planner_conf();
     auto access = c::CurrentAccess::get();
@@ -2296,6 +2339,17 @@ void optimize_skew_in_rebalance_partitions() {
         check(p && p->reducer_index == 1 && p->start_map_index == i && p->end_map_index == i+1 && p->data_size == 100,
             "source partial reducer map ranges and exact dataSize");
     }
+    // An existing read owns this occurrence's arrangement. Never descend to
+    // its retained Stage and replace the selected partition specs again.
+    const auto reads_after_split = source.second->block_reads;
+    const auto selected_specs = read->partition_specs();
+    check(rule->apply(read) == read && read->partition_specs() == selected_specs &&
+        source.second->block_reads == reads_after_split,
+        "existing adaptive read is an identity boundary without new block lookups");
+    auto retained_read = make<Input>(e::SparkPlan::Attributes{k}, e::SparkPlan::Children{read});
+    check(rule->apply(retained_read) == retained_read && retained_read->children()[0] == read &&
+        source.second->block_reads == reads_after_split,
+        "nested adaptive read also stops Rebalance skew traversal");
     auto equal = stage({100},{{100}});
     check(rule->apply(equal.first) == equal.first && equal.second->block_reads == 0,"threshold equality is not skew");
     auto none = stage({0},{{}},O::REBALANCE_PARTITIONS_BY_COL,{},false);
@@ -3207,10 +3261,9 @@ void logical_stats() {
 void publication_concurrency() {
     e::PlanningHeapHost host;
     auto retained=host.export_root([&](e::PlanningOwnerAccess &){return make_stage(44,make<Input>(e::SparkPlan::Attributes{attribute()}),c::Statistics(1));});
-    std::exception_ptr worker_error;
-    std::thread publisher([&]{try{for(int i=0;i<1000;++i)host.invoke([&](e::PlanningOwnerAccess &access){access.borrow(retained)->publish(native(TestValue{i}));});}catch(...){worker_error=std::current_exception();}});
+    auto publisher=std::async(std::launch::async,[&]{for(int i=0;i<1000;++i)host.invoke([&](e::PlanningOwnerAccess &access){access.borrow(retained)->publish(native(TestValue{i}));});});
     for(int i=0;i<1000;++i)host.invoke([&](e::PlanningOwnerAccess &access){auto stage=access.borrow(retained);if(stage->is_materialized())check(stage->published_value()>=0,"publication exposes a partial value");});
-    publisher.join();if(worker_error)std::rethrow_exception(worker_error);
+    publisher.get();
     check(host.invoke([&](e::PlanningOwnerAccess &access){return access.borrow(retained)->published_value();})==999,"final publication visible through original owner");
     retained.reset();host.collect();host.close();
 }
@@ -3251,10 +3304,15 @@ void future_lifetime_contract() {
         check(handle.wait_for(std::chrono::seconds(0))==std::future_status::timeout,"owner zero-time poll must remain legal");
     });
     rejects([&]{expired_local.ready();});rejects([&]{host.close();});host.collect();rejects([&]{handle.get_ready();});
-    std::atomic<bool> waiting{false};int observed=0;std::exception_ptr worker_error;
-    std::thread waiter([&]{try{waiting=true;observed=handle.get().get<TestValue>().value;}catch(...){worker_error=std::current_exception();}});
-    while(!waiting.load())std::this_thread::yield();const auto success=native(TestValue{17});producer.success(success);producer.success(success);waiter.join();
-    if(worker_error)std::rethrow_exception(worker_error);check(observed==17 && handle.ready(),"external waiter did not receive same settled outcome");
+    std::promise<void> waiting;auto started=waiting.get_future();
+    auto waiter=std::async(std::launch::async,[&]{
+        waiting.set_value();
+        check(handle.wait_for(std::chrono::seconds(5))==std::future_status::ready,
+            "external waiter did not observe materialization settlement within five seconds");
+        return handle.get().get<TestValue>().value;
+    });
+    started.wait();const auto success=native(TestValue{17});producer.success(success);producer.success(success);
+    check(waiter.get()==17 && handle.ready(),"external waiter did not receive same settled outcome");
     rejects([&]{producer.success(native(TestValue{18}));});producer.close();producer.close();host.collect();
     check(handle.get_ready().get<TestValue>().value==17,"producer release or collect discarded settled result");handle={};host.close();
 
@@ -3270,11 +3328,9 @@ void future_lifetime_contract() {
 
     e::PlanningHeapHost closing_host;aq::MaterializationHandle closing;aq::MaterializationProducerGuard concurrent_close;
     closing_host.invoke([&](e::PlanningOwnerAccess &access){auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));closing=aq::MaterializationHandle::export_handle(access,outcome);concurrent_close=aq::MaterializationProducerGuard::create(access,outcome);});
-    std::exception_ptr close_error1,close_error2;
-    std::thread closer1([&]{try{concurrent_close.close();}catch(...){close_error1=std::current_exception();}});
-    std::thread closer2([&]{try{concurrent_close.close();}catch(...){close_error2=std::current_exception();}});
-    closer1.join();closer2.join();closing_host.collect();
-    if(close_error1)std::rethrow_exception(close_error1);if(close_error2)std::rethrow_exception(close_error2);
+    auto closer1=std::async(std::launch::async,[&]{concurrent_close.close();});
+    auto closer2=std::async(std::launch::async,[&]{concurrent_close.close();});
+    closer1.get();closer2.get();closing_host.collect();
     check(closing.ready(),"concurrent close left source pending");rejects([&]{closing.get();});closing={};closing_host.close();
 
     aq::MaterializationHandle survivor;aq::MaterializationProducerGuard last_producer;
@@ -3301,19 +3357,31 @@ void managed_failure_future() {
 }
 void producer_close_during_collection() {
     e::PlanningHeapHost host;aq::MaterializationHandle handle;aq::MaterializationProducerGuard producer;
+    std::exception_ptr collection_error;
+    std::future<void> closing;
+    std::thread collector;
+    struct ResumeCollection final {
+        std::thread &collector;
+        void finish() {
+            CollectionPause::resume=true;
+            if(collector.joinable())collector.join();
+        }
+        ~ResumeCollection() { finish(); }
+    } resume_collection{collector};
     CollectionPause::entered=false;CollectionPause::resume=false;
     host.invoke([&](e::PlanningOwnerAccess &access){
         auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));
         handle=aq::MaterializationHandle::export_handle(access,outcome);producer=aq::MaterializationProducerGuard::create(access,outcome);
         make<CollectionPause>();
     });
-    std::exception_ptr collection_error;
-    std::thread collector([&]{try{host.collect();}catch(...){collection_error=std::current_exception();CollectionPause::entered=true;}});
-    while(!CollectionPause::entered.load())std::this_thread::yield();
+    collector=std::thread([&]{try{host.collect();}catch(...){collection_error=std::current_exception();CollectionPause::entered=true;}});
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!CollectionPause::entered.load() && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+    check(CollectionPause::entered.load(),"collection finalizer did not enter its test barrier within five seconds");
     std::promise<void> attempted;auto started=attempted.get_future();
-    auto closing=std::async(std::launch::async,[&]{attempted.set_value();producer.close();});started.wait();
+    closing=std::async(std::launch::async,[&]{attempted.set_value();producer.close();});started.wait();
     const auto while_collecting=closing.wait_for(std::chrono::milliseconds(20));
-    CollectionPause::resume=true;collector.join();
+    resume_collection.finish();
     // Always release/join the test finalizer before reporting either failure.
     closing.get();if(collection_error)std::rethrow_exception(collection_error);
     check(while_collecting==std::future_status::timeout && handle.ready(),"external producer close must queue after atomic collection and settle before root release");
@@ -3450,6 +3518,12 @@ TEST(QueryStage, AdaptiveMaterializationEvents) {
     });
     host.collect();
     host.close();
+}
+
+TEST(QueryStage, ReusedShuffleRecovery) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::reused_shuffle_recovery(); });
+    host.collect(); host.close();
 }
 
 TEST(QueryStage, AdaptiveFinalPlanAction) {

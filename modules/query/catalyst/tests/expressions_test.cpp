@@ -103,7 +103,7 @@ public:
 protected:
     bool same_parameters(const Expression &other) const override { return fields_.get<0>() == dynamic_cast<const Pair &>(other).fields_.get<0>(); }
     size_t parameter_hash() const override { return fields_.get<0>(); }
-    Ptr copy_with_children(Children children) const override { return planning_node<Pair>(children[0], children[1], fields_.get<0>()); }
+    Ptr copy_with_children(Children children) const override { return planning_node<Pair>(children.at(0), children.at(1), fields_.get<0>()); }
 private:
     const PlanningFields<bool> fields_;
 };
@@ -184,7 +184,7 @@ void attribute_containers() {
     check(AttributeSet::from_expressions({pair}) == a.united(bs), "recursive references must include Alias child");
     auto both = a.united(bs);
     check(both.difference(bs) == a && both.intersect(bs) == bs && both.removed(lower) == bs, "set difference/intersection");
-    check(both.iterator()[0] == upper && both.iterator()[1] == b && both.hash_code() == bs.united(a).hash_code(), "insertion iteration/order-independent hash");
+    check(both.iterator().at(0) == upper && both.iterator().at(1) == b && both.hash_code() == bs.united(a).hash_code(), "insertion iteration/order-independent hash");
     auto c1 = attribute("c", 1098), c2 = attribute("c", 107), c3 = attribute("c", 389);
     auto sorted = AttributeSet(c1).added(c2).added(c3).to_seq();
     check(sorted == std::vector<AttributePtr>{c2, c3, c1}, "SPARK-18394 deterministic toSeq");
@@ -360,7 +360,7 @@ void prepared_and_real_entry() {
     origin.object_name = u"caller changed";
     check(actual->left() == left && actual->right() == right && actual->origin().line == 29 &&
         actual->origin().object_name == std::u16string(512, u'n') &&
-        actual->origin().foreign_error_context->second == std::u16string(512, u'c'),
+        actual->origin().foreign_error_context.value().second == std::u16string(512, u'c'),
         "And real constructor owns its prepared Origin snapshot and exact input child identities");
     const TreeNodeTag<std::string> tag{"prepared-and-clone"};
     actual->set_tag_value(tag, std::string("kept"));
@@ -400,7 +400,7 @@ void metadata_and_expression_set() {
     check(set == ExpressionSet({b, upper}) && set.hash_code() == ExpressionSet({b, upper}).hash_code(), "ExpressionSet equality compares deterministic base only");
     bool saw_canonical = false;
     auto filtered = ExpressionSet({upper}).filter([&](const Ptr &e) { saw_canonical = dynamic_cast<const AttributeReference &>(*e).name() == "none"; return true; });
-    check(saw_canonical && filtered.iterator()[0] == upper, "filter uses canonical values but retains originals");
+    check(saw_canonical && filtered.iterator().at(0) == upper, "filter uses canonical values but retains originals");
     check(ExpressionSet({upper}).map([&](const Ptr &) -> Ptr { return b; }).contains(b), "ExpressionSet map");
     check(ExpressionSet({upper}).flat_map([&](const Ptr &) { return std::vector<Ptr>{b, b}; }).size() == 1, "ExpressionSet flatMap dedup");
 }
@@ -492,39 +492,79 @@ void real_heap_lifetime_and_frame_boundaries() {
     expired.reset();
     expired_set.reset();
 }
+void dynamic_pruning_contracts() {
+    auto child = planning_node<Literal>(duckdb::Value::BOOLEAN(true));
+    auto marker = planning_node<DynamicPruningExpression>(child);
+    check(marker->data_type() == duckdb::LogicalType::BOOLEAN && marker->foldable() == child->foldable() &&
+        marker->nullable() == child->nullable() && marker->deterministic() == child->deterministic(),
+        "DPP Predicate and UnaryExpression source properties");
+    check(marker->tree_pattern_bits().contains_pattern(TreePattern::DYNAMIC_PRUNING_EXPRESSION),"DPP planned marker pattern");
+    auto other = planning_node<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN));
+    auto copied = planning_cast<const DynamicPruningExpression>(marker->with_new_children({other}));
+    check(copied && copied->child() == other && copied->nullable(),"DPP copy preserves type and follows new child nullability");
+    check(marker->canonicalized()->fast_equals(*planning_node<DynamicPruningExpression>(child)->canonicalized()),
+        "DPP canonicalization preserves marker and child structural equality");
+}
 } // namespace
 
-static int run_contract() {
-    try {
-        lemo::execution::PlanningHeapHost host;
-        host.invoke([](PlanningOwnerAccess &) {
-            auto child = planning_node<Literal>(duckdb::Value::BOOLEAN(true));
-            auto marker = planning_node<DynamicPruningExpression>(child);
-            check(marker->data_type() == duckdb::LogicalType::BOOLEAN && marker->foldable() == child->foldable() &&
-                marker->nullable() == child->nullable() && marker->deterministic() == child->deterministic(),
-                "DPP Predicate and UnaryExpression source properties");
-            check(marker->tree_pattern_bits().contains_pattern(TreePattern::DYNAMIC_PRUNING_EXPRESSION),"DPP planned marker pattern");
-            auto other = planning_node<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN));
-            auto copied = planning_cast<const DynamicPruningExpression>(marker->with_new_children({other}));
-            check(copied && copied->child() == other && copied->nullable(),"DPP copy preserves type and follows new child nullability");
-            check(marker->canonicalized()->fast_equals(*planning_node<DynamicPruningExpression>(child)->canonicalized()),
-                "DPP canonicalization preserves marker and child structural equality");
-            evaluator_definition(); identity_and_names(); attribute_containers(); properties_and_fresh_copy();
-            prepared_named_real_entry(); prepared_and_real_entry(); metadata_and_expression_set();
-        });
-        host.close();
-        real_heap_lifetime_and_frame_boundaries();
-        stored_collection_fields_survive_collection();
-        std::cout << "Catalyst expression contracts passed\n"; return 0;
-    } catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
-    return 0;
+static void run_contract(int scenario) {
+    if(scenario==8) { real_heap_lifetime_and_frame_boundaries();return; }
+    if(scenario==9) { stored_collection_fields_survive_collection();return; }
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([&](PlanningOwnerAccess &) {
+        switch(scenario) {
+        case 0: dynamic_pruning_contracts();break;
+        case 1: evaluator_definition();break;
+        case 2: identity_and_names();break;
+        case 3: attribute_containers();break;
+        case 4: properties_and_fresh_copy();break;
+        case 5: prepared_named_real_entry();break;
+        case 6: prepared_and_real_entry();break;
+        case 7: metadata_and_expression_set();break;
+        default: throw std::invalid_argument("unknown expression metadata scenario");
+        }
+    });
+    host.close();
 }
 
 TEST(CatalystExpressions, ExpressionDescriptorsAndManagedValueLifetimes) {
-    const int status = run_contract();
-    if (!HasFailure()) {
-        EXPECT_EQ(status, 0);
-    }
+    EXPECT_NO_THROW(run_contract(0));
+}
+
+TEST(CatalystExpressions, EvaluatorDefinition) {
+    EXPECT_NO_THROW(run_contract(1));
+}
+
+TEST(CatalystExpressions, IdentityAndNames) {
+    EXPECT_NO_THROW(run_contract(2));
+}
+
+TEST(CatalystExpressions, AttributeContainers) {
+    EXPECT_NO_THROW(run_contract(3));
+}
+
+TEST(CatalystExpressions, PropertiesAndFreshCopy) {
+    EXPECT_NO_THROW(run_contract(4));
+}
+
+TEST(CatalystExpressions, PreparedNamedRealEntry) {
+    EXPECT_NO_THROW(run_contract(5));
+}
+
+TEST(CatalystExpressions, PreparedAndRealEntry) {
+    EXPECT_NO_THROW(run_contract(6));
+}
+
+TEST(CatalystExpressions, MetadataAndExpressionSet) {
+    EXPECT_NO_THROW(run_contract(7));
+}
+
+TEST(CatalystExpressions, RealHeapLifetimeAndFrameBoundaries) {
+    EXPECT_NO_THROW(run_contract(8));
+}
+
+TEST(CatalystExpressions, StoredCollectionFieldsSurviveCollection) {
+    EXPECT_NO_THROW(run_contract(9));
 }
 
 int main(int argc, char **argv) {

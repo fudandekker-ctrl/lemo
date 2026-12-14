@@ -69,7 +69,8 @@ inline std::optional<std::string> receive_frame(int fd) {
     return message;
 }
 
-inline void serve(MetadataRewriteSelector &selector) {
+// The selector is the only collaborator; framing and process policy remain here.
+template<class Selector> inline void serve(Selector &selector) {
     configure_socket(STDIN_FILENO);
     sockaddr_storage address{};
     socklen_t size = sizeof(address);

@@ -192,6 +192,216 @@ TEST(StageStatistics, StageStatisticsFromSelectedTaskResults) {
     }
 }
 
+namespace {
+class StageStatisticsContracts : public ::testing::Test {
+protected:
+    ExecutionPlan plan;
+    const std::string digest = std::string(64, 'a');
+    std::vector<ResultManifest> selected;
+    void SetUp() override {
+        // Only native plan/receipt metadata is consumed; no source file is opened.
+        plan = test::native_shuffle_tasks({"/fixture/a.parquet", "/fixture/b.parquet"}, 2);
+        selected = {
+            {{"q", 0, 0, 2}, {{0, "/objects/a0", 2, 10}, {1, "/objects/a1", 3, 20}}},
+            {{"q", 0, 1, 4}, {{0, "/objects/b0", 5, 30}, {1, "/objects/b1", 7, 40}}}
+        };
+    }
+    void expect_normal(const StageStatistics &value, uint32_t port = 0) const {
+        EXPECT_EQ(value.query_id, "q");
+        EXPECT_EQ(value.plan_sha256, digest);
+        EXPECT_EQ(value.stage_id, 0u);
+        ASSERT_EQ(value.selected.size(), 2u);
+        EXPECT_EQ(value.selected[0], (TaskIdentity{"q", 0, 0, 2}));
+        EXPECT_EQ(value.selected[1], (TaskIdentity{"q", 0, 1, 4}));
+        ASSERT_EQ(value.port_partitions.size(), 2u);
+        EXPECT_EQ(value.port_partitions.at({port, 0}).rows, 7u);
+        EXPECT_EQ(value.port_partitions.at({port, 0}).stored_bytes, 40u);
+        EXPECT_EQ(value.port_partitions.at({port, 1}).rows, 10u);
+        EXPECT_EQ(value.port_partitions.at({port, 1}).stored_bytes, 60u);
+    }
+};
+}
+
+TEST_F(StageStatisticsContracts, ReceiptAndFileOrderingDoNotChangeFixedStatisticsOrDiagnosticOrder) {
+    const auto expected = "stage 0 query \"q\" plan_sha256 " + digest +
+        "\nselected 0 2\nselected 1 4\npartition 0 rows 7 stored_bytes 40\n"
+        "partition 1 rows 10 stored_bytes 60\nend_stage\n";
+    for (unsigned mode = 0; mode < 8; ++mode) {
+        SCOPED_TRACE(mode);
+        auto receipts = selected;
+        if (mode & 1) std::reverse(receipts[0].outputs.begin(), receipts[0].outputs.end());
+        if (mode & 2) std::reverse(receipts[1].outputs.begin(), receipts[1].outputs.end());
+        if (mode & 4) std::reverse(receipts.begin(), receipts.end());
+        const auto value = summarize_stage(plan, "q", digest, 0, receipts);
+        expect_normal(value);
+        EXPECT_EQ(encode_stage_statistics(value), expected);
+        const auto batch = summarize_stages(plan, "q", digest, {{0, receipts}});
+        ASSERT_EQ(batch.size(), 1u);
+        expect_normal(batch.at(0));
+        EXPECT_EQ(encode_stage_statistics(batch.at(0)), expected);
+    }
+}
+
+TEST_F(StageStatisticsContracts, DiagnosticEncodingKeepsPortCoordinatesAndMapOrdering) {
+    StageStatistics value{"q", digest, 0, {{"q", 0, 0, 2}, {"q", 0, 1, 4}}, {}};
+    // Encoding accepts a statistics value; no unsupported computation output
+    // port is fabricated in a native plan just to exercise diagnostic formatting.
+    value.port_partitions[{5, 1}] = {11, 90};
+    value.port_partitions[{0, 1}] = {10, 60};
+    value.port_partitions[{5, 0}] = {9, 80};
+    value.port_partitions[{0, 0}] = {7, 40};
+    EXPECT_EQ(encode_stage_statistics(value), "stage 0 query \"q\" plan_sha256 " + digest +
+        "\nselected 0 2\nselected 1 4\npartition 0 rows 7 stored_bytes 40\n"
+        "partition 1 rows 10 stored_bytes 60\nport 5 partition 0 rows 9 stored_bytes 80\n"
+        "port 5 partition 1 rows 11 stored_bytes 90\nend_stage\n");
+    EXPECT_EQ(value.port_partitions.at({0, 0}).rows, 7u);
+    EXPECT_EQ(value.port_partitions.at({5, 0}).rows, 9u);
+}
+
+TEST_F(StageStatisticsContracts, CrossTaskPathAliasesAndEmptyPathsRejectWithoutMutatingReceipts) {
+    for (const std::string path : {std::string("/objects/a0"), std::string("/objects/./a0"),
+                                  std::string("/objects/sub/../a0"), std::string{}}) {
+        SCOPED_TRACE(path);
+        auto receipts = selected;
+        receipts[1].outputs[0].path = path;
+        try {
+            (void)summarize_stage(plan, "q", digest, 0, receipts);
+            FAIL() << "duplicate/empty path was accepted";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_EQ(std::string(error.what()), "stage statistics: duplicate or empty output path");
+        }
+        EXPECT_EQ(receipts[1].outputs[0].path, std::filesystem::path(path));
+        EXPECT_EQ(receipts[0].outputs[0].path, std::filesystem::path("/objects/a0"));
+        EXPECT_EQ(receipts[1].identity, (TaskIdentity{"q", 0, 1, 4}));
+        expect_normal(summarize_stage(plan, "q", digest, 0, selected));
+    }
+}
+
+TEST_F(StageStatisticsContracts, ExactUint64TotalsAreLegalAndOnlyOverflowingBucketIsRejected) {
+    const auto maximum = std::numeric_limits<uint64_t>::max();
+    auto exact = selected;
+    exact[0].outputs[0].rows = maximum; exact[1].outputs[0].rows = 0;
+    exact[0].outputs[0].bytes = maximum - 30;
+    const auto value = summarize_stage(plan, "q", digest, 0, exact);
+    EXPECT_EQ(value.port_partitions.at({0, 0}).rows, maximum);
+    EXPECT_EQ(value.port_partitions.at({0, 0}).stored_bytes, maximum);
+    EXPECT_EQ(value.port_partitions.at({0, 1}).rows, 10u);
+    EXPECT_EQ(value.port_partitions.at({0, 1}).stored_bytes, 60u);
+    auto row_overflow = exact; row_overflow[1].outputs[0].rows = 1;
+    EXPECT_THROW(summarize_stage(plan, "q", digest, 0, row_overflow), std::invalid_argument);
+    auto byte_overflow = exact; byte_overflow[1].outputs[0].bytes = 31;
+    EXPECT_THROW(summarize_stage(plan, "q", digest, 0, byte_overflow), std::invalid_argument);
+    EXPECT_EQ(exact[0].outputs[0].rows, maximum);
+    EXPECT_EQ(exact[1].outputs[0].rows, 0u);
+    EXPECT_EQ(summarize_stage(plan, "q", digest, 0, exact).port_partitions.at({0, 0}).stored_bytes, maximum);
+}
+
+TEST_F(StageStatisticsContracts, FailedCompletionDoesNotConsumeGenerationAndCanRepairOneAttempt) {
+    auto overflowing = selected;
+    overflowing[0].outputs[0].rows = std::numeric_limits<uint64_t>::max();
+    overflowing[1].outputs[0].rows = 1;
+    OutputTracker tracker(plan, "q", digest);
+    test::register_outputs(tracker, overflowing);
+    const auto *preserved = tracker.selected(0, 0);
+    ASSERT_NE(preserved, nullptr);
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        EXPECT_THROW(tracker.complete(0), std::invalid_argument);
+        EXPECT_FALSE(tracker.ready(0));
+        EXPECT_EQ(tracker.epoch(), 2u);
+        EXPECT_EQ(tracker.selected_count(0), 2u);
+        EXPECT_EQ(tracker.selected(0, 0), preserved);
+        EXPECT_THROW(tracker.materialization_snapshot(0), std::invalid_argument);
+    }
+    ASSERT_TRUE(tracker.invalidate(overflowing[1].identity));
+    auto repaired = overflowing[1]; ++repaired.identity.attempt_id; repaired.outputs[0].rows = 0;
+    ASSERT_TRUE(tracker.register_selected(test::selected_output(repaired)));
+    const auto *view = tracker.complete(0);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->generation, 1u);
+    EXPECT_EQ(view->statistics.port_partitions.at({0, 0}).rows, std::numeric_limits<uint64_t>::max());
+    EXPECT_EQ(view->statistics.port_partitions.at({0, 1}).rows, 10u);
+    EXPECT_EQ(tracker.epoch(), 4u);
+    EXPECT_EQ(tracker.selected(0, 0), preserved);
+    EXPECT_FALSE(tracker.invalidate(overflowing[1].identity));
+    EXPECT_EQ(tracker.complete(0), view);
+}
+
+TEST_F(StageStatisticsContracts, MaterializedRecheckUsesSelectedBlocksRatherThanCachedDerivedTotals) {
+    OutputTracker tracker(plan, "q", digest);
+    test::register_outputs(tracker, selected); tracker.complete(0);
+    const auto snapshot = tracker.materialization_snapshot(0);
+    auto derived = *snapshot;
+    derived.statistics.port_partitions.at({0, 0}).rows = 999;
+    derived.statistics.port_partitions.at({0, 1}).stored_bytes = 999;
+    derived.statistics.selected[0].attempt_id = 99;
+    expect_normal(summarize_materialized_stage(plan, derived));
+    auto foreign = std::make_shared<ResultManifest>(*derived.blocks.producers[0]);
+    foreign->identity.query_id = "foreign";
+    derived.blocks.producers[0] = foreign;
+    EXPECT_THROW(summarize_materialized_stage(plan, derived), std::invalid_argument);
+    expect_normal(snapshot->statistics);
+    EXPECT_EQ(tracker.materialization_snapshot(0), snapshot);
+    EXPECT_EQ(snapshot->generation, 1u);
+    EXPECT_EQ(tracker.epoch(), 2u);
+}
+
+TEST_F(StageStatisticsContracts, DownstreamStatisticsFailureKeepsProducerGenerationAndOwnersUnchanged) {
+    OutputTracker tracker(plan, "q", digest);
+    test::register_outputs(tracker, selected); tracker.complete(0);
+    const auto producer = tracker.materialization_snapshot(0);
+    const auto *owner = tracker.selected(0, 0);
+    const auto maximum = std::numeric_limits<uint64_t>::max();
+    std::vector<ResultManifest> downstream{
+        {{"q", 1, 0, 0}, {{0, "/objects/result-a", 3, maximum - 60}}},
+        {{"q", 1, 1, 0}, {{0, "/objects/result-b", 4, 61}}}
+    };
+    test::register_outputs(tracker, downstream);
+    EXPECT_THROW(tracker.complete(1), std::invalid_argument);
+    EXPECT_FALSE(tracker.ready(1)); EXPECT_TRUE(tracker.ready(0));
+    EXPECT_EQ(tracker.materialization_snapshot(0), producer);
+    EXPECT_EQ(tracker.selected(0, 0), owner);
+    EXPECT_EQ(tracker.epoch(), 4u);
+    expect_normal(producer->statistics);
+    ASSERT_TRUE(tracker.invalidate(downstream[1].identity));
+    auto repaired = downstream[1]; repaired.identity.attempt_id = 1; repaired.outputs[0].bytes = 60;
+    ASSERT_TRUE(tracker.register_selected(test::selected_output(repaired)));
+    const auto *result = tracker.complete(1);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(result->generation, 1u);
+    EXPECT_EQ(result->statistics.port_partitions.at({0, 0}).stored_bytes, maximum);
+    EXPECT_EQ(result->statistics.port_partitions.at({0, 0}).rows, 7u);
+    EXPECT_EQ(producer->generation, 1u);
+    EXPECT_EQ(tracker.materialization_snapshot(0), producer);
+    EXPECT_EQ(tracker.selected(0, 0), owner);
+    EXPECT_EQ(tracker.epoch(), 6u);
+}
+
+TEST_F(StageStatisticsContracts, ZeroRowsWithStoredBytesRemainCompleteExplicitOutputBuckets) {
+    auto empty = selected;
+    for (auto &manifest : empty) for (auto &file : manifest.outputs) file.rows = 0;
+    const auto value = summarize_stage(plan, "q", digest, 0, empty);
+    ASSERT_EQ(value.port_partitions.size(), 2u);
+    EXPECT_EQ(value.port_partitions.at({0, 0}).rows, 0u);
+    EXPECT_EQ(value.port_partitions.at({0, 1}).rows, 0u);
+    EXPECT_EQ(value.port_partitions.at({0, 0}).stored_bytes, 40u);
+    EXPECT_EQ(value.port_partitions.at({0, 1}).stored_bytes, 60u);
+    OutputTracker tracker(plan, "q", digest);
+    test::register_outputs(tracker, empty);
+    const auto *view = tracker.complete(0);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->blocks.size(), 4u);
+    EXPECT_EQ(view->generation, 1u);
+    const auto block = tracker.block({0, 0, 0, 0});
+    ASSERT_TRUE(block);
+    EXPECT_EQ(block->output.rows, 0u);
+    EXPECT_EQ(block->output.bytes, 10u);
+    ASSERT_NE(tracker.selected(0, 0), nullptr);
+    EXPECT_FALSE(tracker.selected(0, 0)->has_compact_empty_buckets());
+    EXPECT_THROW(summarize_stage(plan, "q", digest, 0, {empty.front()}), std::invalid_argument);
+    EXPECT_TRUE(tracker.ready(0));
+    EXPECT_EQ(tracker.complete(0), view);
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();

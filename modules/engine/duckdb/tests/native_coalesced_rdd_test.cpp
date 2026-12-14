@@ -27,6 +27,8 @@
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
+#include <cstdlib>
+#include <exception>
 namespace {
 using namespace lemo;
 namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::filesystem;
@@ -39,11 +41,21 @@ template<class F> void rejects(F action,const std::string &message) {
     throw std::runtime_error("missing Coalesce refusal: "+message);
 }
 struct Directory {
-    fs::path path;bool success=false;
-    Directory(){auto name=(fs::temp_directory_path()/"lemo-native-coalesce-XXXXXX").string();
-        if(!mkdtemp(name.data()))throw std::runtime_error("Coalesce fixture directory");path=name;}
-    ~Directory(){if(success){std::error_code error;fs::remove_all(path,error);}
-        else std::cerr<<"Coalesce fixture retained: "<<path<<'\n';}
+    fs::path path;
+    Directory() {
+        auto pattern=(fs::temp_directory_path()/"lemo-native-coalesce-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("Coalesce fixture directory");
+        path=created;
+    }
+    ~Directory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"Coalesce fixture retained: "<<path<<'\n';return;
+        }
+        std::error_code error;fs::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove Coalesce fixture "<<path<<": "<<error.message();
+    }
 };
 class Compile final : public NativeRDDCompileSession {
 public:
@@ -112,6 +124,7 @@ public:
     DuplicatePolicy(e::PlanningOwnerAccess &access,GCArgs &&) noexcept:NativePartitionCoalescer(access){}
     Groups coalesce(int32_t requested,const rdd::RDDNode::Partitions &parts) const override {
         auto groups=test::native_rdd::make<NativeContiguousPartitionCoalescer>()->coalesce(requested,parts);
+        check(!groups.empty() && !groups.front().empty() && !groups.back().empty(),"duplicate-policy fixture requires nonempty groups");
         groups.back().back()=groups.front().front();return groups;
     }
 };
@@ -133,7 +146,7 @@ void exercise(const TableDefinition &table) {
             check(actual && actual->parent()==parent && !actual->partitioner(),"Coalesce lost actual parent or invented a partitioner");
             actual->validate();const auto parts=actual->partitions();const auto deps=actual->dependencies();
             const auto count=std::min<int32_t>(requested,10);
-            check(parts->size()==size_t(count) && deps->size()==1,"Coalesce changed actual K=min(request,N)");
+            check(source_parts && source_parts->size()==10 && parts && parts->size()==size_t(count) && deps && deps->size()==1,"Coalesce changed actual K=min(request,N)");
             const auto dependency=std::dynamic_pointer_cast<rdd::NarrowDependency<d::DataChunk>>(deps->front());
             check(dependency && dependency->rdd()==parent->core() && !std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()) &&
                 !std::dynamic_pointer_cast<rdd::RangeDependency<d::DataChunk>>(deps->front()),"Coalesce needs its actual many-parent narrow dependency");
@@ -144,7 +157,7 @@ void exercise(const TableDefinition &table) {
                 check(part && part->index()==group && part->parent_indices()==expected && dependency->get_parents(group)==expected,
                     "Coalesce differs from fixed Spark no-locality contiguous grouping");
                 check(part->parent_partitions().size()==expected.size(),"Coalesce group lost actual parent partition objects");
-                for(size_t i=0;i<expected.size();++i)check(part->parent_partitions()[i]==source_parts->at(size_t(expected[i])),
+                for(size_t i=0;i<expected.size();++i)check(part->parent_partitions().at(i)==source_parts->at(size_t(expected[i])),
                     "Coalesce parent pointer is not the actual source partition");
                 check(actual->preferred_locations(*part).empty(),"Coalesce invented preferred locations");
             }
@@ -155,7 +168,7 @@ void exercise(const TableDefinition &table) {
                 "Coalesce rewrote PP requested count to actual parent count");
             auto compiled=compile_native_coalesced_region(*actual);
             check(compiled.output_layout && compiled.output_layout->owner()==actual && compiled.source_port==1 &&
-                compiled.computation->fragment().sources.size()==1 && compiled.computation->fragment().sources[0].schema==table.schema &&
+                compiled.computation->fragment().sources.size()==1 && compiled.computation->fragment().sources.at(0).schema==table.schema &&
                 compiled.output_layout->business_attributes().size()==scan->output().size(),
                 "Coalesce compilation lost actual owner/raw source/native output layout");
             compiled.output_layout->validate(*actual,compiled.computation->fragment().output_schema);
@@ -167,18 +180,19 @@ void exercise(const TableDefinition &table) {
             native_actions.push_back([core,count,source_parts,services] {
                 const auto compiled_count=services->compilations;
                 auto parts=core->partitions();
+                check(parts && parts->size()==size_t(count),"exported Coalesce lost its partition domain");
                 auto context=std::make_shared<Context>(0,count);
-                rejects([&]{core->compute(*parts->front(),*context);},"separate RDD/Task partition binding");
+                rejects([&]{core->compute(*parts->at(0),*context);},"separate RDD/Task partition binding");
                 auto wrong_context=std::make_shared<Context>(1,count);
-                rejects([&]{core->compute(*parts->front(),*wrong_context);},"actual TaskContext");
-                NativeCoalescedRDDPartition foreign(0,std::vector<std::shared_ptr<const rdd::Partition>>{source_parts->front()});
+                rejects([&]{core->compute(*parts->at(0),*wrong_context);},"actual TaskContext");
+                NativeCoalescedRDDPartition foreign(0,std::vector<std::shared_ptr<const rdd::Partition>>{source_parts->at(0)});
                 rejects([&]{core->compute(foreign,*context);},"foreign partition owner");
                 check(services->compilations==compiled_count,"Coalesce Task invoked planning compilation");
             });
             NativeRDDRegionSelection selection;selection.root=actual;
             for(const auto &input:actual->task_inputs())selection.inputs.push_back({input.boundary,input.owner,{}});
             rejects([&]{compile_native_rdd_region(selection);},"actual grouped-source scope");
-            auto invalid=native_rdd_task_output_schema(*actual);invalid[0].type={TypeKind::Boolean};
+            auto invalid=native_rdd_task_output_schema(*actual);invalid.at(0).type={TypeKind::Boolean};
             rejects([&]{compile_native_coalesced_region(*actual,invalid);},"storage output type/nullability");
         }
         auto executed=test::native_rdd::make<e::CoalesceExec>(3,scan);executed->bind_rdd_backend(backend);
@@ -191,13 +205,13 @@ void exercise(const TableDefinition &table) {
         rejects([&]{bad_policy->coalesce(test::native_rdd::make<e::CoalesceExec>(3,scan),parent);},"foreign or repeated parent");
         const auto output=parent->region()->output();
         auto project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
-            test::native_rdd::make<c::Alias>(output[1],"duplicate"),test::native_rdd::make<c::Alias>(output[0],"duplicate")},parent->region());
+            test::native_rdd::make<c::Alias>(output.at(1),"duplicate"),test::native_rdd::make<c::Alias>(output.at(0),"duplicate")},parent->region());
         auto projected=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(project,parent));
-        auto filter=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(project->output()[0]),project);
+        auto filter=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(project->output().at(0)),project);
         auto filtered=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(filter,projected));
         auto coalesced=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(test::native_rdd::make<e::CoalesceExec>(2,filter),filtered));
         auto compiled=compile_native_rdd_region(*coalesced);
-        check(compiled.output_layout->owner()==coalesced && compiled.output_layout->business_attributes()[0]->expr_id()==filter->output()[0]->expr_id(),
+        check(compiled.output_layout->owner()==coalesced && compiled.output_layout->business_attributes().at(0)->expr_id()==filter->output().at(0)->expr_id(),
             "actual deterministic P/F Coalesce lost reordered/refined attribute identities");
         // Upper operators are genuine consumers of the CoalescedRDD domain.
         // Keep both lower and upper P/F in the native tree without an intermediate
@@ -206,27 +220,27 @@ void exercise(const TableDefinition &table) {
             "grouped-source qualification confused an unrelated actual source");
         const auto grouped_output=coalesced->region()->output();
         auto upper_project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
-            test::native_rdd::make<c::Alias>(test::native_rdd::make<c::IsNull>(grouped_output[1]),"missing"),
-            test::native_rdd::make<c::Alias>(grouped_output[1],"duplicate"),
-            test::native_rdd::make<c::Alias>(grouped_output[1],"duplicate")},coalesced->region());
+            test::native_rdd::make<c::Alias>(test::native_rdd::make<c::IsNull>(grouped_output.at(1)),"missing"),
+            test::native_rdd::make<c::Alias>(grouped_output.at(1),"duplicate"),
+            test::native_rdd::make<c::Alias>(grouped_output.at(1),"duplicate")},coalesced->region());
         auto upper=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(upper_project,coalesced));
-        auto upper_filter=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(upper_project->output()[1]),upper_project);
+        auto upper_filter=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(upper_project->output().at(1)),upper_project);
         auto upper_filtered=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(upper_filter,upper));
         const auto upper_output=upper_filter->output();
-        auto reordered=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{upper_output[2],upper_output[0],upper_output[1]},upper_filter);
+        auto reordered=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{upper_output.at(2),upper_output.at(0),upper_output.at(1)},upper_filter);
         auto final=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(reordered,upper_filtered));
         check(final && native_coalesced_input(*final)==coalesced &&
             *final->partitions()==*coalesced->partitions() && final->get_num_partitions()==2,
             "upper Coalesce P/F changed its actual grouped partition domain");
         const auto deps=final->dependencies();
-        const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
+        const auto dependency=deps && deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
         check(dependency && dependency->rdd()==upper_filtered->core() && dependency->get_parents(1)==std::vector<int32_t>{1},
             "upper Coalesce P/F lost its real one-to-one parent");
         auto upper_compiled=compile_native_rdd_region(*final);
         check(upper_compiled.output_layout->owner()==final && upper_compiled.output_layout->business_attributes().size()==3 &&
-            upper_compiled.output_layout->business_attributes()[0]->fast_equals(*reordered->output()[0]) &&
-            upper_compiled.output_layout->business_attributes()[1]->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN) &&
-            !upper_compiled.output_layout->business_attributes()[2]->nullable(),
+            upper_compiled.output_layout->business_attributes().at(0)->fast_equals(*reordered->output().at(0)) &&
+            upper_compiled.output_layout->business_attributes().at(1)->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN) &&
+            !upper_compiled.output_layout->business_attributes().at(2)->nullable(),
             "upper Coalesce native layout lost actual reorder/computation/nullable refinement");
         Compile restored;auto plan=restore_native_task_plan(restored.connection(),upper_compiled.computation->fragment());
         size_t scans=0,projects=0,filters=0;
@@ -246,7 +260,9 @@ void exercise(const TableDefinition &table) {
         auto final_core=test::native_rdd::export_core<NativeNarrowRDD>(final);
         native_actions.push_back([final_core] {
             auto final_context=std::make_shared<Context>(0,2);
-            rejects([&]{final_core->compute(*final_core->partitions()->front(),*final_context);},"separate RDD/Task partition binding");
+            const auto parts=final_core->partitions();
+            check(parts && parts->size()==2,"exported upper Coalesce lost its partition domain");
+            rejects([&]{final_core->compute(*parts->at(0),*final_context);},"separate RDD/Task partition binding");
     });
     auto upper_random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
         test::native_rdd::make<c::Alias>(c::Rand::from_seed(19),"random")},coalesced->region());
@@ -263,7 +279,7 @@ void exercise(const TableDefinition &table) {
     check(zero && compile_native_coalesced_region(*zero).output_layout->row_carrier_ordinal()==0,
         "zero-column Coalesce lost actual source cardinality");
     auto random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
-        test::native_rdd::make<c::Alias>(c::Rand::from_seed(9),"random"),output[1]},scan);
+        test::native_rdd::make<c::Alias>(c::Rand::from_seed(9),"random"),output.at(1)},scan);
     auto random_grouped=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(
         test::native_rdd::make<e::CoalesceExec>(2,random),backend->project(random,parent)));
     check(random_grouped && !native_coalesced_source_input(*random_grouped) &&
@@ -294,7 +310,6 @@ TEST(NativeCoalescedRdd, CoalescedReadFromFixedParquetPartitions) {
     writer.query("COPY (SELECT "+std::to_string(i)+"::BIGINT k,42::BIGINT v) TO "+sql_string(files.back().string())+" (FORMAT PARQUET)");
     }
         exercise(discover_parquet_table(files));
-    directory.success=true;
 }
 
 int main(int argc, char **argv) {

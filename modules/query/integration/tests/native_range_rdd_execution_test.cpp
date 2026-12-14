@@ -1,3 +1,4 @@
+#include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "file_backed_aqe_fixture.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "lemo/common/cancelled.hpp"
@@ -107,12 +108,14 @@ template<class F> void rejects(Phase phase,const std::string &diagnostic,F actio
     throw FixtureFailure("expected actual Range capability rejection");
 }
 struct Directory {
-    fs::path path; bool success=false;
+    fs::path path; bool success=false; bool owned=true;
+    explicit Directory(fs::path borrowed) : path(std::move(borrowed)), owned(false) {}
     Directory() {
         auto text=(fs::temp_directory_path()/"lemo-range-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Range fixture directory");path=text;
     }
     ~Directory() {
+        if(!owned)return;
         if(success){std::error_code error;fs::remove_all(path,error);}
         else std::cerr<<"Range fixture retained: "<<path<<'\n';
     }
@@ -1326,6 +1329,9 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
     }
 }
 enum class OrdinarySortCases { Regular, Focused, MiddleLimit };
+util::CallSite sort_fixture_call_site() {
+    return {"native_range sort exchanges fixture", __FILE__};
+}
 void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers,
         OrdinarySortCases cases = OrdinarySortCases::Regular) {
     size_t serial=0;
@@ -1342,7 +1348,8 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
             (middle_limit ? "middle-global-limit" : "ordinary-sort-" + std::to_string(serial++));
         fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe((cases == OrdinarySortCases::Regular ? &sort_fixture_call_site
+            : native_read_stack_call_site_capture()),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
         std::string oracle_sql;
@@ -1464,7 +1471,7 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers, bool replay_only = false) {
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context = NativeSparkContext::create_native_safe((replay_only ? native_read_stack_call_site_capture() : &sort_fixture_call_site),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication app(runtime, context);
     d::DuckDB oracle_database(nullptr);
@@ -2055,7 +2062,7 @@ std::vector<Input> range_inputs(RangeCases cases) {
     return inputs;
 }
 
-void run(const Directory &directory, RangeCases cases) {
+void run(const Directory &directory, RangeCases cases,test::SharedWorkerFixture *shared=nullptr) {
     d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
     const auto inputs = range_inputs(cases);
     // Each scenario keeps its own Runtime and PlanningHeap. Compile independent
@@ -2084,15 +2091,16 @@ void run(const Directory &directory, RangeCases cases) {
         // must refuse during actual native compilation, without scheduling a Task.
         rejects(Phase::Lower,"Native Range partition exceeds DuckDB signed ordinal capacity",[&]{(void)compile({lo,hi,1});});
     }
-    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
-    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    std::unique_ptr<test::FixtureWorkers> owned_workers;
+    if(!shared)owned_workers=std::make_unique<test::FixtureWorkers>(directory.path);
+    const auto workers=shared?shared->endpoints():owned_workers->endpoints();
     const size_t executions = cases == RangeCases::Replay ? 2 : 1;
     for (size_t index = 0; index < plans.size(); ++index) {
         std::string first_query_id;
         for (size_t replay = 0; replay < executions; ++replay) {
             const auto &built=plans[index];
             test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(index)+"-"+std::to_string(replay)),
-                {first.endpoint(),second.endpoint()});
+                {workers[0],workers[1]});
             if (cases == RangeCases::Replay) {
                 if (replay == 0) first_query_id = coordinator.query_id();
                 else check(coordinator.query_id() != first_query_id, "Range replay reused its execution identity");
@@ -2126,12 +2134,51 @@ void run(const Directory &directory, RangeCases cases) {
     }
 }
 }
+namespace {
+void run_shared_range_cases() {
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="range")cases.emplace(#name,[](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        const std::string mode(selector); \
+        const auto selected=mode.empty()?RangeCases::Boundaries:mode=="--limits"?RangeCases::Limits: \
+            mode=="--ordered-limits"?RangeCases::Ordered:RangeCases::Replay; \
+        if(!mode.empty() && mode!="--limits" && mode!="--ordered-limits" && mode!="--replay") \
+            throw std::invalid_argument("unknown shared Range case"); \
+        Directory work(root);run(work,selected,&fixture); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([](test::SharedWorkerFixture &){},cases);
+}
+void run_shared_range_preparation_cases() {
+    std::map<std::string,test::SharedWorkerCase> cases;
+#define LEMO_IT_SHARED_CASE(family, binary, host_mode, name, selector) \
+    if(std::string(#family)=="range_preparation")cases.emplace(#name,[](test::SharedWorkerFixture &fixture,const fs::path &root) { \
+        Directory work(root);const std::string mode(selector);const auto workers=fixture.endpoints(); \
+        if(mode=="--independent-dpp")prepared_independent_dpp(work,workers); \
+        else if(mode=="--nested-distinct-fallback") { \
+            prepared_single_exchange(work,workers,10,false);prepared_single_exchange(work,workers,10,true); \
+        } else if(mode=="--sort-exchanges" || mode=="--sort-replay") { \
+            const bool replay=mode=="--sort-replay"; \
+            if(!replay)ordinary_sort_exchange(work,workers); \
+            fixed_source_sort(work,workers,replay); \
+        } else throw std::invalid_argument("unknown shared Range preparation case"); \
+    });
+#include "../../../../tests/support/it_shared_cases.def"
+#undef LEMO_IT_SHARED_CASE
+    test::serve_shared_worker_cases([](test::SharedWorkerFixture &){},cases);
+}
+} // namespace
+
 int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto binding=util::ThreadContext::bind_root();Directory directory;
+        auto binding=util::ThreadContext::bind_root();
+        if(argc==2 && std::string(argv[1])=="--shared-range-cases") {run_shared_range_cases();return 0;}
+        if(argc==2 && std::string(argv[1])=="--shared-range-preparation-cases") {run_shared_range_preparation_cases();return 0;}
+        Directory directory;
         if(argc==2 && std::string(argv[1])=="--range-shuffle") {
             reused_output_nullability();
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();

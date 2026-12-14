@@ -26,10 +26,29 @@
 #include <optional>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <exception>
 #include <duckdb/common/types/data_chunk.hpp>
 
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+struct NativePlanDirectory {
+    std::filesystem::path path;
+    NativePlanDirectory() {
+        auto pattern=(std::filesystem::temp_directory_path()/"lemo-native-plan-XXXXXX").string();
+        std::vector<char> name(pattern.begin(),pattern.end());name.push_back('\0');
+        const auto *created=::mkdtemp(name.data());
+        if(!created)throw std::runtime_error("cannot create native plan fixture");
+        path=created;
+    }
+    ~NativePlanDirectory() {
+        if(std::uncaught_exceptions() || ::testing::Test::HasFailure()) {
+            std::cerr<<"retained native plan fixture: "<<path<<'\n';return;
+        }
+        std::error_code error;std::filesystem::remove_all(path,error);
+        if(error)ADD_FAILURE()<<"cannot remove native plan fixture "<<path<<": "<<error.message();
+    }
+};
 // Fail during physical planning, after the adapter's bind/ResolveTypes phase.
 class FailingPhysicalPlan : public duckdb::LogicalExtensionOperator {
 public:
@@ -340,11 +359,9 @@ void streaming_union_contract(const std::filesystem::path &directory) {
 
 static int run_contract() {
     namespace fs = std::filesystem;
-    const auto directory = fs::temp_directory_path() / ("lemo-native-plan-" + std::to_string(getpid()));
     try {
-        fs::create_directories(directory);
+        NativePlanDirectory fixture;const auto &directory=fixture.path;
         lemo::DuckDBExecutor executor((directory / "spill").string());
-        native_error_contract(executor);
         const auto input = (directory / "input.parquet").string();
         // Auxiliary SQL creates input only; tested compute uses native operators.
         executor.query("COPY (SELECT CASE WHEN i % 100 = 0 THEN NULL ELSE i END::BIGINT AS k FROM range(10000) t(i)) TO " +
@@ -371,15 +388,19 @@ static int run_contract() {
         {
             lemo::Schema output{{1,"k",{lemo::TypeKind::BigInt},true},
                                   {2,"average",{lemo::TypeKind::Double},true}};
-            size_t rows = 0;
+            size_t rows = 0,null_rows=0;
+            std::vector<bool> seen(10000,false);
             executor.query(window_root(input), [&](duckdb_data_chunk chunk) {
                 lemo::validate_chunk(chunk, output);
                 auto &batch = *reinterpret_cast<duckdb::DataChunk *>(chunk);
                 for (duckdb::idx_t row = 0; row < batch.size(); ++row) {
                     if (batch.GetValue(0,row).IsNull()) {
+                        ++null_rows;
                         require(batch.GetValue(1,row).IsNull(), "NULL Window partition result");
                     } else {
                         const auto key = batch.GetValue(0,row).GetValue<int64_t>();
+                        require(key>=0 && key<10000 && key%100!=0 && !seen[size_t(key)],"Window input row identity");
+                        seen[size_t(key)]=true;
                         // Each remainder has 3300 non-NULL input values.
                         const double expected[] = {5000.01,4999.99,5000.0};
                         require(std::abs(batch.GetValue(1,row).GetValue<double>() - expected[key % 3]) < 1e-8,
@@ -389,7 +410,8 @@ static int run_contract() {
                 }
                 return true;
             });
-            require(rows == 10000, "Window root row multiplicity");
+            require(rows == 10000 && null_rows==100 &&
+                std::count(seen.begin(),seen.end(),true)==9900, "Window root row multiplicity");
         }
         auto stats = executor.query(scan(input, 10), [&](duckdb_data_chunk chunk) {
             auto values = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
@@ -442,15 +464,28 @@ static int run_contract() {
                 std::string(e.what()).find("expected BIGINT") != std::string::npos;
         }
         require(failed && executor.query(scan(input, 10000)).rows == 0, "native wrong input type cleanup");
-        ordered_scan_slice_contract(directory);
-        streaming_union_contract(directory);
         executor.request_stop(); cancelled = false;
         try { executor.query(scan(input, 0)); } catch (const lemo::Cancelled &) { cancelled = true; }
         require(cancelled, "native permanent stop");
         std::cout << "PASS native scan/filter/project/aggregate, NULL, empty, batches, cancel, cleanup\n";
-    } catch (const std::exception &e) { ADD_FAILURE() << e.what() << '\n'; fs::remove_all(directory); return 1; }
-    fs::remove_all(directory);
+    } catch (const std::exception &e) { ADD_FAILURE() << e.what() << '\n'; return 1; }
     return 0;
+}
+
+TEST(NativePlan, ErrorPhaseAndCancellationIdentity) {
+    NativePlanDirectory directory;
+    lemo::DuckDBExecutor executor((directory.path/"spill").string());
+    native_error_contract(executor);
+}
+
+TEST(NativePlan, OrderedFileAndRowGroupSlice) {
+    NativePlanDirectory directory;
+    ordered_scan_slice_contract(directory.path);
+}
+
+TEST(NativePlan, StreamingUnionAndCancellation) {
+    NativePlanDirectory directory;
+    streaming_union_contract(directory.path);
 }
 
 TEST(NativePlan, NativePlanExecutionAndInterruption) {

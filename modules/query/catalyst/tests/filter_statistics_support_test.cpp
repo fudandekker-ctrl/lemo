@@ -29,6 +29,8 @@ void column_map_source_facts(){
     rejects([&]{map.at(*missing);},"optional");
     c::ColumnStat erased;map.update(a,erased);
     check(map.contains(*a) && !map.has_min_max_stats(*a) && !map.has_count_stats(*a),"overlay replaces whole stat rather than fieldwise filling from original");
+    EXPECT_THROW(map.update(c::AttributePtr{}, erased), std::invalid_argument);
+    check(map.at(*a)==erased && map.contains(*b),"rejected null update leaves prior overlay and original facts intact");
 }
 void column_map_updates_and_scaling(){
     auto a=attr("original"),added=attr("added");

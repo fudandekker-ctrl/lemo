@@ -28,6 +28,7 @@
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include "lemo/execution/planning_heap.hpp"
+#include <duckdb/common/exception.hpp>
 #include <iostream>
 namespace {
 using namespace lemo::catalyst;
@@ -37,8 +38,8 @@ using Expr=Expression::Ptr;
 using Plan=LogicalPlan::Ptr;
 namespace d=duckdb;
 void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
-template<class F>void rejects(F action,const char *message) {
-    bool rejected=false;try{action();}catch(const std::exception &){rejected=true;}check(rejected,message);
+template<class Error=std::invalid_argument,class F>void rejects(F action,const char *message) {
+    bool rejected=false;try{action();}catch(const Error &){rejected=true;}check(rejected,message);
 }
 void command(d::Connection &con,const std::string &sql) {
     auto result=con.Query(sql);if(result->HasError())throw std::runtime_error(result->GetError());
@@ -110,21 +111,21 @@ void scalar_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<co
         Pair q(d::LogicalType::VARCHAR_COLLATION(collation));
         auto original=bound_join(q,backend);original->set_analyzed();auto result=cast<const Join>(rule->apply(original));
         check(result && result!=original && result->left()==q.left && result->right()==q.right && result->output()==original->output(),"collated Join changes only condition, preserving child/output identity");
-        auto eq=cast<const EqualTo>(*result->condition());
+        auto eq=cast<const EqualTo>(result->condition().value());
         check(eq && cast<const CollationKey>(eq->left()) && cast<const CollationKey>(eq->right()) && eq->resolved(),"source equality contains two bound CollationKey nodes");
         const std::string rows="SELECT l COLLATE "+collation+" l,r COLLATE "+collation+" r FROM "
             "(VALUES ('AA','aa'),('Hëllö','hello'),('é','é'),(NULL::VARCHAR,'a'),('a',NULL::VARCHAR),(NULL::VARCHAR,NULL::VARCHAR))v(l,r)";
-        equal_values(compiled(*con,*result->condition(),q.input(),rows),sql_values(*con,"SELECT l=r FROM ("+rows+") v"),"rewritten key comparison matches native SQL equality including NULL");
+        equal_values(compiled(*con,result->condition().value(),q.input(),rows),sql_values(*con,"SELECT l=r FROM ("+rows+") v"),"rewritten key comparison matches native SQL equality including NULL");
         auto safe=rewrite(q,backend,true);
-        check(cast<const EqualNullSafe>(*safe->condition()) && safe->resolved(),"source null-safe equality class retained");
-        equal_values(compiled(*con,*safe->condition(),q.input(),rows),sql_values(*con,"SELECT l IS NOT DISTINCT FROM r FROM ("+rows+")v"),"rewritten null-safe equality matches native SQL");
+        check(cast<const EqualNullSafe>(safe->condition().value()) && safe->resolved(),"source null-safe equality class retained");
+        equal_values(compiled(*con,safe->condition().value(),q.input(),rows),sql_values(*con,"SELECT l IS NOT DISTINCT FROM r FROM ("+rows+")v"),"rewritten null-safe equality matches native SQL");
         check(rule->apply(result)==result,"key rewrite is idempotent");
     }
     // Compare the compiled rewritten predicate over all candidate pairs with
     // a real native SQL JOIN, rather than only observing one scalar function.
     const std::string pairs="SELECT l.s COLLATE nocase l,r.s COLLATE nocase r FROM "
         "(VALUES ('aa'),('bb'),(NULL::VARCHAR))l(s) CROSS JOIN (VALUES ('AA'),('aa'),('x'),(NULL::VARCHAR))r(s)";
-    auto matched=compiled(*con,*rewrite(p,backend)->condition(),p.input(),pairs);
+    auto matched=compiled(*con,rewrite(p,backend)->condition().value(),p.input(),pairs);
     int64_t count=0;for(const auto &value:matched)if(!value.IsNull() && value.GetValue<bool>())++count;
     auto native_count=sql_values(*con,"SELECT count(*) FROM "
         "(SELECT s COLLATE nocase s FROM (VALUES ('aa'),('bb'),(NULL::VARCHAR))t(s))l JOIN "
@@ -144,7 +145,7 @@ void scalar_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<co
     auto ordering=make<Join>(p.left,p.right,make<Inner>(),compiler.bind_comparison(make<LessThan>(p.l,p.r)));
     check(rule->apply(ordering)==ordering,"source equality rewrite does not change ordering comparisons");
     auto held_join=bound_join(p,backend);
-    auto subplan=make<Project>(Project::ProjectList{make<Alias>(*held_join->condition(),"one")},held_join);
+    auto subplan=make<Project>(Project::ProjectList{make<Alias>(held_join->condition().value(),"one")},held_join);
     auto held=make<ScalarSubquery>(subplan);
     auto host=make<Project>(Project::ProjectList{make<Alias>(held,"s")},make<OneRowRelation>());
     check(rule->apply(host)==host && held->plan()==subplan,"ordinary plan traversal does not enter held subquery plans");
@@ -154,18 +155,18 @@ void nested_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<co
     const auto text=d::LogicalType::VARCHAR_COLLATION("nocase");
     const auto structure=d::LogicalType::STRUCT({{"s",text},{"n",d::LogicalType::INTEGER}});
     Pair p(structure);auto joined=rewrite(p,backend);
-    auto equality=cast<const EqualTo>(*joined->condition());
+    auto equality=cast<const EqualTo>(joined->condition().value());
     check(equality && cast<const If>(equality->left()) && cast<const If>(equality->right()),"source struct recursion retains whole-struct NULL guard");
     const std::string struct_rows="SELECT struct_pack(s := 'AA' COLLATE nocase,n := 1) l,struct_pack(s := 'aa' COLLATE nocase,n := 1) r UNION ALL "
         "SELECT struct_pack(s := NULL::VARCHAR COLLATE nocase,n := 2),struct_pack(s := NULL::VARCHAR COLLATE nocase,n := 2) UNION ALL "
         "SELECT NULL::STRUCT(s VARCHAR,n INTEGER),struct_pack(s := 'a' COLLATE nocase,n := 1)";
-    equal_values(compiled(*con,*joined->condition(),p.input(),struct_rows),sql_values(*con,"SELECT l=r FROM ("+struct_rows+")v"),"nested struct keys agree with native SQL including NULL fields and NULL struct");
+    equal_values(compiled(*con,joined->condition().value(),p.input(),struct_rows),sql_values(*con,"SELECT l=r FROM ("+struct_rows+")v"),"nested struct keys agree with native SQL including NULL fields and NULL struct");
     Pair arrays(d::LogicalType::LIST(text));auto array_join=rewrite(arrays,backend);
-    auto array_eq=cast<const EqualTo>(*array_join->condition());
+    auto array_eq=cast<const EqualTo>(array_join->condition().value());
     check(array_eq && cast<const ArrayTransform>(array_eq->left()) && cast<const ArrayTransform>(array_eq->right()),"source array recursion uses lexical ArrayTransform");
     const std::string array_rows="SELECT ['AA' COLLATE nocase,NULL::VARCHAR] l,['aa' COLLATE nocase,NULL::VARCHAR] r UNION ALL "
         "SELECT ['A' COLLATE nocase],['b' COLLATE nocase] UNION ALL SELECT NULL::VARCHAR[],['a' COLLATE nocase]";
-    equal_values(compiled(*con,*array_join->condition(),arrays.input(),array_rows),sql_values(*con,"SELECT l=r FROM ("+array_rows+")v"),"nested array key equality agrees with native SQL");
+    equal_values(compiled(*con,array_join->condition().value(),arrays.input(),array_rows),sql_values(*con,"SELECT l=r FROM ("+array_rows+")v"),"nested array key equality agrees with native SQL");
     auto map=d::LogicalType::MAP(d::LogicalType::INTEGER,text);Pair maps(map);
     rejects([&]{make<RewriteCollationJoin>(backend)->apply(bound_join(maps,backend));},"non-binary native MAP joins require explicit adaptation");
 }
@@ -202,9 +203,9 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
     auto default_backend = make<lemo::NativeCollationJoinBackend>(default_lease);
     check(!default_backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR)) && default_backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR_COLLATION("binary"))),"native default collation, not name emptiness, determines binary stability");
     Pair p(d::LogicalType::VARCHAR);auto result=rewrite(p,default_backend);
-    equal_values(compiled(*default_connection,*result->condition(),p.input(),"SELECT 'A'::VARCHAR l,'a'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"unannotated input honors current native default collation");
+    equal_values(compiled(*default_connection,result->condition().value(),p.input(),"SELECT 'A'::VARCHAR l,'a'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"unannotated input honors current native default collation");
     for(const auto &name:std::vector<std::string>{"no_such_csp_collation","rtrim"})
-        rejects([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION(name)));},"unknown native collation is not mapped or ignored");
+        rejects<d::Exception>([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION(name)));},"unknown native collation is not mapped or ignored");
     // Old producer engine and connection must be gone before restore.
     PlanningBorrow<const CollationKey> key;
     PlanningBorrow<const AttributeReference> a;
@@ -219,18 +220,18 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
     rejects([&]{lemo::CatalystExpressionCompiler(consumer,AttributeSeq({a})).compile(key);},"changed native default collation rejects stale key definition");
     Pair ambient(d::LogicalType::VARCHAR);
     auto default_join=rewrite(ambient,default_backend);
-    check(bool(cast<const CollationKey>(cast<const EqualTo>(*default_join->condition())->left())),"empty type collation consults query default rather than assuming binary");
-    equal_values(compiled(*default_connection,*default_join->condition(),ambient.input(),"SELECT 'AA'::VARCHAR l,'aa'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"default nocase key comparison matches native equality");
+    check(bool(cast<const CollationKey>(cast<const EqualTo>(default_join->condition().value())->left())),"empty type collation consults query default rather than assuming binary");
+    equal_values(compiled(*default_connection,default_join->condition().value(),ambient.input(),"SELECT 'AA'::VARCHAR l,'aa'::VARCHAR r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"default nocase key comparison matches native equality");
     Pair explicit_binary(d::LogicalType::VARCHAR_COLLATION("binary"));
     auto binary_join=bound_join(explicit_binary,default_backend);
     check(make<RewriteCollationJoin>(default_backend)->apply(binary_join)==binary_join,"explicit binary overrides non-binary session default");
     for(const auto &name:std::vector<std::string>{"missing_lemo_collation","rtrim","UTF8_LCASE"})
-        rejects([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION(name)));},"unknown or unmapped Spark collation name must not silently fall back");
+        rejects<d::Exception>([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION(name)));},"unknown or unmapped Spark collation name must not silently fall back");
     bool icu=false;
     for(const auto &v:sql_values(*con,"SELECT collname FROM pragma_collations()"))if(v.GetValue<std::string>()=="en")icu=true;
     if(icu) {
         Pair q(d::LogicalType::VARCHAR_COLLATION("en"));auto join=rewrite(q,backend);
-        equal_values(compiled(*con,*join->condition(),q.input(),"SELECT 'hello' COLLATE en l,'hello' COLLATE en r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"ICU BLOB key path compares without encode roundtrip");
+        equal_values(compiled(*con,join->condition().value(),q.input(),"SELECT 'hello' COLLATE en l,'hello' COLLATE en r"),std::vector<d::Value>{d::Value::BOOLEAN(true)},"ICU BLOB key path compares without encode roundtrip");
         Expr restored_key;PlanningBorrow<const AttributeReference> icu_input;
         {
             d::DuckDB producer_db(nullptr);auto producer=std::make_unique<d::Connection>(producer_db);
@@ -242,7 +243,7 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
         check(keys.size()==2 && keys[0].type()==d::LogicalType::BLOB && keys[1].type()==d::LogicalType::BLOB,"ICU key snapshot restores BLOB output after producer destruction");
         auto native_equal=sql_values(*con,"SELECT ('é' COLLATE en)=('é' COLLATE en)");
         check(native_equal.size()==1 && (keys[0]==keys[1])==native_equal[0].GetValue<bool>(),"restored ICU binary key equality matches current native comparator");
-        rejects([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION("nfc.en")));},"two non-combinable native collations are rejected");
+        rejects<d::Exception>([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION("nfc.en")));},"two non-combinable native collations are rejected");
         std::cout<<"ICU en key path covered\n";
     } else std::cout<<"ICU en unavailable: BLOB collator path not runtime-covered\n";
 }

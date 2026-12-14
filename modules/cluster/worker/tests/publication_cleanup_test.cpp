@@ -192,8 +192,10 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
                 const auto downloaded=base/("download-"+std::to_string(port)+".parquet");
                 {std::ofstream file(downloaded,std::ios::binary);file.write(data.data(),data.size());}
                 DuckDBExecutor check((base/("check-"+std::to_string(port))).string());
-                require(check.query("SELECT k FROM read_parquet("+sql_string(downloaded.string())+") WHERE k=42").rows==1,
-                    "baseline output has the wrong row value");
+                const auto actual="read_parquet("+sql_string(downloaded.string())+")";
+                require(check.query("SELECT k FROM "+actual).rows==1 &&
+                    check.query("SELECT k FROM "+actual+" WHERE k IS DISTINCT FROM 42").rows==0,
+                    "baseline output changed its complete row bag");
             }
         } else {
             require(status.state==(mode=="cancel"?"cancelled":"failed") && !status.result,

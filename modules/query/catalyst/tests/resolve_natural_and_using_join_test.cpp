@@ -75,7 +75,7 @@ void join_variants() {
         auto join = join_child(project);
         check(join && *join->join_type() == *type && join->left() == f.left && join->right() == f.right &&
             project->get_tag_value(LogicalPlan::plan_id_tag) == int64_t(77), "join wrapper removed, children/type and PLAN_ID retained");
-        auto equality = cast<const EqualTo>(*join->condition());
+        auto equality = cast<const EqualTo>(join->condition().value());
         check(equality && equality->left() == f.lk && equality->right() == f.rk && !equality->native_binding(), "keys form ordinary equality without forging native comparison proof");
         const auto output = project->output(), hidden = project->metadata_output();
         if (LeftExistence::unapply(type)) {
@@ -107,13 +107,13 @@ void conditions_and_names() {
     JoinHint hint; hint.left_hint = HintInfo{BROADCAST};
     auto natural = make<Join>(f.left, f.right, make<NaturalJoin>(make<Inner>()), truth, hint);
     auto natural_result = f.rule->apply(natural); auto join = join_child(natural_result);
-    auto predicates = PredicateHelper::split_conjunctive_predicates(*join->condition());
+    auto predicates = PredicateHelper::split_conjunctive_predicates(join->condition().value());
     check(predicates.size() == 2 && predicates[0] == truth && cast<const EqualTo>(predicates[1]) && join->hint() == hint,
         "natural condition precedes new equality and hint retained");
     auto using_input = make<Join>(f.left, f.right, make<UsingJoin>(make<Inner>(), std::vector<std::string>{"key"}), truth);
-    check(bool(cast<const EqualTo>(*join_child(f.rule->apply(using_input))->condition())), "source USING branch supplies no existing condition");
+    check(bool(cast<const EqualTo>(join_child(f.rule->apply(using_input))->condition().value())), "source USING branch supplies no existing condition");
     auto insensitive_result = join_rule(true)->apply(f.using_join(make<Inner>(), {"KEY"}));
-    check(insensitive_result->output()[0]->expr_id() == f.lk->expr_id(), "USING resolver uses actual resolved side key identity");
+    check(insensitive_result->output().at(0)->expr_id() == f.lk->expr_id(), "USING resolver uses actual resolved side key identity");
     auto upper = attribute("KEY", "r"); auto right = make<LocalRelation>(LogicalPlan::Attributes{upper});
     auto differing_case = make<Join>(f.left, right, make<NaturalJoin>(make<Inner>()));
     auto no_common = join_rule(true)->apply(differing_case);
@@ -133,7 +133,7 @@ void hidden_and_errors() {
     auto raw_join = join_child(inner);
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
     lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{f.a,f.lk,f.b,f.rk}));
-    auto equality = compiler.bind_equality(cast<const BinaryComparison>(*raw_join->condition()));
+    auto equality = compiler.bind_equality(cast<const BinaryComparison>(raw_join->condition().value()));
     auto bound_join = make<Join>(f.left, f.right, raw_join->join_type(), equality, raw_join->hint());
     auto bound = make<Project>(inner->project_list().to_vector(), bound_join);
     bound->set_tag_value(Project::hidden_output_tag, inner->metadata_output());

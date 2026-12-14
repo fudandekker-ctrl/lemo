@@ -20,7 +20,7 @@ void task_runtime_contracts() {
     const auto key=remote_task_key(task.spec.identity);
     const auto context=[](auto &entry,const auto &) {entry.log_context=std::make_shared<const LogContext>();};
     auto accepted=runtime.admit_locked(task,"canonical",gate,context);
-    check(accepted.inserted && accepted.entry->resource_revision==7 && runtime.queued_locked()==1,
+    check(accepted.inserted && accepted.entry && accepted.entry->resource_revision==7 && runtime.queued_locked()==1,
         "admission did not atomically register receipt and slot");
     // Replay remains accepted when capacity/configuration no longer admits new work.
     gate.resource_ready=false;
@@ -39,7 +39,7 @@ void task_runtime_contracts() {
     check(running->state()=="cancelled" && !running->failure && running->cancellation_reason=="bad input",
         "cancellation retained failure facts or lost its original cause");
     runtime.execution_exited_locked(*running);
-    check(runtime.active_locked().empty() && running->artifacts->cleanup_pending_locked() && runtime.receipts_locked().count(key),
+    check(runtime.active_locked().empty() && running->artifacts && running->artifacts->cleanup_pending_locked() && runtime.receipts_locked().count(key),
         "execution exit discarded cleanup ownership or replay receipt");
     rejects([&] {runtime.forget_cleaned_locked(key);});
     check(!runtime.admit_locked(task,"canonical",gate,context).inserted,"terminal replay used new admission");
@@ -53,7 +53,7 @@ void task_runtime_contracts() {
     const auto prekey=remote_task_key(precancelled.spec.identity);
     runtime.cancel_locked(prekey);
     auto before_submit=runtime.admit_locked(precancelled,"pre",gate,context).entry;
-    check(before_submit->state()=="cancelled" && !before_submit->execution && runtime.active_locked().empty() && !runtime.has_queued_locked(),
+    check(before_submit && before_submit->state()=="cancelled" && !before_submit->execution && runtime.active_locked().empty() && !runtime.has_queued_locked(),
         "cancel-before-submit consumed a slot or queued execution");
     gate.resource_ready=true;
     // Publication, execution exit and artifact reclamation are separate events.
@@ -61,10 +61,11 @@ void task_runtime_contracts() {
     for (const bool close_after_publication : {false, true}) {
         TaskRuntime publication;
         auto published=publication.admit_locked(task,"published",gate,context).entry;
+        check(published && publication.has_queued_locked(),"publication admission returned no queued receipt");
         publication.start_next_locked();
         publication.succeed_locked(*published);
         const auto artifacts=published->artifacts;
-        check(published->state()=="succeeded" && published->is_active() &&
+        check(artifacts && published->state()=="succeeded" && published->is_active() &&
             publication.running_locked()==1 && publication.active_locked().size()==1,
             "publication released the execution slot before unwind");
         check(!publication.admit_locked(task,"published",gate,context).inserted &&
@@ -91,6 +92,7 @@ void task_runtime_contracts() {
             "pending artifact cleanup blocked slot reuse or lost the original receipt");
     }
     auto success=runtime.admit_locked(task,"canonical",gate,context).entry;
+    check(success && runtime.has_queued_locked(),"success admission returned no queued receipt");
     runtime.start_next_locked();runtime.succeed_locked(*success);
     check(runtime.cancel_locked(key).state=="terminal" && !success->cancelled() && success->state()=="succeeded",
         "CancelTask overwrote a published success");
@@ -99,7 +101,7 @@ void task_runtime_contracts() {
     auto queued=runtime.admit_locked(queued_task,"queued",gate,context).entry;
     check(!runtime.close_query_locked("runtime") && !runtime.close_query_locked("runtime"),
         "close acknowledged cleanup before reaper confirmation");
-    check(success->state()=="succeeded" && success->cancelled() && queued->state()=="cancelled" &&
+    check(success->state()=="succeeded" && success->cancelled() && queued && queued->state()=="cancelled" &&
         runtime.active_locked().empty() && !runtime.has_queued_locked(),"query closure changed terminal success or retained queued admission");
     rejects([&] {runtime.admit_locked(task,"canonical",gate,context);});
     runtime.reap_marks_locked(worker_detail::CancellationMarks::Clock::now()+worker_detail::CancellationMarks::retention);
@@ -116,14 +118,15 @@ void task_runtime_contracts() {
         TaskRuntime queued_runtime;
         const auto entry=queued_runtime.admit_locked(task,"queued-cancel",gate,context).entry;
         const auto cancelled=queued_runtime.cancel_locked(key);
-        check(cancelled.queued && entry->state()=="cancelled" && !entry->execution &&
+        check(cancelled.queued && entry && entry->state()=="cancelled" && !entry->execution &&
             !queued_runtime.has_queued_locked() && queued_runtime.active_locked().empty(),
             "queued cancellation left execution eligible for dispatch");
         check(!queued_runtime.cancel_locked(key).queued,"repeated cancellation emitted a second queued transition");
         TaskRuntime expired_mark;
         expired_mark.cancel_locked(key);
         expired_mark.reap_marks_locked(worker_detail::CancellationMarks::Clock::now()+worker_detail::CancellationMarks::retention);
-        check(expired_mark.admit_locked(task,"after-ttl",gate,context).entry->state()=="queued",
+        const auto after_ttl=expired_mark.admit_locked(task,"after-ttl",gate,context).entry;
+        check(after_ttl && after_ttl->state()=="queued",
             "expired pre-submit cancellation became permanent history");
     }
     {
@@ -140,11 +143,12 @@ void task_runtime_contracts() {
         auto first=concurrent.admit_locked(task,"active-close",admission,context).entry;
         auto pending_task=task;pending_task.spec.identity.task_id=9;
         auto pending=concurrent.admit_locked(pending_task,"queued-close",admission,context).entry;
+        check(first && pending && concurrent.has_queued_locked(),"concurrent admission returned no queued receipts");
         concurrent.start_next_locked();
         std::mutex state;
         const auto close=[&] {std::lock_guard<std::mutex> lock(state);return concurrent.close_query_locked("runtime");};
         auto one=std::async(std::launch::async,close),two=std::async(std::launch::async,close);
-        check(!one.get() && !two.get() && first->cancelled() && first->is_active() &&
+        check(!one.get() && !two.get() && first && pending && first->cancelled() && first->is_active() &&
             pending->state()=="cancelled" && !pending->execution && !concurrent.has_queued_locked(),
             "concurrent close lost running cancellation or queued cleanup ownership");
         concurrent.fail_locked(*first,{TaskFailureCategory::Execution,"cancelled during close",{}, {}});
@@ -159,10 +163,11 @@ void task_runtime_contracts() {
     }
     TaskRuntime generations;
     auto old=generations.admit_locked(task,"old",gate,context).entry;
+    check(old && generations.has_queued_locked(),"generation admission returned no queued receipt");
     generations.start_next_locked();
     unsigned retired=0;
     generations.retire_registration_locked("replacement",[&](const auto &query) {check(query=="runtime","wrong retiring query");++retired;});
-    check(retired==1 && old->cancelled() && old->registration_retired() && old->is_active(),
+    check(retired==1 && old && old->cancelled() && old->registration_retired() && old->is_active(),
         "registration retirement forgot running execution");
     generations.fail_locked(*old,{TaskFailureCategory::Infrastructure,"retired",{}, {}});generations.execution_exited_locked(*old);
     check(old->state()=="cancelled" && generations.active_locked().empty() && generations.receipts_locked().size()==1,
@@ -170,7 +175,7 @@ void task_runtime_contracts() {
     TaskRuntime stopping;
     auto queued_stop=stopping.admit_locked(task,"shutdown",gate,context).entry;
     stopping.shutdown_locked();
-    check(queued_stop->state()=="cancelled" && queued_stop->artifacts->cleanup_pending_locked() && stopping.active_locked().empty(),
+    check(queued_stop && queued_stop->state()=="cancelled" && queued_stop->artifacts && queued_stop->artifacts->cleanup_pending_locked() && stopping.active_locked().empty(),
         "shutdown lost queued cleanup responsibility");
     gate.stopping=true;
     rejects([&] {stopping.admit_locked(task,"shutdown",gate,context);});
