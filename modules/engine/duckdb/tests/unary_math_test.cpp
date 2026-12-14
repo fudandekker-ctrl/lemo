@@ -40,9 +40,8 @@ using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::Logi
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
 auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
@@ -116,7 +115,19 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
     result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
 }
 
-std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
+bool same_values(const std::vector<d::Value> &actual,const std::vector<d::Value> &expected) {
+    if(actual.size()!=expected.size())return false;
+    for(size_t i=0;i<expected.size();++i) {
+        if(!actual[i].type().EqualsIncludingCollation(expected[i].type())||!d::Value::NotDistinctFrom(actual[i],expected[i]))return false;
+        if(!actual[i].IsNull()&&(actual[i].type()==d::LogicalType::FLOAT||actual[i].type()==d::LogicalType::DOUBLE)) {
+            const double a=actual[i].GetValue<double>(),b=expected[i].GetValue<double>();
+            if(a==0&&b==0&&std::signbit(a)!=std::signbit(b))return false;
+        }
+    }
+    return true;
+}
+
+std::vector<d::Value> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
@@ -124,7 +135,7 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
     auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
-    std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+    std::vector<d::Value> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i));return values;
 }
 
 
@@ -167,12 +178,39 @@ e::PlanningBorrow<const c::UnaryMathExpression> raw(Kind kind,Expr child){
 }
 auto math(Fixture &f,Kind kind,Expr child){return lemo::bind_native_unary_math(f.connection,raw(kind,std::move(child)));}
 std::string oracle_expression(Kind kind){
-    if(kind==Kind::Sec)return "1.0::DOUBLE/cos(v)";
-    if(kind==Kind::Csc)return "1.0::DOUBLE/sin(v)";
-    if(kind==Kind::Rint)return "round_even(v,0)";
-    std::string name=c::unary_math_source_name(kind);for(auto &ch:name)if(ch>='A'&&ch<='Z')ch=static_cast<char>(ch+('a'-'A'));
-    if(kind==Kind::Log)name="ln";if(kind==Kind::Signum)name="sign";
-    return name+"(v)";
+    // Independent SQL reference: never derive names from the production descriptor.
+    switch(kind){
+    case Kind::Acos:return "acos(v)";
+    case Kind::Asin:return "asin(v)";
+    case Kind::Atan:return "atan(v)";
+    case Kind::Cbrt:return "cbrt(v)";
+    case Kind::Ceil:return "ceil(v)";
+    case Kind::Cos:return "cos(v)";
+    case Kind::Sec:return "1.0::DOUBLE/cos(v)";
+    case Kind::Cosh:return "cosh(v)";
+    case Kind::Acosh:return "acosh(v)";
+    case Kind::Exp:return "exp(v)";
+    case Kind::Expm1:return "expm1(v)";
+    case Kind::Floor:return "floor(v)";
+    case Kind::Log:return "ln(v)";
+    case Kind::Log2:return "log2(v)";
+    case Kind::Log10:return "log10(v)";
+    case Kind::Log1p:return "log1p(v)";
+    case Kind::Rint:return "round_even(v,0)";
+    case Kind::Signum:return "sign(v)";
+    case Kind::Sin:return "sin(v)";
+    case Kind::Csc:return "1.0::DOUBLE/sin(v)";
+    case Kind::Sinh:return "sinh(v)";
+    case Kind::Asinh:return "asinh(v)";
+    case Kind::Sqrt:return "sqrt(v)";
+    case Kind::Tan:return "tan(v)";
+    case Kind::Cot:return "cot(v)";
+    case Kind::Tanh:return "tanh(v)";
+    case Kind::Atanh:return "atanh(v)";
+    case Kind::ToDegrees:return "degrees(v)";
+    case Kind::ToRadians:return "radians(v)";
+    }
+    throw std::invalid_argument("invalid oracle math kind");
 }
 void compare(Fixture &f,Kind kind,const std::string &type,const std::vector<std::string> &inputs){
     std::string values="(VALUES ";for(size_t i=0;i<inputs.size();++i){if(i)values+=',';values+="(CAST("+inputs[i]+" AS "+type+"))";}values+=") t(v)";
@@ -186,8 +224,8 @@ void compare(Fixture &f,Kind kind,const std::string &type,const std::vector<std:
         check(failed,"native math error is retained");
     }else{
         check(expression->data_type().EqualsIncludingCollation(oracle->GetTypes()[0]),"native math result type matches SQL");
-        std::vector<std::string> expected;for(size_t i=0;i<oracle->RowCount();++i)expected.push_back(oracle->Collection().GetValue(0,i).ToString());
-        check(execute_branch(f,project(expression,leaf),leaf,rows)==expected,"native math Task values/NULL/duplicates match SQL");
+        std::vector<d::Value> expected;for(size_t i=0;i<oracle->RowCount();++i)expected.push_back(oracle->Collection().GetValue(0,i));
+        check(same_values(execute_branch(f,project(expression,leaf),leaf,rows),expected),"native math Task values/NULL/duplicates match SQL");
     }
     check(execute_branch(f,project(expression,leaf),leaf,{}).empty(),"empty native math Task");
 }
@@ -233,7 +271,7 @@ void contracts(Fixture &f){
     auto fake=planning_node<c::Log>(number(1),planning_node<Lookalike>(bound->function()));rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
     auto variable=attr("variable",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{variable});
     auto nested=math(f,Kind::Sqrt,planning_node<c::If>(c::Literal::true_literal(),variable,literal(d::Value::DOUBLE(1))));
-    check(execute_branch(f,project(nested,leaf),leaf,Rows{{d::Value::DOUBLE(4)}})==std::vector<std::string>{d::Value::DOUBLE(2).ToString()},"math composite child uses actual Task input slot");
+    check(same_values(execute_branch(f,project(nested,leaf),leaf,Rows{{d::Value::DOUBLE(4)}}),{d::Value::DOUBLE(2)}),"math composite child uses actual Task input slot");
     auto interval=literal(f.connection.Query("SELECT INTERVAL '1 day'")->Collection().GetValue(0,0));
     rejects([&]{math(f,Kind::Signum,interval);},"No function matches");
     rejects([&]{math(f,Kind::Sin,literal(d::Value("text")));},"numeric input family");

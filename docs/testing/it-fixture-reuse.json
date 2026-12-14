@@ -10429,13 +10429,123 @@
         "modules/engine/duckdb/tests/string_predicate_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/string_predicate_test.cpp": "30643842e239408def538552eb4c844c14f3673c0b4987a4b30852c16da4c94e"
+        "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "196cdc8bc7d743deea856e0046d78a377d8ba675",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_string_predicate/native_collation_restore",
+            "location": "modules/engine/duckdb/tests/string_predicate_test.cpp::native_collation_restore",
+            "conclusion": "All predicate kinds across three collations retain native expression structure through three snapshot/restore passes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "simplifications": [
+              {
+                "id": "catalyst_string_predicate-unused-redundancy",
+                "state": "implemented_static_reviewed",
+                "removed": "Unused local null() constructor (no callers).",
+                "retained_coverage": "All selected cases/input domains/error/lifetime assertions retained; existing first dialect setting remains active for both restore and compile rejection checks.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_string_predicate/matrix",
+            "location": "modules/engine/duckdb/tests/string_predicate_test.cpp::matrix",
+            "conclusion": "Real serialized native Tasks match independent SQL predicates across four collations, UTF8/NUL/long/empty/NULL/duplicate inputs and empty Tasks.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_predicate/contracts",
+            "location": "modules/engine/duckdb/tests/string_predicate_test.cpp::contracts",
+            "conclusion": "Direct binding facts/clone, stale types, invalid inputs, full composite child compilation and forged/wrong-kind definitions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_predicate/source_consumers",
+            "location": "modules/engine/duckdb/tests/string_predicate_test.cpp::source_consumers",
+            "conclusion": "Origin/tag preservation and native ConstantFolding keep fixed Contains/StartsWith true and EndsWith false while skipping unreachable conversion errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_string_predicate-source_consumers",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Use fixed predicate truth values for original and folded serialized native Tasks instead of mutual agreement.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_string_predicate/collation",
+            "location": "modules/engine/duckdb/tests/string_predicate_test.cpp::collation",
+            "conclusion": "Frozen collated attributes agree with SQL and fixed contains/prefix versus suffix preparation behavior.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_predicate/restoration",
+            "location": "modules/engine/duckdb/tests/string_predicate_test.cpp::restoration",
+            "conclusion": "Producer destruction followed by new-instance native restore and serialized Task execution; explicit default-collation/dialect mismatch rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_predicate_test.cpp": "aab2323729580da8d4a0c2aaa63eb2d2597624c6ce30e91b6a376a11139dfc31"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch independently reviewed; no compilation/runtime validation. Local engine/direct task fixture does not establish product frontend or physical multi-machine acceptance.",
+        "fixture_reuse_recheck": "Original heap, native engine/connection, cast/session-setting and producer/consumer isolation retained. Only assertion/reference handling and unused/redundant statements changed; no lifecycle/recovery policy change."
       }
     },
     {
@@ -10483,13 +10593,109 @@
         "modules/engine/duckdb/tests/string_unary_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/string_unary_test.cpp": "465995853a4f3074e67fb063cbe5b91ebf6e32fdcd63d8a0f5f82ddea5a840fb"
+        "modules/engine/duckdb/tests/string_unary_test.cpp": "78e1098ed05f791f4e4f888c64247c4e21c9b424a6e573be198b9f2f5e8c6e72"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "196cdc8bc7d743deea856e0046d78a377d8ba675",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/string_unary_test.cpp": "78e1098ed05f791f4e4f888c64247c4e21c9b424a6e573be198b9f2f5e8c6e72"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_string_unary/matrix",
+            "location": "modules/engine/duckdb/tests/string_unary_test.cpp::matrix",
+            "conclusion": "Five string unary kinds cover VARCHAR/collation, BLOB, embedded NUL/Unicode/long/NULL/duplicates, Chr integral types and empty serialized Tasks against independent SQL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_unary_test.cpp": "78e1098ed05f791f4e4f888c64247c4e21c9b424a6e573be198b9f2f5e8c6e72"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "simplifications": [
+              {
+                "id": "catalyst_string_unary-unused-redundancy",
+                "state": "implemented_static_reviewed",
+                "removed": "Unused local null() constructor and redundant kind if/else performing the same stale-binding assertion.",
+                "retained_coverage": "All selected cases/input domains/error/lifetime assertions retained; existing first dialect setting remains active for both restore and compile rejection checks.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_string_unary/source_examples",
+            "location": "modules/engine/duckdb/tests/string_unary_test.cpp::source_examples",
+            "conclusion": "Fixed UTF8 byte/character/codepoint and BLOB examples, zero byte, invalid Unicode scalar native constant/Task and SQL errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_unary_test.cpp": "78e1098ed05f791f4e4f888c64247c4e21c9b424a6e573be198b9f2f5e8c6e72"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_unary/contracts",
+            "location": "modules/engine/duckdb/tests/string_unary_test.cpp::contracts",
+            "conclusion": "Kind/type/clone/tag/provider qualification and full composite-child/folding paths match fixed sample values 3/24/3/97/A; invalid inputs retain rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_unary_test.cpp": "78e1098ed05f791f4e4f888c64247c4e21c9b424a6e573be198b9f2f5e8c6e72"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_string_unary-contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Use independent fixed sample results for nested and both folded/unfolded Tasks; do not derive expected from the production constant evaluator.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_string_unary/custom_cast",
+            "location": "modules/engine/duckdb/tests/string_unary_test.cpp::custom_cast",
+            "conclusion": "Real registered SMALLINT->INTEGER cast introduces NULL and full Chr Task exposes it through IsNull.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_unary_test.cpp": "78e1098ed05f791f4e4f888c64247c4e21c9b424a6e573be198b9f2f5e8c6e72"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_unary/restoration",
+            "location": "modules/engine/duckdb/tests/string_unary_test.cpp::restoration",
+            "conclusion": "Bindings survive producer destruction and execute on new instance; native default-collation/dialect incompatibility is rejected.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_unary_test.cpp": "78e1098ed05f791f4e4f888c64247c4e21c9b424a6e573be198b9f2f5e8c6e72"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch independently reviewed; no compilation/runtime validation. Local engine/direct task fixture does not establish product frontend or physical multi-machine acceptance.",
+        "fixture_reuse_recheck": "Original heap, native engine/connection, cast/session-setting and producer/consumer isolation retained. Only assertion/reference handling and unused/redundant statements changed; no lifecycle/recovery policy change."
       }
     },
     {
@@ -10565,13 +10771,76 @@
         "modules/engine/duckdb/tests/unary_arithmetic_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/unary_arithmetic_test.cpp": "02cfb71ec3792e2f97598ec5670de6a2be49dcaaeebac27f0cb20a6e363b0889"
+        "modules/engine/duckdb/tests/unary_arithmetic_test.cpp": "632a7ee48e59c33a88353cb6fc016df3b216bd5e3030b9571de2317a7986f76d"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "196cdc8bc7d743deea856e0046d78a377d8ba675",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/unary_arithmetic_test.cpp": "632a7ee48e59c33a88353cb6fc016df3b216bd5e3030b9571de2317a7986f76d"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_unary_arithmetic/matrix",
+            "location": "modules/engine/duckdb/tests/unary_arithmetic_test.cpp::matrix",
+            "conclusion": "Twelve native numeric domains and minus/abs/positive Tasks match independent typed SQL values, NULL/duplicates, exact floats/zero signs, error classes and empty input.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/unary_arithmetic_test.cpp": "632a7ee48e59c33a88353cb6fc016df3b216bd5e3030b9571de2317a7986f76d"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_unary_arithmetic-matrix",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Compare native Values and independent SQL result types/values, NULL and zero sign instead of formatted strings.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ],
+            "simplifications": [
+              {
+                "id": "catalyst_unary_arithmetic-unused-redundancy",
+                "state": "implemented_static_reviewed",
+                "removed": "Unused local null()/value() helpers and second identical SET dialect_compatibility_mode=spark between two rejection checks.",
+                "retained_coverage": "All selected cases/input domains/error/lifetime assertions retained; existing first dialect setting remains active for both restore and compile rejection checks.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_unary_arithmetic/boundaries",
+            "location": "modules/engine/duckdb/tests/unary_arithmetic_test.cpp::boundaries",
+            "conclusion": "Stale/fake/error-mode binding, alias/canonicalization, signed-zero abs, literal minimum widening versus row overflow, fixed composite slots, interval and cross-instance/dialect boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/unary_arithmetic_test.cpp": "632a7ee48e59c33a88353cb6fc016df3b216bd5e3030b9571de2317a7986f76d"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_unary_arithmetic-boundaries",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Compare fixed typed composite child outputs 3 and 5 with the complete Task result.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch independently reviewed; no compilation/runtime validation. Local engine/direct task fixture does not establish product frontend or physical multi-machine acceptance.",
+        "fixture_reuse_recheck": "Original heap, native engine/connection, cast/session-setting and producer/consumer isolation retained. Only assertion/reference handling and unused/redundant statements changed; no lifecycle/recovery policy change."
       }
     },
     {
@@ -10593,13 +10862,104 @@
         "modules/engine/duckdb/tests/unary_math_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/unary_math_test.cpp": "d30426a9fc3904bbf53657a9066598823b0d457a7d6740e1dc7459028a75e7ac"
+        "modules/engine/duckdb/tests/unary_math_test.cpp": "4f6e44d050827338034ec669968a4914bce2873801b076b78277e1601625bb19"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "196cdc8bc7d743deea856e0046d78a377d8ba675",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/unary_math_test.cpp": "4f6e44d050827338034ec669968a4914bce2873801b076b78277e1601625bb19"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_unary_math/matrix",
+            "location": "modules/engine/duckdb/tests/unary_math_test.cpp::matrix",
+            "conclusion": "All 29 unary math kinds across two IEEE modes and integer/float/double/decimal/special inputs use independent explicit SQL mapping and exact typed result/NULL/zero-sign or error-class assertions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/unary_math_test.cpp": "4f6e44d050827338034ec669968a4914bce2873801b076b78277e1601625bb19"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_unary_math-matrix",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace production-derived oracle function names with explicit independent SQL mapping for every kind, and compare native typed values including zero sign.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ],
+            "simplifications": [
+              {
+                "id": "catalyst_unary_math-unused-redundancy",
+                "state": "implemented_static_reviewed",
+                "removed": "Unused local null()/value() helpers.",
+                "retained_coverage": "All selected cases/input domains/error/lifetime assertions retained; existing first dialect setting remains active for both restore and compile rejection checks.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_unary_math/contracts",
+            "location": "modules/engine/duckdb/tests/unary_math_test.cpp::contracts",
+            "conclusion": "Aliases, asymptotes, clones/stale/fake definitions, fixed sqrt composite child, invalid types and cross-instance/IEEE/dialect restore compatibility.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/unary_math_test.cpp": "4f6e44d050827338034ec669968a4914bce2873801b076b78277e1601625bb19"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_unary_math-contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Keep fixed DOUBLE sqrt(4)=2 as typed result comparison.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_unary_math/precise_math",
+            "location": "modules/engine/duckdb/tests/unary_math_test.cpp::precise_math",
+            "conclusion": "Dedicated Expm1/Log1p retain sub-epsilon input and negative zero, native build/IEEE compatibility, checked versus IEEE domain boundaries and SQL Task references.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/unary_math_test.cpp": "4f6e44d050827338034ec669968a4914bce2873801b076b78277e1601625bb19"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_unary_math/rint_specials",
+            "location": "modules/engine/duckdb/tests/unary_math_test.cpp::rint_specials",
+            "conclusion": "Rint half-even/nonfinite/large values and negative-zero sign independently reference SQL round_even, with contrast to ordinary round.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/unary_math_test.cpp": "4f6e44d050827338034ec669968a4914bce2873801b076b78277e1601625bb19"
+              },
+              "scope": "Complete batch diff, independent oracles and necessary scalar comparison/binding consumers; unchanged matrices statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch independently reviewed; no compilation/runtime validation. Local engine/direct task fixture does not establish product frontend or physical multi-machine acceptance.",
+        "fixture_reuse_recheck": "Original heap, native engine/connection, cast/session-setting and producer/consumer isolation retained. Only assertion/reference handling and unused/redundant statements changed; no lifecycle/recovery policy change."
       }
     },
     {
@@ -21490,17 +21850,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue remaining pending native optimizer IT entries in complete batches; do not repeat unchanged source-delta reviews.",
-      "Delete demonstrably redundant/dead coverage only; preserve independently useful behaviors and failure boundaries; report entry and internal group counts."
+      "Continue pending round/transform_values and related native expression IT entries in complete batches.",
+      "Delete demonstrably redundant/dead coverage only; retain independent semantics and error/lifetime boundaries; report entry and internal group counts."
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 264,
+    "pending": 260,
     "partial": 0,
-    "static_reviewed": 99,
+    "static_reviewed": 103,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 583
+    "distinct_reviewed_scenarios": 600
   }
 }

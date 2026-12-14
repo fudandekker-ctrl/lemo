@@ -43,7 +43,7 @@ using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::Logi
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message, int line = __builtin_LINE()){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringPredicate rejection at line " + std::to_string(line) + ": " + message);}
 auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
@@ -217,7 +217,9 @@ void source_consumers(Fixture &f){
         auto branch=planning_node<c::If>(c::Literal::true_literal(),expression,inactive);auto a=attr("a");Plan leaf=planning_node<c::LocalRelation>(Attrs{a});auto original=project(branch,leaf);
         auto fold=folding(f);auto optimized=fold->apply(original);
         auto constant=planning_cast<const c::Literal>(value(optimized));check(bool(constant),"StringPredicate uses native ConstantFolding evaluator");
-        check(execute_branch(f,original,leaf,Rows{{1}})==execute_branch(f,optimized,leaf,Rows{{1}}),"predicate folding preserves unselected cast error");
+        const std::vector<std::string> expected{kind==Kind::EndsWith?"false":"true"};
+        check(execute_branch(f,original,leaf,Rows{{1}})==expected&&execute_branch(f,optimized,leaf,Rows{{1}})==expected,
+            "predicate folding matches fixed result and skips unselected cast error");
     }
 }
 void collation(Fixture &f){
