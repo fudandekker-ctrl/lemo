@@ -149,7 +149,15 @@ void run() {
     Expr combined = extracted->filters[0]; for (size_t i = 1; i < extracted->filters.size(); ++i) combined = both(combined, extracted->filters[i]);
     auto selected = filter_rows(combined, relation->output(), input); auto after = project_rows(extracted->projects, relation->output(), *selected);
     check(before->size() == 1 && after->size() == before->size(), "native extraction retains Boolean/NULL selection cardinality");
-    for (d::idx_t column = 0; column < 2; ++column) check(d::Value::NotDistinctFrom(before->GetValue(column, 0), after->GetValue(column, 0)), "native extracted filter/project output differs");
+    check(before->ColumnCount() == 2 && after->ColumnCount() == 2, "native extraction retains both projected fields");
+    for (d::idx_t column = 0; column < 2; ++column) {
+        const auto expected = d::Value::BOOLEAN(true);
+        check(before->GetValue(column, 0).type() == d::LogicalType::BOOLEAN &&
+            after->GetValue(column, 0).type() == d::LogicalType::BOOLEAN &&
+            d::Value::NotDistinctFrom(before->GetValue(column, 0), expected) &&
+            d::Value::NotDistinctFrom(after->GetValue(column, 0), expected),
+            "both native pipelines yield the fixed selected TRUE/TRUE row");
+    }
 }
 }
 int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([]{run();}); std::cout << "OperationHelper/PhysicalOperation/ScanOperation source boundaries and native pipeline passed\n"; }

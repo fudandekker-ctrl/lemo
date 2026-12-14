@@ -121,9 +121,9 @@ PlanningBorrow<const c::Window> window(Fixture &f,const c::AttributePtr &partiti
 void window_contracts(Fixture &f){
     auto rule=make<c::NormalizeFloatingNumbers>(bindings(f));
     for(const auto &type:{d::LogicalType::FLOAT,d::LogicalType::DOUBLE}){
-        auto a=attr("key",true,type),id=attr("id");auto leaf=relation({a,id});auto original=window(f,a,id,leaf);
+        auto a=attr("key",true,type),id=attr("id");auto leaf=relation({a,id});
         c::Origin origin;origin.line=41;
-        original=c::CurrentOrigin::with_origin(origin,[&]{return window(f,a,id,leaf);});
+        auto original=c::CurrentOrigin::with_origin(origin,[&]{return window(f,a,id,leaf);});
         const c::TreeNodeTag<std::string> tag{"normalization-window"};original->set_tag_value(tag,std::string("kept"));
         auto rewritten=cast<const c::Window>(rule->apply(original));
         check(rewritten&&rewritten!=original&&normalized(rewritten->partition_spec()[0])->child()==a,"only Window partition receives native normalization");
@@ -205,8 +205,8 @@ void boundaries(Fixture &f){
     auto missing=options;missing.bind_comparison={};rejects([&]{make<c::NormalizeFloatingNumbers>(missing)->apply(ordinary);},"equality binding");
     missing=options;missing.bind_normalize={};rejects([&]{make<c::NormalizeFloatingNumbers>(missing)->apply(ordinary);},"normalizer binding");
     auto safe=join(left,right,f.compiler.bind_comparison(make<c::EqualNullSafe>(a,b)));
-    missing=options;missing.default_literal={};rejects([&]{make<c::NormalizeFloatingNumbers>(missing)->apply(safe);},"");
-    auto wrong_defaults=options;wrong_defaults.default_literal=closure<c::DefaultLiteralFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &)->PlanningBorrow<const c::Literal>{return make<c::Literal>(d::Value::INTEGER(0));});rejects([&]{make<c::NormalizeFloatingNumbers>(wrong_defaults)->apply(safe);},"");
+    missing=options;missing.default_literal={};rejects([&]{make<c::NormalizeFloatingNumbers>(missing)->apply(safe);},"native default Literal factory is required");
+    auto wrong_defaults=options;wrong_defaults.default_literal=closure<c::DefaultLiteralFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &)->PlanningBorrow<const c::Literal>{return make<c::Literal>(d::Value::INTEGER(0));});rejects([&]{make<c::NormalizeFloatingNumbers>(wrong_defaults)->apply(safe);},"native default Literal does not preserve join-key type/non-NULL contract");
     auto throwing=options;throwing.bind_normalize=closure<NormalizeCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NormalizeNode &)->NormalizeNode{throw std::runtime_error("normalizer_binding_failure");});rejects([&]{make<c::NormalizeFloatingNumbers>(throwing)->normalize(a);},"normalizer_binding_failure");
     // Source NormalizeFloatingNumbers.scala:136-147 admits generic arrays/maps.
     // Their previous scalar-slice rejection is replaced by positive same-input
@@ -251,8 +251,13 @@ void once_batch(Fixture &f){
     auto probe=make<OnceProbe>(settings);auto groups=probe->batches();check(groups.size()==1&&groups[0].strategy.max_iterations==1&&groups[0].rules.size()==1&&groups[0].rules[0]->rule_name()==make<c::NormalizeFloatingNumbers>()->rule_name(),"real optimizer assembly supplies original single-rule Once batch");
     auto a=attr("a",true,d::LogicalType::DOUBLE),b=attr("b",true,d::LogicalType::DOUBLE);auto source=join(relation({a}),relation({b}),f.compiler.bind_comparison(make<c::EqualTo>(a,b)));
     auto result=probe->execute(source);check(result!=source&&probe->execute(result)==result,"real Once RuleExecutor applies and reapplication is idempotent");
-    auto conf=lemo::sql::internal::SQLConf::get();conf->set_conf_string("spark.sql.optimizer.excludedRules",make<c::NormalizeFloatingNumbers>()->rule_name());
-    check(probe->batches().size()==1&&probe->execute(source)!=source,"source nonExcludable NormalizeFloatingNumbers survives requested optional exclusion");conf->unset_conf("spark.sql.optimizer.excludedRules");
+    const auto original_conf=lemo::sql::internal::SQLConf::get();
+    auto exclusion_conf=original_conf->clone();
+    exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules",make<c::NormalizeFloatingNumbers>()->rule_name());
+    lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf,[&]{
+        check(probe->batches().size()==1&&probe->execute(source)!=source,"source nonExcludable NormalizeFloatingNumbers survives requested optional exclusion");
+    });
+    check(lemo::sql::internal::SQLConf::get()==original_conf,"non-excludable rule scope restores caller configuration identity");
     rejects([&]{auto defaults=make<FullDefaults>(settings);defaults->default_batches();},"EliminateOuterJoin requires native constant evaluation");
 }
 std::vector<std::string> bag(d::QueryResult &result){

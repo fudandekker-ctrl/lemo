@@ -8249,13 +8249,132 @@
         "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "7a20be761df12300856b9c310779f2ef1c7fd8e40652a3a5526c30318d700211"
+        "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "68c637f412ba00d3b7a4154ed90a4a915f9f8a40",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_normalize_floating_numbers/window_contracts",
+            "location": "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp::window_contracts",
+            "conclusion": "FLOAT/DOUBLE logical Window partition rewrite, original spec/function/order/output/Origin/tags and idempotence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            },
+            "simplifications": [
+              {
+                "id": "IT-REMOVE-UNUSED-catalyst_normalize_floating_numbers",
+                "state": "removed_static_reviewed",
+                "removed": "Immediately overwritten initial Window construction per FLOAT/DOUBLE variant.",
+                "retained_coverage": "All distinct test inputs, native/provider checks, source shapes and error boundaries retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_normalize_floating_numbers/join_contracts",
+            "location": "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp::join_contracts",
+            "conclusion": "Six Join kinds, oriented floating/ordinary/NULL-safe keys, collision guard and residual/no-op boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_numbers/boundaries",
+            "location": "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp::boundaries",
+            "conclusion": "Alias/subquery boundaries, unsupported generic structures, collection paths and precise missing/invalid native provider errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-FLOAT-PRECISE-DEFAULT-ERRORS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace accept-any-exception checks with exact missing factory and invalid default type/non-NULL contract fragments.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_normalize_floating_numbers/once_batch",
+            "location": "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp::once_batch",
+            "conclusion": "Actual optimizer Once assembly/non-excludable rule and idempotence under cloned scoped exclusion config; default missing-service rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-FLOAT-EXCLUSION-CONF-SCOPE",
+                "kind": "cleanup_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Clone active SQLConf and use ExistingScope instead of mutation/unset that loses caller state or skips exception restoration.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_normalize_floating_numbers/join_tasks",
+            "location": "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp::join_tasks",
+            "conclusion": "Real extracted keys/ShuffledHashJoinExec/native Task/serialization against independent FLOAT/DOUBLE SQL NaN/zero/NULL results and fixed counts.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_numbers/native_windows",
+            "location": "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp::native_windows",
+            "conclusion": "Rewritten partition spec through explicit native LogicalWindow fixture and serialization against independent SQL; not WindowExec Task coverage.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_numbers_test.cpp": "1f0d8a1213218e52195d2caf3c71cf5be634df454fa2ee9576c7e2e17f3a8d2e"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation/runtime validation. Source planning, explicit native fixture, Task and serialization scopes are stated per scenario.",
+        "fixture_reuse_recheck": "Existing owner/engine/service boundaries retained; no new deployment. Only unused setup removed and exclusion config isolated."
       }
     },
     {
@@ -8359,13 +8478,123 @@
         "modules/engine/duckdb/tests/null_down_propagation_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "d117ec82ec058b37222ed0a6d61a5ff640c469d3d3c0b21a55ca082e4893cc61"
+        "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "68c637f412ba00d3b7a4154ed90a4a915f9f8a40",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_null_down_propagation/shapes",
+            "location": "modules/engine/duckdb/tests/null_down_propagation_test.cpp::shapes",
+            "conclusion": "Real NullDown rule and composed source batch, proof-qualified comparisons, exact rewrite shapes and volatile/fallible conservative boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_down_propagation/native_cases",
+            "location": "modules/engine/duckdb/tests/null_down_propagation_test.cpp::native_cases",
+            "conclusion": "INTEGER/DOUBLE ordering with NULL/NaN/infinity/signed zero: independent validity truth tables, fixed FILTER rows and unary Boolean results plus native Task equivalence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-NULL-DOWN-INDEPENDENT-TRUTH",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check fixed validity truth tables and exact FILTER output independently of the rewritten/native comparison expressions.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_null_down_propagation/native_errors",
+            "location": "modules/engine/duckdb/tests/null_down_propagation_test.cpp::native_errors",
+            "conclusion": "Throwable comparison remains unchanged and conversion failure preserved through native Task.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_down_propagation/union_counterexample",
+            "location": "modules/engine/duckdb/tests/null_down_propagation_test.cpp::union_counterexample",
+            "conclusion": "Native UNION active-member NULL disproves reverse null implication; rule preserves legal unsplit expression.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_down_propagation/nested_and_collation",
+            "location": "modules/engine/duckdb/tests/null_down_propagation_test.cpp::nested_and_collation",
+            "conclusion": "STRUCT/LIST top-level validity versus member NULL and unproved VARCHAR collation conservatism, native Task equivalence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_down_propagation/default_collation",
+            "location": "modules/engine/duckdb/tests/null_down_propagation_test.cpp::default_collation",
+            "conclusion": "Dedicated engine default collation detected despite uncollated public type; rule retains native comparison.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_down_propagation_test.cpp": "b50bb0a595e2d367bfa0fa98b58b84406c679b1cbadafe85056e718e1a55380a"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            },
+            "simplifications": [
+              {
+                "id": "IT-REMOVE-UNUSED-catalyst_null_down_propagation",
+                "state": "removed_static_reviewed",
+                "removed": "Unused Fixture engine/connection construction; default_collation owns its own engine.",
+                "retained_coverage": "All distinct test inputs, native/provider checks, source shapes and error boundaries retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation/runtime validation. Source planning, explicit native fixture, Task and serialization scopes are stated per scenario.",
+        "fixture_reuse_recheck": "Existing owner/engine/service boundaries retained; no new deployment. Only unused setup removed and exclusion config isolated."
       }
     },
     {
@@ -8437,13 +8666,44 @@
         "modules/engine/duckdb/tests/operation_patterns_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/operation_patterns_test.cpp": "08340b2a6294d54f57205d9faf00a6614e5bcb5cd2cd585ee16f5dcfedbd898c"
+        "modules/engine/duckdb/tests/operation_patterns_test.cpp": "09e396f32c19ffa41b0106f0e034c96c6658bc2ead4c274ce625e4427d773542"
       },
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "68c637f412ba00d3b7a4154ed90a4a915f9f8a40",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/operation_patterns_test.cpp": "09e396f32c19ffa41b0106f0e034c96c6658bc2ead4c274ce625e4427d773542"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_operation_patterns/run",
+            "location": "modules/engine/duckdb/tests/operation_patterns_test.cpp::run",
+            "conclusion": "PhysicalOperation/ScanOperation exact project/filter barriers, volatility/order/alias/cost/hint rules and real native reconstruction over full Boolean/NULL input; fixed TRUE/TRUE output.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/operation_patterns_test.cpp": "09e396f32c19ffa41b0106f0e034c96c6658bc2ead4c274ce625e4427d773542"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-OPERATION-FIXED-NATIVE-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Both native before/after pipelines must yield exactly the selected BOOLEAN TRUE/TRUE row, not merely agree.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation/runtime validation. Source planning, explicit native fixture, Task and serialization scopes are stated per scenario.",
+        "fixture_reuse_recheck": "Existing owner/engine/service boundaries retained; no new deployment. Only unused setup removed and exclusion config isolated."
       }
     },
     {
@@ -8548,13 +8808,72 @@
         "modules/query/catalyst/tests/optimize_window_functions_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/optimize_window_functions_test.cpp": "f0a492c533b8de17f9c2ed02521bb5eeb3afd0f4b14ce080e03f09bc936eaaf5"
+        "modules/query/catalyst/tests/optimize_window_functions_test.cpp": "767994246e39e2e5f4a2c882e51d6bf571c0445d6af1afc461456430880c2bfc"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "68c637f412ba00d3b7a4154ed90a4a915f9f8a40",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/optimize_window_functions_test.cpp": "767994246e39e2e5f4a2c882e51d6bf571c0445d6af1afc461456430880c2bfc"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_optimize_window_functions/source_shapes_and_qualification",
+            "location": "modules/query/catalyst/tests/optimize_window_functions_test.cpp::source_shapes_and_qualification",
+            "conclusion": "Qualified First-to-NthValue rewrite, frames/exclusions/lookalike rejection, offset/NULL/default/binding semantics and native RANGE result.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_window_functions_test.cpp": "767994246e39e2e5f4a2c882e51d6bf571c0445d6af1afc461456430880c2bfc"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_optimize_window_functions/native_results",
+            "location": "modules/query/catalyst/tests/optimize_window_functions_test.cpp::native_results",
+            "conclusion": "Independent SQL First/any_value and nth_value across INTEGER/VARCHAR, frame/partition/NULL modes, optional exclusion legal original plan.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_window_functions_test.cpp": "767994246e39e2e5f4a2c882e51d6bf571c0445d6af1afc461456430880c2bfc"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_optimize_window_functions/restore_and_empty",
+            "location": "modules/query/catalyst/tests/optimize_window_functions_test.cpp::restore_and_empty",
+            "conclusion": "Producer destruction then restored NthValue complete independent offset-2 SQL result, empty input and dialect drift rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_window_functions_test.cpp": "767994246e39e2e5f4a2c882e51d6bf571c0445d6af1afc461456430880c2bfc"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, changed assertions, restoration and deletion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-WINDOW-RESTORE-COMPLETE-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Compare complete restored values against independent nth_value SQL, rather than row count only; check query completion errors before consuming rows.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation/runtime validation. Source planning, explicit native fixture, Task and serialization scopes are stated per scenario.",
+        "fixture_reuse_recheck": "Existing owner/engine/service boundaries retained; no new deployment. Only unused setup removed and exclusion config isolated."
       }
     },
     {
@@ -19996,17 +20315,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_normalize_floating_numbers and remaining pending entries; catalyst_logical_plan completed all111 groups.",
+      "Continue catalyst_null_propagation and catalyst_null_safe_operand_errors, then remaining pending entries.",
       "删除有证据的重复/闲置测试代码，保留独立语义与错误保障；保持入口/内部场景双计数。"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 277,
+    "pending": 273,
     "partial": 0,
-    "static_reviewed": 86,
+    "static_reviewed": 90,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 526
+    "distinct_reviewed_scenarios": 542
   }
 }
