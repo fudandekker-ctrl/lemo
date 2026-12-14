@@ -48,6 +48,9 @@ public:
     virtual std::unique_ptr<NativeRDDInputLease> open_input_lease(
         const std::vector<std::string> &selected_uris, std::shared_ptr<DuckDBExecutor>) const = 0;
 };
+// Only the controlled query-bound wrapper guarantees immutable settings for
+// lexical compilation reuse; arbitrary providers retain ordinary compilation.
+bool has_native_fixed_binding_environment(const NativeRDDPlanningServices &) noexcept;
 
 // The erased interface itself is not a native eligibility domain. Its concrete
 // producer must first prepare and qualify an exact graph-free implementation,

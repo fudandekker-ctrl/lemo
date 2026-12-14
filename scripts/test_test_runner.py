@@ -2490,5 +2490,33 @@ class ParquetDiagnosticProvenance(unittest.TestCase):
             self.assertFalse(diagnostic.verify(root, library.name))
 
 
+class ResourceSamplingContracts(unittest.TestCase):
+    def test_descendants_exclude_other_jobs_and_sampler(self):
+        from test_resource_sampling import descendants, cpu_seconds
+        rows = [dict(pid=p, ppid=q, name=n) for p,q,n in
+                [(20,10,'ctest'),(21,20,'worker'),(22,10,'ps'),(30,1,'other-worker')]]
+        self.assertEqual([r['pid'] for r in descendants(rows,10)], [20,21])
+        self.assertEqual(cpu_seconds('1-02:03:04.50'), 93784.5)
+
+    def test_unwritable_sample_file_is_reported(self):
+        from test_resource_sampling import ResourceSampling
+        with tempfile.TemporaryDirectory() as directory:
+            sample = ResourceSampling(Path(directory) / 'missing' / 'samples.jsonl')
+            sample.collect()
+            self.assertEqual(len(sample.errors), 1)
+            self.assertEqual(sample.samples, 0)
+
+    def test_sampling_failure_is_reported_without_hiding_results(self):
+        from test_resource_sampling import ResourceSampling
+        with tempfile.TemporaryDirectory() as directory:
+            sample = ResourceSampling(Path(directory) / 'samples.jsonl')
+            with patch.object(sample, 'snapshot', side_effect=OSError('ps unavailable')):
+                sample.started = 0
+                sample.stop_event.wait = lambda _: sample.stop_event.set()
+                sample.collect()
+            self.assertEqual(sample.errors, ['ps unavailable'])
+            self.assertEqual(sample.samples, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

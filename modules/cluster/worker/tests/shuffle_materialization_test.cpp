@@ -503,7 +503,19 @@ int main(int argc,char **argv) {
         native_join_contract(root/"native-join");
         native_join_contract(root/"native-join-consolidated",true);
         external_cluster_contract(root/"external-cluster");
-        // Keep measurements and fixtures for inspection; they belong to this run.
+        // Keep compact measurements after all child processes and Worker scopes exit.
+        const auto evidence=root/"evidence";
+        std::vector<fs::path> measurements, generated;
+        for(const auto &entry:fs::recursive_directory_iterator(root))
+            if(entry.is_regular_file() && (entry.path().filename()=="summary.txt" ||
+                entry.path().filename()=="sample.json" || entry.path().filename()=="cluster-summary.json"))
+                measurements.push_back(entry.path());
+        for(const auto &file:measurements) {
+            const auto target=evidence/fs::relative(file,root);
+            fs::create_directories(target.parent_path());fs::copy_file(file,target);
+        }
+        for(const auto &entry:fs::directory_iterator(root)) if(entry.path()!=evidence) generated.push_back(entry.path());
+        for(const auto &path:generated) fs::remove_all(path);
         std::cout<<"PASS direct/consolidated Shuffle equivalence and measurements; artifacts="<<root<<'\n';
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
 }

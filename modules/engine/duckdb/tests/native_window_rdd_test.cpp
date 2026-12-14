@@ -719,7 +719,15 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             const auto foreign=test::native_rdd::make<e::window::WindowExec>(built.plan->window_expressions(),
                 e::SparkPlan::Expressions{},c::SortOrder::Ordering{order},built.plan->child());
             // ValidateRequirements may reject a foreign ordering before direct_orders.
-            rejects([&]{backend->window(foreign,parent);},"");
+            bool rejected = false;
+            try { backend->window(foreign,parent); }
+            catch (const std::exception &error) {
+                const std::string message = error.what();
+                if (message.find("actual complete Single input and ordering") == std::string::npos &&
+                    message.find("ordering lost its actual input attribute occurrence") == std::string::npos) throw;
+                rejected = true;
+            }
+            check(rejected, "foreign window ordering must fail at its requirement or input identity boundary");
         }
         rejects([&]{backend->window(invalid,parent);},"complete actual frame");
         auto raw=test::native_rdd::make<c::WindowExpression>(test::native_rdd::make<c::RowNumber>(),expression->window_spec());

@@ -101,6 +101,47 @@ TEST(NativeRDDLayoutReuse, UnwindAndNewOwnerFramesReleaseAllCacheRoots) {
     prior_layout.reset(); root.reset(); heap.collect();
     EXPECT_TRUE(runtime_lifetime.expired());
 }
+TEST(NativeRDDLayoutReuse, CompilationRequiresExactInputsAndLexicalScope) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto services = lemo::NativePlanningServicesAttachment::create_runtime(
+            lemo::NativePlanningRuntime::create_native_safe(), lemo::NativeSparkContext::create_native_safe(&call_site));
+        auto owner = empty_rdd(access, services), other = empty_rdd(access, services);
+        const auto compiled = lemo::compile_native_rdd_region(*owner);
+        const auto schema = compiled.output_layout->storage_schema();
+        lemo::NativeRDDRegionSelection selected{owner, {{owner->region(), owner, schema}}};
+        lemo::NativeRDDCompiledRegion found;
+        using Scope = lemo::NativeRDDLayoutReuseScope;
+        EXPECT_FALSE(Scope::find_compilation(selected, schema, found));
+        {
+            Scope scope;
+            Scope::publish_compilation(selected, schema, compiled);
+            ASSERT_TRUE(Scope::find_compilation(selected, schema, found));
+            EXPECT_EQ(found.computation, compiled.computation);
+            auto changed = schema; changed[0].name = "different";
+            EXPECT_FALSE(Scope::find_compilation(selected, changed, found));
+            auto input = selected; input.inputs[0].owner = other;
+            EXPECT_FALSE(Scope::find_compilation(input, schema, found));
+            input = selected; input.inputs[0].boundary = other->region();
+            EXPECT_FALSE(Scope::find_compilation(input, schema, found));
+            input = selected; input.inputs[0].role = lemo::NativeRDDRegionInputRole::OrderedLocalInput;
+            EXPECT_FALSE(Scope::find_compilation(input, schema, found));
+            input = selected; input.inputs[0].storage_schema.reset();
+            EXPECT_FALSE(Scope::find_compilation(input, schema, found));
+            input = selected; input.root = other;
+            EXPECT_FALSE(Scope::find_compilation(input, schema, found));
+            try {
+                Scope nested;
+                EXPECT_FALSE(Scope::find_compilation(selected, schema, found));
+                throw std::runtime_error("abort nested compilation");
+            } catch (const std::runtime_error &) {}
+            EXPECT_TRUE(Scope::find_compilation(selected, schema, found));
+        }
+        EXPECT_FALSE(Scope::find_compilation(selected, schema, found));
+    });
+}
 } // namespace
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "gtest_runner.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -121,7 +122,21 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             auto files=uri.resolve_locations([&](const std::string &selected){return lease.location(selected);});
             auto checked=compiled.computation;DuckDBPlan plan{[checked,files](d::Connection &worker){return restore_native_task(worker,checked->fragment(),{files},{},checked);}};
             auto stream=NativeQueryStream::open(engine,plan);size_t rows=0;
-            while(auto batch=stream->fetch())rows+=batch->size();stream->close();
+            std::vector<int64_t> keys;
+            while(auto batch=stream->fetch()) {
+                for(d::idx_t row=0;row<batch->size();++row) {
+                    const auto key=batch->GetValue(0,row), payload=batch->GetValue(1,row);
+                    check(!key.IsNull(), "local Limit invented NULL key");
+                    const auto value=key.GetValue<int64_t>();
+                    check(value>=0 && value<(i==0?17:4) &&
+                        (i==0 ? (!payload.IsNull() && payload.GetValue<int64_t>()==value) : payload.IsNull()),
+                        "local Limit output is a complete legal input row including payload/NULL");
+                    check(std::find(keys.begin(),keys.end(),value)==keys.end(), "local Limit duplicated an input row");
+                    keys.push_back(value);
+                }
+                rows+=batch->size();
+            }
+            stream->close();
             check(rows==3,"actual local Limit did not take three rows from each independently larger input partition");
         }
         auto exchange_node=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),local->region());
@@ -215,13 +230,16 @@ TEST(NativeLimitRdd, LimitFromFixedParquetPartitions) {
     std::string pattern=(fs::temp_directory_path()/"lemo-base-limit-XXXXXX").string();
     if(!mkdtemp(pattern.data()))throw std::runtime_error("Limit fixture directory");
     const fs::path directory=pattern;
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code error; fs::remove_all(path,error); if(error) ADD_FAILURE() << "fixture cleanup: " << error.message(); }
+    } cleanup{directory};
     DuckDBExecutor writer((directory/"writer").string());
     auto first=directory/"a.parquet",second=directory/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");
     writer.query("COPY (SELECT i::BIGINT k,NULL::BIGINT v FROM range(4)t(i)) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
     exercise(discover_parquet_table({first,second}),directory);
-    std::error_code error;
-    fs::remove_all(directory,error);
+
 }
 
 int main(int argc, char **argv) {

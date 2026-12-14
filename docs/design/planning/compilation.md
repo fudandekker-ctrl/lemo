@@ -25,6 +25,10 @@
 
 每次输入保证建立后才推导父节点，不能从尚未满足的布局生成假保证。正确性校验始终开启，不随优化选项关闭。布局具体化失败时，物理层仅对受影响位置增加保守 Exchange 或撤销不成立的满足决定，重新校验；相同问题再次出现即报契约错误，不能无限重试。准备应幂等，不重复插入交换或排序。编译期回退不适用于已 Submit 的未知执行结果，也不能回退到历史 SQL 规划路径。
 
+查询编译的 `NativeRDDLayoutReuseScope` 同时保留普通固定源扫描及其 Project/Filter 窄链的成功编译产物。复用逐项核对同一受控 RDD 身份、有序输入的边界/owner 身份、角色和可选存储 Schema，以及有效输出 Schema；自动复用仅准入持有固定环境快照的生产 BoundPlanningServices，裸 Runtime 和其他 provider 仍普通编译。仅共享不可变 `TaskComputationBase`、端口声明和受控输出布局，分区绑定与最终 EP 校验仍各自执行。嵌套作用域从空表开始，异常退出释放本层记录，不缓存失败，不跨查询或编译环境复用；最多保留 512 项，超出仍普通编译。受控布局 Root 保持其 owner 可达，匹配使用身份凭据而非对象地址哈希。特殊 lineage、排序/聚合和其他源类型不进入此复用路径。
+
+固定上游依据为 DuckDB 2.0.0 `src/planner/logical_operator.cpp::LogicalOperator::Copy` 和 `test/api/test_plan_serialization.cpp`：上游通过序列化/反序列化生成可继续优化的独立可变树。本项目保留执行消费者的独立恢复/重绑，仅复用已冻结编译定义；这不是迁入上游的可变树缓存，未运行上游测试。定量收益以具体制品和查询观测报告为准。
+
 ### 执行编译的内部边界
 
 `query/lowering/physical/src/physical_compilation.hpp` 是静态物理编译私有合同，不进入 Task wire，也不建立新的关系或运行状态权威。`PhysicalComputationPlan` 持有已选节点的 `FragmentRequest`、物理端口、逐分区读取及输出布局；其 `ComputationPartition` 不携带原生片段或 Attempt。RDD 仍是分区域和父分区映射的来源，编译记录只将其绑定到明确生产者坐标。

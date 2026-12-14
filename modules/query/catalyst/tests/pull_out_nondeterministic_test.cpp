@@ -144,6 +144,12 @@ void rule_contracts(lemo::NativePlanningConnection owner) {
     check(pulled && new_sort && inner && inner->project_list().size() == 3 && pulled->output().size() == 2 && new_sort->global(),
           "source sort shape is outer Project -> Sort -> inner Project");
     check(pulled->get_tag_value(source_tag) == 7, "AnalysisHelper copies source plan tags to replacement");
+    check(inner->project_list()[0] == a && inner->project_list()[1] == b &&
+        pulled->project_list()[0] == a && pulled->project_list()[1] == b,
+        "extraction preserves the complete original output sequence");
+    auto extracted_alias = CurrentAccess::get().cast<const Alias>(inner->project_list()[2]);
+    check(extracted_alias && extracted_alias->child() == random,
+        "extracted alias owns the independently supplied random expression");
     auto slot = inner->project_list()[2]->to_attribute();
     check(new_sort->order()[0]->child()->fast_equals(*slot) && inner->project_list()[2]->name() == "_nondeterministic",
           "sort references the extracted named slot and hides it at the parent output");

@@ -89,7 +89,7 @@ def main():
     sockets=Path(tempfile.mkdtemp(prefix='lemo-probe-sock-'))
     with (root/'data/postgresql.conf').open('a') as config:
         config.write("\nshared_preload_libraries='"+str(build/'lemo_scan_probe')+"'\nlisten_addresses=''\nunix_socket_directories='"+str(sockets)+"'\nport=55439\n")
-    clients=[];started=False
+    clients=[];started=False;success=False
     try:
         run([install/'bin/pg_ctl','-D',root/'data','-l',root/'postgres.log','-w','start']);started=True
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
@@ -108,7 +108,7 @@ def main():
         first,errors,desc,kind=client.read_until(b's');assert not errors and first==[[None],['1']] and desc and kind==b's'
         client.socket.sendall(execute(3)+packet(b'H'));second,errors,_,kind=client.read_until(b's')
         assert second==[['2'],['3'],['4']] and not errors and kind==b's'
-        client.socket.sendall(execute(0)+packet(b'H'));rest,errors,_,kind=client.read_until(b's');assert len(rest)==125 and kind==b'C' and not errors
+        client.socket.sendall(execute(0)+packet(b'H'));rest,errors,_,kind=client.read_until(b's');assert rest==[[None if i%7==0 else str(i)] for i in range(5,130)] and kind==b'C' and not errors
         client.socket.sendall(packet(b'S'));client.read_until(b'Z');assert stats()[:3]==[1,3,0],stats()
         query('PREPARE saved AS SELECT n FROM lemo_test.lemo_probe');query('EXECUTE saved');query('EXECUTE saved');assert stats()[0]==3
         query('SET lemo_probe.fail_at=17');_,errors,_,_=client.query('SELECT n FROM lemo_test.lemo_probe')
@@ -120,9 +120,10 @@ def main():
         _,errors,_,_=client.query('SELECT n FROM lemo_test.lemo_probe');assert errors and errors[0]['C']=='57014'
         query('SET statement_timeout=0; SET lemo_probe.delay_ms=0');assert query('SELECT 42')==[['42']]
         other=Client(sockets/'.s.PGSQL.55439');clients.append(other)
-        assert len(other.query('SELECT n FROM lemo_test.lemo_probe')[0])==130
+        assert other.query('SELECT n FROM lemo_test.lemo_probe')[0]==[[None if i%7==0 else str(i)] for i in range(130)]
         text=run([install/'bin/psql','-X','-A','-t','-v','ON_ERROR_STOP=1','-h',sockets,'-p','55439','-d','postgres','-c','SELECT n FROM lemo_test.lemo_probe'])
-        assert len(text.splitlines())==130
+        assert text.splitlines()==["" if i%7==0 else str(i) for i in range(130)]
+        success=True
         print(json.dumps({'status':'passed','scope':'test-only PG CustomScan lifecycle gate','checks':['EXPLAIN no submit','64-row source batches','Portal Execute 2/3/rest single submission','cached plan reuse','NULL rows','error recovery','CancelRequest','statement_timeout','second client session','psql text result'],'artifacts':str(root),'distributed_execution':False}))
     finally:
         for client in clients:
@@ -130,6 +131,10 @@ def main():
             except OSError:pass
         if started:run([install/'bin/pg_ctl','-D',root/'data','-m','immediate','-w','stop'])
         shutil.rmtree(sockets)
+        if success:
+            shutil.copy2(root/'data/postgresql.conf', root/'postgresql.conf')
+            shutil.rmtree(root/'data')
+            shutil.rmtree(build)
 
 
 if __name__=='__main__':main()

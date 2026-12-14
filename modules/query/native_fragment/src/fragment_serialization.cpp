@@ -1,4 +1,5 @@
 #include "lemo/native_planning/metrics.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "fragment_internal.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/native_planning/full_outer_join.hpp"
@@ -39,6 +40,7 @@ using namespace native_fragment_detail;
 namespace native_fragment_detail {
 NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop,
         const d::LogicalOperator *collection_input, bool expand, bool merge_rows, bool merge_target_id) {
+    StartupTrace timing("master", "native_fragment.serialize_total");
     check_version(); require(bool(plan.root), "missing native logical plan");
     const auto environment=capture_native_binding_environment(connection);
     if(!plan.binding_environment.empty())validate_native_binding_environment(connection,plan.binding_environment);
@@ -54,6 +56,8 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
     for (const auto &name : plan.names) result.names.push_back(name.GetIdentifierName());
     result.types.assign(plan.types.begin(), plan.types.end());
     connection.context->RunFunctionInTransaction([&] {
+        {
+        StartupTrace timing("master", "native_fragment.analyze_validate");
         result.state_window=state_window_graph(*plan.root);
         if (expand) (void)expand_contract(*connection.context, *plan.root);
         validate_fragment(*plan.root,0,{},extended_nested_loop,result.state_window,range && range->sampled,expand || merge_rows);
@@ -98,6 +102,8 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
         }
         if(range){require(!result.composition && !result.window && !result.any_join && !result.set_operations && !result.values && !result.subqueries && !result.generators,"native range requires clean graph");result.range=range;result.partitioning=range_partition(*plan.root,*range,sampled_canonical.root.get());result.join_keys=false;}
 
+        }
+        StartupTrace timing("master", "native_fragment.encode");
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         if (stream.GetPosition() > max_payload)

@@ -420,7 +420,10 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     query.adaptive=std::move(adaptive);
     // Preserve the existing rejection/compilation order before publishing any
     // native execution attachment; direct computation is sealed only on success.
-    const auto sealed = e::export_execution_rdd(wrapped);
+    const auto sealed = [&] {
+        StartupTrace timing("master", "spark_read.seal_direct_compute");
+        return e::export_execution_rdd(wrapped);
+    }();
     require(sealed == sql, "native RDD export changed the actual SQLExecutionRDD core");
     query.native_job=lemo::diagnose_compilation("ep.job.capture",__FILE__,__LINE__,[]{return "bind native Job Shuffle producers";},[&] {
         return capture_native_job_compilation(sql,query,job_shuffles,job_broadcasts);

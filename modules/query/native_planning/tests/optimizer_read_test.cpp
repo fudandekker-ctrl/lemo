@@ -1837,8 +1837,9 @@ void local_materialization_profile(Fixture &f) {
     const auto normal = node<c::Project>(c::Project::ProjectList{
         node<c::Alias>(node<c::Literal>(d::Value::BIGINT(7)), "value")}, input);
     const auto folded = cast_node<const c::LocalRelation>(optimizer->execute(normal));
-    check(folded && folded->output().size() == 1 && folded->data()->row_count() == 5,
-        "materialized-result qualification must not disable ordinary native local folding");
+    check(folded && folded->output().size() == 1 && folded->data()->row_count() == 5 &&
+        folded->data()->equals(*native_data(f.lease, "SELECT 7::BIGINT FROM range(5)")),
+        "ordinary native local folding preserves all five independently expected BIGINT values");
 }
 void json_round_trip_profile(Fixture &f) {
     const auto type = d::LogicalType::STRUCT({{"n", d::LogicalType::INTEGER}, {"s", d::LogicalType::VARCHAR}});

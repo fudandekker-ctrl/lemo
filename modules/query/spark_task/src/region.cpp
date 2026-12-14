@@ -7,6 +7,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/spark_task/region.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <duckdb/planner/subquery/flatten_dependent_join.hpp>
 #include <duckdb/main/client_config.hpp>
 #include <duckdb/main/settings.hpp>
@@ -47,6 +48,7 @@ void validate_layout(const e::SparkPlan &node,d::LogicalOperator &native){
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connection &connection,
     const e::SparkPlan::Ptr &root,const std::vector<NativeTaskInputBinding> &inputs,NativeTaskRegionOptions options){
+    StartupTrace timing("master", "native_region.build_bind");
     require(bool(root) && bool(options.allocate_index),"Native Task region requires a root and owning index allocator");
     std::unordered_map<const e::SparkPlan *,const NativeTaskInputBinding *> boundaries;
     for(const auto &input:inputs){

@@ -205,6 +205,7 @@ struct Built {
     std::string oracle;
     bool planning_heap_closed = false;
     bool local_order=false;
+    bool final_order=false;
 };
 Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative negative=Negative::None,int32_t upper=2,bool descending=true) {
     std::optional<Built> built;
@@ -357,7 +358,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         check(execution.query.stages.size()==size_t(gather?2:1) && execution.query.stages.back().tasks.size()==1,
             "LocalTable TopK changed Spark candidate/gather/final stages");
         const auto oracle="SELECT * FROM ("+sql+") t ORDER BY k "+(descending?"DESC NULLS LAST":"ASC NULLS FIRST")+",v ASC NULLS FIRST LIMIT "+std::to_string(upper-1)+" OFFSET 1";
-        built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},oracle,false});return;
+        built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},oracle,false,false,true});return;
     }
     if(negative==Negative::GlobalLimit || negative==Negative::GlobalOffset) {
         auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
@@ -668,7 +669,7 @@ void run(const Directory &directory,const fs::path &cli) {
         check(oracle.query("WITH e AS ("+built.oracle+"),a AS ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
             "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Worker restored LocalTable native collection differs from independent DuckDB row bag");
-        if(built.local_order) {
+        if(built.local_order || built.final_order) {
             d::DuckDB database(nullptr);d::Connection connection(database);
             const auto read=[&](const std::string &sql) {
                 auto result=connection.Query(sql);check(!result->HasError(),"local Sort ordered oracle query failed");
@@ -682,7 +683,7 @@ void run(const Directory &directory,const fs::path &cli) {
                 }
                 return rows;
             };
-            check(read(actual)==read(built.oracle),"LocalTable Sort changed order inside an actual source partition");
+            check(read(actual)==read(built.oracle),"LocalTable Sort/TopK changed its independently required result sequence");
         }
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
             ++selected;const auto stage=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
