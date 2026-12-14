@@ -8614,13 +8614,193 @@
         "modules/engine/duckdb/tests/null_propagation_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/null_propagation_test.cpp": "2789b33bfe12020cbaf01f1c4400de15edebf7d38363e3c20d6654f132bd18b6"
+        "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
       },
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "4cd9ba5c3afcba7da5bbcc60599a2d0189e4dc6c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_null_propagation/scalar_shapes",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::scalar_shapes",
+            "conclusion": "Scalar NULL/Coalesce/assertion/cast shapes with qualified native binding and retained failure boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/count_and_window",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::count_and_window",
+            "conclusion": "Count modes/DISTINCT/filter/result IDs, verified Count1/typed zero, Window specification safety and missing/bad factories.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/count_elimination_qualification",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::count_elimination_qualification",
+            "conclusion": "Volatile argument/filter exclusion across modes, retained FILTER qualification and throwable conversion refusal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/in_shapes",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::in_shapes",
+            "conclusion": "ANSI/default/legacy NULL-IN matrix, fresh Exists and empty/nonempty/correlated subquery structural boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/source_in_batch",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::source_in_batch",
+            "conclusion": "Actual composed IN rule executor convergence, NULL/empty modes and rebound singleton equality.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/window_and_subquery_qualification",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::window_and_subquery_qualification",
+            "conclusion": "Safe versus volatile/fallible Window specs and Count filter, held subquery metadata/legacy qualification; no backend Window/subquery execution proof.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/subquery_expression_error_qualification",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::subquery_expression_error_qualification",
+            "conclusion": "Direct/nested held-plan expression errors and safe nonlegacy existence rewrites; structural qualification only.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/null_probe_qualification",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::null_probe_qualification",
+            "conclusion": "Fallible/native volatile IN candidates, lazy NULL probe and fixed-point unreachable error semantics.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/scalar_elimination_qualification",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::scalar_elimination_qualification",
+            "conclusion": "NULL-first versus bad-first conversion errors, row/nonfoldable/volatile evaluation and unreachable fixed-point protection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_null_propagation/native_scalars",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::native_scalars",
+            "conclusion": "Native Project Tasks before/after rewrite match independent fixed complete scalar and legacy IN truth vectors, preserving duplicates/NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_null_propagation-native_scalars",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Compare both original/optimized scalar and IN outputs with fixed complete NULL/duplicate truth vectors.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_null_propagation/native_aggregates",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::native_aggregates",
+            "conclusion": "Before/after native grouped/global aggregates independently match SQL types/cardinality/multisets on empty/duplicate input, with DISTINCT4vs3 and real filter conversion errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_null_propagation-native_aggregates",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Pair every aggregate with independent SQL count semantics; reuse duplicate-aware typed multiset comparator for both native paths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation/runtime validation. Structural Window/subquery proofs and direct native aggregate fixture do not establish backend/analyzer acceptance.",
+        "fixture_reuse_recheck": "Existing owner/native engine/selector boundaries retained; assertion-only independent reference results added, no new deployment or lifecycle policy."
       }
     },
     {
@@ -8640,13 +8820,44 @@
         "modules/engine/duckdb/tests/null_propagation_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/null_propagation_test.cpp": "2789b33bfe12020cbaf01f1c4400de15edebf7d38363e3c20d6654f132bd18b6"
+        "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
       },
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "4cd9ba5c3afcba7da5bbcc60599a2d0189e4dc6c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_null_safe_operand_errors/null_safe_operand_errors",
+            "location": "modules/engine/duckdb/tests/null_propagation_test.cpp::null_safe_operand_errors",
+            "conclusion": "Both operand orders retain actual bad-string CONVERSION failure and original NULL-safe equality rule shape; explicit standalone CLI selector.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/null_propagation_test.cpp": "ed4a5bcb4170d511296b775b2fdec5235f666c9c24e3cdba62d9acd5d50bd8a2"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_null_safe_operand_errors-null_safe_operand_errors",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Require bad-string diagnostic in addition to native CONVERSION kind for both operand orders.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation/runtime validation. Structural Window/subquery proofs and direct native aggregate fixture do not establish backend/analyzer acceptance.",
+        "fixture_reuse_recheck": "Existing owner/native engine/selector boundaries retained; assertion-only independent reference results added, no new deployment or lifecycle policy."
       }
     },
     {
@@ -8751,13 +8962,100 @@
         "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "36b65816484224b5c315079b01c2a055be0c0e93d6138a50f3e476e954ade6b5"
+        "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "9d3df70af87d0e75afc276a45a1cefde6cd6d7410f6740606f33ae6c065d0990"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "4cd9ba5c3afcba7da5bbcc60599a2d0189e4dc6c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "9d3df70af87d0e75afc276a45a1cefde6cd6d7410f6740606f33ae6c065d0990"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_optimize_one_row_plan/sort_bounds_and_order",
+            "location": "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp::sort_bounds_and_order",
+            "conclusion": "Actual total/per-partition bounds and global/local/nested sort elimination through composed source rule batch; metadata source fixture.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "9d3df70af87d0e75afc276a45a1cefde6cd6d7410f6740606f33ae6c065d0990"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_optimize_one_row_plan/grouping_and_native_projection",
+            "location": "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp::grouping_and_native_projection",
+            "conclusion": "Group-only Aggregate-to-Project identity and native LocalRelation conversion for empty/value/NULL/computed expressions; grouping limits and legal fallback.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "9d3df70af87d0e75afc276a45a1cefde6cd6d7410f6740606f33ae6c065d0990"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_optimize_one_row_plan/distinct_copy_contracts",
+            "location": "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp::distinct_copy_contracts",
+            "conclusion": "Only DISTINCT flag removed under total bound across modes, retaining aggregate/filter/output/hint/grouping identity; composed source sorts.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "9d3df70af87d0e75afc276a45a1cefde6cd6d7410f6740606f33ae6c065d0990"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_optimize_one_row_plan/streaming_scope_and_reapply",
+            "location": "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp::streaming_scope_and_reapply",
+            "conclusion": "Streaming opt-in via existing cloned SQLConf scope, fresh source trees under policy changes and restored default behavior.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "9d3df70af87d0e75afc276a45a1cefde6cd6d7410f6740606f33ae6c065d0990"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_optimize_one_row_plan/main/root_retention",
+            "location": "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp::main/root_retention",
+            "conclusion": "Exported computed LocalRelation retained across heap collection, fixed INTEGER8 data/type/output-name oracle in surviving native database.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/optimize_one_row_plan_test.cpp": "9d3df70af87d0e75afc276a45a1cefde6cd6d7410f6740606f33ae6c065d0990"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, independent oracles, native comparator and root-retention assertion context; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_optimize_one_row_plan-main-root_retention",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check fixed INTEGER8 native data after GC instead of only row count/name.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete; no compilation/runtime validation. Structural Window/subquery proofs and direct native aggregate fixture do not establish backend/analyzer acceptance.",
+        "fixture_reuse_recheck": "Existing owner/native engine/selector boundaries retained; assertion-only independent reference results added, no new deployment or lifecycle policy."
       }
     },
     {
@@ -20315,17 +20613,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_null_propagation and catalyst_null_safe_operand_errors, then remaining pending entries.",
+      "Continue catalyst_optimize_in and catalyst_optimize_update_fields, then remaining pending entries.",
       "删除有证据的重复/闲置测试代码，保留独立语义与错误保障；保持入口/内部场景双计数。"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 273,
+    "pending": 270,
     "partial": 0,
-    "static_reviewed": 90,
+    "static_reviewed": 93,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 542
+    "distinct_reviewed_scenarios": 559
   }
 }

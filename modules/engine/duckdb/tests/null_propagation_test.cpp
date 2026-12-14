@@ -523,7 +523,8 @@ void null_safe_operand_errors(Fixture &f) {
         bool conversion_error = false;
         try { (void)f.compiler.evaluate_constant(comparison); }
         catch (const d::Exception &error) {
-            conversion_error = d::ErrorData(error).Type() == d::ExceptionType::CONVERSION;
+            conversion_error = d::ErrorData(error).Type() == d::ExceptionType::CONVERSION &&
+                std::string(error.what()).find("bad") != std::string::npos;
         }
         check(conversion_error, "native null-safe equality evaluates the fallible operand");
         const auto input = project(comparison, f.leaf);
@@ -632,14 +633,39 @@ auto execute_grouped(d::Connection &con,const e::PlanningBorrow<const c::Aggrega
     if(result->HasError()) result->ThrowError(); return result;
 }
 
+void same_rows(d::QueryResult &actual,d::QueryResult &expected){
+    actual.Complete();expected.Complete();if(actual.HasError())actual.ThrowError();if(expected.HasError())expected.ThrowError();
+    check(actual.RowCount()==expected.RowCount()&&actual.ColumnCount()==expected.ColumnCount(),"native aggregate cardinality matches independent SQL");
+    check(actual.GetTypes()==expected.GetTypes(),"native aggregate output types match independent SQL");
+    std::vector<bool> matched(expected.RowCount(),false);
+    for(size_t row=0;row<actual.RowCount();++row){
+        bool found=false;
+        for(size_t candidate=0;candidate<expected.RowCount();++candidate){
+            if(matched[candidate])continue;
+            bool equal=true;
+            for(size_t col=0;col<actual.ColumnCount();++col)
+                equal=equal&&d::Value::NotDistinctFrom(actual.Collection().GetValue(col,row),expected.Collection().GetValue(col,candidate));
+            if(equal){matched[candidate]=true;found=true;break;}
+        }
+        check(found,"native aggregate result multiset matches independent SQL");
+    }
+}
 void native_scalars(Fixture &f){
     auto rule=f.rule();const Rows rows{{d::Value(d::LogicalType::INTEGER),1},{2,3},{2,3},{4,5}};
-    std::vector<Expr> expressions{planning_node<c::IsNull>(f.b),planning_node<c::IsNotNull>(f.b),planning_node<c::Coalesce>(c::Expression::Children{null(),f.a,null(),f.b,number(8)}),
-        f.compiler.bind_equality(planning_node<c::EqualNullSafe>(null(),f.a)),f.compiler.bind_comparison(planning_node<c::GreaterThan>(f.a,null())),planning_node<c::Not>(literal(d::Value(d::LogicalType::BOOLEAN)))};
-    for(const auto &expression:expressions){auto original=project(expression,f.leaf);auto result=rule->apply(original);check(execute_branch(f,original,f.leaf,rows)==execute_branch(f,result,f.leaf,rows),"NullPropagation changed complete native scalar Task NULL/duplicate values");}
+    const std::vector<std::pair<Expr,std::vector<std::string>>> cases{
+        {planning_node<c::IsNull>(f.b),{"false","false","false","false"}},
+        {planning_node<c::IsNotNull>(f.b),{"true","true","true","true"}},
+        {planning_node<c::Coalesce>(c::Expression::Children{null(),f.a,null(),f.b,number(8)}),{"1","2","2","4"}},
+        {f.compiler.bind_equality(planning_node<c::EqualNullSafe>(null(),f.a)),{"true","false","false","false"}},
+        {f.compiler.bind_comparison(planning_node<c::GreaterThan>(f.a,null())),{"NULL","NULL","NULL","NULL"}},
+        {planning_node<c::Not>(literal(d::Value(d::LogicalType::BOOLEAN))),{"NULL","NULL","NULL","NULL"}}};
+    for(const auto &entry:cases){auto original=project(entry.first,f.leaf);auto result=rule->apply(original);
+        check(execute_branch(f,original,f.leaf,rows)==entry.second&&execute_branch(f,result,f.leaf,rows)==entry.second,
+            "native scalar Tasks match fixed NULL/duplicate values independently of rewriting");}
     for(bool legacy:{false,true}){c::NullPropagation::Options options;options.legacy_null_in_empty_behavior=legacy;for(bool empty:{false,true}){
         auto in=f.compiler.bind_in(planning_node<c::In>(null(),empty?c::Expression::Children{}:c::Expression::Children{f.a},legacy));auto original=project(in,f.leaf);
-        check(execute_branch(f,original,f.leaf,rows)==execute_branch(f,f.rule(options)->apply(original),f.leaf,rows),"native IN NULL/empty legacy values differ");}}
+        const std::vector<std::string> expected(rows.size(),empty&&!legacy?"false":"NULL");
+        check(execute_branch(f,original,f.leaf,rows)==expected&&execute_branch(f,f.rule(options)->apply(original),f.leaf,rows)==expected,"native IN Tasks match fixed NULL/empty legacy truth values");}}
 }
 void native_aggregates(Fixture &f){
     auto g=attr("g"),v=attr("v",false);auto leaf=planning_node<c::LocalRelation>(Attrs{g,v});
@@ -653,29 +679,21 @@ void native_aggregates(Fixture &f){
     const auto retained_filter = lemo::bind_native_count(f.connection, v)->to_aggregate_expression(false, volatile_nonnull);
     // These direct native plans deliberately bypass analyzer rejection; they
     // verify standalone rule qualification, not default SQL acceptance.
-    std::vector<Expr> counts{count_null, count_value, star, volatile_argument, volatile_filter, retained_filter};
+    std::vector<std::pair<Expr,std::string>> counts{{count_null,"count(NULL::INTEGER)"},{count_value,"count(v)"},
+        {star,"count(*)"},{volatile_argument,"count(*)"},{volatile_filter,"count(NULL::INTEGER)"},{retained_filter,"count(NULL::INTEGER)"}};
     for (bool distinct : {false, true})
-        counts.push_back(lemo::bind_native_count(f.connection, null())->to_aggregate_expression(distinct, safe_filter));
-    counts.push_back(lemo::bind_native_count(f.connection, v)->to_aggregate_expression(true));
-    for(bool grouped:{false,true})for(const auto &count:counts){
+        counts.push_back({lemo::bind_native_count(f.connection, null())->to_aggregate_expression(distinct, safe_filter),"count(NULL::INTEGER)"});
+    counts.push_back({lemo::bind_native_count(f.connection, v)->to_aggregate_expression(true),"count(DISTINCT v)"});
+    for(bool grouped:{false,true})for(const auto &entry:counts){
+        const auto &count=entry.first;
         c::Aggregate::AggregateList outputs;if(grouped)outputs.push_back(g);outputs.push_back(planning_node<c::Alias>(count,"n"));
         auto original=planning_node<c::Aggregate>(grouped?c::Expression::Children{g}:c::Expression::Children{},outputs,leaf);
         auto optimized=planning_cast<const c::Aggregate>(f.rule()->apply(original));
         for(bool empty:{false,true}){auto input=std::string("SELECT * FROM (VALUES (0::INTEGER,1::INTEGER),(0,2),(1,3),(1,3)) t(g,v)")+(empty?" WHERE false":"");
-            auto before=execute_grouped(f.connection,original,input),after=execute_grouped(f.connection,optimized,input);check(before->RowCount()==after->RowCount()&&before->ColumnCount()==after->ColumnCount(),"native aggregate NULL rewrite changed cardinality on empty/nonempty input");
-            check(before->GetTypes()==after->GetTypes(),"native aggregate rewrite changed output types");
-            std::vector<bool> matched(after->RowCount(),false);
-            for(size_t row=0;row<before->RowCount();++row){
-                bool found=false;
-                for(size_t candidate=0;candidate<after->RowCount();++candidate){
-                    if(matched[candidate])continue;
-                    bool equal=true;
-                    for(size_t col=0;col<before->ColumnCount();++col)
-                        equal=equal&&d::Value::NotDistinctFrom(before->Collection().GetValue(col,row),after->Collection().GetValue(col,candidate));
-                    if(equal){matched[candidate]=true;found=true;break;}
-                }
-                check(found,"native aggregate NULL rewrite changed result multiset");
-            }
+            auto before=execute_grouped(f.connection,original,input),after=execute_grouped(f.connection,optimized,input);
+            auto reference=f.connection.Query("SELECT "+std::string(grouped?"g, ":"")+entry.second+
+                " AS n FROM ("+input+") t"+(grouped?" GROUP BY g":""));
+            same_rows(*before,*reference);same_rows(*after,*reference);
         }
     }
     // This nonconstant duplicate input distinguishes DISTINCT from ordinary COUNT.
