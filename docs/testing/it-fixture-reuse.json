@@ -9846,13 +9846,191 @@
         "modules/engine/duckdb/tests/round_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/round_test.cpp": "6dfb41ec46bd42bd186d6143bb8c9f8ce9199a1fdc4ce4df51eed50ea5fa97d5"
+        "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "8ff90e5b270a9cdcc587ecd4cb1aff40237e68a0",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_round/matrix",
+            "location": "modules/engine/duckdb/tests/round_test.cpp::matrix",
+            "conclusion": "Round/BRound integer/float/decimal domains, scales -6..6/extreme, carry/overflow, NULL/duplicates and empty native Tasks match typed independent SQL including floating zero signs.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_round-matrix",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace formatted-string result comparison with independent typed native SQL vectors, including NULL and floating zero signs.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ],
+            "simplifications": [
+              {
+                "id": "catalyst_round-unused-factorial",
+                "state": "implemented_static_reviewed",
+                "removed": "Unused local factorial binder helper with no callers.",
+                "retained_coverage": "All Round/BRound/cache/precision/error/lifetime cases retained; no factorial scenario registered in this entry.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_round/null_scale",
+            "location": "modules/engine/duckdb/tests/round_test.cpp::null_scale",
+            "conclusion": "Independent SQL supplies exact result type and NULL while native Task value child contains a throwing conversion that must be skipped.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_round-null_scale",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check SQL-derived exact typed NULL while the complete Task must skip the failing value child.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_round/contracts",
+            "location": "modules/engine/duckdb/tests/round_test.cpp::contracts",
+            "conclusion": "Prebinding/binding metadata, fixed tie/composite-scale/child values, stale scale, nonfoldable scale and ANSI/legacy native overflow qualification.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_round-contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check both composite/normalized scales against fixed typed DOUBLE 1 and nested tie result against fixed typed 3/2.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_round/cached_scale",
+            "location": "modules/engine/duckdb/tests/round_test.cpp::cached_scale",
+            "conclusion": "Real registered cast proves scale evaluated once across repeated compilation/Task restore; each Task output independently matches SQL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_round-cached_scale",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Retain native scale invocation count while checking both Task outputs against independent SQL.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_round/native_precision_state",
+            "location": "modules/engine/duckdb/tests/round_test.cpp::native_precision_state",
+            "conclusion": "Direct round/round_even/trunc Decimal precision values and types match independent SQL before and through three native snapshot/restore passes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_round-native_precision_state",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace pre-serialization actual-as-expected with independent typed SQL before/after each restore.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_round/metadata_and_folding",
+            "location": "modules/engine/duckdb/tests/round_test.cpp::metadata_and_folding",
+            "conclusion": "Origin/tags/context/provider/kind/ANSI facts and folded cached-scale signature; both Task paths match fixed DOUBLE 1, native NULL Decimal precision retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_round-metadata_and_folding",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check original and folded Task outputs separately against fixed DOUBLE 1.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_round/restoration",
+            "location": "modules/engine/duckdb/tests/round_test.cpp::restoration",
+            "conclusion": "New instance evaluates producer-frozen Round/BRound against independent SQL expected including Decimal carry width; IEEE mismatch/rebind and dialect rejection retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/round_test.cpp": "7b2e683530c923dfccdbeffe407f6af10a55dbc1eec1935a3007bb2ec008eba7"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_round-restoration",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Derive expected from independent SQL instead of evaluating the same frozen production descriptor.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch diff independently reviewed; no compilation/runtime validation. Native direct/expression/Task evidence does not establish product frontend or physical multi-machine coverage; Stack generator execution explicitly unsupported by fixture.",
+        "fixture_reuse_recheck": "Original owner/engine/native-service/case isolation, producer/consumer collection and fault/cast/config scopes retained; assertion-only strengthening plus unused helper removal."
       }
     },
     {
@@ -10351,8 +10529,72 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "8ff90e5b270a9cdcc587ecd4cb1aff40237e68a0",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/stack_type_coercion_test.cpp": "ab345465d1455c5ed0092aee7f32ee3f8f7795341fee276fbd35ad2ff30110b0"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_stack_type_coercion/source_cases_and_generate",
+            "location": "modules/engine/duckdb/tests/stack_type_coercion_test.cpp::source_cases_and_generate",
+            "conclusion": "Exact SQLNULL column typing and native row facts across nine cases, original control/child/output identity and tags, once-only binding/fixed point, real ResolveGenerate schema handoff; native generator execution explicitly rejected.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/stack_type_coercion_test.cpp": "ab345465d1455c5ed0092aee7f32ee3f8f7795341fee276fbd35ad2ff30110b0"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_stack_type_coercion/lazy_guards_and_errors",
+            "location": "modules/engine/duckdb/tests/stack_type_coercion_test.cpp::lazy_guards_and_errors",
+            "conclusion": "No-match/typed/aliased/nonliteral NULL lazy guards, invalid row controls, unresolved/analyzed plans, native binder rejection/prebound control and INT_MAX metadata-only behavior.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/stack_type_coercion_test.cpp": "ab345465d1455c5ed0092aee7f32ee3f8f7795341fee276fbd35ad2ff30110b0"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_stack_type_coercion/annotations_and_lifetime",
+            "location": "modules/engine/duckdb/tests/stack_type_coercion_test.cpp::annotations_and_lifetime",
+            "conclusion": "Typed complex NULL inherits fixed field annotations and executes natively; escaped transform retains helper.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/stack_type_coercion_test.cpp": "ab345465d1455c5ed0092aee7f32ee3f8f7795341fee276fbd35ad2ff30110b0"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_stack_type_coercion/producer_lifetime",
+            "location": "modules/engine/duckdb/tests/stack_type_coercion_test.cpp::producer_lifetime",
+            "conclusion": "Exported Stack description releases producer connection after collection and retains typed NULL/native row facts on a new engine; no generated-row execution claim.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/stack_type_coercion_test.cpp": "ab345465d1455c5ed0092aee7f32ee3f8f7795341fee276fbd35ad2ff30110b0"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch diff independently reviewed; no compilation/runtime validation. Native direct/expression/Task evidence does not establish product frontend or physical multi-machine coverage; Stack generator execution explicitly unsupported by fixture.",
+        "fixture_reuse_recheck": "Original owner/engine/native-service/case isolation, producer/consumer collection and fault/cast/config scopes retained; assertion-only strengthening plus unused helper removal."
       }
     },
     {
@@ -10401,13 +10643,114 @@
         "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "652bdb059e451ed2bada51e8b3ca8aac54ef5461777060d39d7a92d6c5f3414b"
+        "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "8ff90e5b270a9cdcc587ecd4cb1aff40237e68a0",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_string_literal_type_coercion/mechanisms",
+            "location": "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp::mechanisms",
+            "conclusion": "Real eager day cast/evaluation order and structured rules preserve native DATE result/tag/alias identity; foldable nonliteral string now checks INTEGER 3 and independent complete date; no-match and service rejection boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_string_literal_type_coercion-mechanisms",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace nonliteral foldable-string shape-only assertion with exact INTEGER day 3 and complete independent native date result.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_string_literal_type_coercion/native_errors_and_composition",
+            "location": "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp::native_errors_and_composition",
+            "conclusion": "Native day conversion structured condition/SQL state/cause, overflow/fraction policy, date-start rule composition and lazy start preservation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_literal_type_coercion/original_native_exception_objects",
+            "location": "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp::original_native_exception_objects",
+            "conclusion": "Captured direct ConversionException and ErrorData-rethrown Exception retain exact original exception_ptr/object/type.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_literal_type_coercion/unreviewed_native_errors_are_rejected",
+            "location": "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp::unreviewed_native_errors_are_rejected",
+            "conclusion": "Derived graph-carrying/nested native exceptions and other categories propagate original objects without certification/slicing.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_literal_type_coercion/retained_conversion_causes",
+            "location": "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp::main/verify_conversion_cause",
+            "conclusion": "Main holds conversion causes across owner frames/collection and verifies exact record/object/type/message/extraInfo identities before release.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_string_literal_type_coercion/retained_producer_lifetime",
+            "location": "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp::retained_producer_lifetime",
+            "conclusion": "Eager converted DATE plan releases producer connection after collection and evaluates fixed independent March 1 date in new engine.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp": "1e382d18b56eeb4a64b9e686a44075dff97fd9bddbd72887834f064577706c11"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch diff independently reviewed; no compilation/runtime validation. Native direct/expression/Task evidence does not establish product frontend or physical multi-machine coverage; Stack generator execution explicitly unsupported by fixture.",
+        "fixture_reuse_recheck": "Original owner/engine/native-service/case isolation, producer/consumer collection and fault/cast/config scopes retained; assertion-only strengthening plus unused helper removal."
       }
     },
     {
@@ -10744,13 +11087,128 @@
         "modules/engine/duckdb/tests/transform_values_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/transform_values_test.cpp": "695d29130008370a88385f62d1857f41f82c09b50c0f513e068d03930b3ad55b"
+        "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "8ff90e5b270a9cdcc587ecd4cb1aff40237e68a0",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_transform_values/node_contracts",
+            "location": "modules/engine/duckdb/tests/transform_values_test.cpp::node_contracts",
+            "conclusion": "Concrete HOF MAP key/value annotated types/nullability, binder shape/Origin/tags, identity/canonicalization, child copy and malformed input diagnostics.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_transform_values/source_examples",
+            "location": "modules/engine/duckdb/tests/transform_values_test.cpp::source_examples",
+            "conclusion": "Independent fixed/SQL MAP outputs for arithmetic/key/string/value-type changes, preserved key order, NULL entries/parent, empty maps and whole serialized Tasks.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_transform_values/resolution_and_rejections",
+            "location": "modules/engine/duckdb/tests/transform_values_test.cpp::resolution_and_rejections",
+            "conclusion": "Actual name resolver and lexical identity/type/arity/duplicate failure qualification; same compiler executes fixed complete key-ordered nullable MAP after rejected shapes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_transform_values-resolution_and_rejections",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Execute the expression produced by the same compiler after malformed lexical compilations and compare fixed complete MAP including key order and NULL.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_transform_values/nested_scopes",
+            "location": "modules/engine/duckdb/tests/transform_values_test.cpp::nested_scopes",
+            "conclusion": "Nested array/map captures and shadowing, repeated root capture, dialect/index adaptation and differing key/value widths match complete fixed values.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_transform_values/selected_batches",
+            "location": "modules/engine/duckdb/tests/transform_values_test.cpp::selected_batches",
+            "conclusion": "Selected duplicate rows, NULL/empty maps and 5000 descending keys across vector batches/native Task serde retain fixed values and explicit key order.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_transform_values/restore_lifetime",
+            "location": "modules/engine/duckdb/tests/transform_values_test.cpp::restore_lifetime",
+            "conclusion": "Native MAP lambda/capture snapshot survives producer graph/engine destruction and returns fixed values; dialect mismatch and fresh compile separated.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_transform_values/once_and_errors",
+            "location": "modules/engine/duckdb/tests/transform_values_test.cpp::once_and_errors",
+            "conclusion": "Real volatile/fallible native probes prove argument once/row, body once/entry including NULL, skipped NULL/empty maps, exact failure propagation and invocation counts in expression and Task paths.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/transform_values_test.cpp": "f78e853e4e355a787461a84ab46f7bd8aea29c2bde21575f3c46c014c7475783"
+              },
+              "scope": "Complete batch diff and necessary native oracle/compiler consumers; unchanged scenario matrices and Stack entry statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch diff independently reviewed; no compilation/runtime validation. Native direct/expression/Task evidence does not establish product frontend or physical multi-machine coverage; Stack generator execution explicitly unsupported by fixture.",
+        "fixture_reuse_recheck": "Original owner/engine/native-service/case isolation, producer/consumer collection and fault/cast/config scopes retained; assertion-only strengthening plus unused helper removal."
       }
     },
     {
@@ -21850,17 +22308,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue pending round/transform_values and related native expression IT entries in complete batches.",
+      "Continue remaining native expression/type-coercion IT entries in complete batches.",
       "Delete demonstrably redundant/dead coverage only; retain independent semantics and error/lifetime boundaries; report entry and internal group counts."
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 260,
+    "pending": 256,
     "partial": 0,
-    "static_reviewed": 103,
+    "static_reviewed": 107,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 600
+    "distinct_reviewed_scenarios": 624
   }
 }

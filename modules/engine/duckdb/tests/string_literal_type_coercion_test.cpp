@@ -110,7 +110,10 @@ void mechanisms() {
     }
     auto folded = compiler.bind_cast(planning_node<Cast>(literal(d::Value::INTEGER(3)), d::LogicalType::VARCHAR));
     auto folded_out = helper->apply(planning_node<DateAdd>(start, folded));
-    check(dynamic_cast<const Literal *>(folded_out->children()[1].operator->()), "all foldable strings qualify, not only Literal nodes");
+    const auto folded_day=planning_cast<const Literal>(folded_out->children()[1]);
+    check(folded_day&&folded_day->value()==d::Value::INTEGER(3)&&
+          compiler.evaluate_constant(folded_out)==sql(connection,"SELECT DATE '2024-02-28'+3::INTEGER"),
+          "foldable nonliteral string becomes exact INTEGER day and matches independent complete date result");
     auto column = planning_node<AttributeReference>("days", d::LogicalType::VARCHAR);
     E nonfoldable = planning_node<DateAdd>(start, column); events->clear();
     check(helper->apply(nonfoldable) == nonfoldable && events->values().empty(), "nonfoldable string does not bind or evaluate");
