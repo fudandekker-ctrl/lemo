@@ -6640,7 +6640,7 @@ void replace_data_source_contracts() {
         full->expressions().size() == 2 && full->expressions()[0] == condition && full->expressions()[1] == filter &&
         full->references() == query->output_set() && access.same_identity(full->store_analyzed_query(), full),
         "ReplaceData keeps seven fields, two ordered expressions, query references, false by-name and no V1 fallback");
-    check(full->operation() == provider && full->operation() == provider && full->output_resolved() && full->resolved(),
+    check(full->operation() == provider && full->output_resolved() && full->resolved(),
         "operation-table metadata and row schema resolve while UPDATE relaxes unpreserved metadata nullability");
     const auto query2 = make<c::LocalRelation>(Attrs{operation_attr});
     const auto moved = cast<const c::ReplaceData>(full->with_new_query(query2));
@@ -6656,7 +6656,9 @@ void replace_data_source_contracts() {
         mapped->condition() == filter && *mapped->group_filter_condition() == condition && mapped->query() == query && mapped->write() == write,
         "query/table/write/expression copy paths retain all untouched ReplaceData fields");
     const auto cte = cast<const c::ReplaceData>(full->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->original_table() == original && cte->group_filter_condition() == full->group_filter_condition(), "ReplaceData CTE wraps query only");
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table &&
+        cte->original_table() == original && cte->group_filter_condition() == full->group_filter_condition(), "ReplaceData CTE retains the exact query and empty definitions");
     const c::TreeNodeTag<std::string> tag{"replace-clone"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->clone()->analyzed(), "unanalysed ReplaceData clone stays unanalysed");
     full->set_analyzed();
@@ -6824,12 +6826,25 @@ void rewrite_update_delta_contracts() {
             check(expand && delta->projections().row_id_projection.col_ordinals == std::vector<int32_t>{1},
                 "split UPDATE uses the input ID for deletes");
             const auto outputs = expand->projections();
-            check(outputs[0][1] == id && cast<const c::Literal>(outputs[0][2])->value().IsNull() &&
-                outputs[1][1] == new_id && !delta->row_projection_schema()->fields[1].nullable,
+            check(outputs.size() == 2 && outputs[0].size() == 3 && outputs[1].size() == 3,
+                "split UPDATE emits exactly one delete and one reinsert row");
+            check(cast<const c::Literal>(outputs[0][0])->value().GetValue<int32_t>() == 1 &&
+                outputs[0][1] == id && cast<const c::Literal>(outputs[0][2])->value().IsNull() &&
+                outputs[0][2]->data_type() == d::LogicalType::INTEGER &&
+                cast<const c::Literal>(outputs[1][0])->value().GetValue<int32_t>() == 4 &&
+                outputs[1][1] == new_id && outputs[1][2] == row && !delta->row_projection_schema()->fields[1].nullable,
                 "split UPDATE only nullifies the non-ID row column in the delete output");
         } else {
-            check(delta->projections().row_id_projection.col_ordinals == std::vector<int32_t>{3},
+            const auto project = cast<const c::Project>(delta->query());
+            check(project && project->project_list().size() == 4 &&
+                delta->projections().row_id_projection.col_ordinals == std::vector<int32_t>{3},
                 "direct UPDATE projects the original ID separately from the new value");
+            const auto expressions = project->project_list();
+            check(cast<const c::Literal>(cast<const c::Alias>(expressions[0])->child())->value().GetValue<int32_t>() == 2 &&
+                cast<const c::Alias>(expressions[1])->child() == new_id &&
+                cast<const c::Alias>(expressions[2])->child() == row &&
+                cast<const c::Alias>(expressions[3])->child() == id,
+                "direct UPDATE preserves the operation marker, new values and original row ID in order");
         }
     }
 }
@@ -6883,7 +6898,9 @@ void write_delta_source_contracts() {
         mapped->condition() == other_condition && mapped->query() == query && mapped->original_table() == original && mapped->write() == write,
         "query/table/write/expression replacement retains untouched six-field Product metadata");
     const auto cte = cast<const c::WriteDelta>(full->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->original_table() == original && cte->write() == write, "delta CTE wraps query only");
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table &&
+        cte->original_table() == original && cte->write() == write, "delta CTE retains the exact query and empty definitions");
     const c::TreeNodeTag<std::string> tag{"delta-clone"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->clone()->analyzed(), "unanalysed WriteDelta clone stays unanalysed"); full->set_analyzed();
     const auto clone = cast<const c::WriteDelta>(full->clone());
