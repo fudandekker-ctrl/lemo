@@ -199,7 +199,7 @@ pytest 随本次报告保存 JUnit XML。执行期间保留选集与结果检查
 
 Iceberg 普通 SQL DDL 中已逐项核查的 CREATE 与 ADD COLUMN 准入拒绝场景使用本轮 pytest session 拥有的共享环境，准入清单见 [iceberg_shared_cases.py](../../scripts/iceberg_shared_cases.py)，本地、模拟 HDFS 与真实 HDFS 按不同环境配置隔离。事务拒绝场景显式回滚；并发发布、崩溃与恢复场景保持独立，继承和权限只接纳下述明确复位的白名单。共享组沿原 PostgreSQL、Master、Worker 和 Metadata 入口启动，调用原拒绝断言；每个 case 使用新 PG 连接，前后核对 PG 对象、Catalog 表及 operation 基线，并确认读取作用域排空、服务存活和故障开关复位。单独选择一个 case 也会自行准备环境，不依赖其他 case 的执行顺序。
 
-Iceberg 分区静态/类型裁剪、多字段分区布局/拒绝/裁剪、分区键操作，以及 COW 准入、绑定、显式事务拒绝和零行写入的受审 case 也使用同一共享宿主。逐项清单与准备分组见 `SHARED_ICEBERG_READ_GROUPS`；本地/模拟 HDFS/真实 HDFS、扩展路径与完整启动参数仍分别隔离。只有准备过程完全相同的类型组合并组，带额外数据准备的 BIGINT、day instants 等保留各自基线。建表、种子写入和原准备断言只执行一次，执行路径调用原 case 断言；每项新 PG 连接，分别检查 Master 查询、Worker 容量/身份及活动读取租约排空。日志断言仍从真实服务日志的本次偏移读取，逐 case 证据另存独立目录。
+Iceberg 分区静态/类型裁剪、多字段分区布局/拒绝/裁剪、分区键操作，以及 COW 准入、绑定、显式事务拒绝和零行写入的受审 case 也使用同一共享宿主。逐项清单与准备分组见 `SHARED_ICEBERG_READ_GROUPS`；本地/模拟 HDFS/真实 HDFS、扩展路径与完整启动参数仍分别隔离。只有准备过程完全相同的类型组合并组，带额外数据准备的 BIGINT、day instants 等保留各自基线。建表、种子写入和原准备断言只执行一次，执行路径调用原 case 断言；每项新 PG 连接，分别检查 Master 查询、Worker 容量/身份及活动读取租约排空。日志断言仍从真实服务日志的本次偏移读取，逐 case 证据另存独立目录。 本地 `pg_iceberg_master_scan_typed_partitions` 将相同种子的多字段布局与裁剪 case 连续注册，避免在 `day_region` 与 `three_text` 之间往返启动；仍保留全部具名 case 及单项独立执行能力。
 
 普通 Iceberg 读取中的 EXPLAIN 准入、越界裁剪、命中读取与事务内写入拒绝也通过上述宿主执行，独立路径与共享路径调用相同断言。EXPLAIN 保留空表种子，另外三项共用一次真实追加后的固定种子；三种存储拓扑各自隔离。空表组当前每种拓扑只有一项，不据接入共享宿主宣称减少启动次数；已追加种子组可在同一入口内复用；按既有执行顺序遇到独立场景仍关闭宿主，之后需要重新准备，不为复用重排测试。每项使用新连接，事务拒绝显式回滚，越界裁剪仍检查实际扫描文件数；普通真实 HDFS 保留 Metadata 的合法 IO，Master 原生读取组的禁止 Metadata WebHDFS 断言仍只适用于对应配置。真实追加及重启恢复场景保持独立，运行安全性与耗时收益尚待实际验证。
 

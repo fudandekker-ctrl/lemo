@@ -260,9 +260,10 @@ macro(lemo_register_storage_tests_part_087)
       multi_partition_invalid_spec_missing_field multi_partition_invalid_spec_trailing_comma multi_partition_invalid_spec_unsupported_month multi_partition_invalid_spec_unclosed_transform
       multi_partition_invalid_spec_missing_argument multi_partition_invalid_spec_extra_argument multi_partition_invalid_spec_missing_separator multi_partition_invalid_spec_quoted_case_mismatch
       multi_partition_invalid_day_date_single multi_partition_invalid_day_date_multi multi_partition_invalid_day_bigint_single multi_partition_invalid_day_bigint_multi
-      multi_partition_invalid_day_text_single multi_partition_invalid_day_text_multi multi_partition_layout_day_region multi_partition_layout_three_text
+      multi_partition_invalid_day_text_single multi_partition_invalid_day_text_multi multi_partition_layout_day_region
       multi_partition_pruning_day_range multi_partition_pruning_region multi_partition_pruning_day_and_region multi_partition_pruning_null_pair
-      multi_partition_pruning_disjunction multi_partition_pruning_suffix
+      multi_partition_pruning_disjunction
+      multi_partition_layout_three_text multi_partition_pruning_suffix
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --master-scan "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_iceberg_master_scan_typed_partitions PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_iceberg_master_scan_join_pruning --cases
