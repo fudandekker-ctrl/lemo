@@ -9604,8 +9604,145 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "bb1cbf45b",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp": "77666e61dca0f96448b0508ac38e7c5346e9d4e738f724396cfb16e552563ce2"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_pull_out_nondeterministic/N01",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Nondeterministic structural/semantic identity and nonfoldability.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N02",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Filter/Project no-op identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N03",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Sort shape/tag/global/slot/fixed point; independently verify original a,b sequence and extracted random expression.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N04",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Aggregate hint/output identity, reuse and integrity validation; child expressions partially asserted.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N05",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Repeated roots merged and copied attributes; replacement coverage partial.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N06",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Named identity retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N07",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Deterministic UDF no-op and volatile extraction shape.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N08",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Unresolved/output-changing skips, partial function behavior and child traversal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N09",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Held subquery traversal boundaries; redundant checks retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N10",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "CollectMetrics exception.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N11",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Resolved UDTF no-op.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N12",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::rule_contracts",
+            "conclusion": "Analyzed scope skipped.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          },
+          {
+            "id": "catalyst_pull_out_nondeterministic/N13",
+            "location": "modules/query/catalyst/tests/pull_out_nondeterministic_test.cpp::main",
+            "conclusion": "Native random binding facts, not random execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_nondeterministic"
+            }
+          }
+        ],
+        "remaining": "Static source audit only; no runtime proof. Internal groups lack independent selectable case IDs; Aggregate/repeated-root/UDF shape assertions remain partial and null-plan rejection is uncovered. Native random only verifies binding facts. Upstream internals not inspected. Historical fixture hash retained; correctness hash identifies current source."
       }
     },
     {
@@ -9630,8 +9767,135 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "bb1cbf45b",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp": "728523174fdb0cd5a5becda1f9caac830ec6d45037e01a0be86f0296d2397571"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_push_extra_predicate_join/extraction_scope_boolean",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "AND/OR necessary condition, identity scope, NOT and reference-free leaves.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/native_throwable_probe",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Real CAST predicate native probe; both SQL paths error, concrete error nature remains unchecked.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/join_side_eligibility",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Nine join types eligible sides/exclusions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/join_preservation_and_tag",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "ON/type/hint, processed semantic tag, repeated apply and invalidation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/rule_non_applicable_and_traversal",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "No ON, conjuncts, incomplete OR and nonjoin host traversal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/optimizer_batch_composition",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Actual two-rule fixed point and exact order.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/optimizer_rule_exclusion",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Scoped optional rule exclusion retains legal plan.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/native_inner_complete_bag",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Both paths independently match exact five rows with duplicates.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/native_left_outer_complete_bag",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Fixed full bag includes unmatched NULL left row and duplicates.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/native_right_outer_complete_bag",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Fixed full bag includes unmatched NULL/right0 and duplicates.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/native_left_semi_complete_bag",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Exact three-row left bag retains duplicates.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          },
+          {
+            "id": "catalyst_push_extra_predicate_join/native_left_anti_complete_bag",
+            "location": "modules/query/catalyst/tests/push_extra_predicate_join_test.cpp::extraction_and_native_probe",
+            "conclusion": "Exact two-row bag includes NULL and unmatched zero.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_extra_join"
+            }
+          }
+        ],
+        "remaining": "Static source audit only; no runtime proof. Internal groups lack independent selectable case IDs. Join rows use string NULL and lack explicit type assertions; throwable probe checks HasError only, without concrete conversion-error verification. Upstream internals not inspected. Historical fixture hash retained; correctness hash identifies current source."
       }
     },
     {
@@ -9658,8 +9922,75 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "bb1cbf45b",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp": "7e5996691605ac44e939c144c8efe6be408d669f71f1b86136f0abb9d7e3dd99"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_push_foldable_into_branches/source_shapes",
+            "location": "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp::source_shapes",
+            "conclusion": "Manual If/CaseWhen unary/binary structure, operand order, typed missing ELSE and nonmovement gates.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_foldable"
+            }
+          },
+          {
+            "id": "catalyst_push_foldable_into_branches/native_right_branch_error_domain",
+            "location": "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp::native_right_branch_error_domain",
+            "conclusion": "Native NULL ordinary/null-safe error reachability; conversion type required.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_foldable"
+            }
+          },
+          {
+            "id": "catalyst_push_foldable_into_branches/native_results_matrix",
+            "location": "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp::native_results_and_original_batch",
+            "conclusion": "31 ordinary expressions across 27 inputs; typed scalar equivalence; exceptions now compare ErrorData categories. No independent ordinary semantic result oracle.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_foldable"
+            }
+          },
+          {
+            "id": "catalyst_push_foldable_into_branches/fixed_point",
+            "location": "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp::native_results_and_original_batch",
+            "conclusion": "Actual batch fixed FALSE result, missing ELSE and failed-fold preservation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_foldable"
+            }
+          },
+          {
+            "id": "catalyst_push_foldable_into_branches/optional_exclusion",
+            "location": "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp::native_results_and_original_batch",
+            "conclusion": "Scoped SQLConf preserves excluded rule expression.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_foldable"
+            }
+          },
+          {
+            "id": "catalyst_push_foldable_into_branches/retained_callback",
+            "location": "modules/query/catalyst/tests/push_foldable_into_branches_test.cpp::main",
+            "conclusion": "GC/root retains native callback; fixed INTEGER2 result.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_foldable"
+            }
+          }
+        ],
+        "remaining": "Static source audit only; no runtime proof. Internal groups lack independent selectable case IDs; nested shape assertions remain partial. Ordinary results use before/after equivalence without independent semantic oracle; error matrix compares categories but does not independently fix all expected categories. Upstream internals not inspected. Historical fixture hash retained; correctness hash identifies current source."
       }
     },
     {
@@ -23755,10 +24086,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 245,
+    "pending": 242,
     "partial": 0,
-    "static_reviewed": 118,
+    "static_reviewed": 121,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 758
+    "distinct_reviewed_scenarios": 789
   }
 }
