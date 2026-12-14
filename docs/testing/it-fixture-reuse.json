@@ -4265,14 +4265,14 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
       },
       "admission_sha256": null,
       "correctness_review": {
         "state": "partial",
         "baseline": "e27738d78132e7c860c52990af6445fa8490c7b0",
         "source_sha256": {
-          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
+          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
         },
         "method": "static_only_no_build_or_tests",
         "scenarios": [
@@ -4483,9 +4483,93 @@
               "reviewer": "/root/review_three_it",
               "source_sha256": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
             }
+          },
+          {
+            "id": "metadata_runtime/sql-create",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::sql-create_contract",
+            "conclusion": "prepare不发布、冲突、重启abort/replay、commit完整schema和固定table身份、多列分区顺序/transform。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-SQL-CREATE-COMPLETE-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "prepare不发布、冲突、重启abort/replay、commit完整schema和固定table身份、多列分区顺序/transform。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/full-overwrite",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::full-overwrite_contract",
+            "conclusion": "选定文件完整路径对比、固定旧snapshot、stale冲突、空覆盖及幂等receipt不回滚head。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-FULL-OVERWRITE-COMPLETE-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "选定文件完整路径对比、固定旧snapshot、stale冲突、空覆盖及幂等receipt不回滚head。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/partition-overwrite",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::partition-overwrite_contract",
+            "conclusion": "真实Parquet单分区/集合/typed清空，隔离disjoint append、seal日志缺失/串用/恢复、durable receipt和legacy紧缩、重启及row-delta拒绝围栏。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+            }
+          },
+          {
+            "id": "metadata_runtime/legacy-empty-bounds",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::legacy-empty-bounds_contract",
+            "conclusion": "string/binary空值无bounds manifest，Equal/In必须保守保留。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+            }
+          },
+          {
+            "id": "metadata_runtime/view-publication",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::view-publication_contract",
+            "conclusion": "本地warehouse：初始/替换元数据文件、不能覆写base、stale CAS拒绝且无孤立文件；自定义warehouse配置时该场景跳过。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+            }
+          },
+          {
+            "id": "metadata_runtime/view-rpc",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::view-rpc_contract",
+            "conclusion": "本地warehouse：原定义load、typed当前版本/schema/namespace/SQL、稳定identity与properties及stale拒绝；自定义warehouse配置时跳过。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "c61aa8ed37a84c070b2eb245d536600b9793c17f82799dfb845e7592d65836b6"
+            }
           }
         ],
-        "remaining": "view publication/RPC、SQL create、full/partition overwrite、legacy bounds及main剩余流程待审。"
+        "remaining": "main后续catalog/namespace/read/write流程、CLI退出与partition_fixture/check_contract等配套仍待核查；不能由具名函数覆盖外推全入口。"
       }
     },
     {
@@ -13306,6 +13390,6 @@
     "partial": 1,
     "static_reviewed": 18,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 114
+    "distinct_reviewed_scenarios": 120
   }
 }

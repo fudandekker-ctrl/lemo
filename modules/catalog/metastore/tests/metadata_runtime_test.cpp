@@ -1079,6 +1079,11 @@ void sql_create_contract(const fs::path &root) {
         const auto committed=control(c,apply);
         check(committed.state()=="committed" && committed.result().table_id()==apply.table_id(),
               "SQL CREATE commit did not publish original identity");
+        const Schema expected_schema{{1,"value",{TypeKind::BigInt},true}};
+        const auto created=c.describe_table(table);
+        check(created.table_id==apply.table_id() && created.metadata==committed.result().metadata() &&
+              created.schema==expected_schema && protobuf::from_wire(committed.result()).schema==expected_schema,
+              "SQL CREATE published the wrong column definition");
         check(control(c,apply).result().metadata()==committed.result().metadata(),"SQL CREATE replay changed result");
         multi.set_action("commit");
         multi.mutable_create()->clear_columns();
@@ -1087,6 +1092,11 @@ void sql_create_contract(const fs::path &root) {
         check(multi_committed.state() == "committed" &&
                 c.describe_table(partitioned).table_id == multi.table_id(),
             "multi-field CREATE could not publish its admitted spec after restart");
+        const Schema expected_partitioned{{1,"value",{TypeKind::BigInt},true},
+            {2,"event_ts",{TypeKind::TimestampTz},true},{3,"region",{TypeKind::Varchar},true}};
+        check(c.describe_table(partitioned).schema==expected_partitioned &&
+              protobuf::from_wire(multi_committed.result()).schema==expected_partitioned,
+              "multi-field CREATE changed its admitted column definitions");
         const auto layout = c.describe_table_v2(partitioned).layout;
         check(layout.specs.size() == 1 && layout.specs.front().fields.size() == 3,
             "multi-field CREATE lost partition fields");
@@ -1140,12 +1150,10 @@ void full_overwrite_contract(const fs::path &root) {
         auto file = seal_key_write(client, write, key);
         return std::pair{std::move(write), std::move(file)};
     };
-    const auto read_writers = [&](const std::string &operation, int64_t revision) {
+    const auto read_files = [&](const std::string &operation, int64_t revision) {
         const auto result = client.begin_read_transaction(table, operation, revision, client.describe_table(table).table_id);
         client.commit_read_transaction(table, operation);
-        std::vector<std::string> writers;
-        for (const auto &file : result.files) writers.push_back(fs::path(file).parent_path().filename().string());
-        return writers;
+        return result.files;
     };
     const auto [append, original] = prepare("append-original", false, 1);
     const auto base = client.commit(append);
@@ -1153,20 +1161,20 @@ void full_overwrite_contract(const fs::path &root) {
     const auto [overwrite, replacement] = prepare("replace-table", true, 3);
     const auto replaced = client.commit(overwrite);
     check(replaced.revision == base.revision + 1, "full overwrite did not advance one revision");
-    check(read_writers("replaced", 0) == std::vector{overwrite.operation},
+    check(read_files("replaced", 0) == std::vector{replacement.path},
           "full overwrite did not replace the live files");
-    check(read_writers("original-snapshot", base.revision) == std::vector{append.operation},
+    check(read_files("original-snapshot", base.revision) == std::vector{original.path},
           "full overwrite changed the old snapshot");
     rejects(MetadataErrorCode::Conflict, [&] { client.commit(stale); });
     client.abort(stale);
-    check(read_writers("after-stale-overwrite", 0) == std::vector{overwrite.operation},
+    check(read_files("after-stale-overwrite", 0) == std::vector{replacement.path},
           "stale full overwrite changed the published files");
 
     const auto [clear, empty_file] = prepare("clear-table", true, std::nullopt);
     const auto cleared = client.commit(clear);
-    const auto live = read_writers("cleared", 0);
+    const auto live = read_files("cleared", 0);
     check(cleared.revision == replaced.revision + 1 &&
-          (live.empty() || (empty_file.rows == 0 && live == std::vector{clear.operation})),
+          (live.empty() || (empty_file.rows == 0 && live == std::vector{empty_file.path})),
           "zero-row full overwrite retained live data");
     check(client.commit(overwrite).metadata == replaced.metadata &&
           client.commit(clear).metadata == cleared.metadata && client.describe_table(table).metadata == cleared.metadata,
