@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include "file_backed_aqe_fixture.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
@@ -306,7 +307,7 @@ Built compile(const TableDefinition &fixed,Case scenario,
     }
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -2277,7 +2278,7 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
         heap.invoke([&](e::PlanningOwnerAccess &access) {
             auto thread=util::ThreadContext::bind_root();
             auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
-            auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+            auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
             auto services=Services::create(runtime,context);
             auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
             auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
@@ -2542,7 +2543,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         heap.invoke([&](e::PlanningOwnerAccess &access) {
             auto thread=util::ThreadContext::bind_root();
             auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
-            auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+            auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
             // This fixture verifies AQE boundaries, not native stack capture.
             // Supply both forms through the normal request-property contract so
             // every derived RDD keeps a useful origin without symbolizing the
@@ -3094,7 +3095,7 @@ DeliveredQueryResult execute_source_action(test::RegisteredCoordinator &coordina
 void source_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers) {
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     NativeReadPlanningApplication application(runtime,context);
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
@@ -3172,7 +3173,7 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
     oracle.query(std::string("COPY (SELECT * FROM (VALUES ")+rows+") t(key,route)) TO "+file+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({path,path,path});
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto host=std::make_shared<e::PlanningHeapHost>();
     NativeReadPlanningRoots roots;
@@ -3363,7 +3364,7 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
     check(!NativeReadPlanningConfiguration{}.source_coalesced_aqe,"application source mode must remain opt-in");
     for(int mode=graph_only?5:0;mode<(graph_loss?6:graph_only?7:5);++mode) {
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
         auto query=test::scan_query_fixture("orders",fixed);
         auto &block=query.native_blocks.front();const auto key=test::query_column(query,1,"key");
@@ -3490,7 +3491,7 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
 void source_empty_graph_application(const Directory &directory,const TableDefinition &fixed,const std::string &source,const std::vector<Endpoint> &workers) {
     for(int mode=0;mode<4;++mode) {
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         NativeReadPlanningApplication application(runtime,context);
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
@@ -3652,7 +3653,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         facts->reject_second_graph=mode==5;
         facts->reject_live_broadcast_graph=mode==7;
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         std::optional<ExplicitFixtureJoin> explicit_join;
         if (semi) explicit_join=ExplicitFixtureJoin::LeftSemi;
@@ -3991,7 +3992,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     heap.invoke([&](e::PlanningOwnerAccess &access) {
         auto thread=util::ThreadContext::bind_root();
         auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto services=Services::create(runtime,context);
         auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
@@ -4109,7 +4110,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_skew_join=scenario==Scenario::Rejected;
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto application=join_fixture_application(runtime,context,
             cross?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::Cross}:std::nullopt);

@@ -115,7 +115,10 @@ void native_values() {
                 // Exact native error classes/format are owned by the engine;
                 // both paths must reject the value, not silently return NULL.
                 bool failed = false;
-                try { compiler.evaluate_constant(cast); } catch (const d::Exception &) { failed = true; }
+                try { compiler.evaluate_constant(cast); }
+                catch (const d::Exception &error) {
+                    failed=d::ErrorData(error).Type()==expected->GetErrorType();
+                }
                 check(failed, "native cast failure agrees with SQL oracle");
             } else {
                 auto actual = compiler.evaluate_constant(cast);

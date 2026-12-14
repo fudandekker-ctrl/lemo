@@ -223,10 +223,18 @@ auto run(d::DuckDB &database) {
     auto skipped_error = evaluate(*unsafe_inline, source->output(), input);
     check(skipped_error->size() == input.size() && skipped_error->GetValue(0, 0) == d::Value::INTEGER(7),
         "independent native witness shows why moving bad producer under false If is unsafe");
+    for(d::idx_t i=0;i<input.size();++i)
+        check(skipped_error->GetValue(0,i)==d::Value::INTEGER(7),"inactive bad producer changed a later witness row");
     auto intermediate = evaluate(*lower, source->output(), input), before = evaluate(*upper, lower->output(), *intermediate), after = evaluate(*collapsed, source->output(), input);
     check(before->size() == 3 && after->size() == 3, "native projection cardinality retained");
+    const std::vector<std::vector<d::Value>> expected{
+        {d::Value::INTEGER(10),d::Value::INTEGER(0)},
+        {d::Value::INTEGER(1),d::Value::INTEGER(1)},
+        {d::Value::INTEGER(30),d::Value::INTEGER(2)}};
     for (d::idx_t i = 0; i < 3; ++i) for (d::idx_t column = 0; column < 2; ++column)
-        check(d::Value::NotDistinctFrom(before->GetValue(column, i), after->GetValue(column, i)), "native projection values/NULL/order differ after collapse");
+        check(d::Value::NotDistinctFrom(before->GetValue(column,i),expected[i][column]) &&
+              d::Value::NotDistinctFrom(after->GetValue(column,i),expected[i][column]),
+              "native projection differs from fixed coalesce values/order after collapse");
     return executor;
 }
 }

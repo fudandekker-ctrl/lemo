@@ -287,9 +287,17 @@ void metadata_observation_write_lock_contract(const fs::path &root) {
               "layout description changed its immutable version");
         check(reader.table_exists(second) && !reader.table_exists({"local","default","missing"}),
               "existence query failed while another connection owned writes");
-        check(reader.list_tables("local","default").size()==2,
-              "table list failed while another connection owned writes");
-        check(reader.list_namespaces("local").size()==1 &&
+        const auto tables=reader.list_tables("local","default");
+        std::vector<std::string> names;
+        for(const auto &table:tables) {
+            check(table.catalog=="local" && table.ns=="default","table list changed its namespace identity");
+            names.push_back(table.name);
+        }
+        std::sort(names.begin(),names.end());
+        check(names==std::vector<std::string>{"reader_target","writer_target"},
+              "table list changed names or multiplicities while another connection owned writes");
+        const auto namespaces=reader.list_namespaces("local");
+        check(namespaces.size()==1 && namespaces.front().name=="default" && namespaces.front().catalog=="local" &&
               reader.describe_namespace("local","default").name=="default" &&
               !reader.describe_catalog("local").id.empty(),
               "directory observation required a write transaction");
@@ -374,7 +382,13 @@ void external_description_contract(const fs::path &root,const std::string &bridg
             const auto old=protobuf::from_wire(response);
             check(status.ok() && old.table.table_id==old_id+":old-source" && old.source_identity=="old-source",
                   "in-flight description followed a detached/replaced catalog name");
-        } else check(!status.ok(),"cancelled or failed external description returned success");
+        } else if(mode==1) {
+            check(status.error_code()==grpc::StatusCode::CANCELLED,"external description cancellation lost its status");
+        } else {
+            check(status.error_code()==grpc::StatusCode::DATA_LOSS &&
+                status.error_message()=="native Hudi metadata bridge failed",
+                "external bridge failure lost its specific IO cause");
+        }
         if(mode==1) {
             const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             while(kill(pid,0)==0) {
@@ -537,7 +551,11 @@ void metadata_description_error_contract(const fs::path &root) {
         check(pending_drop.state == "waiting_readers" && pending_drop.error.empty() && fs::exists(original.metadata),
               "client cancellation or failed read released protection before server exit");
         barrier.release(1);
-        check(!read.get().ok(), "cancelled or failed description returned success");
+        const auto status=read.get();
+        if(failed_read)check(!status.ok() && status.error_message()=="description fixture read failed",
+                            "failed description lost its injected read cause");
+        else check(status.error_code()==grpc::StatusCode::CANCELLED,
+                   "cancelled description lost its cancellation status");
         await_description_purge(client, "description-error-drop");
         check(!fs::exists(original.metadata) && scalar(directory, "SELECT count(*) FROM ice_reads") == 0,
               "description error retained its file or a durable pin");
@@ -576,7 +594,11 @@ void metadata_description_expiration_contract(const fs::path &root) {
     catch (const MetadataError &error) { rejected = error.code == MetadataErrorCode::NotFound; }
     check(rejected && fs::exists(original.metadata), "retired description version was reacquired or deleted while in use");
     barrier.release(1);
-    check(read.get().table.table_id == original.table_id, "active historical description did not finish its original version");
+    const auto captured=read.get().table;
+    check(captured.table_id==original.table_id && captured.metadata==original.metadata &&
+          captured.revision==original.revision && captured.schema_id==original.schema_id &&
+          captured.schema==original.schema,
+          "active historical description did not finish its complete original version");
     while (client.maintenance_status(table, "description-expire").state != "done") {
         check(std::chrono::steady_clock::now() < deadline, "expiration did not resume after description exit");
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -834,7 +856,8 @@ void schema_contract(const fs::path &root) {
                   description.revision == expected.revision, "concurrent description mixed table definition versions");
         }
         check(after.table_id==before.table_id && after.metadata!=before.metadata && after.schema_id!=before.schema_id,"Schema update did not publish one new definition");
-        check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==initial[0] && after.schema[1].id>1 && after.schema[1].nullable,"native Schema IDs or snapshot changed");
+        check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==initial[0] && after.schema[1].id>1 && after.schema[1].nullable &&
+              after.schema[1].name=="note" && after.schema[1].type==DataType{TypeKind::Varchar},"native Schema definition or snapshot changed");
         check(c.schema_change_status(add)=="committed","Schema receipt missing");
         rejects(MetadataErrorCode::Validation,[&]{c.abort_schema_change(add);});
         check(c.begin_read_transaction(t,"schema-reader",0,before.table_id).schema==held.schema,"existing reader followed current Schema");
@@ -859,7 +882,10 @@ void schema_contract(const fs::path &root) {
         rejects(MetadataErrorCode::Validation,[&]{c.add_nullable_column(duplicate);});c.abort_schema_change(duplicate);
         auto second=duplicate;second.operation="schema-second";second.name="another";second.type={TypeKind::BigInt};
         auto latest=c.add_nullable_column(second);
-        check(latest.schema.back().id>after.schema.back().id,"field ID reused");
+        check(latest.schema.size()==3 && latest.schema[0]==after.schema[0] && latest.schema[1]==after.schema[1] &&
+              latest.schema.back().id>after.schema.back().id && latest.schema.back().name=="another" &&
+              latest.schema.back().type==DataType{TypeKind::BigInt} && latest.schema.back().nullable,
+              "second Schema addition changed existing columns or its new definition");
         check(c.add_nullable_column(add).metadata==after.metadata && c.describe_table(t).metadata==latest.metadata,"receipt replay reapplied old Schema");
         c.commit_read_transaction(t,"schema-reader");c.commit_read_transaction(t,"schema-fresh");c.commit_read_transaction(t,"schema-historical");
         server.stop();server.join();
@@ -893,6 +919,11 @@ void sql_schema_contract(const fs::path &root) {
         control(c,"ack");check(control(c,"list").items_size()==0,"aborted SQL DDL remains pending");
         q.set_operation("ddl-after");control(c,"prepare");auto committed=control(c,"commit");
         check(committed.items(0).state()=="committed" && committed.items(0).result().schema_size()==2,"SQL DDL did not commit");
+        const auto result=protobuf::from_wire(committed.items(0).result());
+        check(result.table_id==base.table_id && result.metadata!=base.metadata && result.schema[0]==schema[0] &&
+              result.schema[1].name=="added" && result.schema[1].type==DataType{TypeKind::BigInt} &&
+              result.schema[1].nullable && c.describe_table(table).schema==result.schema &&
+              c.describe_table(table).metadata==result.metadata,"SQL DDL committed the wrong column or head");
         check(control(c,"prepare").items(0).base().metadata()==base.metadata,"DDL prepare replay followed new head");
         server.stop();server.join();
     }
@@ -1048,6 +1079,11 @@ void sql_create_contract(const fs::path &root) {
         const auto committed=control(c,apply);
         check(committed.state()=="committed" && committed.result().table_id()==apply.table_id(),
               "SQL CREATE commit did not publish original identity");
+        const Schema expected_schema{{1,"value",{TypeKind::BigInt},true}};
+        const auto created=c.describe_table(table);
+        check(created.table_id==apply.table_id() && created.metadata==committed.result().metadata() &&
+              created.schema==expected_schema && protobuf::from_wire(committed.result()).schema==expected_schema,
+              "SQL CREATE published the wrong column definition");
         check(control(c,apply).result().metadata()==committed.result().metadata(),"SQL CREATE replay changed result");
         multi.set_action("commit");
         multi.mutable_create()->clear_columns();
@@ -1056,6 +1092,11 @@ void sql_create_contract(const fs::path &root) {
         check(multi_committed.state() == "committed" &&
                 c.describe_table(partitioned).table_id == multi.table_id(),
             "multi-field CREATE could not publish its admitted spec after restart");
+        const Schema expected_partitioned{{1,"value",{TypeKind::BigInt},true},
+            {2,"event_ts",{TypeKind::TimestampTz},true},{3,"region",{TypeKind::Varchar},true}};
+        check(c.describe_table(partitioned).schema==expected_partitioned &&
+              protobuf::from_wire(multi_committed.result()).schema==expected_partitioned,
+              "multi-field CREATE changed its admitted column definitions");
         const auto layout = c.describe_table_v2(partitioned).layout;
         check(layout.specs.size() == 1 && layout.specs.front().fields.size() == 3,
             "multi-field CREATE lost partition fields");
@@ -1109,12 +1150,10 @@ void full_overwrite_contract(const fs::path &root) {
         auto file = seal_key_write(client, write, key);
         return std::pair{std::move(write), std::move(file)};
     };
-    const auto read_writers = [&](const std::string &operation, int64_t revision) {
+    const auto read_files = [&](const std::string &operation, int64_t revision) {
         const auto result = client.begin_read_transaction(table, operation, revision, client.describe_table(table).table_id);
         client.commit_read_transaction(table, operation);
-        std::vector<std::string> writers;
-        for (const auto &file : result.files) writers.push_back(fs::path(file).parent_path().filename().string());
-        return writers;
+        return result.files;
     };
     const auto [append, original] = prepare("append-original", false, 1);
     const auto base = client.commit(append);
@@ -1122,20 +1161,20 @@ void full_overwrite_contract(const fs::path &root) {
     const auto [overwrite, replacement] = prepare("replace-table", true, 3);
     const auto replaced = client.commit(overwrite);
     check(replaced.revision == base.revision + 1, "full overwrite did not advance one revision");
-    check(read_writers("replaced", 0) == std::vector{overwrite.operation},
+    check(read_files("replaced", 0) == std::vector{replacement.path},
           "full overwrite did not replace the live files");
-    check(read_writers("original-snapshot", base.revision) == std::vector{append.operation},
+    check(read_files("original-snapshot", base.revision) == std::vector{original.path},
           "full overwrite changed the old snapshot");
     rejects(MetadataErrorCode::Conflict, [&] { client.commit(stale); });
     client.abort(stale);
-    check(read_writers("after-stale-overwrite", 0) == std::vector{overwrite.operation},
+    check(read_files("after-stale-overwrite", 0) == std::vector{replacement.path},
           "stale full overwrite changed the published files");
 
     const auto [clear, empty_file] = prepare("clear-table", true, std::nullopt);
     const auto cleared = client.commit(clear);
-    const auto live = read_writers("cleared", 0);
+    const auto live = read_files("cleared", 0);
     check(cleared.revision == replaced.revision + 1 &&
-          (live.empty() || (empty_file.rows == 0 && live == std::vector{clear.operation})),
+          (live.empty() || (empty_file.rows == 0 && live == std::vector{empty_file.path})),
           "zero-row full overwrite retained live data");
     check(client.commit(overwrite).metadata == replaced.metadata &&
           client.commit(clear).metadata == cleared.metadata && client.describe_table(table).metadata == cleared.metadata,
@@ -1595,7 +1634,9 @@ int main(int argc, char **argv) {
             server.start();
             MetadataClient c(server.endpoint());
             rejects(MetadataErrorCode::Validation, [&] { c.begin_read_transaction({"local","default",""},"invalid",-1); });
-            check(c.list_catalogs().size() == 1, "initial catalog");
+            const auto initial_catalogs=c.list_catalogs();
+            check(initial_catalogs.size()==1 && initial_catalogs.front().name=="local" &&
+                  !initial_catalogs.front().id.empty(),"initial catalog identity");
             c.create_catalog("analytics", "create-analytics");
             c.create_catalog("analytics", "create-analytics");
             catalog_id = c.describe_catalog("analytics").id;
@@ -1608,12 +1649,16 @@ int main(int argc, char **argv) {
             rejects(MetadataErrorCode::NotFound, [&] { c.describe_catalog("missing"); });
             rejects(MetadataErrorCode::Validation, [&] { c.create_catalog("bad.name", "bad-name"); });
             c.create_namespace("analytics", "empty", "create-empty");
-            check(c.list_namespaces("analytics").size() == 1, "empty namespace persisted");
+            const auto namespaces=c.list_namespaces("analytics");
+            check(namespaces.size()==1 && namespaces.front().catalog=="analytics" && namespaces.front().name=="empty",
+                  "empty namespace identity was not persisted");
             c.replace_namespace_properties("analytics", "empty", "empty-props", {{"owner", "team a"}});
             c.replace_namespace_properties("analytics", "empty", "empty-props", {{"owner", "team a"}});
             rejects(MetadataErrorCode::Conflict, [&] {
                 c.replace_namespace_properties("analytics", "empty", "empty-props", {{"owner", "changed"}});
             });
+            check(c.describe_namespace("analytics","empty").properties==MetadataProperties{{"owner","team a"}},
+                  "namespace property replacement lost its value");
             c.replace_namespace_properties("analytics", "empty", "empty-clear", {});
             check(c.describe_namespace("analytics", "empty").properties.empty(), "property removal");
             rejects(MetadataErrorCode::Validation, [&] {
@@ -1626,7 +1671,9 @@ int main(int argc, char **argv) {
             c.create(t, "create-orders", schema);
             c.create({"local", "sales", "orders"}, "create-orders", schema);
             c.create({"analytics", "other", "orders"}, "create-other-orders", schema);
-            check(c.list_tables("analytics", "sales").size() == 1, "list table");
+            const auto listed=c.list_tables("analytics","sales");
+            check(listed.size()==1 && listed.front().catalog==t.catalog && listed.front().ns==t.ns &&
+                  listed.front().name==t.name,"table listing changed its complete identity");
             auto info = c.describe_table(t);
             table_id = info.table_id; metadata = info.metadata;
             const auto checks = c.list_data_rewrite_checks("analytics", "sales", "", 1);
@@ -1709,11 +1756,14 @@ int main(int argc, char **argv) {
             c.create_namespace("analytics", "rollback", "fault");
             c.drop_namespace("analytics", "rollback", "drop-rollback");
             c.drop_namespace("analytics", "rollback", "drop-rollback");
-            check(c.list_catalogs().size() == 2, "catalog listing");
+            std::vector<std::string> catalog_names;
+            for(const auto &catalog:c.list_catalogs())catalog_names.push_back(catalog.name);
+            std::sort(catalog_names.begin(),catalog_names.end());
+            check(catalog_names==std::vector<std::string>{"analytics","local"},"catalog listing changed names or multiplicities");
             const Schema decimal_schema{{7, "amount", {TypeKind::Decimal, 38, 6}, true}};
             const MetadataTable decimal_table{"local", "types", "decimal"};
             const auto decimal_read = c.create(decimal_table, "create-decimal", decimal_schema);
-            check(decimal_read.schema.size() == 1 && decimal_read.schema.front().type == decimal_schema.front().type,
+            check(decimal_read.schema == decimal_schema,
                   "Iceberg DECIMAL precision/scale changed");
             check(c.describe_table_version(decimal_table, decimal_read.metadata).table.schema == decimal_read.schema,
                   "versioned DECIMAL description changed");

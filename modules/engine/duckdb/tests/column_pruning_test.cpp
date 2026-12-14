@@ -235,6 +235,12 @@ void native_equivalence(Fixture &f) {
         auto before=execute_task(f,original,rows,true,&before_names),after=execute_task(f,optimized,rows,true,&after_names);
         check(before==after&&before_names==after_names,"source batch changed complete native Task values, NULL, duplicate counts, order or schema names");
         if(original==renamed)check(after_names==std::vector<std::string>{"NEW"},"SPARK-36353 preserved schema name reaches sealed native Task output");
+        std::vector<std::string> expected=original==renamed ? std::vector<std::string>{"1","2","10","1"} :
+            original->children()[0]==expand ? std::vector<std::string>{"1","2","NULL","1","1","2","NULL","1"} :
+            std::vector<std::string>{"2","NULL","1","1"};
+        auto before_bag=before,after_bag=after;
+        std::sort(expected.begin(),expected.end());std::sort(before_bag.begin(),before_bag.end());std::sort(after_bag.begin(),after_bag.end());
+        check(before_bag==expected && after_bag==expected,"column pruning changed fixed values or multiplicities");
         check(planning_node<Batches>()->execute(optimized)->fast_equals(*optimized),"source four-rule FixedPoint batch is stable");
     }
 }

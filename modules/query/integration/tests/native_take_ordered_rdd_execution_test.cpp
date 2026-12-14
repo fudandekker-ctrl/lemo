@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include <cstdlib>
 #include "lemo/master/task_scheduler.hpp"
@@ -117,7 +118,7 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts,boo
     }
     auto access = e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));

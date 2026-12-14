@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
         Service service; service.start(argv[1], root / "first", root / "catalog.sqlite");
         CatalogClient client(service.endpoint);
         auto historical = client.published_files(legacy.request_id);
-        check(historical.size()==1 && historical[0].bytes==17 && historical[0].sha256.empty(),"RPC lost migrated legacy receipt");
+        check(historical.size()==1 && historical[0].uri==legacy.metadata_uri && historical[0].bytes==17 && historical[0].sha256.empty(),"RPC lost migrated legacy receipt");
         client.record_published_file(legacy.request_id, historical[0]);
 
         CatalogCommit request{"request-1", "stable-table", "orders", 0, "s3://bucket/metadata/1.json", raw_schema()};
@@ -298,7 +298,7 @@ int main(int argc, char **argv) {
         pending.metadata_uri = "s3://bucket/metadata/pending.json";
         check(client.begin_write(pending) == WriteState::Prepared, "remote prepare failed");
         client.reserve_files(pending.request_id, {pending.metadata_uri, pending.metadata_uri + ".data"});
-        check(client.owned_files(pending.request_id).size() == 2, "remote ownership lost");
+        check(client.owned_files(pending.request_id)==std::vector<std::string>{pending.metadata_uri,pending.metadata_uri+".data"}, "remote ownership lost");
         client.record_published_file(pending.request_id, {pending.metadata_uri, 123, std::string(64, 'a')});
         client.record_published_file(pending.request_id, {pending.metadata_uri, 123, std::string(64, 'a')});
         auto receipts = client.published_files(pending.request_id);
@@ -384,21 +384,21 @@ int main(int argc, char **argv) {
               "retired RPC changed references, commit receipt or table head");
         for (const auto revision : {-1,-100}) {
             bool rejected=false;
-            try {client.load("orders",revision);}catch(const std::exception &){rejected=true;}
+            try {client.load("orders",revision);}catch(const RpcStatusError &error){rejected=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT && std::string(error.what())=="catalog: snapshot not found";}
             check(rejected,"negative typed catalog revision accepted");
         }
         {
             wire::CatalogCommit invalid;invalid.set_request_id("malformed");
             bool rejected=false;
             try {(void)lemo::invoke_rpc<wire::CatalogState,wire::Catalog::Stub>(service.endpoint,1000,invalid,&wire::Catalog::Stub::BeginWrite);}
-            catch(const std::exception &){rejected=true;}
+            catch(const RpcStatusError &error){rejected=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT && std::string(error.what())=="catalog: invalid string";}
             check(rejected,"missing typed catalog identity/schema accepted");
         }
         service.stop();
         service.start(argv[1], root / "restarted", root / "catalog.sqlite");
         CatalogClient restarted(service.endpoint);
         historical = restarted.published_files(legacy.request_id);
-        check(historical.size()==1 && historical[0].sha256.empty(),"restart rewrote historical RPC receipt");
+        check(historical.size()==1 && historical[0].uri==legacy.metadata_uri && historical[0].bytes==17 && historical[0].sha256.empty(),"restart rewrote historical RPC receipt");
         restarted.abort_write(legacy.request_id);
         restarted.record_published_file(legacy.request_id, historical[0]);
         rejected=false;
@@ -471,7 +471,10 @@ int main(int argc, char **argv) {
         service.stop();
         service.start(argv[1], root / "gc-restarted", root / "catalog.sqlite");
         CatalogClient gc_restarted(service.endpoint);
-        check(gc_restarted.fence_orphan_files(gc_request.request_id).size() == 1, "restart lost remote fence");
+        const auto restored_fence=gc_restarted.fence_orphan_files(gc_request.request_id);
+        check(restored_fence.size()==1 && restored_fence[0].uri==gc_request.metadata_uri &&
+              restored_fence[0].bytes==32 && restored_fence[0].sha256==std::string(64,'e'),
+              "restart lost immutable remote fence identity");
         auto unindexed = changed; unindexed.request_id = "unindexed-after-gc";
         unindexed.expected_revision = 3; unindexed.metadata_uri += ".unindexed";
         rejected = false;

@@ -110,10 +110,13 @@ void native_transparency() {
         auto child = planning_node<c::Literal>(value);
         auto plain = compiler.evaluate_constant(child);
         auto tagged = compiler.evaluate_constant(marked(child));
-        check(plain.type() == tagged.type() && plain.IsNull() == tagged.IsNull() && d::Value::NotDistinctFrom(plain, tagged),
+        check(plain.type() == value.type() && tagged.type() == value.type() &&
+              plain.IsNull() == value.IsNull() && tagged.IsNull() == value.IsNull() &&
+              d::Value::NotDistinctFrom(plain, value) && d::Value::NotDistinctFrom(tagged, value),
               "native marker transparently returns child values and typed NULL");
         if (!value.IsNull() && value.type() == d::LogicalType::DOUBLE && value.GetValue<double>() == 0.0)
-            check(std::signbit(plain.GetValue<double>()) == std::signbit(tagged.GetValue<double>()),
+            check(std::signbit(plain.GetValue<double>()) == std::signbit(value.GetValue<double>()) &&
+                  std::signbit(tagged.GetValue<double>()) == std::signbit(value.GetValue<double>()),
                   "marking does not itself normalize negative zero");
     }
     rejects([&] { compiler.compile(marked(planning_node<UnknownChild>())); }, "UnsupportedTaggedChild");

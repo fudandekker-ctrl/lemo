@@ -77,7 +77,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
             const auto expected="SELECT d::TIMESTAMP,ts::DATE FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"temporal CAST chunk/NULL/negative epoch mismatch");
             executor.query("COPY (SELECT DATE '500000-01-01' d,NULL::TIMESTAMP ts) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            bool rejected=false;try{executor.query(plan);}catch(const std::exception &){rejected=true;}
+            bool rejected=false;
+            try{executor.query(plan);}
+            catch(const DuckDBQueryError &error) {
+                const std::string message=error.what();
+                rejected=error.phase()==DuckDBQueryPhase::Fetch && error.type()==DUCKDB_ERROR_CONVERSION &&
+                    message.find("500000-01-01")!=std::string::npos &&
+                    message.find("can't be cast to the destination type TIMESTAMP")!=std::string::npos;
+            }
             require(rejected,"out-of-range DATE converted to TIMESTAMP");
         }
         {
@@ -202,6 +209,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
             const auto output=directory/"fraction-output.parquet";
             write_native_query_fixture(query,"fraction_rank",fixed,source,output_schema,output);
             const auto expected="SELECT *,COUNT(*) OVER(ORDER BY peer DESC NULLS FIRST ROWS UNBOUNDED PRECEDING) n,PERCENT_RANK() OVER(ORDER BY peer DESC NULLS FIRST) p,CUME_DIST() OVER(ORDER BY peer DESC NULLS FIRST) c FROM read_parquet("+sql_string(source.string())+")";
+            const auto actual_counts="SELECT peer,n FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected_counts="SELECT peer,n FROM ("+expected+")";
+            require(executor.query("("+actual_counts+" EXCEPT ALL "+expected_counts+") UNION ALL ("+expected_counts+" EXCEPT ALL "+actual_counts+")").rows==0,"fractional ranking companion COUNT peer multiset mismatch");
             // Count's peer-row order is unspecified; compare the peer-invariant rankings by id.
             const auto actual="SELECT id,peer,p,c FROM read_parquet("+sql_string(output.string())+")";
             const auto wanted="SELECT id,peer,p,c FROM ("+expected+")";
@@ -287,7 +297,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
             aggregate.output_schema={{10,"n",{},false},{11,"total",{TypeKind::Decimal,38,2},true}};
             const auto output=directory/"empty-native-aggregate.parquet";
             {ParquetOutputWriter writer(empty_executor,aggregate.output_schema,{output});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
-            require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE n=0 AND total IS NULL").rows==1,"empty global aggregate lost initial row");
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected="SELECT 0::BIGINT n,NULL::DECIMAL(38,2) total";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"empty global aggregate changed its sole initial row");
         }
 
 
@@ -463,6 +475,11 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 std::string expected;
                 if(mode==3 || mode==5)expected="SELECT *,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN x END) OVER w AS mx,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN y END) OVER w AS my FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"")+" WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
                 else expected="SELECT AVG(x) AS mx,AVG(y) AS my FROM (SELECT "+std::string(mode==1?"DISTINCT ":"")+"x,y FROM read_parquet("+sql_string(source.string())+") WHERE x IS NOT NULL AND y IS NOT NULL"+(mode==2 || mode==4?" AND FALSE":"")+") p";
+                if(moving) {
+                    const auto actual_input="SELECT id,y,x FROM ("+actual+")";
+                    const auto expected_input="SELECT id,y,x FROM ("+expected+")";
+                    require(executor.query("("+actual_input+" EXCEPT ALL "+expected_input+") UNION ALL ("+expected_input+" EXCEPT ALL "+actual_input+")").rows==0,"regression moving frame changed input rows or identities");
+                }
                 const auto predicate="(a.mx IS NULL)<>(e.mx IS NULL) OR (a.my IS NULL)<>(e.my IS NULL) OR ABS(a.mx-e.mx)>1e-12 OR ABS(a.my-e.my)>1e-12";
                 require(executor.query("SELECT 1 FROM ("+actual+") a "+std::string(mode==3 || mode==5?"JOIN (":"CROSS JOIN (")+expected+") e"+(mode==3 || mode==5?" USING(id)":"")+" WHERE "+predicate).rows==0,"regression pair mean formula/NULL/distinct/chunk/frame mismatch");
                 require(executor.query(actual).rows==(mode==3?5000:mode==5?0:1),"regression means empty domain cardinality");
@@ -521,6 +538,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
                     require(executor.query(actual).rows==1,"empty covariance must retain one global row");
                 }else{
                     const auto expected="SELECT *,COVAR_SAMP(a,b) OVER w AS samp,COVAR_POP(a,b) OVER w AS pop,NULLIF(CORR(a,b) OVER w,'NaN'::DOUBLE) AS corr,NULL::DOUBLE AS zero_corr FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"")+" WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
+                    const auto actual_input="SELECT id,a,b FROM ("+actual+")";
+                    const auto expected_input="SELECT id,a,b FROM ("+expected+")";
+                    require(executor.query("("+actual_input+" EXCEPT ALL "+expected_input+") UNION ALL ("+expected_input+" EXCEPT ALL "+actual_input+")").rows==0,"covariance moving frame changed input rows or identities");
                     require(executor.query("SELECT 1 FROM ("+actual+") a JOIN ("+expected+") e USING(id) WHERE (a.samp IS NULL)<>(e.samp IS NULL) OR (a.pop IS NULL)<>(e.pop IS NULL) OR ABS(a.samp-e.samp)>1e-9 OR ABS(a.pop-e.pop)>1e-9 OR (a.corr IS NULL)<>(e.corr IS NULL) OR ABS(a.corr-e.corr)>1e-9 OR a.zero_corr IS NOT NULL").rows==0 && executor.query(actual).rows==(mode==5?0:5000),"covariance moving frame/chunk/NULL mismatch");
                 }
             }
@@ -618,11 +638,13 @@ void native_execution_contract(const std::filesystem::path &directory) {
             }};
             DuckDBExecutor fused_executor(instance);
             std::string actual;
-            fused_executor.query(plan,[&](duckdb_data_chunk chunk){
+            const auto stats=fused_executor.query(plan,[&](duckdb_data_chunk chunk){
                 validate_chunk(chunk,result_schema);
-                actual=reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).ToString();return true;
+                auto &native=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+                require(native.size()==1,"fused aggregate emitted multiple rows in a chunk");
+                actual=native.GetValue(0,0).ToString();return true;
             });
-            require(actual=="7.00","fused arithmetic/CAST/SUM changed result or required temporary materialization");
+            require(stats.rows==1 && actual=="7.00","fused arithmetic/CAST/SUM changed result or cardinality");
         }
 }
 

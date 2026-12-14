@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include <future>
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include <functional>
@@ -147,7 +148,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
     const size_t ordinary_count_size = mixed_distinct == 0 ? 0 : mixed_distinct <= 2 ? 1 : mixed_distinct - 1;
     auto access=e::CurrentAccess::get();
     auto runtime = shared_runtime ? shared_runtime : NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -810,7 +811,7 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
     auto access=e::CurrentAccess::get();auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -993,8 +994,10 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
     auto access=e::CurrentAccess::get();auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    // This matrix verifies DISTINCT rewrite semantics, not stack symbolization.
+    context->set_call_site(util::CallSite{"compile_distinct_rewrite fixture", __FILE__});
     auto services=Services::create(runtime,context);
     auto binding_connection = std::make_unique<d::Connection>(runtime->database());
     if (variant >= 7) {

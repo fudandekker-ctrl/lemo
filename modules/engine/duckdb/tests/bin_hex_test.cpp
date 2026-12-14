@@ -237,13 +237,21 @@ void collation_and_folding(Fixture &f){
         auto v=attr("v");Plan leaf=planning_node<c::LocalRelation>(Attrs{v});auto original=project(branch,leaf);
         auto fold=make_folding(f);auto optimized=fold->apply(original);
         check(bool(planning_cast<const c::Literal>(value(optimized))),"encoding folds through the source ConstantFolding consumer");
-        check(execute_branch(f,original,leaf,Rows{{1}})==execute_branch(f,optimized,leaf,Rows{{1}}),"encoding folding preserves inactive native cast error");
+        const std::vector<std::string> expected{kind==Kind::Bin?"11100":"1C"};
+        check(execute_branch(f,original,leaf,Rows{{1}})==expected &&
+              execute_branch(f,optimized,leaf,Rows{{1}})==expected,
+              "encoding folding changed fixed output or evaluated inactive native cast error");
     }
 }
 void restoration(){
     for(auto kind:{Kind::Bin,Kind::Hex}){
         Expr frozen;{Fixture producer;frozen=encoding(producer,kind,literal(d::Value::BIGINT(-28)));}
-        Fixture consumer;auto expected=consumer.compiler.evaluate_constant(encoding(consumer,kind,literal(d::Value::BIGINT(-28))));check(consumer.compiler.evaluate_constant(frozen)==expected,"encoding restores after source instance destruction");
+        Fixture consumer;
+        auto reference=consumer.connection.Query(std::string("SELECT ")+name(kind)+"(-28::BIGINT)");
+        reference->Complete();if(reference->HasError())reference->ThrowError();
+        check(reference->RowCount()==1 && reference->ColumnCount()==1,"restoration SQL reference cardinality");
+        const auto expected=reference->Collection().GetValue(0,0);
+        check(consumer.compiler.evaluate_constant(frozen)==expected,"encoding restores after source instance destruction");
         d::DuckDB settings_database(nullptr);
         d::Connection non_ieee(settings_database);
         auto ieee = non_ieee.Query("SET ieee_floating_point_ops=false");

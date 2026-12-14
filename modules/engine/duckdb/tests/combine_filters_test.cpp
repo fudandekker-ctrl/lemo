@@ -162,13 +162,17 @@ void native_selection_and_facts() {
     };
     const std::vector<std::pair<Expr,Expr>> scenarios{{both(a,b),both(b,z)},{a,planning_node<c::Or>(b,z)},{equal_ab,both(equal_ba,z)},{both(a,b),both(a,b)}};
     const std::vector<d::idx_t> expected_counts{1,5,2,3};
+    const std::vector<std::vector<int32_t>> expected_ids{{0},{0,1,2,3,6},{0,12},{0,1,2}};
     for (size_t scenario=0;scenario<scenarios.size();++scenario) {
         const auto &conditions=scenarios[scenario];
         auto original=filter(conditions.second,filter(conditions.first,source));auto merged=planning_cast<const c::Filter>(planning_node<Executor>()->execute(original));
         check(merged && merged->child()==source,"native fixture produces one combined filter");
         auto intermediate=select(conditions.first,*input),before=select(conditions.second,*intermediate),after=select(merged->condition(),*input);
         check(before->size()==expected_counts[scenario] && before->size()==after->size(),"native two-step and combined selections agree with known three-valued cardinalities");
-        for (d::idx_t i=0;i<before->size();++i) check(d::Value::NotDistinctFrom(before->GetValue(3,i),after->GetValue(3,i)),"native selected row identities/order agree across complete three-valued input matrix");
+        for (d::idx_t i=0;i<before->size();++i)
+            check(before->GetValue(3,i)==d::Value::INTEGER(expected_ids[scenario][i]) &&
+                  after->GetValue(3,i)==d::Value::INTEGER(expected_ids[scenario][i]),
+                  "native selected row identities/order differ from fixed three-valued truth table");
     }
     auto bad=compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")),d::LogicalType::BOOLEAN));
     check(bad->deterministic() && bad->throwable(),"native binder supplies exception facts, not a local cast table");

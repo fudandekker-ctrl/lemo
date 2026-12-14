@@ -581,13 +581,26 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     auto key = make<c::connector::LiteralValue>(supported, c::AnnotatedType(supported.type()));
     auto predicate = make<c::connector::filter::PredicateValue>("IN", c::connector::Expression::Children{refs[0], key});
     scan->filter({predicate});
+    const auto locations = [](const auto &partitions) {
+        std::vector<std::string> result;
+        for(const auto &partition:partitions) {
+            const auto input=native_fixed_uri_input(*fixed_partition(partition),0)
+                .resolve_locations([](const auto &value){return value;});
+            check(!input.empty,"runtime pruning published an unexpected empty partition");
+            result.insert(result.end(),input.locations.begin(),input.locations.end());
+        }
+        return result;
+    };
+    const std::vector<std::string> selected_locations{"file:///fixed/two.parquet","file:///fixed/unknown.parquet"};
+    const std::vector<std::string> original_locations{"file:///fixed/one.parquet","file:///fixed/two.parquet","file:///fixed/unknown.parquet"};
     const auto parts = scan->to_batch()->plan_input_partitions();
+    check(locations(parts)==selected_locations,"runtime pruning changed effective selected file multiplicities");
     const auto part = fixed_partition(parts.at(0));
     check(parts.size() == 2 && part->input() == validate_native_fixed_scan(*scan, relation) &&
         part->input()->definition().files == actual.files && part->input()->ranges().at(0).location == "/fixed/two.parquet" &&
         part->input()->ranges().at(1).location == "/fixed/unknown.parquet",
         "runtime filtering must replan the selected domain while preserving pinned table facts");
-    check(other->to_batch()->plan_input_partitions().size() == 3,
+    check(locations(other->to_batch()->plan_input_partitions()) == original_locations,
         "runtime-filtered scan state must not leak into another scan occurrence");
     auto table = make<NativeQueryTable>(relation, build);
     auto logical = c::DataSourceV2Relation::create(access, table);
@@ -637,6 +650,7 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     const auto completed_scan = make<v::BatchScanExec>(base->output(), base->scan(),
         execution::SparkPlan::Expressions{make<c::DynamicPruningExpression>(completed_membership)}, std::nullopt, table);
     const auto completed_parts = completed_scan->input_partitions();
+    check(locations(completed_parts)==selected_locations,"completed pruning changed effective selected inputs");
     check(completed_parts.size() == 2 &&
         fixed_partition(completed_parts[0])->input()->ranges().at(0).location == "/fixed/two.parquet" &&
         fixed_partition(completed_parts[1])->input()->ranges().at(1).location == "/fixed/unknown.parquet",
@@ -662,12 +676,15 @@ void fixed_runtime_pruning(TypeKind key_kind) {
         return expression;
     }));
     const auto filtered_parts = filtered->input_partitions();
+    check(locations(filtered_parts)==std::vector<std::string>{"file:///fixed/unknown.parquet"},
+        "empty pruning keys changed the unknown-file read domain");
     check(filtered_parts.size() == 1 && fixed_partition(filtered_parts.front())->input()->ranges().front().location ==
         "/fixed/unknown.parquet" && filtered->selected_scan() != filtered->scan(),
         "physical runtime filtering must select its own domain");
     check(unfiltered && unfiltered->scan() == filtered->scan(),
         "disabling pruning in a physical copy retains its original scan");
     const auto unfiltered_parts = unfiltered->input_partitions();
+    check(locations(unfiltered_parts)==original_locations,"disabled pruning changed effective original inputs");
     check(unfiltered_parts.size() == actual.files.size(),
         "a physical copy with pruning disabled retains the original split count");
     std::vector<std::filesystem::path> unfiltered_files;

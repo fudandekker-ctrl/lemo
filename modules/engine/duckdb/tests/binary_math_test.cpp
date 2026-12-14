@@ -205,6 +205,12 @@ public:
     bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original()->hash_code();}
 private:Fields fields_;
 };
+d::Value restore_reference(Fixture &fixture,Kind kind) {
+    auto result=fixture.connection.Query("SELECT "+oracle(kind)+" FROM (VALUES (2::INTEGER,4::INTEGER)) t(a,b)");
+    result->Complete();if(result->HasError())result->ThrowError();
+    check(result->RowCount()==1 && result->ColumnCount()==1,"binary math restoration SQL reference cardinality");
+    return result->Collection().GetValue(0,0);
+}
 void contracts(Fixture &f){
     for(auto kind:{Kind::Atan2,Kind::Pow,Kind::Hypot,Kind::Logarithm}){
         auto descriptor=raw(kind,literal(d::Value::DOUBLE(2)),literal(d::Value::DOUBLE(4)));check(!descriptor->resolved(),"binary permanent unbound node");
@@ -215,14 +221,14 @@ void contracts(Fixture &f){
         auto stale=planning_cast<const c::BinaryMathExpression>(bound->with_new_children({number(2),number(4)}));check(!stale->binding_matches_input(),"binary changed input invalidates definition");
         rejects([&]{lemo::restore_native_binary_math(f.connection,*stale);},"valid native definition provider");
         Expr frozen;{Fixture producer;frozen=math(producer,kind,number(2),number(4));}
-        Fixture consumer;check(d::Value::NotDistinctFrom(consumer.compiler.evaluate_constant(frozen),f.compiler.evaluate_constant(frozen)),"binary restore after producer destruction");
+        Fixture consumer;check(d::Value::NotDistinctFrom(consumer.compiler.evaluate_constant(frozen),restore_reference(consumer,kind)),"binary restore after producer destruction");
         auto changed=consumer.connection.Query("SET ieee_floating_point_ops=false");check(!changed->HasError(),"changed pair IEEE");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"IEEE binding environment changed");
         auto fresh=math(consumer,kind,number(2),number(4));check(!fresh->fast_equals(*frozen),"pair IEEE identity");
     }
     for(bool ieee:{true,false})for(auto kind:{Kind::Atan2,Kind::Pow,Kind::Hypot,Kind::Logarithm}){
         Expr frozen;{Fixture producer;auto set=producer.connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!set->HasError(),"frozen pair IEEE");frozen=math(producer,kind,number(2),number(4));}
         Fixture consumer;auto set=consumer.connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!set->HasError(),"restore pair IEEE");
-        check(d::Value::NotDistinctFrom(consumer.compiler.evaluate_constant(frozen),consumer.compiler.evaluate_constant(math(consumer,kind,number(2),number(4)))),"both IEEE modes restore after producer destruction");
+        check(d::Value::NotDistinctFrom(consumer.compiler.evaluate_constant(frozen),restore_reference(consumer,kind)),"both IEEE modes restore after producer destruction");
         auto dialect=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!dialect->HasError(),"pair changed dialect");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"binding environment changed");
     }
     auto valid=math(f,Kind::Pow,number(2),number(4));auto fake=planning_node<c::Pow>(number(2),number(4),planning_node<Lookalike<c::NativeBinaryMathDefinition>>(valid->function()));

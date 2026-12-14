@@ -222,6 +222,17 @@ def main():
             assert worker.session == original_session and files
             assert files == {str(p.relative_to(output)): p.read_bytes() for p in output.rglob('*') if p.is_file()}, 'switch deleted published output'
             keys = [worker.submit('newslot' + str(i), 'long') for i in range(3)]
+            deadline = time.monotonic() + 10
+            expected = ('resource_revision 5\nthreads 3\nmemory_bytes 128000000\n'
+                        'max_temp_bytes 64000000\n')
+            while time.monotonic() < deadline:
+                records = [worker.task_root(key) / 'resources.txt' for key in keys]
+                if all(path.exists() and path.read_text() == expected for path in records):
+                    if all(worker.call(3, key).startswith('running ') for key in keys):
+                        break
+                time.sleep(.01)
+            else:
+                raise RuntimeError('all three reconfigured slots did not run concurrently')
             for key in keys:
                 worker.call(8, key)
                 worker.wait(key, 'cancelled')
@@ -232,7 +243,8 @@ def main():
         try:
             worker.ready()
             state = worker.applied(5)
-            assert shlex.split(state[7])[3:6] == ['3', '3', '128000000'], state
+            assert shlex.split(state[7]) == ['LEMO_RESOURCES', '1', 'shared', '3', '3',
+                                             '128000000', '1', '64000000', '1'], state
             assert worker.session != original_session
         finally:
             worker.stop()
