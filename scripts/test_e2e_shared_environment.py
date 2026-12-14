@@ -36,6 +36,21 @@ class SharedSelection(unittest.TestCase):
         admission.run.assert_not_called()
         standalone.assert_called_once()
 
+    def test_local_positive_create_pool_is_limited_to_its_reviewed_topology(self):
+        from iceberg_ddl_admission_fixture import shared_admission_command
+        from iceberg_ddl_admission_cases import LOCAL_CREATE_SHARED_CASES
+        for case in LOCAL_CREATE_SHARED_CASES:
+            self.assertTrue(shared_admission_command(command(case)))
+        for case in ('create_managed_table_lifecycle', 'create_crash_before_publication',
+                     'create_reject_default', 'add_column_reject_reader'):
+            self.assertFalse(shared_admission_command(command(case)))
+        with patch.dict(os.environ, LEMO_E2E_SHARED_ENVIRONMENTS='0'):
+            self.assertFalse(shared_admission_command(command('create_basic_column_lifecycle')))
+            self.assertFalse(shared_admission_command(command('create_basic_column_lifecycle', hdfs=True)))
+        changed = command('create_basic_column_lifecycle')
+        changed[-2:-2] = ['--real-hdfs', '--webhdfs-read']
+        self.assertFalse(shared_admission_command(changed))
+
     def test_only_reviewed_non_mutating_cases_share(self):
         self.assertIsNotNone(shared.shared_command(command('create_reject_default')))
         for case in ('create_managed_table_lifecycle', 'create_crash_before_publication'):

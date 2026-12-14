@@ -9,15 +9,23 @@ import tempfile
 import traceback
 import time
 
-from iceberg_ddl_admission_cases import ADD_SHARED_CASES, CREATE_SHARED_CASES, DROP_SHARED_CASES, shared_case_group
+from iceberg_ddl_admission_cases import ADD_SHARED_CASES, CREATE_SHARED_CASES, DROP_SHARED_CASES, LOCAL_CREATE_SHARED_CASES, shared_case_group
 
 CASE_IDS = frozenset((*ADD_SHARED_CASES, *CREATE_SHARED_CASES, *DROP_SHARED_CASES))
 
 
 def shared_admission_command(command):
-    return (len(command) >= 4 and Path(command[1]).name == 'test_pg_iceberg.py'
-            and '--hdfs' in command and '--sql-ddl-only' in command
-            and command[-2] == '--case' and command[-1] in CASE_IDS)
+    enabled = os.environ.get('LEMO_E2E_SHARED_ENVIRONMENTS', '1')
+    if enabled not in ('0', '1'):
+        raise ValueError('LEMO_E2E_SHARED_ENVIRONMENTS must be 0 or 1')
+    if enabled == '0':
+        return False
+    if len(command) < 9 or Path(command[1]).name != 'test_pg_iceberg.py' or command[-2] != '--case':
+        return False
+    if '--hdfs' in command and '--sql-ddl-only' in command:
+        return command[-1] in CASE_IDS
+    return (list(command[6:-2]) == ['--sql-ddl-only']
+            and command[-1] in LOCAL_CREATE_SHARED_CASES)
 
 
 def serve_admission(fd, check):

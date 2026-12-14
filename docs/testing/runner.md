@@ -326,6 +326,8 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 资源槽位由 `cmake/TestResources.cmake` 的 `resource_1/2/4` 分类维护，与 UT/IT/E2E 分层独立；各入口保留迁移前的槽位需求，实际占用按本次 `--jobs` 上限截断。`external_catalog` 保留 `lemo_hudi_oracle` 资源锁，其他显式 RUN_SERIAL 继续由 CTest 遵守。层级迁移不修改超时、故障等待、数据规模或已有互斥关系。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
 
+`pg_iceberg_sql_ddl` 的九项正向 CREATE（搜索路径、基础/扩展类型、五种 DECIMAL 声明及并发同名创建）相邻注册并复用现有 CREATE 宿主；清理及状态检查与下述 HDFS CREATE 相同。本地准入由 `LOCAL_CREATE_SHARED_CASES` 明确列出，不扩展真实 HDFS 或故障恢复准入；其他本地用例仍走原通用共享或独立路径。
+
 `pg_hdfs_iceberg_sql_ddl` 的 93 个场景按 ADD（29）、CREATE（55）、DROP（9）分组，在连续同组用例间共用服务及基础表；允许集合由 `iceberg_ddl_admission_cases.py` 维护。每项继续执行原有 SQLSTATE、结果/命令标签、metadata 与 PG 元数据断言；CREATE 清理临时表/角色并核对空命名空间、用户和 search_path，DROP 清理权限角色并核对原表身份、head 和 Prepared Statement。单选仍可独立运行。共享宿主通过测试私有 socket 接收用例，单 case 预算包含首次启动；断言失败、超时或宿主退出后销毁环境，后续 case 重新准备。离开组或切组时确认正常清理；其余 18 个场景继续独立启动，不回流通用池中另行接入的 HDFS 白名单；本地/真实 HDFS 的通用共享路径保持原归属，不修改串行限制。
 
 脚本驱动的多 case E2E 将入口原有的 `TIMEOUT` 用作每个 case 的执行预算。整入口运行的 CTest 外层期限覆盖所有已声明 case 与收尾时间，单独使用 `--case` 时只分配所选用例的预算与收尾时间。用例超时由 pytest 记录为失败，清理后继续执行同入口的其他用例。资源槽位和串行约束仍以入口为单位。

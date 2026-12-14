@@ -43,3 +43,10 @@ def shared_case_group(case):
         if case in cases:
             return name
     return None
+
+LOCAL_CREATE_SHARED_CASES = (
+    "create_search_path_isolation", "create_basic_column_lifecycle",
+    "create_extended_column_roundtrip", "create_numeric_minimum_precision",
+    "create_numeric_maximum_scale", "create_decimal_alias", "create_dec_alias",
+    "create_numeric_default_scale", "create_concurrent_same_name",
+)

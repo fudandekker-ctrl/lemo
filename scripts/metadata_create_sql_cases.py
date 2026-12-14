@@ -137,6 +137,17 @@ def check_conditional_create_rejection(case, query, client, table):
 
 def exercise(binary, endpoint, store, root, schema, run, query, client, new_client, faults,
              restart_pg, restart_metadata, restart_master, reads_drained, *, case=None, recovery_only=False, schema_ready=False):
+    additional_types = (
+        ('small_alias', 'smallint', IntegerType(), 23),
+        ('real_value', 'real', FloatType(), 700),
+        ('double_value', 'double precision', DoubleType(), 701),
+        ('binary_value', 'bytea', BinaryType(), 17),
+        ('time_value', 'time', TimeType(), 1083),
+        ('timestamp_value', 'timestamp', TimestampType(), 1114),
+        ('zoned_value', 'timestamptz', TimestamptzType(), 1184),
+        ('uuid_value', 'uuid', UUIDType(), 2950),
+    )
+
     def catalog_rows(sql, args=()):
         with sqlite3.connect(store / 'catalog.db') as db:
             return db.execute(sql, args).fetchall()
@@ -331,16 +342,6 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 assert not table('basic_column_types'), attempt
 
         if case in (None, 'create_extended_column_roundtrip'):
-            additional_types = (
-                ('small_alias', 'smallint', IntegerType(), 23),
-                ('real_value', 'real', FloatType(), 700),
-                ('double_value', 'double precision', DoubleType(), 701),
-                ('binary_value', 'bytea', BinaryType(), 17),
-                ('time_value', 'time', TimeType(), 1083),
-                ('timestamp_value', 'timestamp', TimestampType(), 1114),
-                ('zoned_value', 'timestamptz', TimestamptzType(), 1184),
-                ('uuid_value', 'uuid', UUIDType(), 2950),
-            )
             declarations = ', '.join(f'{name} {sql_type}' for name, sql_type, _, _ in additional_types)
             query(f'CREATE TABLE created.additional_column_types ({declarations})')
             _, head = table('additional_column_types')[0]
