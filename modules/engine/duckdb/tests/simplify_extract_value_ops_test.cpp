@@ -31,18 +31,15 @@ Expr integer(int value) { return lit(d::Value::INTEGER(value)); }
 Plan project(Expr e) { return make<c::Project>(c::Project::ProjectList{make<c::Alias>(e, "out")}, make<c::OneRowRelation>()); }
 Expr result(Plan p) { return cast<const c::Alias>(cast<const c::Project>(p)->project_list()[0])->child(); }
 class VolatileFixture final : public c::UnaryExpression {
-public:
-private:
-    struct GCArgs { PreparedOrigin origin; c::UnaryLike<c::Expression>::PreparedChildren children; std::tuple<> fields; };
+    struct GCArgs { PreparedOrigin origin; c::UnaryLike<c::Expression>::PreparedChildren children; };
     friend struct lemo::catalyst::NodeFactory<VolatileFixture>;
     static GCArgs prepare(c::PlanningOwnerAccess &access, Expr child) {
         auto origin = capture_origin();
-        return {std::move(origin), prepare_children(access, {std::move(child)}), {}};
+        return {std::move(origin), prepare_children(access, {std::move(child)})};
     }
 public:
     VolatileFixture(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    void Trace(cppgc::Visitor *visitor) const override { UnaryExpression::Trace(visitor); fields_.Trace(visitor); }
+        : UnaryExpression(access, std::move(args.origin), std::move(args.children)) {}
     bool deterministic() const override { return false; }
     d::LogicalType data_type() const override { return child()->data_type(); }
     std::string node_name() const override { return "VolatileExtractionFixture"; }
@@ -53,8 +50,6 @@ protected:
     bool same_parameters(const c::Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Expr copy_with_children(Children children) const override { return make<VolatileFixture>(children.at(0)); }
-private:
-    c::PlanningFields<> fields_;
 };
 class Executor final : public c::RuleExecutor<c::LogicalPlan> {
     struct GCArgs { std::tuple<c::CollapseProjectOptionsStored, bool> fields; };
@@ -112,10 +107,14 @@ std::vector<d::Value> evaluate(lemo::CatalystExpressionCompiler &compiler, d::Co
     connection.context->RunFunctionInTransaction([&] { d::ExpressionExecutor executor(*connection.context, *native); executor.ExecuteExpression(input, output); });
     std::vector<d::Value> values; for (d::idx_t i = 0; i < input.size(); ++i) values.push_back(output.GetValue(i)); return values;
 }
-void same_native(lemo::CatalystExpressionCompiler &compiler, d::Connection &connection, const Expr &before, const Expr &after, d::DataChunk &input) {
-    const auto a = evaluate(compiler, connection, before, input), b = evaluate(compiler, connection, after, input);
-    check(a.size() == b.size(), "native cardinality differs");
-    for (size_t i = 0; i < a.size(); ++i) check(d::Value::NotDistinctFrom(a[i], b[i]), "native extraction values differ after rewrite");
+void check_native_expected(lemo::CatalystExpressionCompiler &compiler, d::Connection &connection, const Expr &before, const Expr &after, d::DataChunk &input,const std::vector<d::Value> &expected) {
+    for(const auto &expression:{before,after}) {
+        const auto actual=evaluate(compiler,connection,expression,input);
+        check(actual.size()==expected.size(),"native extraction exact cardinality");
+        for(size_t i=0;i<expected.size();++i)
+            check(actual[i].type().EqualsIncludingCollation(expected[i].type())&&d::Value::NotDistinctFrom(actual[i],expected[i]),
+                "native extraction before/after matches fixed typed values including NULL");
+    }
 }
 auto source_shapes_and_failures(d::DuckDB &database) {
     auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
@@ -186,8 +185,16 @@ auto source_shapes_and_failures(d::DuckDB &database) {
     rejects([&] { c::CaseKeyWhen::apply(a, {integer(1), integer(2)}, [](const Expr &l, const Expr &r) { return make<c::EqualTo>(l, r); }); }, "invalid native equality");
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::INTEGER}); input.SetChildCardinality(3);
     input.data[0].SetValue(0, d::Value::INTEGER(1)); input.data[0].SetValue(1, d::Value(d::LogicalType::INTEGER)); input.data[0].SetValue(2, d::Value::INTEGER(9));
-    for (const Expr &expression : std::vector<Expr>{first, lenient, make<c::GetStructField>(named, 0), fields, composite})
-        same_native(compiler, connection, expression, result(executor->execute(project(expression))), input);
+    const auto ni=d::Value(d::LogicalType::INTEGER);
+    const std::vector<d::Value> scalar_expected{d::Value::INTEGER(1),ni,d::Value::INTEGER(9)};
+    const std::vector<std::pair<Expr,std::vector<d::Value>>> native_cases{
+        {first,scalar_expected},{lenient,{ni,ni,ni}},{make<c::GetStructField>(named,0),scalar_expected},
+        {fields,{d::Value::LIST(d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value::INTEGER(1)}),
+                 d::Value::LIST(d::LogicalType::INTEGER,{ni,ni}),
+                 d::Value::LIST(d::LogicalType::INTEGER,{d::Value::INTEGER(9),d::Value::INTEGER(9)})}},
+        {composite,scalar_expected}};
+    for(const auto &entry:native_cases)
+        check_native_expected(compiler,connection,entry.first,result(executor->execute(project(entry.first))),input,entry.second);
     rejects([&] { evaluate(compiler, connection, strict, input); }, "INVALID_ARRAY_INDEX");
     rejects([&] { evaluate(compiler, connection, discarded_error, input); }, "Could not convert");
     rejects([&] { evaluate(compiler, connection, struct_error, input); }, "Could not convert");
@@ -196,7 +203,7 @@ auto source_shapes_and_failures(d::DuckDB &database) {
     c::AnalysisHelperContext::mark_in_analyzer([&] { rejects([&] { rule(options)->apply(composite_plan); }, "transform method called in Analyzer"); });
     return executor;
 }
-void map_domain(const lemo::NativePlanningConnection &lease, const d::LogicalType &type, const std::vector<d::Value> &keys, const std::vector<d::Value> &lookups) {
+void map_domain(const lemo::NativePlanningConnection &lease, const d::LogicalType &type, const std::vector<d::Value> &keys, const std::vector<d::Value> &lookups,const std::vector<d::Value> &expected) {
     auto &connection = *lease.get();
     auto key = make<c::AttributeReference>("key", type);
     auto options = services(lease, {key});
@@ -211,23 +218,23 @@ void map_domain(const lemo::NativePlanningConnection &lease, const d::LogicalTyp
     check(cast<const c::CaseWhen>(after) != nullptr, "source map pattern emits CaseKeyWhen");
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {type}); input.SetChildCardinality(lookups.size());
     for (size_t i = 0; i < lookups.size(); ++i) input.data[0].SetValue(i, lookups[i]);
-    same_native(compiler, connection, lookup, after, input);
-    same_native(compiler, connection, lookup, result(executor->execute(project(lookup))), input);
+    check_native_expected(compiler, connection, lookup, after, input,expected);
+    check_native_expected(compiler, connection, lookup, result(executor->execute(project(lookup))), input,expected);
 }
 void map_proofs(d::DuckDB &database) {
     auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     auto &connection = *lease.get();
-    map_domain(lease, d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value::INTEGER(2)}, {d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value::INTEGER(3), d::Value(d::LogicalType::INTEGER)});
-    map_domain(lease, d::LogicalType::VARCHAR, {d::Value("a"), d::Value("b")}, {d::Value("a"), d::Value("b"), d::Value("A"), d::Value(d::LogicalType::VARCHAR)});
+    map_domain(lease, d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value::INTEGER(2)}, {d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value::INTEGER(3), d::Value(d::LogicalType::INTEGER)},{d::Value::INTEGER(10),d::Value::INTEGER(11),d::Value(d::LogicalType::INTEGER),d::Value(d::LogicalType::INTEGER)});
+    map_domain(lease, d::LogicalType::VARCHAR, {d::Value("a"), d::Value("b")}, {d::Value("a"), d::Value("b"), d::Value("A"), d::Value(d::LogicalType::VARCHAR)},{d::Value::INTEGER(10),d::Value::INTEGER(11),d::Value(d::LogicalType::INTEGER),d::Value(d::LogicalType::INTEGER)});
     const auto nan = d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN());
-    map_domain(lease, d::LogicalType::DOUBLE, {d::Value::DOUBLE(0), nan}, {d::Value::DOUBLE(0), d::Value::DOUBLE(-0.0), nan, d::Value::DOUBLE(std::numeric_limits<double>::infinity()), d::Value(d::LogicalType::DOUBLE)});
+    map_domain(lease, d::LogicalType::DOUBLE, {d::Value::DOUBLE(0), nan}, {d::Value::DOUBLE(0), d::Value::DOUBLE(-0.0), nan, d::Value::DOUBLE(std::numeric_limits<double>::infinity()), d::Value(d::LogicalType::DOUBLE)},{d::Value::INTEGER(10),d::Value::INTEGER(10),d::Value::INTEGER(11),d::Value(d::LogicalType::INTEGER),d::Value(d::LogicalType::INTEGER)});
     const auto list_type = d::LogicalType::LIST(d::LogicalType::INTEGER);
     const auto list1 = d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value(d::LogicalType::INTEGER)});
     const auto list2 = d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(2)});
-    map_domain(lease, list_type, {list1, list2}, {list1, list2, d::Value::LIST(d::LogicalType::INTEGER, {}), d::Value(list_type)});
+    map_domain(lease, list_type, {list1, list2}, {list1, list2, d::Value::LIST(d::LogicalType::INTEGER, {}), d::Value(list_type)},{d::Value::INTEGER(10),d::Value::INTEGER(11),d::Value(d::LogicalType::INTEGER),d::Value(d::LogicalType::INTEGER)});
     const auto struct_type = d::LogicalType::STRUCT({{"x", d::LogicalType::INTEGER}});
     const auto struct1 = d::Value::STRUCT(struct_type, {d::Value(d::LogicalType::INTEGER)}), struct2 = d::Value::STRUCT(struct_type, {d::Value::INTEGER(2)});
-    map_domain(lease, struct_type, {struct1, struct2}, {struct1, struct2, d::Value::STRUCT(struct_type, {d::Value::INTEGER(3)}), d::Value(struct_type)});
+    map_domain(lease, struct_type, {struct1, struct2}, {struct1, struct2, d::Value::STRUCT(struct_type, {d::Value::INTEGER(3)}), d::Value(struct_type)},{d::Value::INTEGER(10),d::Value::INTEGER(11),d::Value(d::LogicalType::INTEGER),d::Value(d::LogicalType::INTEGER)});
     auto key = make<c::AttributeReference>("key", d::LogicalType::INTEGER);
     lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({key}));
     auto options = services(lease, {key});

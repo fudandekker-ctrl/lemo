@@ -9874,14 +9874,96 @@
         "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp": "0109962a1a2a179f1e87932ad714d53b0c46063a02d03b1f98a74eabf559f23c"
+        "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp": "366b619e7284bac3d92329ae6540d73085a03e1066305a5eba6ed2b5cd09f0cf"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp": "366b619e7284bac3d92329ae6540d73085a03e1066305a5eba6ed2b5cd09f0cf"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_simplify_binary_comparison/source_shapes",
+            "location": "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp::source_shapes",
+            "conclusion": "Native-bound self comparison, nullable Filter-local proof, OR/nonliteral/unbound exclusion.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp": "366b619e7284bac3d92329ae6540d73085a03e1066305a5eba6ed2b5cd09f0cf"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_simplify_binary_comparison/boolean_shapes",
+            "location": "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp::boolean_shapes",
+            "conclusion": "Boolean literal orientation/null-safe/nullable matrix and source first-match precedence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp": "366b619e7284bac3d92329ae6540d73085a03e1066305a5eba6ed2b5cd09f0cf"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_simplify_binary_comparison/error_and_stability_shapes",
+            "location": "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp::error_and_stability_shapes",
+            "conclusion": "Volatile and throwing operand/comparison qualification; Boolean unwrap preserves evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp": "366b619e7284bac3d92329ae6540d73085a03e1066305a5eba6ed2b5cd09f0cf"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_simplify_binary_comparison/native_matrix",
+            "location": "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp::native_matrix",
+            "conclusion": "All 32 native Task variants match fixed typed complete row multisets for self/Boolean/Filter comparisons including NaN, signed zero, NULL and duplicates.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp": "366b619e7284bac3d92329ae6540d73085a03e1066305a5eba6ed2b5cd09f0cf"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_binary_comparison-native_matrix",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Read all typed output columns and compare both paths with independent truth/row multisets; retain all 32 variants.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ],
+            "simplifications": [
+              {
+                "id": "catalyst_simplify_binary_comparison-loop-counter",
+                "state": "implemented_static_reviewed",
+                "removed": "Loop-only scenario/value count bookkeeping assertion.",
+                "retained_coverage": "All loop input variants and each native result assertion retained; conditional native binder call-count assertion retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch independently reviewed; no build/runtime validation. Structural-only qualification cases do not establish native acceptance.",
+        "fixture_reuse_recheck": "Original heap/connection/case isolation and qualified service ownership unchanged; no lifecycle policy or configuration recovery changes."
       }
     },
     {
@@ -9931,14 +10013,82 @@
         "modules/engine/duckdb/tests/simplify_conditionals_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/simplify_conditionals_test.cpp": "fd8d13414f74ad931808cc4ad1aa18c8a1ed45376fbae340100549e1d5272b50"
+        "modules/engine/duckdb/tests/simplify_conditionals_test.cpp": "ea391651113988fc070ebeb582f865951318079f1759944f4f300ae8ebe515ea"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/simplify_conditionals_test.cpp": "ea391651113988fc070ebeb582f865951318079f1759944f4f300ae8ebe515ea"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_simplify_conditionals/source_contracts",
+            "location": "modules/engine/duckdb/tests/simplify_conditionals_test.cpp::source_contracts",
+            "conclusion": "If/CASE literal and equal-output rewrites, NULL typing/annotations, volatile/throwable retention, traversal/rule exclusion and service rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_conditionals_test.cpp": "ea391651113988fc070ebeb582f865951318079f1759944f4f300ae8ebe515ea"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_simplify_conditionals/native_truth_tables",
+            "location": "modules/engine/duckdb/tests/simplify_conditionals_test.cpp::native_truth_tables",
+            "conclusion": "All 36 If/CASE forms over six fixed Boolean input rows match independently selected literal results before/after rewrite; nullable equality bind count and lazy native SQL error reference retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_conditionals_test.cpp": "ea391651113988fc070ebeb582f865951318079f1759944f4f300ae8ebe515ea"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_conditionals-native_truth_tables",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Compare each before/after Boolean result with a literal selected independently from fixed p/q inputs, rather than mutual agreement.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ],
+            "simplifications": [
+              {
+                "id": "catalyst_simplify_conditionals-loop-counter",
+                "state": "implemented_static_reviewed",
+                "removed": "Loop-only scenario/value count bookkeeping assertion.",
+                "retained_coverage": "All loop input variants and each native result assertion retained; conditional native binder call-count assertion retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_simplify_conditionals/native_comparison_case_order",
+            "location": "modules/engine/duckdb/tests/simplify_conditionals_test.cpp::native_comparison_case_order",
+            "conclusion": "Real invalid-Boolean conversion proves throwing predicate retention and ordinary NULL comparison versus NULL-safe CASE evaluation order.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_conditionals_test.cpp": "ea391651113988fc070ebeb582f865951318079f1759944f4f300ae8ebe515ea"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch independently reviewed; no build/runtime validation. Structural-only qualification cases do not establish native acceptance.",
+        "fixture_reuse_recheck": "Original heap/connection/case isolation and qualified service ownership unchanged; no lifecycle policy or configuration recovery changes."
       }
     },
     {
@@ -9958,13 +10108,196 @@
         "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "b6e429fcd79b23c2fe5459c8cfab02a0177dcf67871a247eee7aa1c1ab85691d"
+        "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_simplify_extract_value_ops/source_shapes_and_failures",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::source_shapes_and_failures",
+            "conclusion": "Struct/array/update-field extraction, ordinal modes, eager errors/volatility, native service validation, source-order batch and fixed typed native extraction results.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_extract_value_ops-source_shapes_and_failures",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Use fixed scalar/array NULL-sensitive typed vectors for both native paths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ],
+            "simplifications": [
+              {
+                "id": "catalyst_simplify_extract_value_ops-empty-fields",
+                "state": "implemented_static_reviewed",
+                "removed": "VolatileFixture empty PlanningFields member, empty GCArgs tuple, redundant Trace override and empty access labels.",
+                "retained_coverage": "UnaryExpression still owns/traces its child; fixture has no additional state or edges. Volatile qualification/native error scenarios retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_simplify_extract_value_ops/map_domain_integer",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::map_proofs/integer",
+            "conclusion": "INTEGER fixed 1->10,2->11 with missing/NULL results.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_extract_value_ops-map_domain_integer",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Supply independent fixed key-value/missing/NULL vectors for both rule and composed executor paths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_simplify_extract_value_ops/map_domain_varchar",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::map_proofs/varchar",
+            "conclusion": "Case-sensitive VARCHAR a->10,b->11 with uppercase miss/NULL results.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_extract_value_ops-map_domain_varchar",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Supply independent fixed key-value/missing/NULL vectors for both rule and composed executor paths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_simplify_extract_value_ops/map_domain_double",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::map_proofs/double",
+            "conclusion": "DOUBLE signed zero->10, NaN->11 with infinity miss/NULL results.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_extract_value_ops-map_domain_double",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Supply independent fixed key-value/missing/NULL vectors for both rule and composed executor paths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_simplify_extract_value_ops/map_domain_list",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::map_proofs/list",
+            "conclusion": "LIST including nested NULL has fixed matched values and empty/NULL misses.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_extract_value_ops-map_domain_list",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Supply independent fixed key-value/missing/NULL vectors for both rule and composed executor paths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_simplify_extract_value_ops/map_domain_struct",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::map_proofs/struct",
+            "conclusion": "STRUCT active nested NULL has fixed matched values and unmatched/NULL misses.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-INDEPENDENT-catalyst_simplify_extract_value_ops-map_domain_struct",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Supply independent fixed key-value/missing/NULL vectors for both rule and composed executor paths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_simplify_extract_value_ops/map_proofs",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::map_proofs",
+            "conclusion": "Dynamic/invalid/eager-error/volatile key restrictions, collation/UNION/nested INTERVAL/alias counterexamples and isolated native default-collation proof.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_simplify_extract_value_ops/retained_executor",
+            "location": "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp::main/export_root",
+            "conclusion": "Exported managed executor/native services remain usable after collection and return independently fixed map result 2.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/simplify_extract_value_ops_test.cpp": "880b22f1204f0e3c11cf8a9696bd6c1e16644845a8518a97cb67893894dc575d"
+              },
+              "scope": "Complete batch diff and necessary comparator/oracle consumers; unchanged matrices statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically audited and batch independently reviewed; no build/runtime validation. Structural-only qualification cases do not establish native acceptance.",
+        "fixture_reuse_recheck": "Original heap/connection/case isolation and qualified service ownership unchanged; no lifecycle policy or configuration recovery changes."
       }
     },
     {
@@ -11541,14 +11874,14 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "9540c23b02a47312c4740d972f5b170aa13e72dd7f69dcd208588750b46897c2"
       },
       "admission_sha256": null,
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "e27738d78132e7c860c52990af6445fa8490c7b0",
         "source_sha256": {
-          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "9540c23b02a47312c4740d972f5b170aa13e72dd7f69dcd208588750b46897c2"
         },
         "method": "static_only_no_build_or_tests",
         "scenarios": [
@@ -11940,10 +12273,23 @@
             }
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
-          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "9540c23b02a47312c4740d972f5b170aa13e72dd7f69dcd208588750b46897c2"
-        }
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "82c6ac2b0e3ee8c28ceb43b3b83ac1d0b304d25a2a8f74a30262f0cc5188e3a4"
+            },
+            "source_sha256": {
+              "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "9540c23b02a47312c4740d972f5b170aa13e72dd7f69dcd208588750b46897c2"
+            },
+            "conclusion": "Diff from reviewed ad87e3ae: full-overwrite uses immutable committed-file fingerprints and preserves captured snapshot paths; stale conflict/empty overwrite/replay retained. Fresh DECIMAL field ID 1 agrees with pinned Iceberg 62c5c2f TableMetadata::Make AssignFreshIds; precision/scale/nullability remain fixed.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -13588,16 +13934,16 @@
         "modules/cluster/worker/tests/native_fragment_network_test.cpp"
       ],
       "source_sha256": {
-        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "a330fe34537eb2b895edd54ed51739b1c4a4622664f9f75df4a72100176caa8e"
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "6c39b909559021f2f2b7b32f22ad2c5994f0e690",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "a330fe34537eb2b895edd54ed51739b1c4a4622664f9f75df4a72100176caa8e"
+          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
         },
         "scenarios": [
           {
@@ -13721,10 +14067,23 @@
             }
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
-        }
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/native_fragment_network_test.cpp": "a330fe34537eb2b895edd54ed51739b1c4a4622664f9f75df4a72100176caa8e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
+            },
+            "conclusion": "Diff from reviewed 32b4e381: typed rejects retains exact reason, allowing only appended artifact_download diagnostic delimiter. Verified NetworkClient::download decoration in foundation/transport/src/client.cpp; status failures still require undecorated expected reason.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -16796,7 +17155,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -16804,7 +17163,7 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "scenarios": [
           {
             "id": "buffered-writer-routing",
@@ -16834,16 +17193,6 @@
         "baseline": "6c39b909559021f2f2b7b32f22ad2c5994f0e690",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        },
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
           "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
@@ -16851,7 +17200,36 @@
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        },
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "execution_contract_test.cpp dispatch for this selected entry does not call changed native_execution_contract or disk_cache_partitions_contract. Reviewed changed associated-source diffs (beaa5adb/1d562e89 native and 60f4decb disk-cache), selector and unchanged scenario-owning sources; preserve prior scoped coverage.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -17701,7 +18079,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -17709,14 +18087,14 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "32b4e3815c0da6abfacbb2e2f30a87c2b392822d",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
           "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -17743,16 +18121,35 @@
             ]
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "Reviewed disk-cache diff from 60f4decb: fingerprint rejections now demand exact production error reason and still assert invisible output/zero charge, then successful publication. Unselected native source changes do not enter --case disk-cache.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -17780,7 +18177,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -17788,11 +18185,11 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "d672c816bf3375daed95d0ff1052432c9de4dcef",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371"
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4"
         },
         "scenarios": [
           {
@@ -18091,10 +18488,23 @@
             ]
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4"
-        }
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4"
+            },
+            "conclusion": "Diff from reviewed 1d562e89: DATE failure still requires Fetch/conversion/500000-01-01 with TIMESTAMP or internal INT64 target wording. Selected native entry and prior complete result assertions unchanged.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -18122,7 +18532,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -18130,14 +18540,14 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "8a351b62aece1bacd49c1bc700128133668396f3",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -18186,16 +18596,35 @@
             }
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "execution_contract_test.cpp dispatch for this selected entry does not call changed native_execution_contract or disk_cache_partitions_contract. Reviewed changed associated-source diffs (beaa5adb/1d562e89 native and 60f4decb disk-cache), selector and unchanged scenario-owning sources; preserve prior scoped coverage.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -18640,19 +19069,19 @@
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
         "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
-        "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
-        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
+        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
+        "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
           "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
           "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
         },
@@ -18670,15 +19099,32 @@
             }
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
         "source_change_note": "仅修改默认入口断言；专属入口选中函数无变更。",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
-          "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
-          "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
-        }
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+              "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+              "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+              "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+              "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+              "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+              "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
+              "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+              "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+            },
+            "conclusion": "Changed lines are exclusively inside shuffle_busy_contracts; --multi-fetch-cost-only invokes multi_fetch_contracts(shared=false,measure=true), not changed failure matcher. Timing/resource assertions unchanged.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -18706,7 +19152,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -18714,14 +19160,14 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "6c39b909559021f2f2b7b32f22ad2c5994f0e690",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -18824,17 +19270,36 @@
             }
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
         "source_change_assessment": "本轮仅修改input/shuffle函数；此入口已记录的Writer/ResultStore专用分支不调用这些函数，原已审范围保留。",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "execution_contract_test.cpp dispatch for this selected entry does not call changed native_execution_contract or disk_cache_partitions_contract. Reviewed changed associated-source diffs (beaa5adb/1d562e89 native and 60f4decb disk-cache), selector and unchanged scenario-owning sources; preserve prior scoped coverage.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -19134,7 +19599,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -19142,14 +19607,14 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "2529cdd98fd1b51f410f6c857514aa9625a878b9",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -19249,17 +19714,36 @@
             ]
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
         "source_change_assessment": "本轮仅修改input/shuffle函数；此入口已记录的Writer/ResultStore专用分支不调用这些函数，原已审范围保留。",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "execution_contract_test.cpp dispatch for this selected entry does not call changed native_execution_contract or disk_cache_partitions_contract. Reviewed changed associated-source diffs (beaa5adb/1d562e89 native and 60f4decb disk-cache), selector and unchanged scenario-owning sources; preserve prior scoped coverage.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -19284,19 +19768,19 @@
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
         "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
-        "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
-        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
+        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
+        "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
           "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
           "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
         },
@@ -19396,15 +19880,32 @@
             ]
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
         "source_change_note": "仅修改默认入口断言；专属入口选中函数无变更。",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
-          "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
-          "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
-        }
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+              "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+              "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+              "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+              "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+              "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+              "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
+              "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+              "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+            },
+            "conclusion": "Reviewed multi-fetch diff from d672c816: permanent missing/corrupt failures accept only exact cause or artifact_download diagnostic suffix and preserve input=41, one request, no retry, no destination assertions.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -19432,7 +19933,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -19440,14 +19941,14 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "8a351b62aece1bacd49c1bc700128133668396f3",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -19568,16 +20069,35 @@
             }
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "execution_contract_test.cpp dispatch for this selected entry does not call changed native_execution_contract or disk_cache_partitions_contract. Reviewed changed associated-source diffs (beaa5adb/1d562e89 native and 60f4decb disk-cache), selector and unchanged scenario-owning sources; preserve prior scoped coverage.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -19602,19 +20122,19 @@
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
         "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
-        "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
-        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
+        "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
+        "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+        "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
           "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
           "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
         },
@@ -19698,15 +20218,32 @@
             }
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
         "source_change_note": "仅修改默认入口断言；专属入口选中函数无变更。",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
-          "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
-          "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
-          "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
-        }
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+              "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+              "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
+              "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+              "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "7a122181cdb0f7b9e31674867ba5648d66afa31c0f3314672c85540944a5ba81",
+              "modules/cluster/worker/tests/input_budget_test.cpp": "62998f4675c3de19129023fcc7d7cd0cf51ff6ac0e47e385ee8d5d3985a442ba",
+              "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "01a100dc420e43bd11b3c1e6b746622d20f66428fb908b73ea4dd03661faef18",
+              "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
+              "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
+            },
+            "conclusion": "Reviewed multi-fetch diff from d672c816: same cause/diagnostic suffix validation; transient IO switch, bounded retries, cancellation/fallback/watchdog and output cleanup assertions unchanged.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -20052,15 +20589,15 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "a330fe34537eb2b895edd54ed51739b1c4a4622664f9f75df4a72100176caa8e"
+        "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
       },
       "dependencies": [],
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "ca9b5491202b872f824d4a852d028cd4d214a21e",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "a330fe34537eb2b895edd54ed51739b1c4a4622664f9f75df4a72100176caa8e"
+          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
         },
         "scenarios": [
           {
@@ -20070,10 +20607,23 @@
             "implementation": "ca9b54912"
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
-        }
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/native_fragment_network_test.cpp": "a330fe34537eb2b895edd54ed51739b1c4a4622664f9f75df4a72100176caa8e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/native_fragment_network_test.cpp": "c8e918865e8597feaae5da972d84fba2e04f90125bc2b61ceb0d28b76dfc24f1"
+            },
+            "conclusion": "Changed generic rejects helper has no call in cancel_only branch; cancel_before_launch_contract and its selected process lifetime path unchanged.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -20103,24 +20653,23 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
-        "modules/cluster/worker/tests/execution_fixture.hpp": "8ab29dda9ed593c9bb77212ad473fe303316f1737b0be6bddde4c620b99aa5ad"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "dependencies": [
         "modules/cluster/worker/tests/execution_fixture.hpp"
       ],
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "8a351b62aece1bacd49c1bc700128133668396f3",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -20133,17 +20682,36 @@
             "implementation": "ca9b54912"
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
         "source_change_assessment": "本轮仅修改input/shuffle函数；此入口已记录的Writer/ResultStore专用分支不调用这些函数，原已审范围保留。",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "execution_contract_test.cpp dispatch for this selected entry does not call changed native_execution_contract or disk_cache_partitions_contract. Reviewed changed associated-source diffs (beaa5adb/1d562e89 native and 60f4decb disk-cache), selector and unchanged scenario-owning sources; preserve prior scoped coverage.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -20173,24 +20741,23 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1069df2a4a5b7790d43ac45949da377d71855c32de9b512396cb5bd4fda85371",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
-        "modules/cluster/worker/tests/execution_fixture.hpp": "8ab29dda9ed593c9bb77212ad473fe303316f1737b0be6bddde4c620b99aa5ad"
+        "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
       },
       "dependencies": [
         "modules/cluster/worker/tests/execution_fixture.hpp"
       ],
       "correctness_review": {
-        "state": "needs_recheck",
+        "state": "static_reviewed",
         "baseline": "8a351b62aece1bacd49c1bc700128133668396f3",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
           "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
           "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
           "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
           "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
           "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -20203,17 +20770,36 @@
             "implementation": "ca9b54912"
           }
         ],
-        "remaining": "Associated source hashes differ from the preserved reviewed snapshot after current-main integration; recheck affected selected scenarios before restoring static_reviewed. Prior scenario records retained as historical evidence; no build/tests run.",
+        "remaining": "Source-delta recheck and independent review complete; prior unchanged-scenario evidence retained. No compilation/runtime validation.",
         "source_change_assessment": "本批Writer改动位于routing_only返回之后；该专用入口的分桶数据/manifest代码未变，旧已审结论保留。",
-        "current_source_sha256": {
-          "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
-          "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
-          "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
-          "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
-          "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
-          "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
-        }
+        "rechecks": [
+          {
+            "baseline": "9f611f597b1857ff2a52fe0e462575881e7b8b7a",
+            "method": "static_diff_and_selected_call_chain_no_build_or_tests",
+            "previous_source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "1725b16c178d90405b2abb80253efc19b139c5dfc2f17b572f9ea3a3d2afee47",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "e4bff3c02028a7b8a1153ce5848c80dee17baddf88792d18f88d6f14e3c015dc",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "source_sha256": {
+              "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
+              "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
+              "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
+              "modules/cluster/worker/tests/execution_native_contracts.cpp": "324329e657ab4e8c8af1ee8257d6db130996e2b47a60b6d31eb64bf07c2613a4",
+              "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
+              "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
+              "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
+            },
+            "conclusion": "execution_contract_test.cpp dispatch for this selected entry does not call changed native_execution_contract or disk_cache_partitions_contract. Reviewed changed associated-source diffs (beaa5adb/1d562e89 native and 60f4decb disk-cache), selector and unchanged scenario-owning sources; preserve prior scoped coverage.",
+            "independent_review": "completed_no_actionable_findings",
+            "scope": "Changed associated-source hunks and selected invocation path; unchanged scenario coverage reused from prior reviews.",
+            "reviewer": "/root/review_three_it"
+          }
+        ]
       }
     },
     {
@@ -20904,18 +21490,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Recheck 15 previously reviewed entries whose associated source hashes changed; preserve historical scenario evidence until current-source equivalence is checked.",
-      "Continue remaining pending native optimizer IT entries in complete batches.",
-      "Delete demonstrably redundant/dead coverage only; retain independent behavior and failure boundaries; report both entry and internal group counts."
+      "Continue remaining pending native optimizer IT entries in complete batches; do not repeat unchanged source-delta reviews.",
+      "Delete demonstrably redundant/dead coverage only; preserve independently useful behaviors and failure boundaries; report entry and internal group counts."
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 267,
+    "pending": 264,
     "partial": 0,
-    "static_reviewed": 81,
-    "needs_recheck": 15,
-    "distinct_reviewed_scenarios": 568
+    "static_reviewed": 99,
+    "needs_recheck": 0,
+    "distinct_reviewed_scenarios": 583
   }
 }
