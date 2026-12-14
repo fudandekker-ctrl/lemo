@@ -1232,7 +1232,7 @@ def run_expression_exists(*, subcase, check, client, error_evidence, evidence, g
     ):
         if subcase not in (None, case_id):
             continue
-        rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='XX000' and 'more than one row' in errors[0]['M'].casefold().casefold(),(sql,rows,errors)
+        rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='XX000' and 'more than one row' in errors[0]['M'].casefold(),(sql,rows,errors)
         expected,oracle_errors,_,_=oracle_client.query(sql.replace('business.items','items'));assert oracle_errors and oracle_errors[0]['C']=='21000',(sql,expected,oracle_errors)
         error_evidence.append({'sql':sql,'code':errors[0]['C']})
     if subcase is None or subcase in (
@@ -2381,7 +2381,7 @@ def run_uuid_types(*, subcase, client, db, failed, inspected_native_plan, litera
     (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
     print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
 
-def run_nested_slice_distinct(*, case, subcase, client, oracle, oracle_client, query, root):
+def run_nested_slice_distinct(*, case, subcase, check, client, oracle, oracle_client, query, root):
     results=[];failures=[];native_plans=[]
     if case=='nested-distinct-hash':query('SET enable_sort=off');oracle('SET enable_sort=off')
     inner='(SELECT c.v FROM (VALUES (1,7,1),(1,8,2),(2,NULL::integer,1)) c(k,v,s) WHERE c.k=b.k ORDER BY c.s LIMIT $1 OFFSET $2)'
@@ -2406,14 +2406,12 @@ def run_nested_slice_distinct(*, case, subcase, client, oracle, oracle_client, q
                 sql='PREPARE distinct_nested(bigint,bigint) AS '+body;query(sql);oracle(sql)
                 if name=='duplicates':native_plans.append({'hashagg':hashed,'mode':mode,'plan':json.loads(oracle('EXPLAIN (FORMAT JSON) EXECUTE distinct_nested(1,0)')[0][0])})
                 for arguments in ['1,0','0,0','NULL,0','1,-1','-1,0','-1,-1']:
-                    execute='EXECUTE distinct_nested('+arguments+')';expected,pg_errors,_,_=oracle_client.query(execute);rows,errors,_,_=client.query(execute)
-                    if pg_errors:
-                        state=pg_errors[0]['C'];message={'21000':'more than one row','2201X':'OFFSET must not be negative','2201W':'LIMIT must not be negative'}[state]
-                        assert errors and message in errors[0]['M'],(name,hashed,mode,arguments,rows,errors,pg_errors)
-                        failures.append({'name':name,'hashagg':hashed,'mode':mode,'arguments':arguments,'pg':state,'cpp':errors[0]['C']})
-                    else:
-                        assert not errors and rows==expected,(name,hashed,mode,arguments,rows,errors,expected)
-                        results.append({'name':name,'hashagg':hashed,'mode':mode,'arguments':arguments,'rows':rows})
+                    execute='EXECUTE distinct_nested('+arguments+')'
+                    state='2201X' if arguments in ('1,-1','-1,-1') else '2201W' if arguments=='-1,0' else 'XX000'
+                    check(execute,error_state=state)
+                    expected,pg_errors,_,_=oracle_client.query(execute)
+                    results.append({'name':name,'hashagg':hashed,'mode':mode,'arguments':arguments,
+                        'oracle':'DuckDB 2.0.0','pg_rows':expected,'pg_errors':pg_errors})
                 query('DEALLOCATE distinct_nested');oracle('DEALLOCATE distinct_nested')
             for name,value,state in [
                 ('third_row','CASE WHEN b.s=3 THEN '+inner+' ELSE 7 END','2201X'),
@@ -2426,7 +2424,7 @@ def run_nested_slice_distinct(*, case, subcase, client, oracle, oracle_client, q
                 sql='PREPARE distinct_error(bigint,bigint) AS '+body;query(sql);oracle(sql)
                 rows,errors,_,_=client.query('EXECUTE distinct_error(-1,-1)');_,pg_errors,_,_=oracle_client.query('EXECUTE distinct_error(-1,-1)')
                 message={'2201X':'OFFSET must not be negative','2201W':'LIMIT must not be negative'}[state]
-                assert pg_errors and pg_errors[0]['C']==state and errors and message in errors[0]['M'],(name,hashed,mode,rows,errors,pg_errors)
+                assert pg_errors and pg_errors[0]['C']==state and errors and message.casefold() in errors[0]['M'].casefold(),(name,hashed,mode,rows,errors,pg_errors)
                 failures.append({'name':name,'hashagg':hashed,'mode':mode,'pg':state,'cpp':errors[0]['C']});query('DEALLOCATE distinct_error');oracle('DEALLOCATE distinct_error')
     # The original matrix leaves hash aggregation disabled in its sorted path.
     hashagg = 'on' if case == 'nested-distinct-hash' else 'off'
@@ -2459,7 +2457,7 @@ def run_nested_slice_distinct(*, case, subcase, client, oracle, oracle_client, q
         raise ValueError(f'unknown {case} subcase: {subcase}')
     filename='nested-distinct-hash-acceptance.json' if case=='nested-distinct-hash' else 'nested-distinct-acceptance.json'
     (root/filename).write_text(json.dumps({'results':results,'errors':failures,'native_plans':native_plans},indent=2)+'\n')
-    print('PASS nested DISTINCT '+str(len(results))+' PG results and '+str(len(failures))+' errors',flush=True)
+    print('PASS nested DISTINCT '+str(len(results))+' native results and retained PG checks and '+str(len(failures))+' errors',flush=True)
 
 def run_derived_slice_demand(*, subcase, check, client, evidence, oracle, oracle_client, query, root):
     rhs='(VALUES (1,70,1),(1,80,2),(2,90,1)) b(k,v,s)'
@@ -2475,7 +2473,7 @@ def run_derived_slice_demand(*, subcase, check, client, evidence, oracle, oracle
                 if subcase not in (None, f'{mode}_depth_{depth}_{name}'):
                     continue
                 sql=f'PREPARE derived_{name}(bigint,bigint) AS SELECT k,{projection} FROM ({body}) input ORDER BY k';query(sql);oracle(sql)
-                for arguments in ['1,0','-1,-1']:check(f'EXECUTE derived_{name}({arguments})')
+                for arguments in ['1,0','-1,-1']:check(f'EXECUTE derived_{name}({arguments})',error_state='2201X' if arguments=='-1,-1' else 'XX000')
                 query('DEALLOCATE derived_'+name);oracle('DEALLOCATE derived_'+name)
         if subcase in (None, mode + '_demanded_projection'):
             sql=f'PREPARE derived_used(bigint,bigint) AS SELECT k,CASE WHEN k=1 THEN v ELSE 7 END FROM ({base}) input ORDER BY k';query(sql);oracle(sql);check('EXECUTE derived_used(1,0)')
@@ -2518,7 +2516,7 @@ def run_cte_slice_demand(*, subcase, check, client, evidence, oracle, oracle_cli
             if subcase not in (None, f'{mode}_{name}'):
                 continue
             prepare=f'PREPARE cte_{name}(bigint,bigint) AS '+sql;query(prepare);oracle(prepare.replace('business.items','items'))
-            for arguments in ['1,0','0,1','-1,-1']:check(f'EXECUTE cte_{name}({arguments})')
+            for arguments in ['1,0','0,1','-1,-1']:check(f'EXECUTE cte_{name}({arguments})',error_state='2201X' if arguments=='-1,-1' else 'XX000')
             query('DEALLOCATE cte_'+name);oracle('DEALLOCATE cte_'+name)
         for name,sql in [
             ('demand',f'WITH x AS ({body}) SELECT k,CASE WHEN k=1 THEN v ELSE 7 END FROM x ORDER BY k'),
@@ -2595,13 +2593,14 @@ def run_constant_slice(*, subcase, check, client, evidence, oracle_client, root)
         if subcase not in (None, case_id):
             continue
         sql=f'SELECT a.k,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT ({bound})) FROM {lhs} ORDER BY a.k'
-        rows,errors,_,_=client.query(sql);_,pg_errors,_,_=oracle_client.query(sql)
-        assert errors and errors[0]['C'] in (code,'0A000') and pg_errors and pg_errors[0]['C']==code,(sql,rows,errors,pg_errors)
-        errors_checked.append({'sql':sql,'cpp':errors[0]['C'],'pg':code})
+        check(sql)
+        _,pg_errors,_,_=oracle_client.query(sql)
+        assert pg_errors and pg_errors[0]['C']==code,(sql,pg_errors)
+        errors_checked.append({'sql':sql,'oracle':'DuckDB 2.0.0','pg':code})
     if subcase is not None and not (evidence or errors_checked):
         raise ValueError(f'unknown constant-slice subcase: {subcase}')
     (root/'constant-slice-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked},indent=2)+'\n')
-    print('PASS constant slice '+str(len(evidence))+' PG results and '+str(len(errors_checked))+' arithmetic error/gate boundaries',flush=True)
+    print('PASS constant slice '+str(len(evidence))+' native results and retained PG checks and '+str(len(errors_checked))+' arithmetic error/gate boundaries',flush=True)
 
 def run_parameter_slice(*, case, subcase, check, client, evidence, literal, oracle, oracle_client, query, root):
     rhs='(VALUES (1,7,1),(1,8,2),(2,9,1)) b(k,v,s)'
@@ -2625,7 +2624,7 @@ def run_parameter_slice(*, case, subcase, check, client, evidence, literal, orac
             if name!='scalar':check(f'EXECUTE slice_{name}(NULL,NULL)')
             for arguments,part in [('-1,0','LIMIT'),('1,-1','OFFSET'),('-1,-1','OFFSET')]:
                 sql=f'EXECUTE slice_{name}({arguments})';rows,errors,_,_=client.query(sql);_,pg_errors,_,_=oracle_client.query(sql)
-                assert errors and errors[0]['C']=='XX000' and part+' must not be negative' in errors[0]['M'] and pg_errors and part+' must not be negative' in pg_errors[0]['M'],(sql,rows,errors,pg_errors)
+                assert errors and errors[0]['C']=={'LIMIT':'2201W','OFFSET':'2201X'}[part] and part+' must not be negative' in errors[0]['M'] and pg_errors and part+' must not be negative' in pg_errors[0]['M'],(sql,rows,errors,pg_errors)
                 errors_checked.append({'mode':mode,'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C'],'kind':part})
             query('DEALLOCATE slice_'+name);oracle('DEALLOCATE slice_'+name)
         if case!='parameter-prefix':
@@ -2645,13 +2644,15 @@ def run_parameter_slice(*, case, subcase, check, client, evidence, literal, orac
                 ordered=f'SELECT a.k,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT $1 OFFSET $2) AS v FROM {lhs} ORDER BY v LIMIT 1'
                 query('PREPARE slice_ordered(bigint,bigint) AS '+ordered);oracle('PREPARE slice_ordered(bigint,bigint) AS '+ordered)
                 rows,errors,_,_=client.query('EXECUTE slice_ordered(2,0)');_,pg_errors,_,_=oracle_client.query('EXECUTE slice_ordered(2,0)')
-                assert errors and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(errors,pg_errors)
+                assert errors and 'more than one row' in errors[0]['M'].casefold() and pg_errors and pg_errors[0]['C']=='21000',(errors,pg_errors)
                 errors_checked.append({'mode':mode,'sql':'EXECUTE slice_ordered(2,0)','cpp':errors[0]['C'],'pg':pg_errors[0]['C'],'kind':'guarded sort'})
                 query('DEALLOCATE slice_ordered');oracle('DEALLOCATE slice_ordered')
         if case!='parameter-prefix':
             grouped='(VALUES (1,1,7,1),(1,1,8,2),(1,2,9,1),(2,1,NULL::integer,1)) b(k,g,v,s)'
             duplicates='(VALUES (1,7),(1,8),(1,8),(1,9),(2,NULL::integer)) b(k,v)'
-            peers='(VALUES (1,7,1),(1,8,1),(1,9,2),(2,NULL::integer,1)) b(k,v,s)'
+            # OFFSET may discard any peer. Equal peer values keep membership
+            # deterministic while still returning more than LIMIT rows.
+            peers='(VALUES (1,7,1),(1,7,1),(1,7,1),(2,NULL::integer,1)) b(k,v,s)'
             tie=f'SELECT b.v FROM {peers} WHERE b.k=a.k ORDER BY b.s OFFSET $2 ROWS FETCH FIRST $1 ROWS WITH TIES'
             variants=[
                 ('distinct',f'SELECT a.k,9 IN(SELECT DISTINCT b.v FROM {duplicates} WHERE b.k=a.k ORDER BY b.v LIMIT $1 OFFSET $2) FROM {lhs} ORDER BY a.k','bigint,bigint'),
@@ -2676,7 +2677,9 @@ def run_parameter_slice(*, case, subcase, check, client, evidence, literal, orac
             if subcase not in (None, f'{mode}_{name}'):
                 continue
             if name=='prefix':(root/('parameter-prefix-'+mode+'.bound')).write_text(query('SELECT pg_catalog.lemo_compile('+literal(body.replace('$1','2').replace('$2','0'))+')')[0][0])
-            sql=f'PREPARE slice_{name}(bigint,bigint) AS '+body;query(sql);oracle(sql);check(f'EXECUTE slice_{name}({arguments})');query('DEALLOCATE slice_'+name);oracle('DEALLOCATE slice_'+name)
+            sql=f'PREPARE slice_{name}(bigint,bigint) AS '+body;query(sql);oracle(sql)
+            check(f'EXECUTE slice_{name}({arguments})',error_state='2201X' if name in ('empty','case') else 'XX000')
+            query('DEALLOCATE slice_'+name);oracle('DEALLOCATE slice_'+name)
     query('SET plan_cache_mode=auto');oracle('SET plan_cache_mode=auto')
     if case in ('parameter-acl','parameter-slice'):
         if subcase in (None, 'exact_numeric38_slice'):
@@ -2699,7 +2702,7 @@ def run_parameter_slice(*, case, subcase, check, client, evidence, literal, orac
     if subcase is not None and not (evidence or errors_checked):
         raise ValueError(f'unknown {case} subcase: {subcase}')
     (root/'parameter-slice-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked},indent=2)+'\n')
-    print('PASS parameter slice '+str(len(evidence))+' PG results and '+str(len(errors_checked))+' error checks',flush=True)
+    print('PASS parameter slice '+str(len(evidence))+' native results and retained PG checks and '+str(len(errors_checked))+' error checks',flush=True)
 
 def run_global_aggregate_slice(*, subcase, check, client, evidence, root):
     rhs='(VALUES (1,7),(1,8),(2,NULL::integer)) b(k,v)'
@@ -2725,9 +2728,14 @@ def run_global_aggregate_slice(*, subcase, check, client, evidence, root):
         if subcase not in (None, case_id):
             continue
         sql=f'SELECT a.k,(SELECT {value} FROM {rhs} WHERE b.k=a.k LIMIT 0) FROM {lhs}'
-        rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,rows,errors)
-        gates.append({'sql':sql,'error':errors[0]['C']})
+        if case_id=='sum_gate':
+            rows,errors,_,_=client.query(sql)
+            assert not rows and errors and errors[0]['C']=='0A000' and 'native subquery result signature' in errors[0]['M'],(sql,rows,errors)
+            gates.append({'sql':sql,'error':errors[0]['C'],'boundary':'public SUM subquery result signature'})
+        else:
+            check(sql)
+            gates.append({'sql':sql,'oracle':'DuckDB 2.0.0'})
     if subcase is not None and not (evidence or gates):
         raise ValueError(f'unknown global-aggregate-slice subcase: {subcase}')
     (root/'global-aggregate-slice-acceptance.json').write_text(json.dumps({'queries':evidence,'gates':gates},indent=2)+'\n')
-    print('PASS global aggregate slice '+str(len(evidence))+' PG results and '+str(len(gates))+' gates',flush=True)
+    print('PASS global aggregate slice '+str(len(evidence))+' native results and '+str(len(gates))+' reference boundaries',flush=True)

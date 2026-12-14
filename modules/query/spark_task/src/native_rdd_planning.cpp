@@ -1056,13 +1056,17 @@ bool matches_broadcast_build(e::PlanningBorrow<const e::exchange::BroadcastExcha
         return parent && same_attributes(exchange->output(),parent->region()->output()) &&
             (exchange->child()->fast_equals(*parent->region()) || exchange->child()->execute()==parent);
     };
-    if(matches_parent(build))return true;
     const auto empty=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(build);
-    if(!empty || empty->parent()->get_num_partitions()!=0)return false;
-    const auto node=e::CurrentAccess::get().cast<const e::CoalesceExec>(empty->region());
-    if(!node || node->num_partitions()!=1 || !matches_parent(empty->parent()))return false;
-    empty->validate();
-    return same_attributes(exchange->output(),empty->region()->output());
+    if(empty && empty->parent()->get_num_partitions()==0) {
+        // The empty Broadcast build owns an explicit one-partition wrapper.
+        // Compare the actual source before considering the ordinary facade:
+        // a detached Exchange snapshot must never execute its unbound clone.
+        const auto node=e::CurrentAccess::get().cast<const e::CoalesceExec>(empty->region());
+        if(!node || node->num_partitions()!=1 || !matches_parent(empty->parent()))return false;
+        empty->validate();
+        return same_attributes(exchange->output(),empty->region()->output());
+    }
+    return matches_parent(build);
 }
 }
 NativeBroadcastJoinPlanningRDD::GCArgs NativeBroadcastJoinPlanningRDD::prepare(execution::PlanningOwnerAccess &access,

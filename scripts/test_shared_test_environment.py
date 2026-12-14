@@ -37,6 +37,9 @@ for line in stream:
     with (root/'requests').open('a') as log: log.write(case+'\\n')
     if os.environ.get('FAIL_CASE') == case:
         reply({'case':case,'status':'failed'})
+        if os.environ.get('FAIL_CLEANUP'):
+            time.sleep(.2)
+            (root/'environment-cleanup.json').write_text('{"cleanup_confirmed":true}')
         break
     reply({'case':case,'status':'passed','seconds_by_phase':{'case_execution':0.01}})
 '''
@@ -122,6 +125,33 @@ class SharedFixtureContracts(unittest.TestCase):
             host.run(second)
         self.assertEqual((self.root/'fixture/requests').read_text().splitlines(), [first])
         self.assertNotEqual(json.loads((host.directory/'environment.json').read_text())['status'], 'closed')
+
+    def test_failed_response_allows_owned_cleanup_before_discard(self):
+        host = self.host(FAIL_CASE='broken', FAIL_CLEANUP='1')
+        with self.assertRaises(AssertionError):
+            host.run('broken')
+        self.assertIsNotNone(host.process.poll())
+        report = json.loads((host.directory/'environment.json').read_text())
+        self.assertTrue(report['cleanup_confirmed'])
+        self.assertEqual(report['status'], 'discarded')
+        self.assertEqual([case['status'] for case in report['cases']], ['failed'])
+
+    def test_interrupted_failed_response_wait_still_disposes_process(self):
+        host = self.host(FAIL_CASE='broken', FAIL_CLEANUP='1')
+        wait = host.process.wait
+        interrupted = False
+        def interrupt_once(*args, **kwargs):
+            nonlocal interrupted
+            if not interrupted:
+                interrupted = True
+                raise RuntimeError('exit wait interrupted')
+            return wait(*args, **kwargs)
+        with patch.object(host.process, 'wait', side_effect=interrupt_once), \
+                self.assertRaisesRegex(RuntimeError, 'exit wait interrupted'):
+            host.run('broken')
+        self.assertIsNotNone(host.process.poll())
+        self.assertTrue(host.closed)
+        self.assertFalse(host.cleanup_confirmed)
 
     def test_single_selection_and_disabled_mode_keep_original_path(self):
         tests = self.registration()

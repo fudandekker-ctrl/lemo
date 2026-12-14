@@ -4400,3 +4400,55 @@ trace `20261127t102643z-31b3d5bf`；oracle 跳过，不构成结果等价验证�
 同轮完整 `catalyst_query_ingress` 在既有 30 秒限额超时（测试记录
 `20261127t101748z-9c0c120f`），未定位内部场景；独立 GROUPING 断言在同限额内通过
 （`20261127t102150z-e30ea9cb`）。下一步先定位完整入口卡住的场景；不扩大超时或删除场景。
+
+
+<a id="pg-e2e-demand-20261214"></a>
+### PG E2E 求值与门禁差异（2026-12-14）
+
+PG-E2E-DEMAND-01：本轮剩余 39 组修复与限定验收已完成；不再作为本轮活动待办。
+范围为基线 `8ff90e5b2` 的剩余 39 组 E2E；不扩展公共协议、通用条件需求执行器或新类型家族。
+普通任务内计算、裁剪和计算错误按固定 DuckDB 2.0.0 独立参考校准；PG 解析、ACL、公开类型、
+参数 SQLSTATE 和 Portal 边界继续保留。不能用 actual 生成 expected，不能将全部旧失败视为预期过期。
+
+已落实的边界：
+
+- `UnresolvedOrdinal` 保留为待后续 Analyzer 解析的语法标记；常量切片复用已有安全整数、溢出及 NULL 证明，
+  不提前执行可能失败的算术。空 Coalesced Broadcast 包装先认证合法空父节点，再回退普通父节点比较。
+- 关联 LIMIT/OFFSET 的行号窗口包含父投影引入的关联域，避免有序 ANY 的外层值共用计数。
+  缺少等价键映射的复合外层谓词保留在域窗口下方；已有纯外层谓词和无关联切片路径保留。
+  COUNT 空输入修正拓宽可空性后，窗口表达式、分区和排序字段同步同一 ExprId 的实际 child 可空性。
+- 算术、窗口、量化子查询及普通计算用例直接执行固定 DuckDB 参考，核对行数、值、NULL、顺序或 bag、
+  OID 和 DECIMAL typmod。基数错误只接受对应的任务内原生错误或现有 `21000 + SCALAR_SUBQUERY_TOO_MANY_ROWS`。
+  负参数保留既有 PG SQLSTATE；内联 VALUES 的常量失败保留 Analyzer 的 42000。
+- `WITH TIES` 是固定 DuckDB parser 未提供的 PG 语法扩展，继续使用独立 PG 参考。
+  参数夹具保留四行及三个 peers，使用相同 peer 值避免 OFFSET 截断不同值时的非唯一 membership。
+  原整数 SUM 标量子查询公开 signature 拒绝边界仍保留，不借修复普通 MIN 的旧门禁扩展该能力。
+- `null_when_skips_branch` 原查询继续执行；全局 Spark `SimplifyConditionals` 已消除永不成立的 NULL WHEN，
+  该夹具 id 为唯一非 NULL 的 0–22，输入子查询的 `c.id<0` 为空、外层自匹配唯一；
+  因此固定 DuckDB 独立计算本夹具上静态等价的 `SELECT id, CAST(7 AS BIGINT)`，并记录 reference SQL 和依据。
+  不为独立 DuckDB 全语句去关联提前触发的死分支错误增加强制求值或物化。
+- 相同结果的 IF/CASE 仅能消除已有独立无错误证明的条件。逻辑 ScalarSubquery 的计划不属于普通表达式孩子，
+  其 row-level `throwable=false` 不证明基数或计划执行无错误；含 `PLAN_EXPRESSION` 的条件保守保留，
+  并由真实两行标量子查询结构断言和 `case_predicate_cardinality` E2E 验证候选路径。字面 NULL WHEN 的不可达分支规则不变。
+- 共享夹具收到身份匹配的失败响应后，先给予既有退出宽限期完成 finally 清理，再强制回收。
+  失败状态不变；宽限等待自身也在强制回收 finally 内，断连、协议异常和超时仍走终止路径，未确认清理仍阻止替换。共享 CTE 回放统一比较数值文本，
+  不再把 Parquet 数值元组与 PG wire 字符串列表的容器差异报成计算错误。
+
+源码依据实际核对：Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`DecorrelateInnerQuery.scala`、`DecorrelateInnerQuerySuite.scala`、`expressions.scala::SimplifyConditionals`、
+`SimplifyConditionalSuite.scala`、`CollationTypeCoercion.scala` 和 `basicPhysicalOperators.scala::CoalesceExec`；
+固定 DuckDB 2.0.0 归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 的
+`flatten_dependent_join.cpp::PushDownLimit/PushDownWindow`、`bind_select_node.cpp::BindLimitValue` 及相关 scalar、
+ANY/ALL 和 correlated window 测试。采用全部关联 delimiter key 分区、原生窗口及安全常量规则，
+在现有 Catalyst 域映射中保守保留未能直接替代的外层表达式条件；未迁移完整 DuckDB 去关联器，未运行上游测试。
+
+验收证据：`runs/test-runner/20261214T140923Z-a86b57c5` 在同一最终候选上完成 39/39 组 E2E、
+331/331 个子用例，两个子查询规则 UT（7 个子用例）及映射读取/CTE 两个 IT 全部通过。
+`runs/test-runner/20261214T140813Z-fc65fc8f` 补充条件优化 IT（结构及真实原生求值）、67 个夹具用例和最后两组 E2E；
+`runs/test-runner/20261214T135402Z-e2b90f85` 的去相关 UT 与全局聚合切片组通过。
+报告保留源码、制品与依赖摘要；`runs/e2e-repair-final-source.json` 固定本次实现和测试文件摘要。
+原始失败与迭代证据保留：`20261214T132805Z-0536ccd2` 为 25/39 组通过，`20261214T135519Z-bb59523c` 为 37/39 组通过。
+
+验证限本机正式 PG 入口、master 与双 Worker，不表示完整 518 组 E2E 重跑、任意条件求值需求或真实多机均通过。
+历史偶发提交超时仍归 [MASTER-E2E-SUBMIT-01](../design/master.md#e2e-submit-confirmation-20261214)，
+未因后续正常运行而宣布根治。当前无新增执行器、公共协议、依赖版本或恢复权威。

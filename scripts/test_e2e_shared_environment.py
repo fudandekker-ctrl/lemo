@@ -819,7 +819,10 @@ class SeededIcebergSelection(unittest.TestCase):
         self.assertIsNone(select('typed_pruning_blobs__second', '--master-scan', '/extensions', '--sql-ddl-only'))
         self.assertIsNone(select('uuids_join_keys', '--master-scan', '/extensions'))
         self.assertIsNotNone(select('uuids_join_keys', '--partition-key-operations', '--master-scan', '/extensions'))
-        self.assertIsNotNone(select('cow_identifier_no_match_update_quoted'))
+        # Zero-row COW still creates discarded Attempt files and GC receipts.
+        # Execute those cases with their own fixture rather than a read-only seed.
+        self.assertIsNone(select('cow_identifier_no_match_update_quoted'))
+        self.assertIsNone(select('cow_typed_no_match_update_smallint'))
         self.assertIsNone(select('cow_identifier_no_match_update_quoted', '--hdfs'))
         self.assertIsNone(select('cow_update_integer_key'))
         self.assertIsNone(select('cow_permissions'))

@@ -112,7 +112,11 @@ Result Recursion::limit_or_offset(const Plan &original,Expr limit,Expr offset,Pl
     // Offset recurses over the original input (including Sort), as in the source.
     auto result=run(offset_only?CurrentAccess::get().cast<const Offset>(original)->child():child,parent,true,under_set);
     Exprs partitions;
-    const auto child_outer=collect_outer_tree(child);
+    // Parent projections can introduce additional correlated domains (for
+    // example an ANY comparison's outer operand). Their rows must not share
+    // the LIMIT counter. DuckDB PushDownLimit likewise partitions by every
+    // correlated delimiter key, including keys demanded above the slice.
+    const auto child_outer=collect_outer_tree(child).united(parent);
     for(const auto &attribute:child_outer.iterator())if(const auto mapped=result.mapping.get(*attribute))partitions.push_back(*mapped);
     if(partitions.empty()){
         if(offset_only) result.plan=[&] { auto access = CurrentAccess::get(); return NodeFactory<Offset>::make(access, offset,result.plan); }();
@@ -218,7 +222,15 @@ Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregate
             return NodeFactory<Filter>::make(access,corrected,child);
         };
         if(aggregated||under_set){
-            auto eligible=under_set?std::make_pair(Exprs{},parts.first):partition(parts.first,DecorrelateInnerQuery::can_pull_up_over_agg);
+            auto eligible=under_set?std::make_pair(Exprs{},parts.first):partition(parts.first,[&](const Expr &predicate) {
+                // A pulled equality can stand for a domain key only when its
+                // outer references have an actual inner-key substitution.
+                // Non-injective outer expressions such as COALESCE(k, 1)
+                // retain their predicate below the per-domain LIMIT/window.
+                return DecorrelateInnerQuery::can_pull_up_over_agg(predicate) &&
+                    (!predicate->exists([](const Expr &node){return bool(CurrentAccess::get().cast<const Attribute>(node));}) ||
+                        collect_outer(Exprs{predicate}).difference(keys(equivalence)).empty());
+            });
             auto result=run(filter->child(),parent.united(collect_outer(eligible.second)).difference(keys(equivalence)),aggregated,under_set);
             result.mapping=result.mapping.concat(equivalence);
             const auto predicates=concat(replace_all(eligible.second,result.mapping),parts.second);
@@ -270,9 +282,22 @@ Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregate
     if(const auto window=CurrentAccess::get().cast<const Window>(plan)){
         const auto outer=collect_outer(window->expressions().to_vector());if(!outer.empty())throw std::invalid_argument("correlated column not allowed in window expression");
         auto result=run(window->child(),parent.united(outer),true,under_set);
-        Names expressions;for(const auto &e:window->window_expressions()){auto next=CurrentAccess::get().cast<const NamedExpression>(replace_outer(e,result.mapping));if(!next)throw std::logic_error("lost window named expression");expressions.push_back(next);}
-        auto partitions=replace_all(window->partition_spec(),result.mapping);SortOrder::Ordering orders;
-        for(const auto &e:window->order_spec())orders.push_back(CurrentAccess::get().cast<const SortOrder>(replace_outer(e,result.mapping)));
+        Exprs nullable;
+        for(const auto &attribute:result.plan->output())if(attribute->nullable())nullable.push_back(attribute);
+        const auto widened=AttributeSet::from_expressions(nullable);
+        const auto correct_nullability=[&](const Expr &expression) {
+            return expression->transform_down([&](const Expr &part)->std::optional<Expr> {
+                const auto attribute=CurrentAccess::get().cast<const AttributeReference>(part);
+                if(attribute && !attribute->nullable() && widened.contains(*attribute))
+                    return attribute->with_nullability(true);
+                return {};
+            });
+        };
+        Names expressions;for(const auto &e:window->window_expressions()){auto next=CurrentAccess::get().cast<const NamedExpression>(correct_nullability(replace_outer(e,result.mapping)));if(!next)throw std::logic_error("lost window named expression");expressions.push_back(next);}
+        auto partitions=replace_all(window->partition_spec(),result.mapping);
+        for(auto &partition:partitions)partition=correct_nullability(partition);
+        SortOrder::Ordering orders;
+        for(const auto &e:window->order_spec())orders.push_back(CurrentAccess::get().cast<const SortOrder>(correct_nullability(replace_outer(e,result.mapping))));
         const auto extra=missing(expressions,result.conditions).to_seq();
         const auto available=result.plan->output_set();
         for(const auto &key:extra) {
@@ -347,7 +372,19 @@ Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregate
     }
     if(const auto unary=CurrentAccess::get().cast<const UnaryNode>(plan)){
         if(!collect_outer(unary->expressions().to_vector()).empty())throw std::invalid_argument("correlated column not allowed in this unary operator");
-        auto result=run(unary->child(),parent,aggregated,under_set);result.plan=plan->with_new_children({result.plan});return result;
+        auto result=run(unary->child(),parent,aggregated,under_set);
+        Exprs nullable;
+        for(const auto &attribute:result.plan->output())if(attribute->nullable())nullable.push_back(attribute);
+        const auto widened=AttributeSet::from_expressions(nullable);
+        result.plan=plan->with_new_children({result.plan})->map_expressions([&](const Expr &expression) {
+            return expression->transform_down([&](const Expr &part)->std::optional<Expr> {
+                const auto attribute=CurrentAccess::get().cast<const AttributeReference>(part);
+                if(attribute && !attribute->nullable() && widened.contains(*attribute))
+                    return attribute->with_nullability(true);
+                return {};
+            });
+        });
+        return result;
     }
     throw std::invalid_argument("unsupported correlated plan in DecorrelateInnerQuery: "+plan->node_name());
 }
