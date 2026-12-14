@@ -250,6 +250,36 @@ TEST(CtePushdown, Boundaries) {
     with_fixture([](auto &connection) { boundaries(connection); });
 }
 
+TEST(CtePushdown, RejectsReferenceWidthMismatchWithoutPublishingPartialRewrite) {
+    with_fixture([](auto &) {
+        const auto rule = make<PushdownPredicatesAndPruneColumnsForCTEDef>();
+        const auto d = definition();
+        const auto original_child = d->child();
+        for (const size_t width : {size_t(0), size_t(1), size_t(4)}) {
+            LogicalPlan::Attributes output;
+            for (size_t i = 0; i < width; ++i) output.push_back(attr("ref_" + std::to_string(i)));
+            const auto invalid = make<CTERelationRef>(d->id(), true, output, false);
+            const auto input = with(invalid, {d});
+            try {
+                (void)rule->apply(input);
+                FAIL() << "expected CTE width refusal";
+            } catch (const std::invalid_argument &error) {
+                EXPECT_EQ(std::string(error.what()), "CTE reference width must match analyzed definition");
+            }
+            EXPECT_EQ(d->child(), original_child);
+            EXPECT_FALSE(d->original_plan_with_predicates());
+            EXPECT_EQ(invalid->output(), output);
+            const auto valid = cte_ref(d);
+            const auto recovered = as<WithCTE>(rule->apply(with(project(valid, {1}), {d})));
+            ASSERT_EQ(recovered->cte_defs()[0]->output().size(), 1U);
+            EXPECT_EQ(recovered->cte_defs()[0]->output()[0]->expr_id(), d->output()[1]->expr_id());
+            const auto reader = as<CTERelationRef>(as<Project>(recovered->plan())->child());
+            ASSERT_EQ(reader->output().size(), 1U);
+            EXPECT_EQ(reader->output()[0]->expr_id(), valid->output()[1]->expr_id());
+        }
+    });
+}
+
 TEST(CtePushdown, SubqueryPrecedence) {
     with_fixture([](auto &connection) { subquery_precedence(connection); });
 }

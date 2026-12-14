@@ -17,6 +17,11 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/analysis/datetime_type_coercion.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/catalyst/analysis/function_registry.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
@@ -374,6 +379,129 @@ void factory_contract(d::DuckDB &database) {
 }
 
 } // namespace
+
+TEST(NativeAnalyzerSettings, ImplicitTypeBindingsKeepNativeTargetSelectionAndRejectUnqualifiedFamilies) {
+    d::DuckDB database(nullptr);
+    execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &access) {
+        auto owner = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        const auto bindings = native_implicit_type_coercion_bindings(access, owner);
+        const auto common = bindings.common(c::AnnotatedType(d::LogicalType::INTEGER),
+            c::AnnotatedType(d::LogicalType::BIGINT));
+        ASSERT_TRUE(common);
+        EXPECT_EQ(common->native_type, d::LogicalType::BIGINT);
+        const auto reversed = bindings.common(c::AnnotatedType(d::LogicalType::BIGINT),
+            c::AnnotatedType(d::LogicalType::INTEGER));
+        ASSERT_TRUE(reversed);
+        EXPECT_EQ(reversed->native_type, common->native_type);
+        const auto integer = make_node<c::Literal>(d::Value::INTEGER(7));
+        const auto unchanged = bindings.implicit(integer, c::NativeInputType::exact(d::LogicalType::INTEGER));
+        ASSERT_TRUE(unchanged);
+        EXPECT_EQ(*unchanged, integer);
+        const auto requirement = c::NativeInputType::one_of({
+            c::NativeInputType::exact(d::LogicalType::BIGINT),
+            c::NativeInputType::exact(d::LogicalType::DOUBLE)});
+        EXPECT_EQ(bindings.concrete(requirement).native_type, d::LogicalType::BIGINT);
+        const auto null_cast = bindings.implicit(make_node<c::Literal>(d::Value()), requirement);
+        ASSERT_TRUE(null_cast);
+        EXPECT_EQ((*null_cast)->data_type(), d::LogicalType::BIGINT);
+        EXPECT_TRUE((*null_cast)->resolved());
+        const auto wider = bindings.implicit(integer, c::NativeInputType::exact(d::LogicalType::BIGINT));
+        ASSERT_TRUE(wider);
+        EXPECT_EQ((*wider)->data_type(), d::LogicalType::BIGINT);
+        EXPECT_TRUE((*wider)->resolved());
+        EXPECT_THROW(bindings.concrete(c::NativeInputType::numeric()), c::UnsupportedAnalysisPath);
+        EXPECT_THROW(bindings.common(c::AnnotatedType(d::LogicalType::LIST(d::LogicalType::INTEGER)),
+            c::AnnotatedType(d::LogicalType::INTEGER)), c::UnsupportedAnalysisPath);
+        EXPECT_THROW(bindings.concrete(c::NativeInputType::exact(d::LogicalType::LIST(d::LogicalType::INTEGER))),
+            c::UnsupportedAnalysisPath);
+        EXPECT_EQ(bindings.concrete(requirement).native_type, d::LogicalType::BIGINT);
+    });
+}
+
+TEST(NativeAnalyzerSettings, AnsiDateFieldCoercionUsesNativeDateCastOnlyForTimestampInputs) {
+    d::DuckDB database(nullptr);
+    execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &access) {
+        auto owner = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        const auto bindings = native_implicit_type_coercion_bindings(access, owner);
+        const auto helper = make_node<c::AnsiGetDateFieldOperationsTypeCoercion>(bindings.cast);
+        const c::TreeNodeTag<int> tag{"ansi_date_field_coercion"};
+        for (const auto &type : std::vector<d::LogicalType>{d::LogicalType::TIMESTAMP,
+                d::LogicalType::TIMESTAMP_TZ, d::LogicalType::TIMESTAMP_SEC,
+                d::LogicalType::TIMESTAMP_MS, d::LogicalType::TIMESTAMP_NS}) {
+            const auto input = make_node<c::AttributeReference>("timestamp_input", type, false);
+            const auto original = make_node<c::Year>(input);
+            original->set_tag_value(tag, 17);
+            const auto result = access.cast<const c::Year>(helper->apply(original));
+            ASSERT_TRUE(result);
+            const auto cast = access.cast<const c::Cast>(result->child());
+            ASSERT_TRUE(cast);
+            EXPECT_EQ(cast->child(), input);
+            EXPECT_EQ(cast->data_type(), d::LogicalType::DATE);
+            EXPECT_EQ(cast->mode(), c::CastMode::Native);
+            EXPECT_TRUE(cast->binding_matches_input());
+            EXPECT_TRUE(cast->resolved());
+            EXPECT_TRUE(result->resolved());
+            EXPECT_EQ(result->get_tag_value(tag), std::optional<int>{17});
+            EXPECT_EQ(original->child(), input);
+            EXPECT_EQ(helper->apply(result), result);
+        }
+        const auto missing = make_node<c::AnsiGetDateFieldOperationsTypeCoercion>();
+        for (const auto &type : std::vector<d::LogicalType>{d::LogicalType::DATE, d::LogicalType::VARCHAR}) {
+            const auto field = make_node<c::Year>(make_node<c::AttributeReference>("other_input", type));
+            EXPECT_EQ(missing->apply(field), field);
+        }
+        const auto timestamp_field = make_node<c::Year>(
+            make_node<c::AttributeReference>("needs_cast", d::LogicalType::TIMESTAMP));
+        EXPECT_THROW(missing->apply(timestamp_field), std::logic_error);
+    });
+}
+
+TEST(NativeAnalyzerSettings, ImplicitCastDistinguishesNoResultFromNullExpressionWithoutReplacingFunction) {
+    d::DuckDB database(nullptr);
+    execution::PlanningHeapHost heap;
+    heap.invoke([&](c::PlanningOwnerAccess &access) {
+        auto owner = NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        const auto function = bind_native_scalar_function(*owner.get(), "main", "abs",
+            {c::AnnotatedType(d::LogicalType::DOUBLE)});
+        const auto input = make_node<c::Literal>(d::Value::INTEGER(7));
+        const auto original = make_node<c::ApplyFunctionExpression>(function, c::Expression::Children{input});
+        const auto no_result = c::ImplicitTypeCoercion::ImplicitCast::make(access, std::tuple<>{},
+            [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &,
+                    const c::NativeInputType &) -> std::optional<c::Expression::Ptr> { return {}; });
+        const auto declined = make_node<c::ImplicitTypeCoercion>(
+            c::ImplicitTypeCoercion::FindTightestCommonType{}, no_result);
+        EXPECT_EQ(declined->apply(original), original);
+        EXPECT_FALSE(original->resolved());
+        const auto null_expression = c::ImplicitTypeCoercion::ImplicitCast::make(access, std::tuple<>{},
+            [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &,
+                    const c::NativeInputType &) -> std::optional<c::Expression::Ptr> {
+                return std::optional<c::Expression::Ptr>{c::Expression::Ptr{}};
+            });
+        const auto invalid = make_node<c::ImplicitTypeCoercion>(
+            c::ImplicitTypeCoercion::FindTightestCommonType{}, null_expression);
+        for (unsigned repeat = 0; repeat != 2; ++repeat) {
+            try {
+                (void)invalid->apply(original);
+                FAIL() << "expected null implicit Cast result refusal";
+            } catch (const std::logic_error &error) {
+                EXPECT_EQ(std::string(error.what()), "native implicit cast returned null expression");
+            }
+            EXPECT_EQ(original->function(), function);
+            ASSERT_EQ(original->children().size(), 1U);
+            EXPECT_EQ(original->children()[0], input);
+        }
+        const auto unchanged = c::ImplicitTypeCoercion::ImplicitCast::make(access, std::tuple<>{},
+            [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &child,
+                    const c::NativeInputType &) -> std::optional<c::Expression::Ptr> { return child; });
+        const auto identity = make_node<c::ImplicitTypeCoercion>(
+            c::ImplicitTypeCoercion::FindTightestCommonType{}, unchanged);
+        EXPECT_EQ(identity->apply(original), original);
+        EXPECT_FALSE(original->resolved());
+        EXPECT_EQ(declined->apply(original), original);
+    });
+}
 
 TEST(NativeAnalyzerSettings, FactoryPreservesSessionSettings) {
     d::DuckDB database(nullptr);

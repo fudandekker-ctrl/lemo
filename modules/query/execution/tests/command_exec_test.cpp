@@ -1,4 +1,11 @@
+#include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
+#include "lemo/execution/command/alter_view_schema_binding_command.hpp"
+#include "lemo/catalyst/plans/logical/v2_describe_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
+#include "lemo/catalyst/plans/logical/create_index.hpp"
 #include "gtest_runner.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/plans/logical/set_variable.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
@@ -53,6 +60,17 @@
 #include "lemo/execution/datasources/v2/data_writing_spark_task.hpp"
 #include "lemo/execution/datasources/v2/v2_table_write_exec.hpp"
 #include "lemo/execution/datasources/v2/v2_existing_table_write_exec.hpp"
+#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_alter_table_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_column_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_column_identity_commands.hpp"
+#include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
+#include "lemo/catalyst/plans/logical/v2_create_table_as_select.hpp"
+#include "lemo/catalyst/plans/logical/v2_partition_commands.hpp"
+#include "lemo/execution/datasources/v2/partition_execs.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/execution/whole_stage_codegen_exec.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
@@ -582,10 +600,14 @@ public:
     DefinitionTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Table(access), fields_(std::move(args)) {}
     std::string name() const override { return fields_.get<0>(); }
-    c::PlanSchema schema() const override { ++schema_reads; return {}; }
+    c::PlanSchema schema() const override {
+        ++schema_reads;
+        return with_key ? c::PlanSchema{{{"key", d::LogicalType::INTEGER, true, {}, {}}}} : c::PlanSchema{};
+    }
     std::map<std::string, std::string> properties() const override { ++property_reads; return {}; }
     std::set<c::TableCapability> capabilities() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); fields_.Trace(visitor); }
+    mutable bool with_key = false;
     mutable int schema_reads = 0;
     mutable int property_reads = 0;
 private:
@@ -784,6 +806,8 @@ public:
     void create_namespace(const Namespace &parts, const Properties &properties) const override {
         ++calls;
         ++create_calls;
+        if (reject_create)
+            throw c::AnalysisException("PERMISSION_DENIED", "42501", {}, c::Origin{}, "fixture permission failure");
         if (concurrent_create)
             throw c::AnalysisException("SCHEMA_ALREADY_EXISTS", "42P06", {}, c::Origin{}, "concurrent creation");
         last_namespace = parts;
@@ -792,6 +816,7 @@ public:
     }
     mutable bool exists = false;
     mutable bool concurrent_create = false;
+    mutable bool reject_create = false;
     mutable int create_calls = 0;
     void alter_namespace(const Namespace &parts,
             const std::vector<std::shared_ptr<const c::NamespaceChange>> &changes) const override {
@@ -962,6 +987,22 @@ void create_namespace_definition(Borrow<Session> session) {
     rejects<c::AnalysisException>([&] { (void)other_namespace->execute_collect(); });
     check(catalog->create_calls == 3 && other_catalog->calls == 0,
         "concurrent creation conflict propagates without IF NOT EXISTS");
+    const auto denied_catalog = make<DefinitionNamespaceCatalog>("denied");
+    denied_catalog->reject_create = true;
+    const auto denied = make<Create>(session, access.cast<const c::SupportsNamespaces>(denied_catalog), parts, true, Properties{});
+    try {
+        denied->execute_collect();
+        throw std::runtime_error("IF NOT EXISTS swallowed an unrelated catalog error");
+    } catch (const c::AnalysisException &error) {
+        check(error.condition == "PERMISSION_DENIED" && error.sql_state == "42501",
+            "IF NOT EXISTS ignores only the exact concurrent schema-exists condition");
+    }
+    check(!denied_catalog->exists && denied_catalog->create_calls == 1,
+        "failed namespace creation does not publish provider state");
+    denied_catalog->reject_create = false;
+    const auto retried = denied->execute_collect();
+    check(retried->row_count() == 0 && denied->execute_collect() == retried && denied_catalog->create_calls == 2,
+        "unrelated error is not cached as successful namespace creation");
     using Drop = e::datasources::v2::DropNamespaceExec;
     auto missing = make<Drop>(session, catalog, parts, false, false);
     rejects<c::NoSuchNamespaceException>([&] { (void)missing->execute_collect(); });
@@ -1050,14 +1091,17 @@ public:
     }
     mutable int load_calls = 0;
     mutable bool load_named_table = false;
-    void invalidate_table(const c::Identifier &) const override { ++calls; }
+    void invalidate_table(const c::Identifier &) const override { ++calls; if (reject_invalidate) throw std::domain_error("fixture invalidation failure"); }
+    mutable bool reject_invalidate = false;
     TablePtr alter_table(const c::Identifier &, const std::vector<c::TableChange::Ptr> &changes) const override {
         ++calls;
+        if (reject_alter_structured) throw c::AnalysisException("PERMISSION_DENIED", "42501", {{"operation", "alter"}}, c::Origin{}, "fixture structured alter failure");
         if (reject_alter) throw std::invalid_argument("unsupported fixture change");
         last_change_count = changes.size();
         return {};
     }
     mutable bool reject_alter = false;
+    mutable bool reject_alter_structured = false;
     mutable size_t last_change_count = 0;
     bool table_exists(const c::Identifier &) const override { ++calls; return exists_for_drop; }
     bool drop_table(const c::Identifier &) const override { ++calls; ++drop_calls; return true; }
@@ -1084,7 +1128,8 @@ class DefinitionUnitFunction final : public e::UnitFunction0 {
     static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<DefinitionTableCatalog> captured) { return {access.member(captured)}; }
 public:
     DefinitionUnitFunction(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnitFunction0(access), fields_(std::move(args)) {}
-    void apply() const override { ++calls; }
+    void apply() const override { ++calls; if (reject_apply) throw std::domain_error("fixture callback failure"); }
+    mutable bool reject_apply = false;
     Borrow<DefinitionTableCatalog> captured_catalog() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
     void Trace(cppgc::Visitor *visitor) const override { UnitFunction0::Trace(visitor); fields_.Trace(visitor); }
     mutable int calls = 0;
@@ -1786,6 +1831,20 @@ void refresh_table_definition(Borrow<Session> session) {
     check(result->row_count() == 0 && plan->execute_collect() == result &&
         catalog->calls == 1 && callback->calls == 1 && other_catalog->calls == 0 && another_function->calls == 0,
         "RefreshTable invalidates and refreshes once per successful command result");
+    auto failing_catalog = make<DefinitionTableCatalog>("failing");
+    auto failing_callback = make<DefinitionUnitFunction>(failing_catalog);
+    auto retry = make<Refresh>(session, access.cast<const c::TableCatalog>(failing_catalog), ident, failing_callback);
+    failing_catalog->reject_invalidate = true;
+    rejects<std::domain_error>([&] { retry->execute_collect(); });
+    check(failing_callback->calls == 0, "invalidation failure never refreshes cache or publishes success");
+    failing_catalog->reject_invalidate = false;
+    failing_callback->reject_apply = true;
+    rejects<std::domain_error>([&] { retry->execute_collect(); });
+    check(failing_callback->calls == 1, "callback failure propagates without caching an empty success");
+    failing_callback->reject_apply = false;
+    const auto recovered = retry->execute_collect();
+    check(recovered->row_count() == 0 && retry->execute_collect() == recovered && failing_callback->calls == 2,
+        "failed refresh remains retryable and only successful result is cached");
     rejects<std::invalid_argument>([&] { make<Refresh>(session, Borrow<c::TableCatalog>{}, ident, callback); });
     rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, std::shared_ptr<const c::Identifier>{}, callback); });
     rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, ident, e::UnitFunction0::Ptr{}); });
@@ -1843,6 +1902,15 @@ void drop_table_definition(Borrow<Session> session) {
     check(purge->execute_collect()->row_count() == 0 && catalog->drop_calls == 1 &&
         catalog->purge_calls == 1 && callback->calls == 2 && other_catalog->calls == 0,
         "purge dispatch remains distinct from ordinary drop");
+    auto failing_callback = make<DefinitionUnitFunction>(catalog);
+    failing_callback->reject_apply = true;
+    auto blocked = make<Drop>(session, capability, ident, false, false, failing_callback);
+    rejects<std::domain_error>([&] { blocked->execute_collect(); });
+    check(catalog->drop_calls == 1 && catalog->purge_calls == 1,
+        "failed invalidation callback prevents both deletion methods");
+    failing_callback->reject_apply = false;
+    check(blocked->execute_collect()->row_count() == 0 && catalog->drop_calls == 2,
+        "failed invalidation does not cache success or prevent later authorized drop");
     rejects<std::invalid_argument>([&] { make<Drop>(session, Borrow<c::TableCatalog>{}, ident, false, false, callback); });
     rejects<std::invalid_argument>([&] { make<Drop>(session, capability, std::shared_ptr<const c::Identifier>{}, false, false, callback); });
     rejects<std::invalid_argument>([&] { make<Drop>(session, capability, ident, false, false, e::UnitFunction0::Ptr{}); });
@@ -1856,7 +1924,8 @@ public:
     std::string name() const override { ++metadata_reads; return fields_.get<0>(); }
     c::PlanSchema schema() const override { ++metadata_reads; return {}; }
     std::set<c::TableCapability> capabilities() const override { ++metadata_reads; return {}; }
-    bool truncate_table() const override { ++truncate_calls; return fields_.get<1>(); }
+    bool truncate_table() const override { ++truncate_calls; if (reject_truncate) throw std::domain_error("fixture truncate failure"); return fields_.get<1>(); }
+    mutable bool reject_truncate = false;
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); TruncatableTable::Trace(visitor); fields_.Trace(visitor); }
     mutable int metadata_reads = 0, truncate_calls = 0;
 private:
@@ -1898,6 +1967,23 @@ void truncate_table_definition(Borrow<Session> session) {
     check(other_identity->execute_collect()->row_count() == 0 && other_table->truncate_calls == 1 &&
         callback->calls == 1 && another_function->calls == 0 && capture->calls == 0,
         "TruncateTable returns an empty result without refreshing when the provider returns false");
+    auto failing_table = make<DefinitionTruncatableTable>("failure", true);
+    auto failing_callback = make<DefinitionUnitFunction>(capture);
+    auto retry = make<Truncate>(session, access.cast<const c::TruncatableTable>(failing_table), failing_callback);
+    failing_table->reject_truncate = true;
+    rejects<std::domain_error>([&] { retry->execute_collect(); });
+    check(failing_table->truncate_calls == 1 && failing_callback->calls == 0,
+        "provider failure skips refresh and cannot publish a command result");
+    failing_table->reject_truncate = false;
+    failing_callback->reject_apply = true;
+    rejects<std::domain_error>([&] { retry->execute_collect(); });
+    check(failing_table->truncate_calls == 2 && failing_callback->calls == 1,
+        "refresh failure propagates after the provider side effect without caching success");
+    failing_callback->reject_apply = false;
+    const auto recovered = retry->execute_collect();
+    check(recovered->row_count() == 0 && retry->execute_collect() == recovered &&
+        failing_table->truncate_calls == 3 && failing_callback->calls == 2,
+        "retry repeats the uncached provider operation; only successful completion is reused");
     rejects<std::invalid_argument>([&] { make<Truncate>(session, Borrow<c::TruncatableTable>{}, callback); });
     rejects<std::invalid_argument>([&] { make<Truncate>(session, capability, e::UnitFunction0::Ptr{}); });
 }
@@ -2108,6 +2194,22 @@ void set_catalog_and_namespace_definition(Borrow<Session> session) {
     (void)empty_namespace->execute_collect();
     check(manager->mutations == std::vector<std::string>{"catalog", "namespace", "catalog", "namespace"},
         "present empty values still reach their corresponding setters");
+    const auto failing_manager = make<DefinitionCatalogManager>();
+    failing_manager->namespace_argument = {"original"};
+    failing_manager->reject_namespace = true;
+    const auto retry = make<Set>(session, failing_manager, std::optional<std::string>{"selected"},
+        std::optional<Namespace>{parts});
+    rejects<c::NoSuchNamespaceException>([&] { retry->execute_collect(); });
+    check(failing_manager->catalog_argument == "selected" &&
+        failing_manager->namespace_argument == Namespace{"original"} &&
+        failing_manager->mutations == std::vector<std::string>{"catalog"},
+        "namespace failure retains prior namespace without rolling back the earlier catalog setter");
+    failing_manager->reject_namespace = false;
+    const auto recovered = retry->execute_collect();
+    check(recovered->row_count() == 0 && retry->execute_collect() == recovered &&
+        failing_manager->namespace_argument == parts &&
+        failing_manager->mutations == std::vector<std::string>{"catalog", "catalog", "namespace"},
+        "failed command remains uncached and retries setters in source order before caching success");
     rejects<std::invalid_argument>([&] { make<Set>(session, Borrow<c::CatalogManager>{}, std::nullopt, std::nullopt); });
 }
 class DefinitionIndexTable final : public c::Table, public c::index::SupportsIndex {
@@ -2117,7 +2219,10 @@ class DefinitionIndexTable final : public c::Table, public c::index::SupportsInd
 public:
     DefinitionIndexTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), fields_(std::move(args)) {}
     std::string name() const override { ++calls; return fields_.get<0>(); }
-    c::PlanSchema schema() const override { ++calls; return {}; }
+    c::PlanSchema schema() const override {
+        ++calls;
+        return with_key ? c::PlanSchema{{{"key", d::LogicalType::INTEGER, true, {}, {}}}} : c::PlanSchema{};
+    }
     std::set<c::TableCapability> capabilities() const override { ++calls; return {}; }
     void create_index(const std::string &, const Columns &, const ColumnsProperties &, const Properties &) const override { ++calls; }
     void drop_index(const std::string &) const override { ++calls; }
@@ -2125,6 +2230,7 @@ public:
     Indexes list_indexes() const override { ++calls; return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsIndex::Trace(visitor); fields_.Trace(visitor); }
     mutable int calls = 0;
+    mutable bool with_key = false;
 private:
     c::PlanningFields<std::string> fields_;
 };
@@ -2339,6 +2445,17 @@ void delete_from_table_definition(Borrow<Session> session) {
     check(empty->execute_collect()->row_count() == 0 && table->delete_calls == 3 &&
         table->last_predicate_count == 0 && callback->calls == 2 && table->can_delete_calls == 0,
         "empty predicate list is delegated without repeating planner capability checks");
+    const auto failing_callback = make<DefinitionUnitFunction>(capture);
+    failing_callback->reject_apply = true;
+    const auto retry = make<Delete>(session, capability, empty_array, failing_callback);
+    rejects<std::domain_error>([&] { retry->execute_collect(); });
+    check(table->delete_calls == 4 && failing_callback->calls == 1,
+        "delete callback failure propagates after provider side effect without caching success");
+    failing_callback->reject_apply = false;
+    const auto recovered = retry->execute_collect();
+    check(recovered->row_count() == 0 && retry->execute_collect() == recovered &&
+        table->delete_calls == 5 && failing_callback->calls == 2,
+        "retry repeats uncached delete and refresh, then reuses only the successful result");
     rejects<std::invalid_argument>([&] { make<Delete>(session, Borrow<c::SupportsDeleteV2>{}, slots, callback); });
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, Array::Ptr{}, callback); });
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, slots, e::UnitFunction0::Ptr{}); });
@@ -2349,7 +2466,8 @@ class DefinitionStorageLevelFunction final : public e::datasources::v2::StorageL
     static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<DefinitionTableCatalog> captured) { return {access.member(captured)}; }
 public:
     DefinitionStorageLevelFunction(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : StorageLevelFunction0(access), fields_(std::move(args)) {}
-    Result apply() const override { ++calls; return return_level ? Result(lemo::storage::StorageLevel::none()) : std::nullopt; }
+    Result apply() const override { ++calls; if (reject_apply) throw std::domain_error("fixture storage-level failure"); return return_level ? Result(lemo::storage::StorageLevel::none()) : std::nullopt; }
+    mutable bool reject_apply = false;
     void Trace(cppgc::Visitor *visitor) const override { StorageLevelFunction0::Trace(visitor); fields_.Trace(visitor); }
     mutable int calls = 0;
     mutable bool return_level = false;
@@ -2370,9 +2488,11 @@ public:
         const auto relation = e::CurrentAccess::get().cast<const c::DataSourceV2Relation>(plan);
         check(session == captured_session() && relation && relation->identifier() && level,
             "RenameTable recache uses the actual Session and V2 relation");
+        if (reject_apply) throw std::domain_error("fixture recache failure");
         registered_name = std::move(name);
         registered_identifier = relation->identifier()->name();
     }
+    mutable bool reject_apply = false;
     mutable std::optional<std::string> registered_name;
     mutable std::string registered_identifier;
     e::QueryExecutionSession::Ptr captured_session() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
@@ -2442,6 +2562,43 @@ void rename_table_definition(Borrow<Session> session) {
     check(no_cache->execute_collect()->row_count() == 0 && catalog->renamed_namespace == target->name_space() &&
         catalog->renamed_name == target->name() && catalog->load_calls == 1 && other_cache->calls == 0,
         "qualified rename without a previous cache does not reload or register a table");
+    const auto failing_catalog = make<DefinitionTableCatalog>("failure");
+    const auto failing_invalidate = make<DefinitionStorageLevelFunction>(failing_catalog);
+    const auto unused_cache = make<DefinitionCacheTableFunction>(session, logical);
+    const auto retry = make<Rename>(session, access.cast<const c::TableCatalog>(failing_catalog),
+        old_ident, new_ident, failing_invalidate, unused_cache);
+    failing_invalidate->reject_apply = true;
+    rejects<std::domain_error>([&] { retry->execute_collect(); });
+    check(failing_catalog->calls == 0 && unused_cache->calls == 0,
+        "cache invalidation callback failure precedes every catalog operation");
+    failing_invalidate->reject_apply = false;
+    failing_catalog->reject_invalidate = true;
+    rejects<std::domain_error>([&] { retry->execute_collect(); });
+    check(failing_catalog->renamed_name.empty() && unused_cache->calls == 0,
+        "catalog invalidation failure prevents rename and recache");
+    failing_catalog->reject_invalidate = false;
+    const auto recovered = retry->execute_collect();
+    check(recovered->row_count() == 0 && retry->execute_collect() == recovered &&
+        failing_catalog->renamed_name == new_ident->name() && failing_invalidate->calls == 3 && unused_cache->calls == 0,
+        "uncached rename failures retry in order; no prior cache means no recache after success");
+    const auto recache_catalog = make<DefinitionTableCatalog>("recache");
+    recache_catalog->load_named_table = true;
+    const auto recache_invalidate = make<DefinitionStorageLevelFunction>(recache_catalog);
+    recache_invalidate->return_level = true;
+    const auto recache = make<DefinitionCacheTableFunction>(session, logical);
+    recache->reject_apply = true;
+    const auto recache_retry = make<Rename>(session, access.cast<const c::TableCatalog>(recache_catalog),
+        old_ident, new_ident, recache_invalidate, recache);
+    rejects<std::domain_error>([&] { recache_retry->execute_collect(); });
+    check(recache_catalog->renamed_name == new_ident->name() && recache_catalog->load_calls == 1 &&
+        recache->calls == 1 && !recache->registered_name,
+        "recache failure occurs after rename and reload; it does not imply rollback or successful cache registration");
+    recache->reject_apply = false;
+    const auto recached = recache_retry->execute_collect();
+    check(recached->row_count() == 0 && recache_retry->execute_collect() == recached &&
+        recache_catalog->load_calls == 2 && recache_invalidate->calls == 2 && recache->calls == 2 &&
+        recache->registered_identifier == new_ident->name(),
+        "failed recache remains uncached and repeats the command chain before caching successful completion");
     rejects<std::invalid_argument>([&] { make<Rename>(session, Borrow<c::TableCatalog>{}, old_ident, new_ident, invalidate, cache); });
     rejects<std::invalid_argument>([&] { make<Rename>(session, capability, std::shared_ptr<const c::Identifier>{}, new_ident, invalidate, cache); });
     rejects<std::invalid_argument>([&] { make<Rename>(session, capability, old_ident, std::shared_ptr<const c::Identifier>{}, invalidate, cache); });
@@ -2577,6 +2734,20 @@ void alter_table_definition(Borrow<Session> session) {
     check(empty->execute_collect()->row_count() == 0 && catalog->calls == 3 &&
         catalog->last_change_count == 0 && other_catalog->calls == 0,
         "empty change sequence is delegated to the same provider");
+    const auto structured_catalog = make<DefinitionTableCatalog>("structured");
+    structured_catalog->reject_alter_structured = true;
+    const auto structured = make<Alter>(session, access.cast<const c::TableCatalog>(structured_catalog), ident, Alter::Changes{});
+    try {
+        structured->execute_collect();
+        throw std::runtime_error("structured alter error swallowed");
+    } catch (const c::AnalysisException &error) {
+        check(error.condition == "PERMISSION_DENIED" && error.sql_state == "42501" &&
+            error.parameters.at("operation") == "alter", "structured provider failure retains its original diagnostic fields");
+    }
+    structured_catalog->reject_alter_structured = false;
+    const auto recovered = structured->execute_collect();
+    check(recovered->row_count() == 0 && structured->execute_collect() == recovered && structured_catalog->calls == 2,
+        "structured failure does not cache an empty success and remains retryable");
 }
 void create_table_definition(Borrow<Session> session) {
     using Create = e::datasources::v2::CreateTableExec;
@@ -2780,6 +2951,105 @@ void replace_table_definition(Borrow<Session> session) {
     check(failing->calls == 1, "typed callback does not swallow invocation failure");
     rejects<std::invalid_argument>([&] { make<Replace>(session, capability, ident, columns, partitioning, spec, false, Callback::Ptr{}); });
 }
+void listing_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const std::vector<std::string> parts{"MiXed", "a.b"};
+    const std::optional<std::string> pattern{"a*|B?"};
+    const auto tables = make<DefinitionTableCatalog>("tables");
+    const auto namespaces = make<DefinitionNamespaceCatalog>("namespaces");
+    const auto functions = make<DefinitionFunctionCatalog>("functions");
+    const auto table_ns = make<c::ResolvedNamespace>(tables, parts, c::ResolvedNamespace::Properties{});
+    const auto namespace_ns = make<c::ResolvedNamespace>(namespaces, parts, c::ResolvedNamespace::Properties{});
+    const auto function_ns = make<c::ResolvedNamespace>(functions, parts, c::ResolvedNamespace::Properties{});
+    const auto table_command = make<c::ShowTables>(table_ns, pattern);
+    const auto namespace_command = make<c::ShowNamespaces>(namespace_ns, pattern);
+    const auto function_command = make<c::ShowFunctions>(function_ns, true, false, pattern);
+    const auto describe_command = make<c::DescribeNamespace>(namespace_ns, true);
+    const auto table_calls = tables->calls, namespace_calls = namespaces->calls, function_calls = functions->calls;
+    const auto only = [&](c::LogicalPlan::Ptr command) {
+        const auto candidates = strategy->apply(command);
+        check(candidates.size() == 1, "resolved listing has one physical candidate");
+        return candidates[0];
+    };
+    const auto show_tables = cast<e::datasources::v2::ShowTablesExec>(only(table_command));
+    check(show_tables && show_tables->catalog() == tables && show_tables->name_space() == parts &&
+        show_tables->pattern() == pattern && show_tables->output() == table_command->output() && show_tables->session() == session,
+        "SHOW TABLES dispatch preserves catalog, raw namespace/pattern, output identity and session");
+    const auto show_namespaces = cast<e::datasources::v2::ShowNamespacesExec>(only(namespace_command));
+    check(show_namespaces && show_namespaces->catalog() == namespaces && show_namespaces->name_space() == parts &&
+        show_namespaces->pattern() == pattern && show_namespaces->output() == namespace_command->output(),
+        "SHOW NAMESPACES dispatch preserves its concrete catalog role and original output");
+    const auto show_functions = cast<e::datasources::v2::ShowFunctionsExec>(only(function_command));
+    check(show_functions && show_functions->catalog() == functions && show_functions->name_space() == parts &&
+        show_functions->user_scope() && !show_functions->system_scope() && show_functions->pattern() == pattern &&
+        show_functions->output() == function_command->output(), "SHOW FUNCTIONS dispatch preserves scope flags and metadata");
+    const auto describe = cast<e::datasources::v2::DescribeNamespaceExec>(only(describe_command));
+    check(describe && describe->catalog() == namespaces && describe->namespace_parts() == parts && describe->is_extended() &&
+        describe->output() == describe_command->output(), "DESCRIBE NAMESPACE dispatch preserves extended flag and output");
+    check(tables->calls == table_calls && namespaces->calls == namespace_calls && functions->calls == function_calls,
+        "listing strategy does not call catalog names, loaders or listing providers");
+    const auto no_role = make<c::ResolvedNamespace>(make<DefinitionCatalog>("plain"), parts, c::ResolvedNamespace::Properties{});
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::ShowTables>(no_role, pattern)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::ShowNamespaces>(no_role, pattern)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::ShowFunctions>(no_role, false, true, pattern)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DescribeNamespace>(no_role, false)); });
+    const auto unresolved = make<c::OneRowRelation>();
+    check(strategy->apply(make<c::ShowTables>(unresolved, pattern)).empty() &&
+        strategy->apply(make<c::ShowNamespaces>(unresolved, pattern)).empty() &&
+        strategy->apply(make<c::ShowFunctions>(unresolved, true, true, pattern)).empty() &&
+        strategy->apply(make<c::DescribeNamespace>(unresolved, false)).empty(),
+        "listing strategy declines targets without a resolved namespace");
+}
+
+void variable_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionCatalog>("variables");
+    const auto name = c::Identifier::of({"MiXed"}, "Var");
+    const auto identifier = make<c::ResolvedIdentifier>(catalog, name);
+    const auto literal = make<c::Literal>(d::Value::INTEGER(42));
+    const auto expression = make<c::DefaultValueExpression>(literal, " 42 ");
+    const auto create = make<c::CreateVariable>(identifier, expression, true);
+    check(create->resolved(), "variable declaration enters strategy resolved");
+    const auto created = strategy->apply(create);
+    check(created.size() == 1, "resolved variable declaration has one candidate");
+    const auto create_exec = cast<e::command::v2::CreateVariableExec>(created[0]);
+    check(create_exec && create_exec->session() == session && create_exec->resolved_identifier() == identifier &&
+        create_exec->default_expr() == expression && create_exec->replace(),
+        "CREATE VARIABLE dispatch preserves active session, identifier, default SQL and replace");
+    const auto dropped = strategy->apply(make<c::DropVariable>(identifier, true));
+    check(dropped.size() == 1, "resolved variable drop has one candidate");
+    const auto drop_exec = cast<e::command::v2::DropVariableExec>(dropped[0]);
+    check(drop_exec && drop_exec->session() == session && drop_exec->name() == "Var" && drop_exec->if_exists(),
+        "DROP VARIABLE dispatch retains the raw identifier name and IF EXISTS");
+    c::VariableDefinition definition{name, " 42 ", literal};
+    const auto variable = make<c::VariableReference>(std::vector<std::string>{"MiXed", "Var"},
+        catalog, name, definition, false);
+    const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{
+        make<c::AttributeReference>("left", d::LogicalType::INTEGER),
+        make<c::AttributeReference>("right", d::LogicalType::INTEGER)});
+    const auto set = make<c::SetVariable>(c::LogicalPlan::Expressions{variable, variable}, query);
+    check(set->resolved(), "SET variable query and captured targets enter strategy resolved");
+    const auto assigned = strategy->apply(set);
+    check(assigned.size() == 1, "resolved variable assignment has one candidate");
+    const auto set_exec = cast<e::command::v2::SetVariableExec>(assigned[0]);
+    check(set_exec && set_exec->session() == session && set_exec->variables().size() == 2 &&
+        set_exec->variables()[0] == variable && set_exec->variables()[1] == variable,
+        "SET VARIABLE dispatch retains duplicate targets and order");
+    const auto later = cast<e::PlanLater>(set_exec->query());
+    check(later && later->plan() == query, "SET VARIABLE defers the exact source query without executing it");
+    const auto wrong_target = make<c::SetVariable>(c::LogicalPlan::Expressions{literal}, query);
+    check(wrong_target->resolved() && strategy->apply(wrong_target).empty(),
+        "resolved non-variable target is declined rather than cast into an assignment");
+    const auto unrelated = make<c::OneRowRelation>();
+    check(strategy->apply(make<c::CreateVariable>(unrelated, expression, false)).empty() &&
+        strategy->apply(make<c::DropVariable>(unrelated, false)).empty(),
+        "non-identifier variable commands are declined before physical construction");
+    check(catalog->initialize_calls == 0 && catalog->default_namespace_reads == 0,
+        "variable strategy dispatch does not initialize or query the provider");
+}
+
 void create_variable_definition(Borrow<Session> session) {
     using Create = e::command::v2::CreateVariableExec;
     static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Create> && std::is_base_of_v<c::ExpressionsEvaluator, Create>);
@@ -2960,12 +3230,16 @@ public:
     DefinitionWritableTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
     std::string name() const override { return "writable"; }
     c::PlanSchema schema() const override { ++metadata_reads; return {}; }
-    std::set<c::TableCapability> capabilities() const override { ++metadata_reads; return {}; }
+    std::set<c::TableCapability> capabilities() const override {
+        ++metadata_reads;
+        return v1_batch_write ? std::set<c::TableCapability>{c::TableCapability::V1_BATCH_WRITE} : std::set<c::TableCapability>{};
+    }
     c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
         ++builder_calls; throw std::logic_error("table builder fixture must not run");
     }
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsWrite::Trace(visitor); }
     mutable int builder_calls = 0, metadata_reads = 0;
+    mutable bool v1_batch_write = false;
 };
 void append_data_v1_definition(Borrow<Session> session) {
     using Append = e::datasources::v2::AppendDataExecV1;
@@ -4493,6 +4767,997 @@ protected:
 private:
     c::PlanningFields<cppgc::Member<const e::UnitFunction0>, cppgc::Member<const ExistingWriteState>> fields_;
 };
+class PartitionRoutingTable final : public c::Table, public c::SupportsPartitionManagement {
+    struct GCArgs {}; friend struct c::NodeFactory<PartitionRoutingTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    PartitionRoutingTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
+    std::string name() const override { return "partition-routing"; }
+    c::PlanSchema schema() const override { return {{{"key", d::LogicalType::INTEGER, true, {}, {}}}}; }
+    std::set<c::TableCapability> capabilities() const override { return {}; }
+    c::PlanSchema partition_schema() const override { ++calls; return schema(); }
+    void create_partition(Ident, const Properties &) const override { ++calls; throw std::logic_error("routing must not create partitions"); }
+    bool drop_partition(Ident) const override { ++calls; throw std::logic_error("routing must not drop partitions"); }
+    void replace_partition_metadata(Ident, const Properties &) const override { ++calls; throw std::logic_error("routing must not replace partition metadata"); }
+    Properties load_partition_metadata(Ident) const override { ++calls; throw std::logic_error("routing must not load partition metadata"); }
+    Idents list_partition_identifiers(const std::vector<std::string> &, Ident) const override { ++calls; throw std::logic_error("routing must not list partitions"); }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsPartitionManagement::Trace(visitor); }
+    mutable int calls = 0;
+};
+Borrow<c::LocalRelationData> partition_command_identity(const lemo::NativePlanningConnection &connection,
+        const std::string &sql = "VALUES (7::INTEGER)") {
+    auto result = connection.get()->Query(sql);
+    if (result->HasError()) throw std::runtime_error(result->GetError());
+    std::vector<d::unique_ptr<d::DataChunk>> chunks;
+    std::vector<std::reference_wrapper<d::DataChunk>> references;
+    while (auto chunk = result->Fetch()) chunks.push_back(std::move(chunk));
+    for (auto &chunk : chunks) references.emplace_back(*chunk);
+    return lemo::catalyst_local_relation_data(
+        std::make_shared<lemo::NativeLocalRelationData>(connection, result->GetTypes(), references));
+}
+void partition_strategy_dispatch(Borrow<Session> session, const lemo::NativePlanningConnection &connection) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto table = make<PartitionRoutingTable>();
+    const auto catalog = make<DefinitionTableCatalog>("partition-catalog");
+    const auto key = make<c::AttributeReference>("key", d::LogicalType::INTEGER);
+    const auto target = make<c::ResolvedTable>(catalog, c::Identifier::of({"db"}, "t"), table, c::LogicalPlan::Attributes{key});
+    const auto identity = partition_command_identity(connection);
+    const auto spec = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"}, identity);
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "resolved partition command has one physical candidate");
+        return candidates[0];
+    };
+    const c::partition_command_detail::Parts parts{spec, spec};
+    const auto add = cast<e::datasources::v2::AddPartitionExec>(only(make<c::AddPartitions>(target, parts, true)));
+    const auto drop = cast<e::datasources::v2::DropPartitionExec>(only(make<c::DropPartitions>(target, parts, true, true)));
+    check(add && drop && add->table() == table && drop->table() == table && add->part_specs().size() == 2 &&
+        add->part_specs()[0] == spec && add->part_specs()[1] == spec && drop->part_specs() == add->part_specs() &&
+        add->ignore_if_exists() && drop->ignore_if_not_exists() && drop->purge() && add->refresh_cache() && drop->refresh_cache(),
+        "partition add/drop routing preserves exact native identity occurrences, flags and callbacks");
+    const auto rename = cast<e::datasources::v2::RenamePartitionExec>(only(make<c::RenamePartitions>(target, spec, spec)));
+    const auto truncate = cast<e::datasources::v2::TruncatePartitionExec>(only(make<c::TruncatePartition>(target, spec)));
+    check(rename && truncate && rename->table() == table && rename->from() == spec && rename->to() == spec &&
+        truncate->part_spec() == spec && rename->refresh_cache() && truncate->refresh_cache() &&
+        add->session() == session && drop->session() == session && rename->session() == session && truncate->session() == session,
+        "partition rename/truncate routing preserves specs and active session without executing providers");
+    const auto unresolved = make<c::UnresolvedPartitionSpec>(c::UnresolvedPartitionSpec::Spec{{"key", "7"}});
+    check(strategy->apply(make<c::AddPartitions>(target, c::partition_command_detail::Parts{spec, unresolved}, false)).empty() &&
+        strategy->apply(make<c::DropPartitions>(target, c::partition_command_detail::Parts{unresolved}, false, false)).empty() &&
+        strategy->apply(make<c::RenamePartitions>(target, spec, unresolved)).empty() &&
+        strategy->apply(make<c::TruncatePartition>(target, unresolved)).empty(),
+        "unresolved partition specs decline before any partial physical candidate is produced");
+    const auto show_command = make<c::ShowPartitions>(target, std::optional<c::PartitionSpec::Ref>{spec});
+    const auto show_table_command = make<c::ShowTablePartition>(target, spec);
+    const auto show = cast<e::datasources::v2::ShowPartitionsExec>(only(show_command));
+    const auto show_table = cast<e::datasources::v2::ShowTablePartitionExec>(only(show_table_command));
+    check(show && show_table && show->catalog() == catalog && show->table() == table &&
+        show->partition_spec() && *show->partition_spec() == spec && show->output_attributes() == show_command->output() &&
+        show_table->catalog() == catalog && show_table->table() == table && show_table->part_spec() == spec &&
+        show_table->table_ident()->equals(*target->identifier()) && show_table->output_attributes() == show_table_command->output(),
+        "partition SHOW routing preserves spec, catalog, table identifier and source output metadata");
+    const auto all = cast<e::datasources::v2::ShowPartitionsExec>(only(make<c::ShowPartitions>(target, std::optional<c::PartitionSpec::Ref>{})));
+    check(all && !all->partition_spec(), "SHOW PARTITIONS absent pattern remains absent");
+    const auto copied = cast<e::datasources::v2::ShowPartitionsExec>(show->clone());
+    check(copied && copied->partition_spec() == show->partition_spec() && copied->output_attributes() == show->output_attributes(),
+        "partition SHOW cloning preserves native metadata fields");
+    const auto formatter_missing = [&](auto physical, const std::string &name) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try { physical->execute_collect(); throw std::runtime_error("expected missing partition formatter"); }
+            catch (const std::logic_error &error) {
+                check(std::string(error.what()) == name + " native result formatting provider is not installed (definition-only translation)",
+                    "partition SHOW explicitly refuses missing native formatter on every attempt");
+            }
+        }
+    };
+    formatter_missing(show, "ShowPartitionsExec");
+    formatter_missing(show_table, "ShowTablePartitionExec");
+    check(strategy->apply(make<c::ShowPartitions>(target, std::optional<c::PartitionSpec::Ref>{unresolved})).empty() &&
+        strategy->apply(make<c::ShowTablePartition>(target, unresolved)).empty(), "unresolved partition SHOW spec declines");
+    const auto no_partition_role = make<c::ResolvedTable>(catalog, target->identifier(), make<DefinitionTable>("plain"), c::LogicalPlan::Attributes{});
+    check(strategy->apply(make<c::AddPartitions>(no_partition_role, parts, false)).empty() &&
+        strategy->apply(make<c::DropPartitions>(no_partition_role, parts, false, false)).empty() &&
+        strategy->apply(make<c::RenamePartitions>(no_partition_role, spec, spec)).empty() &&
+        strategy->apply(make<c::ShowPartitions>(no_partition_role, std::optional<c::PartitionSpec::Ref>{})).empty(),
+        "Add/Drop/Rename/ShowPartitions decline tables without partition management role");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::TruncatePartition>(no_partition_role, spec)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::ShowTablePartition>(no_partition_role, spec)); });
+    check(table->calls == 0, "partition strategy does not consult partition schema, metadata or mutation provider");
+}
+
+class SinglePartitionMutationTable final : public c::Table, public c::SupportsPartitionManagement {
+    struct GCArgs { cppgc::Member<const c::LocalRelationData> identity; };
+    friend struct c::NodeFactory<SinglePartitionMutationTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Ident identity) { return {access.member(identity)}; }
+public:
+    SinglePartitionMutationTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), identity_(args.identity) {}
+    std::string name() const override { return "single-partition"; }
+    c::PlanSchema schema() const override {
+        c::PlanSchema result{{{"key", d::LogicalType::INTEGER, true, {}, {}}}};
+        if (multi_column_schema) result.fields.push_back({"payload", d::LogicalType::VARCHAR, true, {}, {}});
+        return result;
+    }
+    std::set<c::TableCapability> capabilities() const override { return {}; }
+    c::PlanSchema partition_schema() const override { return schema(); }
+    bool partition_exists(Ident ident) const override { validate(ident); ++exists_calls; return exists; }
+    void create_partition(Ident ident, const Properties &properties) const override {
+        validate(ident); ++creates;
+        const auto expected = location_mode == 0 ? Properties{} :
+            Properties{{"location", location_mode == 1 ? "file:///partition" : ""}};
+        check(properties == expected, "single create distinguishes absent, explicit and empty location properties");
+        if (fail_provider) throw std::domain_error("partition create failure");
+        exists = true;
+    }
+    bool drop_partition(Ident ident) const override {
+        validate(ident); ++drops;
+        if (fail_provider) throw std::domain_error("partition drop failure");
+        if (changed) exists = false;
+        return changed;
+    }
+    bool purge_partition(Ident ident) const override { validate(ident); ++purges; if (changed) exists = false; return changed; }
+    bool rename_partition(Ident from, Ident to) const override {
+        validate(from); c::SupportsPartitionManagement::validate_partition_ident(to, schema()); ++renames;
+        last_destination_ = c::CurrentAccess::get().member(to);
+        if (fail_provider) throw std::domain_error("partition rename failure");
+        return changed;
+    }
+    bool truncate_partition(Ident ident) const override {
+        validate(ident); ++truncates;
+        if (fail_provider) throw std::domain_error("partition truncate failure");
+        return changed;
+    }
+    Ident last_destination() const { return c::CurrentAccess::get().local(last_destination_); }
+    void replace_partition_metadata(Ident, const Properties &) const override { throw std::logic_error("unused metadata replace"); }
+    Properties load_partition_metadata(Ident) const override { throw std::logic_error("unused metadata read"); }
+    Idents list_partition_identifiers(const std::vector<std::string> &, Ident) const override { throw std::logic_error("unused partition list"); }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsPartitionManagement::Trace(visitor); visitor->Trace(identity_); visitor->Trace(last_destination_); }
+    mutable bool exists = false, changed = true, fail_provider = false, multi_column_schema = false;
+    mutable int creates = 0, drops = 0, purges = 0, exists_calls = 0, renames = 0, truncates = 0, location_mode = 1;
+private:
+    void validate(Ident ident) const {
+        check(ident == c::CurrentAccess::get().local(identity_), "provider receives exact native identity");
+        c::SupportsPartitionManagement::validate_partition_ident(ident, schema());
+    }
+    cppgc::Member<const c::LocalRelationData> identity_;
+    mutable cppgc::Member<const c::LocalRelationData> last_destination_;
+};
+void single_partition_mutation_contracts(Borrow<Session> session, const lemo::NativePlanningConnection &connection) {
+    const auto identity = partition_command_identity(connection);
+    const auto spec = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"}, identity,
+        std::optional<std::string>{"file:///partition"});
+    using Specs = std::vector<Borrow<c::ResolvedPartitionSpec>>;
+    const auto error_is = [&](auto action, const std::string &condition, const std::string &state) {
+        try { action(); throw std::runtime_error("expected partition AnalysisException"); }
+        catch (const c::AnalysisException &error) {
+            check(error.condition == condition && error.sql_state == state && error.parameters.at("tableName") == "single-partition",
+                "partition mutation preserves structured error identity");
+        }
+    };
+    const auto table = make<SinglePartitionMutationTable>(identity);
+    const auto refresh = make<DefinitionUnitFunction>(make<DefinitionTableCatalog>("refresh"));
+    const auto add = make<e::datasources::v2::AddPartitionExec>(session, table, Specs{spec}, false, refresh);
+    const auto added = add->execute_collect();
+    check(added->row_count() == 0 && add->execute_collect() == added && table->creates == 1 && refresh->calls == 1,
+        "single Add executes and refreshes once; successful empty result is cached");
+    error_is([&] { make<e::datasources::v2::AddPartitionExec>(session, table, Specs{spec}, false, refresh)->execute_collect(); },
+        "PARTITIONS_ALREADY_EXIST", "428FT");
+    make<e::datasources::v2::AddPartitionExec>(session, table, Specs{spec}, true, refresh)->execute_collect();
+    check(table->creates == 1 && refresh->calls == 1, "IF NOT EXISTS existing partition is a no-op");
+    const auto drop = make<e::datasources::v2::DropPartitionExec>(session, table, Specs{spec}, false, false, refresh);
+    const auto dropped = drop->execute_collect();
+    check(dropped->row_count() == 0 && drop->execute_collect() == dropped && table->drops == 1 && table->purges == 0 && refresh->calls == 2,
+        "single Drop chooses drop not purge and caches success");
+    error_is([&] { make<e::datasources::v2::DropPartitionExec>(session, table, Specs{spec}, false, false, refresh)->execute_collect(); },
+        "PARTITIONS_NOT_FOUND", "428FT");
+    make<e::datasources::v2::DropPartitionExec>(session, table, Specs{spec}, true, true, refresh)->execute_collect();
+    check(table->purges == 0 && refresh->calls == 2, "IF EXISTS absent partition skips purge and refresh");
+    table->exists = true; table->changed = false;
+    make<e::datasources::v2::DropPartitionExec>(session, table, Specs{spec}, false, true, refresh)->execute_collect();
+    check(table->purges == 1 && refresh->calls == 2 && table->exists, "provider false alteration skips refresh");
+    table->changed = true;
+    make<e::datasources::v2::DropPartitionExec>(session, table, Specs{spec}, false, true, refresh)->execute_collect();
+    check(table->purges == 2 && table->drops == 1 && refresh->calls == 3 && !table->exists, "purge true refreshes once");
+    table->fail_provider = true;
+    const auto retry_add = make<e::datasources::v2::AddPartitionExec>(session, table, Specs{spec}, true, refresh);
+    rejects<std::domain_error>([&] { retry_add->execute_collect(); });
+    check(!table->exists && refresh->calls == 3, "provider create failure skips refresh");
+    table->fail_provider = false;
+    retry_add->execute_collect();
+    check(table->creates == 3 && refresh->calls == 4, "provider failure does not publish cached success and can retry");
+    table->fail_provider = true;
+    const auto retry_drop = make<e::datasources::v2::DropPartitionExec>(session, table, Specs{spec}, true, false, refresh);
+    rejects<std::domain_error>([&] { retry_drop->execute_collect(); });
+    check(table->exists && refresh->calls == 4, "provider drop failure skips refresh");
+    table->fail_provider = false; refresh->reject_apply = true;
+    rejects<std::domain_error>([&] { retry_drop->execute_collect(); });
+    check(!table->exists && refresh->calls == 5, "refresh failure occurs after provider drop without rollback");
+    refresh->reject_apply = false;
+    retry_drop->execute_collect();
+    check(table->drops == 3 && refresh->calls == 5, "retry rechecks provider state and IF EXISTS skips already removed partition");
+    error_is([&] { make<e::datasources::v2::AddPartitionExec>(session, table, Specs{spec, spec}, false, refresh)->execute_collect(); },
+        "_LEGACY_ERROR_TEMP_2241", "0A000");
+    table->exists = true;
+    error_is([&] { make<e::datasources::v2::DropPartitionExec>(session, table, Specs{spec, spec}, false, false, refresh)->execute_collect(); },
+        "_LEGACY_ERROR_TEMP_2243", "0A000");
+    check(table->creates == 3 && table->drops == 3 && refresh->calls == 5, "multi-partition calls require atomic capability before mutations");
+    const auto exists_before = table->exists_calls;
+    make<e::datasources::v2::AddPartitionExec>(session, table, Specs{}, false, refresh)->execute_collect();
+    make<e::datasources::v2::DropPartitionExec>(session, table, Specs{}, false, false, refresh)->execute_collect();
+    check(table->exists_calls == exists_before && table->creates == 3 && table->drops == 3 && refresh->calls == 5,
+        "empty Add/Drop specs complete without existence reads, mutation or refresh");
+    table->exists = false; table->location_mode = 0;
+    const auto no_location = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"}, identity);
+    make<e::datasources::v2::AddPartitionExec>(session, table, Specs{no_location}, false, refresh)->execute_collect();
+    table->exists = false; table->location_mode = 2;
+    const auto empty_location = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"}, identity, std::optional<std::string>{""});
+    make<e::datasources::v2::AddPartitionExec>(session, table, Specs{empty_location}, false, refresh)->execute_collect();
+    check(table->creates == 5 && refresh->calls == 7, "both location absence and explicit empty string reach provider without normalization");
+
+}
+
+void rename_truncate_partition_contracts(Borrow<Session> session, const lemo::NativePlanningConnection &connection) {
+    const auto identity = partition_command_identity(connection);
+    const auto destination = partition_command_identity(connection, "VALUES (8::INTEGER)");
+    const auto from = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"}, identity);
+    const auto to = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"}, destination);
+    const auto table = make<SinglePartitionMutationTable>(identity);
+    const auto refresh = make<DefinitionUnitFunction>(make<DefinitionTableCatalog>("refresh"));
+    table->changed = false;
+    const auto unchanged = make<e::datasources::v2::RenamePartitionExec>(session, table, from, to, refresh);
+    const auto empty = unchanged->execute_collect();
+    check(empty->row_count() == 0 && unchanged->execute_collect() == empty && table->renames == 1 &&
+        table->last_destination() == destination && refresh->calls == 0, "rename false retains native destination and caches success without refresh");
+    table->changed = true; table->fail_provider = true;
+    const auto retry_rename = make<e::datasources::v2::RenamePartitionExec>(session, table, from, to, refresh);
+    rejects<std::domain_error>([&] { retry_rename->execute_collect(); });
+    check(table->renames == 2 && refresh->calls == 0, "rename provider failure skips refresh");
+    table->fail_provider = false; refresh->reject_apply = true;
+    rejects<std::domain_error>([&] { retry_rename->execute_collect(); });
+    check(table->renames == 3 && refresh->calls == 1, "rename refresh failure follows successful provider call");
+    refresh->reject_apply = false;
+    const auto renamed = retry_rename->execute_collect();
+    check(retry_rename->execute_collect() == renamed && table->renames == 4 && refresh->calls == 2,
+        "rename retry repeats provider call; only completed success is cached");
+    table->changed = false;
+    make<e::datasources::v2::TruncatePartitionExec>(session, table, from, refresh)->execute_collect();
+    check(table->truncates == 1 && refresh->calls == 2, "full truncate provider false skips refresh");
+    table->changed = true; table->fail_provider = true;
+    const auto retry_truncate = make<e::datasources::v2::TruncatePartitionExec>(session, table, from, refresh);
+    rejects<std::domain_error>([&] { retry_truncate->execute_collect(); });
+    check(table->truncates == 2 && refresh->calls == 2, "truncate provider failure skips refresh");
+    table->fail_provider = false;
+    const auto truncated = retry_truncate->execute_collect();
+    check(truncated->row_count() == 0 && retry_truncate->execute_collect() == truncated && table->truncates == 3 && refresh->calls == 3,
+        "full truncate retries provider failure and caches completed empty result");
+    const auto wrong_type = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"},
+        partition_command_identity(connection, "VALUES ('wrong'::VARCHAR)"));
+    rejects<std::invalid_argument>([&] { make<e::datasources::v2::TruncatePartitionExec>(session, table, wrong_type, refresh)->execute_collect(); });
+    const auto wrong_width = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"},
+        partition_command_identity(connection, "VALUES (9::INTEGER, 'extra'::VARCHAR)"));
+    rejects<std::invalid_argument>([&] { make<e::datasources::v2::TruncatePartitionExec>(session, table, wrong_width, refresh)->execute_collect(); });
+    table->multi_column_schema = true;
+    const auto partial = from;
+    try {
+        make<e::datasources::v2::TruncatePartitionExec>(session, table, partial, refresh)->execute_collect();
+        throw std::runtime_error("partial truncate must require atomic capability");
+    } catch (const c::AnalysisException &error) {
+        check(error.condition == "_LEGACY_ERROR_TEMP_2244" && error.sql_state == "0A000",
+            "partial truncate preserves atomic-capability refusal identity");
+    }
+    check(table->truncates == 3 && refresh->calls == 3, "invalid full identity and unsupported partial truncate refuse before mutation/refresh");
+}
+
+class AtomicPartitionMutationTable final : public c::Table, public c::SupportsAtomicPartitionManagement {
+    using StoredIds = c::FieldCodec<Idents>::Stored;
+    using Fields = c::PlanningFields<StoredIds, StoredIds, StoredIds, cppgc::Member<const c::LocalRelationData>>;
+    struct GCArgs { Fields fields; }; friend struct c::NodeFactory<AtomicPartitionMutationTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Idents ids, Ident partial) {
+        if (ids.size() != 2 || !partial) throw std::invalid_argument("atomic partition fixture requires two identities and a partial identity");
+        return {Fields(std::make_tuple(c::FieldCodec<Idents>::store(access, ids), c::FieldCodec<Idents>::store(access, ids),
+            StoredIds{}, access.member(partial)))};
+    }
+public:
+    AtomicPartitionMutationTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), fields_(std::move(args.fields)) {}
+    std::string name() const override { return "atomic-partitions"; }
+    c::PlanSchema schema() const override {
+        return {{{"key", d::LogicalType::INTEGER, true, {}, {}}, {"payload", d::LogicalType::VARCHAR, true, {}, {}}}};
+    }
+    std::set<c::TableCapability> capabilities() const override { return {}; }
+    c::PlanSchema partition_schema() const override { return schema(); }
+    Idents ids() const { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredIds>::read(access, fields_.get<0>()); }
+    Idents observed() const { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredIds>::read(access, fields_.get<2>()); }
+    void set_listed(Idents ids) const { auto access = c::CurrentAccess::get(); fields_.get<1>() = c::FieldCodec<Idents>::store(access, ids); }
+    bool partition_exists(Ident ident) const override { return (present_mask & (1 << index(ident))) != 0; }
+    void create_partitions(const Idents &values, const std::vector<Properties> &properties) const override {
+        ++creates; observe(values);
+        check(properties.size() == values.size(), "atomic create property/identity order has equal arity");
+        for (size_t i = 0; i < values.size(); ++i) {
+            const auto expected = index(values[i]) == 0 ? Properties{{"location", "file:///first"}} : Properties{};
+            check(properties[i] == expected, "atomic create preserves location presence by identity");
+        }
+        if (fail_provider) throw std::domain_error("atomic create failure");
+        for (auto ident : values) present_mask |= 1 << index(ident);
+    }
+    bool drop_partitions(const Idents &values) const override { ++drops; return remove(values); }
+    bool purge_partition(Ident ident) const override { return purge_partitions({ident}); }
+    bool purge_partitions(const Idents &values) const override { ++purges; return remove(values); }
+    bool truncate_partitions(const Idents &values) const override {
+        ++truncates; observe(values);
+        if (fail_provider) throw std::domain_error("atomic truncate failure");
+        return changed;
+    }
+    void replace_partition_metadata(Ident, const Properties &) const override { throw std::logic_error("unused metadata replacement"); }
+    Properties load_partition_metadata(Ident) const override { throw std::logic_error("unused metadata read"); }
+    Idents list_partition_identifiers(const std::vector<std::string> &names, Ident partial) const override {
+        ++lists;
+        check(names == std::vector<std::string>{"key"} && partial == c::CurrentAccess::get().local(fields_.get<3>()),
+            "partial truncate lists using exact native partial identity and names");
+        auto access = c::CurrentAccess::get();
+        return c::FieldRead<StoredIds>::read(access, fields_.get<1>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsAtomicPartitionManagement::Trace(visitor); fields_.Trace(visitor); }
+    mutable int present_mask = 0, creates = 0, drops = 0, purges = 0, truncates = 0, lists = 0;
+    mutable bool fail_provider = false, changed = true;
+private:
+    int index(Ident ident) const {
+        c::SupportsPartitionManagement::validate_partition_ident(ident, schema());
+        const auto known = ids();
+        for (size_t i = 0; i < known.size(); ++i) if (known[i] == ident) return static_cast<int>(i);
+        throw std::logic_error("unexpected atomic partition identity");
+    }
+    void observe(const Idents &values) const {
+        for (auto ident : values) (void)index(ident);
+        auto access = c::CurrentAccess::get();
+        fields_.get<2>() = c::FieldCodec<Idents>::store(access, values);
+    }
+    bool remove(const Idents &values) const {
+        observe(values);
+        if (fail_provider) throw std::domain_error("atomic removal failure");
+        if (changed) for (auto ident : values) present_mask &= ~(1 << index(ident));
+        return changed;
+    }
+    mutable Fields fields_;
+};
+void atomic_partition_mutation_contracts(Borrow<Session> session, const lemo::NativePlanningConnection &connection) {
+    using Idents = c::SupportsPartitionManagement::Idents;
+    using Specs = std::vector<Borrow<c::ResolvedPartitionSpec>>;
+    const auto first = partition_command_identity(connection, "VALUES (7::INTEGER, 'a'::VARCHAR)");
+    const auto second = partition_command_identity(connection, "VALUES (8::INTEGER, 'b'::VARCHAR)");
+    const auto partial = partition_command_identity(connection);
+    const auto table = make<AtomicPartitionMutationTable>(Idents{first, second}, partial);
+    const auto names = std::vector<std::string>{"key", "payload"};
+    const auto first_spec = make<c::ResolvedPartitionSpec>(names, first, std::optional<std::string>{"file:///first"});
+    const auto second_spec = make<c::ResolvedPartitionSpec>(names, second);
+    const Specs reversed{second_spec, first_spec};
+    const auto refresh = make<DefinitionUnitFunction>(make<DefinitionTableCatalog>("refresh"));
+    table->fail_provider = true;
+    const auto add = make<e::datasources::v2::AddPartitionExec>(session, table, reversed, true, refresh);
+    rejects<std::domain_error>([&] { add->execute_collect(); });
+    check(table->creates == 1 && table->present_mask == 0 && refresh->calls == 0, "atomic create failure does not refresh or cache success");
+    table->fail_provider = false;
+    const auto added = add->execute_collect();
+    check(add->execute_collect() == added && table->creates == 2 && table->present_mask == 3 &&
+        table->observed() == Idents{second, first} && refresh->calls == 1, "multi Add preserves native input order and caches completed success");
+    table->present_mask = 1;
+    rejects<c::AnalysisException>([&] { make<e::datasources::v2::AddPartitionExec>(session, table, reversed, false, refresh)->execute_collect(); });
+    check(table->creates == 2 && table->present_mask == 1, "existing partition refusal prevents mutation of other absent partition");
+    make<e::datasources::v2::AddPartitionExec>(session, table, reversed, true, refresh)->execute_collect();
+    check(table->creates == 3 && table->observed() == Idents{second} && refresh->calls == 2, "IF NOT EXISTS filters existing identities before provider call");
+    table->present_mask = 1;
+    rejects<c::AnalysisException>([&] { make<e::datasources::v2::DropPartitionExec>(session, table, reversed, false, false, refresh)->execute_collect(); });
+    check(table->drops == 0 && table->present_mask == 1, "missing partition refusal prevents dropping existing identities");
+    make<e::datasources::v2::DropPartitionExec>(session, table, reversed, true, false, refresh)->execute_collect();
+    check(table->drops == 1 && table->observed() == Idents{first} && refresh->calls == 3, "IF EXISTS filters absent identities before drop");
+    table->present_mask = 3; table->changed = false;
+    make<e::datasources::v2::DropPartitionExec>(session, table, reversed, false, true, refresh)->execute_collect();
+    check(table->purges == 1 && table->drops == 1 && refresh->calls == 3 && table->present_mask == 3,
+        "multi purge false does not substitute drop or refresh");
+    table->changed = true; table->fail_provider = true;
+    const auto purge = make<e::datasources::v2::DropPartitionExec>(session, table, reversed, true, true, refresh);
+    rejects<std::domain_error>([&] { purge->execute_collect(); });
+    check(refresh->calls == 3 && table->present_mask == 3, "atomic purge failure skips refresh");
+    table->fail_provider = false; refresh->reject_apply = true;
+    rejects<std::domain_error>([&] { purge->execute_collect(); });
+    check(table->present_mask == 0 && refresh->calls == 4, "refresh failure follows successful atomic removal");
+    refresh->reject_apply = false;
+    purge->execute_collect();
+    check(table->purges == 3 && refresh->calls == 4, "retry IF EXISTS sees provider state and skips already removed batch");
+    const auto partial_spec = make<c::ResolvedPartitionSpec>(std::vector<std::string>{"key"}, partial);
+    const auto truncate = make<e::datasources::v2::TruncatePartitionExec>(session, table, partial_spec, refresh);
+    table->set_listed({second, first}); table->fail_provider = true;
+    rejects<std::domain_error>([&] { truncate->execute_collect(); });
+    check(table->lists == 1 && table->truncates == 1 && refresh->calls == 4, "partial truncate failure skips refresh");
+    table->fail_provider = false;
+    const auto truncated = truncate->execute_collect();
+    check(truncate->execute_collect() == truncated && table->lists == 2 && table->truncates == 2 &&
+        table->observed() == Idents{second, first} && refresh->calls == 5, "partial truncate validates listed full identities and preserves order");
+    const auto wrong_width = partial;
+    const auto wrong_type = partition_command_identity(connection, "VALUES (9::BIGINT, 'x'::VARCHAR)");
+    for (auto malformed : Idents{wrong_width, wrong_type, c::SupportsPartitionManagement::Ident{}}) {
+        table->set_listed({first, malformed});
+        rejects<std::invalid_argument>([&] { make<e::datasources::v2::TruncatePartitionExec>(session, table, partial_spec, refresh)->execute_collect(); });
+        check(table->truncates == 2 && refresh->calls == 5, "all listed identities validate before atomic truncate, including after a valid prefix");
+    }
+    table->set_listed({}); table->changed = false;
+    make<e::datasources::v2::TruncatePartitionExec>(session, table, partial_spec, refresh)->execute_collect();
+    check(table->truncates == 3 && table->observed().empty() && refresh->calls == 5,
+        "empty listing still reaches atomic provider; false alteration skips refresh");
+    table->present_mask = 3; table->changed = true;
+    const auto drop = make<e::datasources::v2::DropPartitionExec>(session, table, reversed, false, false, refresh);
+    const auto dropped = drop->execute_collect();
+    check(drop->execute_collect() == dropped && table->drops == 2 && table->purges == 3 && table->present_mask == 0 &&
+        table->observed() == Idents{second, first} && refresh->calls == 6,
+        "multi Drop uses atomic drop rather than purge, preserves order and caches success");
+}
+
+void view_metadata_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionCatalog>("spark_catalog");
+    const auto metadata = [](c::TableIdentifier name) {
+        return c::CatalogTable(std::move(name), c::CatalogTableType::VIEW, c::CatalogStorageFormat{},
+            c::PlanSchema{}, {}, {}, {}, "owner", 0, 0, "", {}, {}, {}, {}, {}, {}, false, true, {}, {});
+    };
+    const c::TableIdentifier persistent_name("v.a`b", "MiXed", "spark_catalog");
+    const auto persistent = make<c::ResolvedPersistentView>(catalog, c::Identifier::of({"MiXed"}, "v.a`b"), metadata(persistent_name));
+    const c::TableIdentifier local_name("local_view");
+    const c::TableIdentifier global_name("global_view", "global_temp");
+    const auto local = make<c::ResolvedTempView>(c::Identifier::of({}, "local_view"), metadata(local_name));
+    const auto global = make<c::ResolvedTempView>(c::Identifier::of({"global_temp"}, "global_view"), metadata(global_name));
+    const std::map<std::string, std::string> properties{{"kept", "MiXed"}, {"empty", ""}};
+    const std::vector<std::string> keys{"kept", "kept", "empty"};
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "resolved view metadata command has one physical candidate");
+        const auto physical = cast<cmd::ExecutedCommandExec>(candidates[0]);
+        check(physical && physical->session() == session, "view metadata command retains active Session");
+        return physical;
+    };
+    for (const auto &entry : std::vector<std::pair<c::LogicalPlan::Ptr, c::TableIdentifier>>{
+            {persistent, persistent_name}, {local, local_name}, {global, global_name}}) {
+        const auto bound = cast<cmd::AlterViewSchemaBindingCommand>(only(make<c::AlterViewSchemaBinding>(entry.first, c::ViewSchemaMode::Binding))->cmd());
+        check(bound && bound->name() == entry.second && bound->view_schema_mode() == c::ViewSchemaMode::Binding,
+            "view binding dispatch preserves persistent/local/global identity without introducing a temporary catalog");
+        const auto set = cast<cmd::AlterTableSetPropertiesCommand>(only(make<c::SetViewProperties>(entry.first, properties))->cmd());
+        check(set && set->is_view() && set->table_name() == entry.second && set->properties() == properties,
+            "view SET PROPERTIES retains raw properties and explicit view role");
+        const auto unset = cast<cmd::AlterTableUnsetPropertiesCommand>(only(make<c::UnsetViewProperties>(entry.first, keys, true))->cmd());
+        check(unset && unset->is_view() && unset->table_name() == entry.second && unset->prop_keys() == keys && unset->if_exists(),
+            "view UNSET preserves duplicate key order and IF EXISTS");
+    }
+    const auto reject_all = [&](c::LogicalPlan::Ptr target) {
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::AlterViewSchemaBinding>(target, c::ViewSchemaMode::Binding)); });
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::SetViewProperties>(target, properties)); });
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::UnsetViewProperties>(target, keys, false)); });
+    };
+    reject_all(make<c::ResolvedPersistentView>(make<DefinitionCatalog>("external"), c::Identifier::of({"db"}, "view"),
+        metadata(c::TableIdentifier("view", "db", "external"))));
+    reject_all(make<c::ResolvedPersistentView>(catalog, c::Identifier::of({"a", "b"}, "view"), metadata(persistent_name)));
+    reject_all(make<c::ResolvedTempView>(c::Identifier::of({"a", "b"}, "view"), metadata(local_name)));
+    const auto unresolved = make<c::UnresolvedView>(std::vector<std::string>{"view"}, "ALTER VIEW", true);
+    check(strategy->apply(make<c::AlterViewSchemaBinding>(unresolved, c::ViewSchemaMode::Binding)).empty() &&
+        strategy->apply(make<c::SetViewProperties>(unresolved, properties)).empty() &&
+        strategy->apply(make<c::UnsetViewProperties>(unresolved, keys, false)).empty(), "view metadata strategy declines unresolved view targets");
+}
+
+void persistent_function_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    auto access = e::CurrentAccess::get();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionFunctionCatalog>("spark_catalog");
+    const auto id = c::Identifier::of({"MiXed"}, "f.a`b");
+    const auto name = make<c::ResolvedIdentifier>(catalog, id);
+    const std::vector<c::FunctionResource> resources{{c::FunctionResourceType::FILE, u"file:///Mixed path"},
+        {c::FunctionResourceType::JAR, u"file:///f.jar"}};
+    const auto declaration = make<c::CreateFunction>(name, "example.Function", resources, true, false);
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "resolved persistent function command has one candidate");
+        const auto physical = cast<cmd::ExecutedCommandExec>(candidates[0]);
+        check(physical && physical->session() == session, "function command retains active Session");
+        return physical;
+    };
+    const auto created = cast<cmd::CreateFunctionCommand>(only(declaration)->cmd());
+    const std::vector<std::string> parts{"spark_catalog", "MiXed", "f.a`b"};
+    check(created && created->identifier().name_parts() == parts && created->function_class_name() == "example.Function" &&
+        created->resources() == resources && !created->is_temp() && created->ignore_if_exists() && !created->replace(),
+        "persistent CREATE FUNCTION retains raw qualified identifier, class/resources and flags");
+    const auto info = make<c::ExpressionInfo>(std::optional<std::string>{"example.Function"}, std::string{"f.a`b"});
+    const auto function = make<c::V1Function>(info);
+    const auto persistent = make<c::ResolvedPersistentFunc>(access.cast<const c::FunctionCatalog>(catalog), id, function);
+    const auto dropped = cast<cmd::DropFunctionCommand>(only(make<c::DropFunction>(persistent, true))->cmd());
+    check(dropped && dropped->identifier().name_parts() == parts && dropped->if_exists() && !dropped->is_temp(),
+        "persistent DROP FUNCTION retains qualified identity and IF EXISTS without becoming temporary");
+    const auto refreshed = cast<cmd::RefreshFunctionCommand>(only(make<c::RefreshFunction>(persistent))->cmd());
+    check(refreshed && refreshed->database_name() == std::optional<std::string>{"MiXed"} && refreshed->function_name() == "f.a`b",
+        "REFRESH FUNCTION retains resolved raw database and function name");
+    const auto external = make<DefinitionFunctionCatalog>("external");
+    const auto external_function = make<c::ResolvedPersistentFunc>(access.cast<const c::FunctionCatalog>(external), id, function);
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateFunction>(make<c::ResolvedIdentifier>(external, id),
+        "example.Function", resources, false, false)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DropFunction>(external_function, false)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::RefreshFunction>(external_function)); });
+    for (const auto &ns : std::vector<std::vector<std::string>>{{}, {"a", "b"}}) {
+        const auto invalid_id = c::Identifier::of(ns, "f.a`b");
+        const auto invalid_function = make<c::ResolvedPersistentFunc>(access.cast<const c::FunctionCatalog>(catalog), invalid_id, function);
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateFunction>(make<c::ResolvedIdentifier>(catalog, invalid_id),
+            "example.Function", resources, false, false)); });
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DropFunction>(invalid_function, false)); });
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::RefreshFunction>(invalid_function)); });
+    }
+    const auto unresolved = make<c::UnresolvedFunctionName>(std::vector<std::string>{"f"}, "FUNCTION", true, std::optional<std::string>{});
+    check(strategy->apply(make<c::CreateFunction>(unresolved, "example.Function", resources, false, false)).empty() &&
+        strategy->apply(make<c::DropFunction>(unresolved, false)).empty() && strategy->apply(make<c::RefreshFunction>(unresolved)).empty(),
+        "function strategy declines unresolved identifiers instead of loading or executing a function");
+}
+
+void unsupported_v2_command_routes(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionTableCatalog>("unsupported-v2");
+    const auto table = make<PartitionRoutingTable>();
+    const auto target = make<c::ResolvedTable>(catalog, c::Identifier::of({"db"}, "table"), table,
+        c::LogicalPlan::Attributes{make<c::AttributeReference>("key", d::LogicalType::INTEGER, true)});
+    const auto commands = [&](c::LogicalPlan::Ptr relation) {
+        using Entry = std::pair<c::LogicalPlan::Ptr, std::string>;
+        return std::vector<Entry>{
+            {make<c::AnalyzeTable>(relation, std::map<std::string, std::optional<std::string>>{}, false), "ANALYZE TABLE is not supported for V2 tables"},
+            {make<c::AnalyzeColumn>(relation, std::optional<std::vector<std::string>>{}, true), "ANALYZE TABLE is not supported for V2 tables"},
+            {make<c::SetTableSerDeProperties>(relation, std::optional<std::string>{"example.SerDe"},
+                std::optional<std::map<std::string, std::string>>{}, std::optional<std::map<std::string, std::string>>{}),
+                "ALTER TABLE SET SERDE PROPERTIES is not supported for V2 tables"},
+            {make<c::RecoverPartitions>(relation), "ALTER TABLE RECOVER PARTITIONS is not supported for V2 tables"},
+            {make<c::LoadData>(relation, "/not-opened-by-planning", true, false,
+                std::optional<std::map<std::string, std::string>>{}), "LOAD DATA is not supported for V2 tables"},
+            {make<c::RepairTable>(relation, true, true), "REPAIR TABLE is not supported for V2 tables"}};
+    };
+    for (const auto &entry : commands(target)) {
+        try { strategy->apply(entry.first); throw std::runtime_error("unsupported V2 command did not refuse"); }
+        catch (const e::UnsupportedQueryExecutionPath &error) {
+            check(std::string(error.what()).find(entry.second) != std::string::npos,
+                "unsupported V2 command reports its specific capability instead of an empty successful candidate");
+        }
+    }
+    const auto unresolved = make<c::UnresolvedTable>(std::vector<std::string>{"db", "table"}, "COMMAND");
+    for (const auto &entry : commands(unresolved))
+        check(strategy->apply(entry.first).empty(), "unresolved command remains available for later resolution instead of rejecting as resolved V2");
+    check(table->calls == 0 && catalog->calls == 0, "unsupported V2 command routes refuse before any provider access");
+}
+
+void table_description_strategy_dispatch(Borrow<Session> original) {
+    const auto session = make<Session>(original->native_rdd_backend());
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionTableCatalog>("describe-catalog");
+    const auto table = make<PartitionRoutingTable>();
+    const auto key = make<c::AttributeReference>("key", d::LogicalType::INTEGER, true);
+    const auto target = make<c::ResolvedTable>(catalog, c::Identifier::of({"MiXed", "db"}, "table"), table,
+        c::LogicalPlan::Attributes{key});
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "resolved table metadata command has one candidate");
+        return candidates[0];
+    };
+    const auto description = make<c::DescribeRelation>(target, c::DescribeRelation::PartitionSpec{}, true);
+    const auto described = cast<e::datasources::v2::DescribeTableExec>(only(description));
+    check(described && described->table() == table && described->is_extended() && described->session() == session &&
+        described->output() == description->output(), "DESCRIBE TABLE preserves table, extended flag and original output identities");
+    const auto column_description = make<c::DescribeColumn>(target, key, true);
+    const auto column = cast<e::datasources::v2::DescribeColumnExec>(only(column_description));
+    check(column && column->table() == table && column->column() == key && column->is_extended() &&
+        column->output() == column_description->output(), "DESCRIBE COLUMN preserves actual resolved attribute and output");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DescribeRelation>(target,
+        c::DescribeRelation::PartitionSpec{{"key", "7"}}, false)); });
+    const auto show_create = make<c::ShowCreateTable>(target, false);
+    const auto created = cast<e::datasources::v2::ShowCreateTableExec>(only(show_create));
+    check(created && created->resolved_table() == target && created->output() == show_create->output(),
+        "SHOW CREATE TABLE retains resolved identity and source output");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::ShowCreateTable>(target, true)); });
+    const auto properties = make<c::ShowTableProperties>(target, std::optional<std::string>{"raw.key"});
+    const auto shown_properties = cast<e::datasources::v2::ShowTablePropertiesExec>(only(properties));
+    check(shown_properties && shown_properties->catalog_table() == table &&
+        shown_properties->property_key() == std::optional<std::string>{"raw.key"} && shown_properties->output() == properties->output(),
+        "SHOW TBLPROPERTIES forwards property selector and original output");
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.caseSensitive", "false");
+    const auto insensitive = make<c::ShowColumns>(target, std::optional<std::vector<std::string>>{std::vector<std::string>{"mixed", "DB"}});
+    const auto columns = cast<e::datasources::v2::ShowColumnsExec>(only(insensitive));
+    check(columns && columns->resolved_table() == target && columns->output() == insensitive->output(),
+        "SHOW COLUMNS validates explicit namespace with active case-insensitive resolver");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::ShowColumns>(target,
+        std::optional<std::vector<std::string>>{std::vector<std::string>{"MiXed"}})); });
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.caseSensitive", "true");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(insensitive); });
+    const auto implicit = cast<e::datasources::v2::ShowColumnsExec>(only(make<c::ShowColumns>(target,
+        std::optional<std::vector<std::string>>{})));
+    check(implicit && implicit->resolved_table() == target, "SHOW COLUMNS absent namespace skips qualification check");
+    const auto pending = make<c::UnresolvedTable>(std::vector<std::string>{"db", "table"}, "DESCRIBE");
+    check(strategy->apply(make<c::DescribeRelation>(pending, c::DescribeRelation::PartitionSpec{}, false)).empty() &&
+        strategy->apply(make<c::DescribeColumn>(pending, key, false)).empty() &&
+        strategy->apply(make<c::ShowCreateTable>(pending, false)).empty(), "table metadata routes decline unresolved target");
+    check(table->calls == 0 && catalog->load_calls == 0 && catalog->last_change_count == 0,
+        "description planning never accesses partition provider or submits table load/changes");
+}
+
+void namespace_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionNamespaceCatalog>("namespace-catalog");
+    const std::vector<std::string> parts{"MiXed", "a.b"};
+    const auto target = make<c::ResolvedNamespace>(catalog, parts, c::ResolvedNamespace::Properties{});
+    const std::map<std::string, std::string> properties{{"location", "relative path"}, {"kept", "MiXed"}};
+    const auto baseline = catalog->calls;
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "resolved namespace command has one physical candidate");
+        return candidates[0];
+    };
+    const auto create = cast<e::datasources::v2::CreateNamespaceExec>(only(make<c::CreateNamespace>(target, true, properties)));
+    check(create && create->catalog() == catalog && create->namespace_parts() == parts && create->if_not_exists() &&
+        create->session() == session && create->fast_equals(*make<e::datasources::v2::CreateNamespaceExec>(session, catalog, parts, true, properties)),
+        "CREATE NAMESPACE retains raw multipart namespace/properties/IF NOT EXISTS without inspecting private props");
+    const auto set = cast<e::datasources::v2::AlterNamespaceSetPropertiesExec>(only(make<c::SetNamespaceProperties>(target, properties)));
+    check(set && set->catalog() == catalog && set->namespace_parts() == parts && set->props() == properties && set->session() == session,
+        "SET NAMESPACE dispatch preserves properties and active session");
+    const auto comment = cast<e::datasources::v2::AlterNamespaceSetPropertiesExec>(only(make<c::CommentOnNamespace>(target, " raw comment ")));
+    check(comment && comment->catalog() == catalog && comment->namespace_parts() == parts &&
+        comment->props() == std::map<std::string, std::string>{{c::SupportsNamespaces::PROP_COMMENT, " raw comment "}},
+        "COMMENT ON NAMESPACE lowers to exact comment property");
+    const auto drop = cast<e::datasources::v2::DropNamespaceExec>(only(make<c::DropNamespace>(target, true, true)));
+    check(drop && drop->catalog() == catalog && drop->namespace_parts() == parts && drop->if_exists() && drop->cascade() && drop->session() == session,
+        "DROP NAMESPACE preserves catalog identity, IF EXISTS and CASCADE");
+    rejects<std::invalid_argument>([&] { strategy->apply(make<c::CreateNamespace>(target, false,
+        std::map<std::string, std::string>{{c::SupportsNamespaces::PROP_LOCATION, ""}})); });
+    const auto no_role = make<c::ResolvedNamespace>(make<DefinitionCatalog>("plain"), parts, c::ResolvedNamespace::Properties{});
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateNamespace>(no_role, false, properties)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::SetNamespaceProperties>(no_role, properties)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CommentOnNamespace>(no_role, "comment")); });
+    const auto unresolved = make<c::UnresolvedNamespace>(parts);
+    check(strategy->apply(make<c::CreateNamespace>(unresolved, false, properties)).empty() &&
+        strategy->apply(make<c::SetNamespaceProperties>(unresolved, properties)).empty() &&
+        strategy->apply(make<c::CommentOnNamespace>(unresolved, "comment")).empty() &&
+        strategy->apply(make<c::DropNamespace>(unresolved, false, false)).empty(), "namespace commands decline unresolved target before provider lookup");
+    check(catalog->calls == baseline && !catalog->exists && catalog->create_calls == 0,
+        "namespace strategy constructs metadata without provider creation, mutation or lookup");
+}
+
+void index_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionTableCatalog>("index-catalog");
+    const auto table = make<DefinitionIndexTable>("indexed"); table->with_key = true;
+    const auto id = c::Identifier::of({"db"}, "t");
+    const auto target = make<c::ResolvedTable>(catalog, id, table,
+        c::LogicalPlan::Attributes{make<c::AttributeReference>("key", d::LogicalType::INTEGER, true)});
+    const auto field = make<c::ResolvedFieldName>(std::vector<std::string>{}, c::StructField{"key", d::LogicalType::INTEGER, true, {}});
+    const c::CreateIndex::Properties column_properties{{"order", "descending"}}, properties{{"kept", "MiXed"}};
+    const auto command = make<c::CreateIndex>(target, "idx.a`b", "btree", true,
+        c::CreateIndex::Columns{{field, column_properties}}, properties);
+    check(command->resolved(), "index declaration has resolved target and column metadata");
+    const auto baseline = table->calls;
+    const auto candidates = strategy->apply(command);
+    check(candidates.size() == 1, "CREATE INDEX has one physical candidate");
+    const auto create = cast<e::datasources::v2::CreateIndexExec>(candidates[0]);
+    check(create && create->table() == table && create->session() == session && create->index_name() == "idx.a`b" &&
+        create->index_type() == "btree" && create->ignore_if_exists() && create->properties() == properties,
+        "CREATE INDEX strategy preserves provider role, session, raw name/type/flag and properties");
+    const auto columns = create->columns();
+    check(columns.size() == 1 && columns[0].first->field_names() == std::vector<std::string>{"key"} &&
+        columns[0].second == column_properties, "resolved index field becomes actual connector reference with column properties");
+    const auto dropped = strategy->apply(make<c::DropIndex>(target, "idx.a`b", true));
+    check(dropped.size() == 1, "DROP INDEX has one physical candidate");
+    const auto drop = cast<e::datasources::v2::DropIndexExec>(dropped[0]);
+    check(drop && drop->table() == table && drop->session() == session && drop->index_name() == "idx.a`b" &&
+        drop->ignore_if_not_exists(), "DROP INDEX preserves exact identity and IF EXISTS flag");
+    const auto unresolved = make<c::UnresolvedFieldName>(std::vector<std::string>{"key"});
+    check(strategy->apply(make<c::CreateIndex>(target, "pending", "btree", false,
+        c::CreateIndex::Columns{{unresolved, column_properties}}, properties)).empty(), "unresolved index field declines before physical construction");
+    const auto no_role = make<c::ResolvedTable>(catalog, id, make<DefinitionTable>("plain"), c::LogicalPlan::Attributes{});
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateIndex>(no_role, "i", "btree", false,
+        c::CreateIndex::Columns{}, properties)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DropIndex>(no_role, "i", false)); });
+    const auto pending = make<c::UnresolvedTable>(std::vector<std::string>{"db", "t"}, "INDEX");
+    check(strategy->apply(make<c::CreateIndex>(pending, "i", "btree", false, c::CreateIndex::Columns{}, properties)).empty() &&
+        strategy->apply(make<c::DropIndex>(pending, "i", false)).empty(), "unresolved index targets decline before provider role lookup");
+    check(table->calls == baseline && catalog->calls == 0, "index strategy never creates, drops, lists or loads indexes/tables");
+}
+
+void alter_property_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionTableCatalog>("alter");
+    const auto id = c::Identifier::of({"MiXed"}, "Table");
+    const auto target = make<c::ResolvedTable>(catalog, id, make<DefinitionTable>("table"), c::LogicalPlan::Attributes{});
+    const auto calls_before = catalog->calls;
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        check(logical->resolved(), "alter property command enters strategy resolved");
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "resolved alter command has one physical candidate");
+        const auto physical = cast<e::datasources::v2::AlterTableExec>(candidates[0]);
+        check(physical && physical->catalog() == catalog && physical->ident()->equals(*id) && physical->session() == session,
+            "alter strategy retains resolved catalog/identifier and active session");
+        return physical;
+    };
+    const auto set = only(make<c::SetTableProperties>(target, c::SetTableProperties::Properties{{"b", ""}, {"A", "MiXed"}}));
+    const auto set_changes = set->changes();
+    check(set_changes.size() == 2, "set properties keeps both exact keys");
+    const auto first = cast<c::TableChange::SetProperty>(set_changes[0]);
+    const auto second = cast<c::TableChange::SetProperty>(set_changes[1]);
+    check(first && second && first->property() == "A" && first->value() == "MiXed" && second->property() == "b" && second->value().empty(),
+        "set properties preserve raw names and values in source map order");
+    const auto unset = only(make<c::UnsetTableProperties>(target, std::vector<std::string>{"b", "A", "b"}, true));
+    const auto removed = unset->changes();
+    check(removed.size() == 3, "unset properties retains duplicate occurrences");
+    for (size_t i = 0; i < removed.size(); ++i) {
+        const auto change = cast<c::TableChange::RemoveProperty>(removed[i]);
+        check(change && change->property() == (i == 1 ? "A" : "b"), "unset order is forwarded without deduplication");
+    }
+    const auto comment = only(make<c::CommentOnTable>(target, " raw comment "));
+    const auto comment_change = cast<c::TableChange::SetProperty>(comment->changes().at(0));
+    check(comment_change && comment_change->property() == c::TableCatalog::PROP_COMMENT && comment_change->value() == " raw comment ",
+        "COMMENT dispatch lowers to actual comment property without text normalization");
+    const auto collation = only(make<c::AlterTableCollation>(target, "UTF8_BINARY"));
+    const auto collation_change = cast<c::TableChange::SetProperty>(collation->changes().at(0));
+    check(collation_change && collation_change->property() == c::TableCatalog::PROP_COLLATION && collation_change->value() == "UTF8_BINARY",
+        "collation dispatch forwards its source table property");
+    const auto pending = make<c::UnresolvedTable>(std::vector<std::string>{"db", "table"}, "ALTER TABLE");
+    check(strategy->apply(make<c::SetTableProperties>(pending, c::SetTableProperties::Properties{{"k", "v"}})).empty() &&
+        strategy->apply(make<c::UnsetTableProperties>(pending, std::vector<std::string>{"k"}, false)).empty(),
+        "unresolved alter targets decline before change submission");
+    check(strategy->apply(make<c::CommentOnTable>(make<c::OneRowRelation>(), "comment")).empty(),
+        "resolved non-table command target is declined");
+    check(catalog->calls == calls_before && catalog->last_change_count == 0, "alter strategy constructs descriptors without provider access");
+}
+
+void alter_column_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionTableCatalog>("columns");
+    const auto table = make<DefinitionTable>("columns"); table->with_key = true;
+    const auto target = make<c::ResolvedTable>(catalog, c::Identifier::of({"db"}, "t"), table,
+        c::LogicalPlan::Attributes{make<c::AttributeReference>("key", d::LogicalType::INTEGER, true)});
+    const auto field = make<c::ResolvedFieldName>(std::vector<std::string>{}, c::StructField{"key", d::LogicalType::INTEGER, true, {}});
+    const auto unresolved = make<c::UnresolvedFieldName>(std::vector<std::string>{"key"});
+    const auto added = make<c::QualifiedColType>(Borrow<c::FieldName>{}, "added", c::AnnotatedType(d::LogicalType::INTEGER), false,
+        std::optional<std::string>{}, Borrow<c::FieldPosition>{}, std::optional<std::string>{});
+    using Columns = std::vector<Borrow<c::QualifiedColType>>;
+    using Fields = std::vector<Borrow<c::FieldName>>;
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        check(logical->resolved(), "column strategy fixture is resolved before dispatch");
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "resolved column command has one candidate");
+        const auto physical = cast<e::datasources::v2::AlterTableExec>(candidates[0]);
+        check(physical && physical->catalog() == catalog && physical->ident()->equals(*target->identifier()) && physical->session() == session,
+            "column commands route to AlterTableExec with actual target and session");
+        return physical;
+    };
+    const auto add = only(make<c::AddColumns>(target, Columns{added}));
+    const auto add_changes = add->changes();
+    const auto add_change = cast<c::TableChange::AddColumn>(add_changes.at(0));
+    check(add_changes.size() == 1 && add_change && add_change->field_names()->apply(0) == "added",
+        "ADD dispatch retains qualified column conversion");
+    const auto replace = only(make<c::ReplaceColumns>(target, Columns{added}));
+    const auto replaced = replace->changes();
+    check(replaced.size() == 2 && cast<c::TableChange::DeleteColumn>(replaced[0])->field_names()->apply(0) == "key" &&
+        cast<c::TableChange::AddColumn>(replaced[1])->field_names()->apply(0) == "added", "REPLACE dispatch preserves delete-before-add schema order");
+    const auto drop = only(make<c::DropColumns>(target, Fields{field, field}, true));
+    const auto removed = drop->changes();
+    check(removed.size() == 2 && cast<c::TableChange::DeleteColumn>(removed[0])->if_exists()->boolean_value() &&
+        cast<c::TableChange::DeleteColumn>(removed[1])->field_names()->apply(0) == "key", "DROP dispatch preserves duplicate field changes and IF EXISTS");
+    const auto rename = only(make<c::RenameColumn>(target, field, "renamed.key"));
+    const auto renamed = cast<c::TableChange::RenameColumn>(rename->changes().at(0));
+    check(renamed && renamed->new_name() == "renamed.key" && renamed->field_names()->apply(0) == "key",
+        "RENAME dispatch preserves raw new name without splitting dotted text");
+    const auto spec = make<c::AlterColumnSpec>(field, std::optional<c::AnnotatedType>{c::AnnotatedType(d::LogicalType::BIGINT)},
+        std::optional<bool>{false}, std::optional<std::string>{"comment"}, Borrow<c::FieldPosition>{}, std::optional<std::string>{""});
+    const auto alter = only(make<c::AlterColumns>(target, std::vector<Borrow<c::AlterColumnSpec>>{spec}));
+    const auto updates = alter->changes();
+    check(updates.size() == 4 && cast<c::TableChange::UpdateColumnType>(updates[0]) &&
+        cast<c::TableChange::UpdateColumnNullability>(updates[1]) && cast<c::TableChange::UpdateColumnComment>(updates[2]) &&
+        cast<c::TableChange::UpdateColumnDefaultValue>(updates[3])->new_default_value().empty(),
+        "ALTER dispatch preserves source change order and permits empty default removal without evaluator");
+    const auto nonempty_default = make<c::AlterColumnSpec>(field, std::optional<c::AnnotatedType>{}, std::optional<bool>{},
+        std::optional<std::string>{}, Borrow<c::FieldPosition>{}, std::optional<std::string>{"42"});
+    rejects<c::UnsupportedMetadataOperation>([&] { strategy->apply(make<c::AlterColumns>(target, std::vector<Borrow<c::AlterColumnSpec>>{nonempty_default})); });
+    const auto pending_column = make<c::QualifiedColType>(unresolved, "added", c::AnnotatedType(d::LogicalType::INTEGER), true,
+        std::optional<std::string>{}, Borrow<c::FieldPosition>{}, std::optional<std::string>{});
+    check(strategy->apply(make<c::AddColumns>(target, Columns{pending_column})).empty() &&
+        strategy->apply(make<c::DropColumns>(target, Fields{unresolved}, false)).empty() &&
+        strategy->apply(make<c::RenameColumn>(target, unresolved, "next")).empty(), "unresolved field metadata declines before TableChange generation");
+    check(catalog->calls == 0 && catalog->last_change_count == 0, "column planning never submits changes to catalog provider");
+}
+
+void ctas_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    c::CurrentUserContext::Scope owner(std::string("ut_owner"));
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto context = make<c::AnalysisContext>();
+    const auto catalog = make<DefinitionTableCatalog>("ordinary");
+    const auto staged = make<DefinitionStagedTable>();
+    const auto staging = make<DefinitionStagingCatalog>(staged, make<c::TransformArray>(c::TransformArray::Values{}));
+    const auto id = c::Identifier::of({"MiXed"}, "Target");
+    const auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>{"parquet"},
+        c::TableSpec::Properties{}, std::optional<std::string>{}, std::optional<std::string>{},
+        std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    const c::TableSpec::Properties options{{"write.option", "MiXed"}};
+    const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{make<c::AttributeReference>("key", d::LogicalType::INTEGER)});
+    const auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{
+        make<c::connector::FieldReference>(std::vector<std::string>{"key"})});
+    const c::V2CreateTablePlan::Transforms transforms{transform};
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "analyzed CTAS/RTAS has one physical candidate");
+        return candidates[0];
+    };
+    const auto verify = [&](auto physical) {
+        check(physical && physical->ident()->equals(*id) && physical->query() == query &&
+            physical->partitioning() == transforms && physical->table_spec() == spec &&
+            physical->write_options() == options && physical->session() == session,
+            "CTAS/RTAS dispatch preserves identifier, logical query, transforms, spec, write options and session");
+    };
+    const auto execution_calls = session->execute_plan_calls;
+    for (const bool atomic : {false, true}) {
+        Borrow<c::CatalogPlugin> plugin = atomic ? Borrow<c::CatalogPlugin>(staging) : Borrow<c::CatalogPlugin>(catalog);
+        const auto name = make<c::ResolvedIdentifier>(plugin, id);
+        const auto create = make<c::CreateTableAsSelect>(name, transforms, query, c::TableSpecification{spec}, options, true);
+        const auto replace = make<c::ReplaceTableAsSelect>(name, transforms, query, c::TableSpecification{spec}, options, false);
+        check(create->resolved() && replace->resolved() && !create->is_analyzed() && !replace->is_analyzed(),
+            "CTAS/RTAS resolved inputs still require analysis transition before dispatch");
+        check(strategy->apply(create).empty() && strategy->apply(replace).empty(), "unanalyzed CTAS/RTAS are declined");
+        const auto analyzed_create = cast<c::CreateTableAsSelect>(create->mark_as_analyzed(*context));
+        const auto analyzed_replace = cast<c::ReplaceTableAsSelect>(replace->mark_as_analyzed(*context));
+        check(analyzed_create && analyzed_replace && analyzed_create->is_analyzed() && analyzed_replace->is_analyzed() &&
+            analyzed_create->children().empty() && analyzed_replace->children().empty(), "actual analysis transition hides query children");
+        if (atomic) {
+            const auto created = cast<e::datasources::v2::AtomicCreateTableAsSelectExec>(only(analyzed_create));
+            const auto replaced = cast<e::datasources::v2::AtomicReplaceTableAsSelectExec>(only(analyzed_replace));
+            verify(created); verify(replaced);
+            check(created->catalog() == staging && replaced->catalog() == staging && created->if_not_exists() &&
+                !replaced->or_create() && replaced->invalidate_cache(), "staging catalog selects Atomic CTAS/RTAS and preserves flags/callback");
+        } else {
+            const auto created = cast<e::datasources::v2::CreateTableAsSelectExec>(only(analyzed_create));
+            const auto replaced = cast<e::datasources::v2::ReplaceTableAsSelectExec>(only(analyzed_replace));
+            verify(created); verify(replaced);
+            check(created->catalog() == catalog && replaced->catalog() == catalog && created->if_not_exists() &&
+                !replaced->or_create() && replaced->invalidate_cache(), "ordinary catalog selects non-atomic CTAS/RTAS and preserves flags/callback");
+        }
+        check(!create->is_analyzed() && !replace->is_analyzed(), "analysis transition leaves input commands unchanged");
+    }
+    check(session->execute_plan_calls == execution_calls && catalog->load_calls == 0 && staging->creates == 0 && staging->replaces == 0 && staging->upserts == 0 &&
+        staged->commits == 0 && staged->aborts == 0, "CTAS/RTAS routing never executes the query or starts a catalog stage");
+}
+
+void create_replace_strategy_dispatch(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    c::CurrentUserContext::Scope owner(std::string("ut_owner"));
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionTableCatalog>("ordinary");
+    const auto staged = make<DefinitionStagedTable>();
+    const auto staging = make<DefinitionStagingCatalog>(staged, make<c::TransformArray>(c::TransformArray::Values{}));
+    const auto id = c::Identifier::of({"MiXed"}, "Table");
+    const auto normal_name = make<c::ResolvedIdentifier>(catalog, id);
+    const auto staged_name = make<c::ResolvedIdentifier>(staging, id);
+    const auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>{"parquet"},
+        c::TableSpec::Properties{}, std::optional<std::string>{"file:///tmp/ut-table"}, std::optional<std::string>{},
+        std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    const c::V2CreateTablePlan::Columns columns{make<c::ColumnDefinition>("key", c::AnnotatedType(d::LogicalType::INTEGER), false)};
+    const auto create = make<c::CreateTable>(normal_name, columns, c::V2CreateTablePlan::Transforms{},
+        c::TableSpecification{spec}, true);
+    check(create->resolved(), "CREATE TABLE strategy fixture is resolved");
+    const auto only = [&](c::LogicalPlan::Ptr logical) {
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "table definition has one physical candidate");
+        return candidates[0];
+    };
+    const auto created = cast<e::datasources::v2::CreateTableExec>(only(create));
+    check(created && created->catalog() == catalog && created->identifier()->equals(*id) &&
+        created->table_spec() == spec && created->ignore_if_exists() && created->columns()->length() == 1 &&
+        created->columns()->apply(0)->name() == "key" && !created->columns()->apply(0)->nullable(),
+        "CREATE dispatch converts actual typed columns and retains identifier/spec/IF NOT EXISTS");
+    const auto replace = make<c::ReplaceTable>(normal_name, columns, c::V2CreateTablePlan::Transforms{},
+        c::TableSpecification{spec}, true);
+    const auto replaced = cast<e::datasources::v2::ReplaceTableExec>(only(replace));
+    check(replaced && replaced->catalog() == catalog && replaced->ident()->equals(*id) && replaced->table_spec() == spec &&
+        replaced->or_create() && replaced->invalidate_cache(), "ordinary catalog selects non-atomic replacement with invalidation callback");
+    const auto atomic_command = make<c::ReplaceTable>(staged_name, columns, c::V2CreateTablePlan::Transforms{},
+        c::TableSpecification{spec}, false);
+    const auto atomic = cast<e::datasources::v2::AtomicReplaceTableExec>(only(atomic_command));
+    check(atomic && atomic->catalog() == staging && atomic->identifier()->equals(*id) && atomic->table_spec() == spec &&
+        !atomic->or_create() && atomic->invalidate_cache(), "staging catalog selects Atomic replacement without starting a stage");
+    const auto bad_location = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>{},
+        c::TableSpec::Properties{}, std::optional<std::string>{"/tmp/ut-table"}, std::optional<std::string>{},
+        std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateTable>(normal_name, columns,
+        c::V2CreateTablePlan::Transforms{}, c::TableSpecification{bad_location}, false)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::ReplaceTable>(normal_name, columns,
+        c::V2CreateTablePlan::Transforms{}, c::TableSpecification{bad_location}, false)); });
+    const auto default_value = make<c::DefaultValueExpression>(make<c::Literal>(d::Value::INTEGER(1)), "1");
+    const c::V2CreateTablePlan::Columns default_columns{make<c::ColumnDefinition>("key", c::AnnotatedType(d::LogicalType::INTEGER),
+        false, std::optional<std::string>{}, default_value)};
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateTable>(normal_name, default_columns,
+        c::V2CreateTablePlan::Transforms{}, c::TableSpecification{spec}, false)); });
+    const c::V2CreateTablePlan::Columns generated_columns{make<c::ColumnDefinition>("key", c::AnnotatedType(d::LogicalType::INTEGER),
+        false, std::optional<std::string>{}, Borrow<c::DefaultValueExpression>{}, std::optional<std::string>{"1 + 1"})};
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateTable>(normal_name, generated_columns,
+        c::V2CreateTablePlan::Transforms{}, c::TableSpecification{spec}, false)); });
+    const auto unsupported_name = make<c::ResolvedIdentifier>(make<DefinitionCatalog>("plain"), id);
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateTable>(unsupported_name, columns,
+        c::V2CreateTablePlan::Transforms{}, c::TableSpecification{spec}, false)); });
+    check(catalog->load_calls == 0 && staging->creates == 0 && staging->replaces == 0 &&
+        staging->upserts == 0 && staged->commits == 0 && staged->aborts == 0,
+        "definition routing performs no catalog creation/load/staging/commit/abort");
+}
+
+void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
+    const auto active = session->activate_query();
+    const auto table = make<DefinitionWritableTable>();
+    const auto relation = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{});
+    const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    const auto state = make<ExistingWriteState>(empty_rows);
+    const auto write = make<ExistingWriteProvider>(state, make<DefinitionBatchWrite>());
+    const auto append = c::AppendData::by_position(relation, query);
+    const auto overwrite = c::OverwriteByExpression::by_position(relation, query, c::Literal::true_literal());
+    const auto dynamic = c::OverwritePartitionsDynamic::by_position(relation, query);
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    check(strategy->apply(append).empty() && strategy->apply(overwrite).empty() && strategy->apply(dynamic).empty(),
+        "ordinary writes without a prepared Write are declined before physical construction");
+    const auto context_calls = session->spark_context_calls;
+    const auto verify = [&](c::LogicalPlan::Ptr logical, const std::string &name) {
+        check(logical->resolved(), "ordinary write dispatch fixture enters resolved");
+        const auto candidates = strategy->apply(logical);
+        check(candidates.size() == 1, "prepared ordinary write has one physical candidate");
+        const auto physical = cast<e::datasources::v2::V2ExistingTableWriteExec>(candidates[0]);
+        check(physical && physical->node_name() == name && physical->session() == session &&
+            physical->write() == write && physical->refresh_cache(),
+            "ordinary write dispatch retains actual write/session and supplies refresh callback");
+        const auto later = cast<e::PlanLater>(physical->query());
+        check(later && later->plan() == query, "ordinary write defers its exact original query");
+    };
+    verify(append->with_write_and_query(write, query), "AppendData");
+    verify(overwrite->with_write_and_query(write, query), "OverwriteByExpression");
+    verify(dynamic->with_write_and_query(write, query), "OverwritePartitionsDynamic");
+    check(state->supported_calls() == 3 && state->events().empty() && state->report_calls() == 0 &&
+        session->spark_context_calls == context_calls && table->builder_calls == 0,
+        "dispatch captures only empty custom metric metadata, without obtaining a batch or executing a write");
+    check(!append->write() && !overwrite->write() && !dynamic->write(), "original unprepared commands remain unchanged");
+}
+
+void v1_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto table = make<DefinitionWritableTable>();
+    table->v1_batch_write = true;
+    const auto relation = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{});
+    const auto analyzed = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    const auto rewritten = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    check(analyzed != rewritten, "analyzed and current query are distinct occurrences");
+    const auto append = c::AppendData::by_position(relation, analyzed);
+    const auto overwrite = c::OverwriteByExpression::by_position(relation, analyzed, c::Literal::true_literal());
+    const auto write = make<DefinitionV1Write>();
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(append->with_write_and_query(write, rewritten)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(overwrite->with_write_and_query(write, rewritten)); });
+    const auto captured_append = cast<c::AppendData>(append->store_analyzed_query());
+    const auto captured_overwrite = cast<c::OverwriteByExpression>(overwrite->store_analyzed_query());
+    const auto app_candidates = strategy->apply(captured_append->with_write_and_query(write, rewritten));
+    const auto overwrite_candidates = strategy->apply(captured_overwrite->with_write_and_query(write, rewritten));
+    check(app_candidates.size() == 1 && overwrite_candidates.size() == 1, "prepared V1 writes each have one candidate");
+    const auto app_exec = cast<e::datasources::v2::AppendDataExecV1>(app_candidates[0]);
+    const auto overwrite_exec = cast<e::datasources::v2::OverwriteByExpressionExecV1>(overwrite_candidates[0]);
+    check(app_exec && overwrite_exec && app_exec->plan() == analyzed && overwrite_exec->plan() == analyzed &&
+        app_exec->write() == write && overwrite_exec->write() == write && app_exec->session() == session &&
+        overwrite_exec->session() == session && app_exec->refresh_cache() && overwrite_exec->refresh_cache(),
+        "V1 routing uses captured analyzed query rather than current rewritten query and retains metadata");
+    const auto state = make<ExistingWriteState>(empty_rows);
+    const auto ordinary_write = make<ExistingWriteProvider>(state, make<DefinitionBatchWrite>());
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(captured_append->with_write_and_query(ordinary_write, rewritten)); });
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(captured_overwrite->with_write_and_query(ordinary_write, rewritten)); });
+    check(write->supported_calls == 2 && write->relation_calls == 0 && write->report_calls == 0 &&
+        state->supported_calls() == 0 && state->events().empty() && table->builder_calls == 0,
+        "V1 capability validates actual write role before provider metadata and never executes insertable relation");
+    check(!append->analyzed_query() && !overwrite->analyzed_query() && !append->write() && !overwrite->write(),
+        "capturing analyzed queries and planning do not mutate original commands");
+}
+
 void v2_existing_write_definition(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
     using Base = e::datasources::v2::V2ExistingTableWriteExec;
     using Parent = e::datasources::v2::V2TableWriteExec;
@@ -4926,6 +6191,22 @@ void contracts(){
     auto empty_write_result = lemo::collected_native_subquery_result(
         std::make_shared<lemo::NativeLocalRelationData>(empty_lease, d::vector<d::LogicalType>{}));
     v2_existing_write_definition(session, empty_write_result);
+    ordinary_write_strategy_dispatch(session, empty_write_result);
+    create_replace_strategy_dispatch(session);
+    ctas_strategy_dispatch(session);
+    alter_property_strategy_dispatch(session);
+    index_strategy_dispatch(session);
+    namespace_strategy_dispatch(session);
+    table_description_strategy_dispatch(session);
+    unsupported_v2_command_routes(session);
+    persistent_function_strategy_dispatch(session);
+    view_metadata_strategy_dispatch(session);
+    alter_column_strategy_dispatch(session);
+    partition_strategy_dispatch(session, empty_lease);
+    single_partition_mutation_contracts(session, empty_lease);
+    rename_truncate_partition_contracts(session, empty_lease);
+    atomic_partition_mutation_contracts(session, empty_lease);
+    v1_write_strategy_dispatch(session, empty_write_result);
     data_source_scan_definition(session);
     sample_metrics_definition(session);
     whole_stage_metrics_definition(session);
@@ -4945,6 +6226,8 @@ void contracts(){
     drop_variable_definition(session);
     set_variable_definition(session);
     create_variable_definition(session);
+    variable_strategy_dispatch(session);
+    listing_strategy_dispatch(session);
     describe_table_definition(session);
     describe_column_definition(session);
     show_table_properties_definition(session);

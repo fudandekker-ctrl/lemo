@@ -16,6 +16,8 @@ static_assert(!Complete<lemo::CatalogClient>::value && !Complete<lemo::CatalogSt
 #include "lemo/plan/statement.hpp"
 #include "description_rpc_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
+#include "../../../../tests/native_task_plan_fixture.hpp"
+#include "lemo/query/native_job.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <future>
@@ -216,6 +218,63 @@ void schema_rejects_before_dispatch() {
     try { value(""); } catch (const ClusterQueryError &error) { unavailable = error.sqlstate == "0A000"; }
     check(unavailable && authorized == 1, "DDL authorization must precede metadata availability checks");
 }
+}
+
+TEST(QueryWritePreparation, TableOutputBindingPreservesNativePayloadAndFreezesWriteAction) {
+    PlanStage stage;
+    stage.id = 1;
+    stage.native_fragment = test::native_dependency_fragment(1);
+    PlanTask task;
+    task.id = 0;
+    PlanInput empty;
+    empty.empty = true;
+    task.inputs = {empty};
+    task.input_ports = {{stage.native_fragment->sources.front().port, {0}, PartitionReadKind::Source, 0}};
+    task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+    stage.tasks = {task};
+    ExecutionPlan plan;
+    plan.result_stage = 1;
+    plan.partition_count = 1;
+    plan.stages = {stage};
+    CompiledQuery query(plan);
+    PlanValidationReuse reuse;
+    validate_plan_reusing(query, {}, query.validation, reuse);
+    const auto proof = query.validation;
+    auto job = std::make_shared<NativeJobCompilation>();
+    job->definition = proof;
+    query.native_job = job;
+    const auto payload = encode_native_task_fragment(*stage.native_fragment);
+    auto target = stage.native_fragment->output_schema;
+    target.front().name = "renamed_target";
+    target.front().id = 777;
+    TableOutput output{0, target};
+    auto wrong_port = output;
+    wrong_port.port = 9;
+    EXPECT_THROW(bind_table_write_output(query, wrong_port), std::invalid_argument);
+    EXPECT_EQ(query.native_job, job);
+    EXPECT_EQ(query.validation, proof);
+    EXPECT_FALSE(query.stages.front().table_output);
+    auto wrong_type = output;
+    wrong_type.schema.front().type = {TypeKind::Varchar};
+    EXPECT_THROW(bind_table_write_output(query, wrong_type), std::invalid_argument);
+    EXPECT_EQ(query.native_job, job);
+    EXPECT_EQ(query.validation, proof);
+    EXPECT_FALSE(query.stages.front().table_output);
+    bind_table_write_output(query, output);
+    ASSERT_TRUE(query.stages.front().table_output);
+    EXPECT_EQ(query.stages.front().table_output->schema, target);
+    EXPECT_EQ(encode_native_task_fragment(*query.stages.front().native_fragment), payload);
+    ASSERT_TRUE(query.native_job);
+    EXPECT_NE(query.native_job, job);
+    EXPECT_EQ(query.native_job->action, NativeJobCompilation::Action::TableWrite);
+    EXPECT_EQ(job->action, NativeJobCompilation::Action::Result);
+    EXPECT_EQ(job->definition, proof);
+    EXPECT_EQ(query.native_job->definition, query.validation);
+    EXPECT_TRUE(execution_plan_matches_validation(query, query.validation));
+    EXPECT_FALSE(query.preparation);
+    EXPECT_FALSE(query.adaptive);
+    EXPECT_THROW(bind_table_write_output(query, output), std::invalid_argument);
+    EXPECT_EQ(query.native_job->action, NativeJobCompilation::Action::TableWrite);
 }
 
 TEST(QueryWritePreparation, TargetDescriptionCancellation) {

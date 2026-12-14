@@ -24,7 +24,16 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/catalyst/analysis/in_type_coercion.hpp"
+#include "lemo/catalyst/analysis/conditional_type_coercion.hpp"
+#include "lemo/catalyst/analysis/function_argument_type_coercion.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
 #include <iostream>
+#include <optional>
 #include <type_traits>
 namespace {
 using namespace lemo::catalyst;
@@ -185,6 +194,145 @@ TEST(CatalystAnalyzerBatches, PostResolutionBatchesAndRecoveredConfiguration) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(CatalystAnalyzerBatches, CleanupAliasesPreservesMetricsAndUnpivotNamedOutputs) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        const auto source = make<OneRowRelation>();
+        const auto literal = make<Literal>(d::Value::INTEGER(7));
+        const auto inner = make<Alias>(literal, "inner");
+        const auto metric = make<Alias>(inner, "public_metric");
+        const auto rule = make<CleanupAliases>();
+        const auto metrics = make<CollectMetrics>("observation", CollectMetrics::Metrics{metric}, source, 123);
+        const auto cleaned_metrics = cast<const CollectMetrics>(*rule->apply_locally(metrics));
+        ASSERT_TRUE(cleaned_metrics);
+        EXPECT_EQ(cleaned_metrics->name(), "observation");
+        EXPECT_EQ(cleaned_metrics->dataframe_id(), 123);
+        EXPECT_EQ(cleaned_metrics->child(), source);
+        const auto output = cast<const Alias>(cleaned_metrics->metrics()[0]);
+        ASSERT_TRUE(output);
+        EXPECT_EQ(output->expr_id(), metric->expr_id());
+        EXPECT_EQ(output->name(), metric->name());
+        EXPECT_EQ(output->child(), literal);
+        EXPECT_EQ(metric->child(), inner);
+        const auto id = make<Alias>(inner, "id");
+        const auto value = make<Alias>(inner, "value");
+        const auto unpivot = make<Unpivot>(Unpivot::NamedList{id}, Unpivot::Values{{value}},
+            Unpivot::Aliases{std::optional<std::string>{"source_label"}}, "variable",
+            std::vector<std::string>{"result"}, source);
+        const auto cleaned_unpivot = cast<const Unpivot>(*rule->apply_locally(unpivot));
+        ASSERT_TRUE(cleaned_unpivot);
+        EXPECT_EQ(cleaned_unpivot->child(), source);
+        EXPECT_EQ(cleaned_unpivot->aliases(), unpivot->aliases());
+        EXPECT_EQ(cleaned_unpivot->variable_column_name(), "variable");
+        EXPECT_EQ(cleaned_unpivot->value_column_names(), unpivot->value_column_names());
+        const auto cleaned_id = cast<const Alias>(cleaned_unpivot->ids()->at(0));
+        const auto cleaned_value = cast<const Alias>(cleaned_unpivot->values()->at(0).at(0));
+        ASSERT_TRUE(cleaned_id);
+        ASSERT_TRUE(cleaned_value);
+        EXPECT_EQ(cleaned_id->expr_id(), id->expr_id());
+        EXPECT_EQ(cleaned_id->name(), id->name());
+        EXPECT_EQ(cleaned_id->child(), literal);
+        EXPECT_EQ(cleaned_value->expr_id(), value->expr_id());
+        EXPECT_EQ(cleaned_value->name(), value->name());
+        EXPECT_EQ(cleaned_value->child(), literal);
+        EXPECT_EQ(id->child(), inner);
+        EXPECT_EQ(value->child(), inner);
+    });
+}
+
+TEST(CatalystAnalyzerBatches, InCoercionPreservesWidthMismatchForAnalysisWithoutNativeTypeLookup) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        const auto first = make<AttributeReference>("first", d::LogicalType::BIGINT);
+        const auto second = make<AttributeReference>("second", d::LogicalType::BIGINT);
+        const auto child = make<LocalRelation>(LogicalPlan::Attributes{first, second});
+        const auto query = make<ListQuery>(child, LogicalPlan::Expressions{}, ExprId::new_expr_id(), 2);
+        const auto helper = make<InTypeCoercion>();
+        for (const size_t count : {size_t(1), size_t(3)}) {
+            Expression::Children values;
+            for (size_t i = 0; i < count; ++i) values.push_back(make<Literal>(d::Value::BIGINT(i)));
+            const auto input = make<InSubquery>(values, query, true);
+            EXPECT_FALSE(input->resolved());
+            EXPECT_EQ(helper->apply(input), input);
+            EXPECT_EQ(input->query(), query);
+            EXPECT_TRUE(input->legacy_in_subquery_nullability());
+            EXPECT_EQ(input->values().to_vector(), values);
+            const auto diagnostic = input->check_input_data_types();
+            EXPECT_EQ(diagnostic.kind, TypeCheckResult::Kind::DataTypeMismatch);
+            EXPECT_EQ(diagnostic.message, "IN_SUBQUERY_LENGTH_MISMATCH");
+            EXPECT_EQ(diagnostic.parameters.at("leftLength"), std::to_string(count));
+            EXPECT_EQ(diagnostic.parameters.at("rightLength"), "2");
+        }
+        const auto matching = make<InSubquery>(Expression::Children{
+            make<Literal>(d::Value::BIGINT(1)), make<Literal>(d::Value::BIGINT(2))}, query);
+        EXPECT_THROW(helper->apply(matching), UnsupportedAnalysisPath);
+    });
+}
+
+TEST(CatalystAnalyzerBatches, ConditionalTypeCoercionRequiresServicesOnlyForMismatchedValues) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        const auto one = make<Literal>(d::Value::INTEGER(1));
+        const auto two = make<Literal>(d::Value::INTEGER(2));
+        const auto wide = make<Literal>(d::Value::DOUBLE(2.5));
+        const auto predicate = Literal::true_literal();
+        const auto if_helper = make<IfTypeCoercion>();
+        const auto case_helper = make<CaseWhenTypeCoercion>();
+        const auto aligned_if = make<If>(predicate, one, two);
+        const auto aligned_case = make<CaseWhen>(CaseWhen::Branches{{predicate, one}}, two);
+        EXPECT_EQ(if_helper->apply(aligned_if), aligned_if);
+        EXPECT_EQ(case_helper->apply(aligned_case), aligned_case);
+        const auto null_predicate = make<Literal>(d::Value());
+        const auto null_if = make<If>(null_predicate, one, two);
+        const auto typed_if = cast<const If>(if_helper->apply(null_if));
+        ASSERT_TRUE(typed_if);
+        const auto typed_predicate = cast<const Literal>(typed_if->predicate());
+        ASSERT_TRUE(typed_predicate);
+        EXPECT_EQ(typed_predicate->data_type(), d::LogicalType::BOOLEAN);
+        EXPECT_TRUE(typed_predicate->value().IsNull());
+        EXPECT_EQ(typed_if->true_value(), one);
+        EXPECT_EQ(typed_if->false_value(), two);
+        EXPECT_EQ(null_if->predicate(), null_predicate);
+        const auto mismatched_if = make<If>(null_predicate, one, wide);
+        const auto mismatched_case = make<CaseWhen>(CaseWhen::Branches{{predicate, one}}, wide);
+        EXPECT_THROW(if_helper->apply(mismatched_if), UnsupportedAnalysisPath);
+        EXPECT_THROW(case_helper->apply(mismatched_case), UnsupportedAnalysisPath);
+        EXPECT_EQ(mismatched_if->predicate(), null_predicate);
+        EXPECT_EQ(mismatched_if->true_value(), one);
+        EXPECT_EQ(mismatched_if->false_value(), wide);
+        EXPECT_EQ(mismatched_case->branches()[0].second, one);
+        EXPECT_EQ(mismatched_case->else_value(), wide);
+        EXPECT_EQ(if_helper->apply(aligned_if), aligned_if);
+        EXPECT_EQ(case_helper->apply(aligned_case), aligned_case);
+    });
+}
+
+TEST(CatalystAnalyzerBatches, FunctionArgumentCoercionPreservesAlignedInputsWithoutNativeServices) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        const auto one = make<Literal>(d::Value::INTEGER(1));
+        const auto two = make<Literal>(d::Value::INTEGER(2));
+        const auto wide = make<Literal>(d::Value::DOUBLE(2.5));
+        const auto helper = make<FunctionArgumentTypeCoercion>();
+        const auto array = make<CreateArray>(Expression::Children{one, two}, true);
+        const auto map = make<CreateMap>(Expression::Children{one, one, two, two}, true);
+        const auto coalesce = make<Coalesce>(Expression::Children{one, two});
+        for (const Expression::Ptr &input : Expression::Children{array, map, coalesce, one})
+            EXPECT_EQ(helper->apply(input), input);
+        const auto mixed_array = make<CreateArray>(Expression::Children{one, wide}, true);
+        const auto mixed_map = make<CreateMap>(Expression::Children{one, one, wide, two}, true);
+        const auto mixed_coalesce = make<Coalesce>(Expression::Children{one, wide});
+        for (const Expression::Ptr &input : Expression::Children{mixed_array, mixed_map, mixed_coalesce}) {
+            const auto children = input->children().to_vector();
+            EXPECT_THROW(helper->apply(input), UnsupportedAnalysisPath);
+            EXPECT_EQ(input->children().to_vector(), children);
+        }
+        EXPECT_EQ(helper->apply(array), array);
+        EXPECT_EQ(helper->apply(map), map);
+        EXPECT_EQ(helper->apply(coalesce), coalesce);
+    });
 }
 
 int main(int argc, char **argv) {

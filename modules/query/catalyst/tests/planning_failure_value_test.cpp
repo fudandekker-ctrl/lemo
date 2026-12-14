@@ -134,6 +134,41 @@ TEST(PlanningFailureValue, DistinctKindsAndSimpleMessage) {
     host.close();
 }
 
+TEST(PlanningFailureValue, StructuredFacadesRejectNativeHandleWithoutReplacingItsFailure) {
+    lemo::execution::PlanningHeapHost host;
+    const auto original = std::make_exception_ptr(std::runtime_error("native facade boundary"));
+    PlanningFailureHandle handle;
+    host.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
+        handle = PlanningFailure::export_handle(access, PlanningFailure::capture(access, original));
+    });
+    host.collect();
+    const auto identity = handle.identity();
+    EXPECT_FALSE(handle.snapshot());
+    host.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
+        for (const bool internal : {false, true}) {
+            try {
+                if (internal) { (void)CatalystInternalError(handle); }
+                else { (void)AnalysisException(handle); }
+                FAIL() << "expected missing structured-fields refusal";
+            } catch (const std::logic_error &error) {
+                EXPECT_EQ(std::string(error.what()), "structured planning failure facade requires structured fields");
+            }
+            EXPECT_EQ(handle.identity(), identity);
+            const auto retained = PlanningFailure::import_handle(access, handle);
+            EXPECT_TRUE(retained->matches_native_exception(original));
+        }
+    });
+    std::exception_ptr replayed;
+    try { handle.rethrow(); }
+    catch (const std::runtime_error &error) {
+        EXPECT_EQ(std::string(error.what()), "native facade boundary");
+        replayed = std::current_exception();
+    }
+    EXPECT_EQ(replayed, original);
+    handle = {};
+    host.collect();
+}
+
 TEST(PlanningFailureValue, RejectUnknownTypes) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](lemo::execution::PlanningOwnerAccess &access) {

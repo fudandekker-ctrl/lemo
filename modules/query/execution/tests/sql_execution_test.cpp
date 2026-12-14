@@ -563,9 +563,33 @@ void captured_thread_scope() {
         context->set_local_property("capture", "later");
     });
     check(future->get() == 73, "captured executor returns actual native value");
+    executor.thread.join();
+    const auto original_error = std::make_exception_ptr(std::runtime_error("captured-action-error"));
+    std::optional<std::future<void>> failed;
+    std::shared_ptr<lemo::LocalProperties> owner_properties;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto root = lemo::util::ThreadContext::bind_root(); lemo::test::initialize_planner_conf();
+        auto session = make<Session>(); context = session->spark_context();
+        context->set_local_property("capture", "before-failure");
+        owner_properties = context->get_local_properties();
+        failed.emplace(e::SQLExecution::with_thread_local_captured(session, executor, [context, original_error] {
+            check(bool(e::QueryExecutionSession::active_session()), "failing captured action installs Session");
+            check(context->get_local_property("capture") == "before-failure", "failing action sees captured snapshot");
+            context->set_local_property("capture", "failed-child-only");
+            std::rethrow_exception(original_error);
+        }));
+        context->set_local_property("capture", "owner-after-submit");
+    });
+    std::exception_ptr observed;
+    try { failed->get(); } catch (...) { observed = std::current_exception(); }
+    executor.thread.join();
+    check(observed == original_error, "captured future preserves exact action failure identity");
     host.invoke([&](e::PlanningOwnerAccess &) {
         auto root = lemo::util::ThreadContext::bind_root(); lemo::test::initialize_planner_conf();
         check(!e::QueryExecutionSession::active_session(), "captured Session restored after executor completion");
+        check(context->get_local_properties() == owner_properties &&
+            context->get_local_property("capture") == "owner-after-submit",
+            "failing captured action restores exact owner properties before the next request");
     });
     host.collect(); host.close();
 }
