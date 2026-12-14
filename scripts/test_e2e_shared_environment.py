@@ -226,7 +226,7 @@ class SharedSelection(unittest.TestCase):
             ('native-with-ties', 'hidden_order_column_permissions'),
             ('correlated-slice', 'zero_limit_function_acl'),
             ('correlated-slice', 'zero_limit_column_acl'),
-            ('extension-assessment', 'generator_cached_acl_lateral_integer'),
+            ('extension-assessment', 'generator_cached_acl_unreviewed'),
             ('resident-decimal-bindings', 'wrong_precision_restore'),
         ):
             self.assertFalse(can_share_native_case(family, case))
@@ -985,6 +985,24 @@ class SeededIcebergState(unittest.TestCase):
 
 
 class ResidentSpecializedSelection(unittest.TestCase):
+    def test_generator_execute_acl_is_part_of_the_resident_baseline(self):
+        from resident_fixture_state import snapshot
+        def peer_with(acl):
+            peer=Mock()
+            def query(sql):
+                rows=[]
+                if 'FROM pg_proc p' in sql and 'generate_series' in sql:
+                    rows=[['1200', 'pg_catalog', 'generate_series', json.dumps(acl)]]
+                return rows, [], None, b'Z'
+            peer.query.side_effect=query
+            return peer
+        initial=snapshot(peer_with(['owner=X/owner', '=X/owner']))
+        revoked=snapshot(peer_with(['owner=X/owner']))
+        restored=snapshot(peer_with(['=X/owner', 'owner=X/owner']))
+        self.assertTrue(initial['functions'])
+        self.assertNotEqual(initial, revoked)
+        self.assertEqual(initial, restored)
+
     def test_guc_and_chain_oracle_use_separate_fixed_environment_identities(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_resident.py'), '/bin/lemo', '/deps', '/module']
         guc = shared.shared_command([*base, '--subcase', 'guc_savepoint_rollback'])
@@ -997,7 +1015,18 @@ class ResidentSpecializedSelection(unittest.TestCase):
         self.assertNotEqual(first[0], ordinary[0])
         self.assertIsNone(shared.shared_command([*base, '--subcase', 'two_worker_query_acceptance']))
         self.assertIsNone(shared.shared_command([*base, '--case', 'resident-lifecycle', '--subcase', 'native_node_roundtrip']))
-        self.assertIsNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', 'generator_cached_acl_lateral_integer']))
+        for case in (
+            'generator_cached_acl_lateral_integer',
+            'generator_cached_acl_lateral_ordinality_integer',
+            'generator_cached_acl_layered_integer',
+            'generator_cached_acl_rows_from_integer',
+            'generator_cached_acl_rows_from_ordinality_integer',
+            'generator_cached_acl_layered_bigint',
+            'generator_cached_acl_rows_from_bigint',
+            'generator_cached_acl_rows_from_ordinality_bigint',
+        ):
+            self.assertIsNotNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', case]))
+        self.assertIsNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', 'generator_cached_acl_unreviewed']))
         self.assertIsNotNone(shared.shared_command([*base, '--case', 'extension-assessment', '--subcase', 'sample_custom_handler']))
         self.assertIsNotNone(shared.shared_command([*base, '--case', 'network-frontend-boundaries', '--subcase', 'prepared_search_path']))
 

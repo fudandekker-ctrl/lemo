@@ -223,6 +223,8 @@ Resident 共享生命周期：初始 PG 客户端在进入 case 循环前关闭�
 
 Resident 专项读取也沿同一宿主接入：分布式生成/Limit/Order/TopN/聚合/子查询/集合/全局与分区窗口、优化器和统计选项、AQE Portal、惰性聚合需求、窗口初始化及日历参数场景，保留原开关组合、输入规模和运行计划断言。CLI 策略服务仍按 case 创建、观察后释放；服务日志目录与 case 证据目录明确区分，避免拿到别项的日志或错查空目录。aggregate-demand 的环境停止动作由独立路径回调或共享环境总收尾负责，不在共享 case 内关闭 PG。生成器的已见 Stage 集合按 case 初始化，不依赖别的分支先赋值。
 
+`pg_extension_assessment_permissions` 的八项缓存 Generator 函数 ACL 检查复用现有 Resident 宿主，保持原新会话、PREPARE、角色切换和撤销后 EXECUTE 返回 42501 的断言。原 finally 恢复 PUBLIC 对两种 `generate_series` 签名的 EXECUTE、释放预备语句并删除临时角色；每项结束继续核对完整 PG 目录基线，函数快照同时保护 `pg_catalog.generate_series` 全部重载的定义与 ACL，未恢复的授权使复用失败。其他未经核查的权限 case 不因此自动接入。
+
 Resident protocol 的六项 Schema owner 检查使用同一共享宿主，沿用原不存在角色错误、显式 owner、CURRENT_USER/CURRENT_ROLE/SESSION_USER 及 OID 保持断言。每项关闭会话后仅撤销 `lemo_reader` 在 `business` 上的夹具 USAGE 授权并删除该临时角色，再检查完整 PG 目录基线；不使用 DROP OWNED 或 CASCADE 隐藏残留。认证配置修改及其余权限撤销用例保持独立。
 
 GUC 五项复用原单 Worker 的早期会话夹具，不为了接入宿主继续执行后面的来源绑定。事务链的两个 oracle case 使用独立配置身份，只给这两个 case 准备同一 PG oracle 服务，逐项新参考连接并重做原参考断言；其他生命周期场景不附带该服务。普通局部 view/schema/procedure、扩展 handler 与来源 DDL 复位场景使用原清理断言，前后核对 [PG 目录基线](../../scripts/resident_fixture_state.py)；ACL 通过 PostgreSQL 默认权限及 JSON 元素排序比较语义，角色、对象身份、定义及映射不能跨 case 改变。SQL UDF 每项仍准备并检验原定义，关闭 case 连接后仅删除明确列出的夹具函数/sequence，再核对基线；不重写公共对象、绕过依赖或用 CASCADE 隐藏污染。失败或清理/基线未知时停止共享，未准入的 ACL、取消、进程故障、冷启动及动态 probe 编译场景继续独立。
