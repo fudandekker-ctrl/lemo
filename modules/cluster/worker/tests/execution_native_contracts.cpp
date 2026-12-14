@@ -202,6 +202,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
             const auto output=directory/"fraction-output.parquet";
             write_native_query_fixture(query,"fraction_rank",fixed,source,output_schema,output);
             const auto expected="SELECT *,COUNT(*) OVER(ORDER BY peer DESC NULLS FIRST ROWS UNBOUNDED PRECEDING) n,PERCENT_RANK() OVER(ORDER BY peer DESC NULLS FIRST) p,CUME_DIST() OVER(ORDER BY peer DESC NULLS FIRST) c FROM read_parquet("+sql_string(source.string())+")";
+            const auto actual_counts="SELECT peer,n FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected_counts="SELECT peer,n FROM ("+expected+")";
+            require(executor.query("("+actual_counts+" EXCEPT ALL "+expected_counts+") UNION ALL ("+expected_counts+" EXCEPT ALL "+actual_counts+")").rows==0,"fractional ranking companion COUNT peer multiset mismatch");
             // Count's peer-row order is unspecified; compare the peer-invariant rankings by id.
             const auto actual="SELECT id,peer,p,c FROM read_parquet("+sql_string(output.string())+")";
             const auto wanted="SELECT id,peer,p,c FROM ("+expected+")";
@@ -287,7 +290,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
             aggregate.output_schema={{10,"n",{},false},{11,"total",{TypeKind::Decimal,38,2},true}};
             const auto output=directory/"empty-native-aggregate.parquet";
             {ParquetOutputWriter writer(empty_executor,aggregate.output_schema,{output});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
-            require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE n=0 AND total IS NULL").rows==1,"empty global aggregate lost initial row");
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected="SELECT 0::BIGINT n,NULL::DECIMAL(38,2) total";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"empty global aggregate changed its sole initial row");
         }
 
 
