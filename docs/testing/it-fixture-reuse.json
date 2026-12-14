@@ -22813,8 +22813,65 @@
         "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp": "4a6de1f03e0376aa8c54f6364c7550e928d6fe142471e4aad58ca2f9c06ac967"
       },
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "scenarios": [
+          {
+            "id": "catalyst_remove_redundant_aliases/ordinary_and_metadata",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::ordinary_and_metadata",
+            "conclusion": "Same-name aliases removed; rename/calculation/metadata distinctions, immutable inputs, fixed point, tags, Aggregate/Window and SortOrder boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/sequential_join_union_and_subquery",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::sequential_join_union_and_subquery",
+            "conclusion": "Sequential Join avoids identity collision, Union first output protected, subquery public identity retained, held scalar subquery not traversed.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/subquery_reference_switch",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::subquery_reference_switch",
+            "conclusion": "Nested Exists protects references; disabled protection restores outer attrs and join condition mappings.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/original_rewrite_batch",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::original_rewrite_batch",
+            "conclusion": "Real RewriteSubquery seven-rule order, excludedRules, services switch, EXISTS-to-Join and unassembled optimizer rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/retained_root_across_frames",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp:234",
+            "conclusion": "Export root/collection preserves optimizer services and cleanup across owner frames; RAII database and scoped SQLConf.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          }
+        ],
+        "baseline": "5072ddb37",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp": "4a6de1f03e0376aa8c54f6364c7550e928d6fe142471e4aad58ca2f9c06ac967"
+        },
+        "remaining": "Static audit only; no runtime proof. Registered IT includes direct rule shape checks and real optimizer/planner/native integration. No full SQL/data result execution claim. Some shape/output assertions are partial; internal variants aggregate within named TESTs. Upstream source not inspected."
       }
     },
     {
@@ -22835,8 +22892,55 @@
         "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp": "d1cb4999dbb8742310e4a9a80f94c8aad43a953d06cdea6cb3270c83665773e6"
       },
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "scenarios": [
+          {
+            "id": "catalyst_replace_cte_repartition/LoweringAndScope",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::lowering_and_scope",
+            "conclusion": "Shared definition, 16-way RoundRobin, fixed point, root subquery boundary, definition ordering, independent apply map and forward-reference rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          },
+          {
+            "id": "catalyst_replace_cte_repartition/SkipExistingAndRestoreIdentity",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::skip_existing_and_restore_identity",
+            "conclusion": "Three existing repartition variants, underSubquery, fresh ExprId restoration and duplicate output positions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          },
+          {
+            "id": "catalyst_replace_cte_repartition/OriginalBatchAndRealPlanning",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::original_batch_and_real_planning",
+            "conclusion": "Actual optimizer/planner/reuse handoff; required lowering remains with optional inline disabled, 8-way Exchange/origin, reuse switches and default inline.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          },
+          {
+            "id": "catalyst_replace_cte_repartition/NativeMaterializedSharing",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::native_materialized_sharing",
+            "conclusion": "Gather tag; optional reuse variants share producer, integer Union RR and DOUBLE Gather fallback, nested sharing, definition/filter conflicts rejected, post-failure retry now asserts two occurrences sharing one producer, different definition isolation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          }
+        ],
+        "baseline": "5072ddb37",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp": "f09568569601ee8b80d7df79363d435f5d4363721bf215df6b7f0bbfff3bf22f"
+        },
+        "remaining": "Static audit only; no runtime proof. Registered IT includes direct rule shape checks and real optimizer/planner/native integration. No full SQL/data result execution claim. Some shape/output assertions are partial; internal variants aggregate within named TESTs. Upstream source not inspected. Outer source_sha256 retains historical fixture-reuse review snapshot; current correctness-review hash identifies the modified source."
       }
     },
     {
@@ -23490,10 +23594,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 250,
+    "pending": 248,
     "partial": 0,
-    "static_reviewed": 113,
+    "static_reviewed": 115,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 735
+    "distinct_reviewed_scenarios": 744
   }
 }

@@ -171,7 +171,13 @@ void native_materialized_sharing() {
     bool refused=false;
     try { reuse->apply(conflict); } catch(const std::invalid_argument &) {refused=true;}
     check(refused,"one CTE identity cannot silently share conflicting producer plans");
-    check(bool(reuse->apply(original_physical)),"failed CTE preparation leaves no producer cache for the next query");
+    auto recovered = reuse->apply(original_physical);
+    std::vector<e::SparkPlan::Ptr> recovered_producers;
+    recovered->foreach([&](const e::SparkPlan::Ptr &node) {
+        if (cast<const e::exchange::ShuffleExchangeExec>(node)) recovered_producers.push_back(node);
+    });
+    check(recovered_producers.size() == 2 && recovered_producers[0] == recovered_producers[1],
+        "after failed preparation both references again share one valid producer");
     auto independent=make<c::CTERelationDef>(data,c::CTERelationDef::new_id(),std::nullopt,false,true);
     auto independent_plan=rule->apply(with(make<c::Union>(c::LogicalPlan::Children{cte_ref(definition),cte_ref(independent)}),{definition,independent}));
     auto physical=make<Planner>()->plan(independent_plan).next();
