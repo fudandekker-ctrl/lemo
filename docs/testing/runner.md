@@ -96,7 +96,7 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="aqe-it-shared-fixture"></a>
 ### IT 共享夹具
 
-普通规划组合夹具可通过既有 `set_call_site` 或 native-safe 函数指针回调提供具名测试来源，避免每个派生 RDD 重复解析本机调用栈；当前覆盖 AQE 链式结果、Expand、Local Table、Sample 四个聚合分组、Read Planning 的普通 context、Nested Full Outer Join 及普通 Sort Exchanges。生产调用栈采集、专门的真实栈断言和并发请求调用位置隔离检查保留。诊断这些链路时可在 runner 前设置 `LEMO_AQE_CHAIN_TIMING=1`，逐轮记录准备、初始规划、边界合同、结果工厂与拒绝检查、协调器创建、执行、oracle/断言及清理的互斥区间。该开关默认关闭，计时输出不是无观测性能成绩；恢复失败分支未单独拆出 oracle 和清理阶段。
+普通规划组合夹具可通过既有 `set_call_site` 或 native-safe 函数指针回调提供具名测试来源，避免每个派生 RDD 重复解析本机调用栈；当前覆盖 AQE 链式结果、Expand、Local Table、Sample 四个聚合分组、Read Planning 的普通 context、Nested Full Outer Join、Inner Sort Merge Join（含 computed-merge 子矩阵）及普通 Sort Exchanges。生产调用栈采集、专门的真实栈断言和并发请求调用位置隔离检查保留。诊断这些链路时可在 runner 前设置 `LEMO_AQE_CHAIN_TIMING=1`，逐轮记录准备、初始规划、边界合同、结果工厂与拒绝检查、协调器创建、执行、oracle/断言及清理的互斥区间。该开关默认关闭，计时输出不是无观测性能成绩；恢复失败分支未单独拆出 oracle 和清理阶段。
 
 `native_rdd_sample_aggregate`、`native_rdd_sample_count_star`、`native_rdd_sample_count_value` 和 `native_rdd_sample_count_other` 显式使用 4 个聚合 Shuffle 分区，并检查降低后的每个 Stage 不超过 4 个 Task；它们验证小数据的跨分区语义，不承担默认 200 分区的规模验收。独立的 Sample 采样入口及生产默认配置不因此改变。
 
