@@ -213,6 +213,8 @@ Resident 的核心查询、类型、参数、标量、Join、作用域、排序�
 
 Resident 的条件表达式/DECIMAL 聚合、ANY/ALL 量化子查询、GROUPS/EXCLUDE 窗口帧也复用同一共享会话宿主，原断言集中在 [只读场景 helper](../../scripts/pg_resident_read_cases.py)，独立路径调用同一 helper。三个家族保留原两 Worker 准备与注册等待，每项新会话重设 `search_path=business,pg_catalog,public` 和 `lemo.query_partitions=3`；未套用其他 native helper 的五分区配置。数据和 DuckDB 数据库准备一次，逐 case 新建 oracle cursor，前后排空并保留独立证据目录。
 
+窗口帧运行验收：`runs/test-runner/20261214T025310Z-fdc221e6` 的 `pg_window_frames` 在原 worktree 增量构建后执行，64 项计算检查均通过，但共享宿主总收尾重复关闭初始 PG 客户端，报 `Bad file descriptor`，最终入口为 63 通过、1 失败，不能视为共享生命周期验收通过。入口墙钟约 43 秒，历史完整运行约 832 秒；这是不同版本/负载下的单次观察，不是已证明的稳定收益。初始客户端提前关闭后仍留在总清理列表的退出边界待修复；失败现场及环境清理记录保留。
+
 原生序列生成器、LAG/LEAD、延迟 offset/default 求值、FIRST/LAST/NTH_VALUE、PERCENT_RANK/CUME_DIST 与表达式关联子查询的普通 case 也调用上述 helper 和共享宿主，权限变更 case 及其分组别名明确排除。生成器保留原单 Worker、五分区设置；其余这些家族保留两 Worker、三分区及原 search_path。表达式关联子查询复用未加载 lemo 扩展的 PostgreSQL oracle 服务，每项新建 oracle 连接并执行同一临时 `items` 表准备，独立保存 evidence；成功或失败都关闭该连接并恢复闭包引用，PREPARE、会话设置与临时对象不跨 case 继承。嵌套 DISTINCT slice、派生表/CTE slice demand、slice 组合审计、常量/参数 slice 和全局聚合 slice 的准入 case 复用同样的新 oracle 会话准备；审计场景保留原记录语义，不改成全部 SQL 必须成功。参数 slice 的 `cached_column_revoke` 创建角色并修改授权，明确保留独立。
 
 额外的 Resident 普通查询、Describe、参数、Join USING、DISTINCT ON、排名、decimal、来源固定的前端边界、扩展描述符与 PG oracle 子查询也按逐 case 准入表共享。新增 ID 集中在 `SHARED_RESIDENT_READ_CASES`，未列出的别名和未来 case 不自动进入；断言集中在 [额外只读 helper](../../scripts/pg_resident_additional_read_cases.py)，独立路径调用同一段原断言。PG oracle 沿用新参考连接及临时表隔离；原三/五分区设置留在原归属位置，不统一覆盖。读取宿主不会复用修改授权、来源映射、公共对象定义或杀进程的场景。普通 window/relation/value 入口保留环境结束时的 peer Worker drain；case 连接关闭负责会话设置复位。独立完整工作流继续保留 Q96 参考结果及 extension/UDF 的闭包交接；backend 重连显式更新调用方连接引用。

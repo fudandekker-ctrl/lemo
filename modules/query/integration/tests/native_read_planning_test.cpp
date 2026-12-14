@@ -1226,6 +1226,10 @@ void default_pipeline_composition() {
                 for(auto kind:{NativeQueryKind::UnionAll,NativeQueryKind::UnionDistinct,NativeQueryKind::IntersectDistinct,
                         NativeQueryKind::ExceptDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll})
                 for(unsigned profile=0;profile<6;++profile) {
+                    // UNION ALL adds no HashAggregate, and these Windows have
+                    // one partition key or Single input. Neither switch changes
+                    // this path; retain every input profile in the base pair.
+                    if(kind==NativeQueryKind::UnionAll && (replace || require_all))continue;
                     if((replace || require_all) && profile>1)continue;
                     auto query=test::window_set_consumer_query(source,kind,profile);
                     auto planned=application.compile(query,{{"window_set",source}},selected,configured,

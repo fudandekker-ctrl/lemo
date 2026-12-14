@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include <cstdlib>
 #include "lemo/master/task_scheduler.hpp"
@@ -169,7 +170,7 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
 
     auto fixed = discover_parquet_table(files);
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     auto services = Services::create(runtime, context);
     auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
@@ -363,7 +364,7 @@ void check_computed_coalesce_ep() {
     heap.invoke([&](e::PlanningOwnerAccess &) {
         auto thread_context=util::ThreadContext::bind_root();
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto services=Services::create(runtime,context);
         auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));

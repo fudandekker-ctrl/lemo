@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include <cstdlib>
@@ -193,7 +194,7 @@ Built compile(const TableDefinition &fixed,Case scenario,bool owner_call=false) 
     }
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -607,7 +608,7 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase & scenario,bo
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_owner.get();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
@@ -779,7 +780,7 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
     host.invoke([&](e::PlanningOwnerAccess &access) {
         auto binding=util::ThreadContext::bind_root();
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto services=Services::create(runtime,context);
         auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -1063,7 +1064,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
     const auto fixed=discover_parquet_table({first_file,second_file,first_file});
     const auto scan="read_parquet(["+sql_string(first_file.string())+","+sql_string(second_file.string())+","+sql_string(first_file.string())+"])";
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     NativeReadPlanningApplication application(runtime,context);
     std::unique_ptr<test::FixtureWorkers> owned_workers;

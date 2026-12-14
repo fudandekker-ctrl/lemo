@@ -89,12 +89,18 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
         return latest()[0]
 
     if case != 'drop_held_read_and_recreate':
-        if prepared:
+        if isinstance(prepared, dict) and 'table' in prepared:
+            first_id, first_head = prepared['table']
+        elif prepared is True:
             first_id, first_head = catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'")[0]
         else:
             first_id, first_head = create('sql-drop-first', write=True)
-        query('PREPARE drop_plan AS SELECT COUNT(*) FROM ' + relation)
+        if not isinstance(prepared, dict) or 'table' not in prepared:
+            query('PREPARE drop_plan AS SELECT COUNT(*) FROM ' + relation)
+        if isinstance(prepared, dict):
+            prepared['table'] = (first_id, first_head)
         assert query('EXECUTE drop_plan') == [['3']]
+        assert catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'") == [(first_id, first_head)]
     if prepare_only:
         return
     if case in (None, 'drop_reject_view_dependency'):

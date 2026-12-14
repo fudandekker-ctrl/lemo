@@ -36,6 +36,16 @@ def stop_workflow(process):
 
 
 @pytest.fixture(scope='session')
+def iceberg_admission_pool():
+    from iceberg_ddl_admission_fixture import AdmissionPool
+    pool = AdmissionPool()
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='session')
 def shared_e2e_pool():
     from e2e_shared_environment import SharedEnvironmentPool
     pool = SharedEnvironmentPool()
@@ -45,7 +55,7 @@ def shared_e2e_pool():
         pool.close()
 
 
-def test_workflow(e2e_command, shared_e2e_pool, record_property, request):
+def test_workflow(e2e_command, shared_e2e_pool, iceberg_admission_pool, record_property, request):
     tail = deque(maxlen=20)
     timeout = float(os.environ.get('LEMO_E2E_CASE_TIMEOUT', '0'))
     items = request.session.items
@@ -54,6 +64,21 @@ def test_workflow(e2e_command, shared_e2e_pool, record_property, request):
     next_command = getattr(next_item, 'callspec', None)
     next_command = next_command.params.get('e2e_command') if next_command else None
     def run_case():
+        from iceberg_ddl_admission_fixture import shared_admission_command
+        if shared_admission_command(e2e_command):
+            shared_e2e_pool.close()
+            iceberg_admission_pool.run(e2e_command, timeout or None)
+            if next_command is None or not shared_admission_command(next_command):
+                iceberg_admission_pool.close()
+            return
+        iceberg_admission_pool.close()
+        if (len(e2e_command) > 1 and Path(e2e_command[1]).name == 'test_pg_iceberg.py'
+                and '--hdfs' in e2e_command and '--sql-ddl-only' in e2e_command):
+            # Keep this entry's 18 independent workflows out of main's additional
+            # shared groups; only its reviewed 93-case pool is enabled here.
+            shared_e2e_pool.close()
+            run_workflow(e2e_command, tail, timeout, arm_timer=False, properties=record_property)
+            return
         shared = shared_e2e_pool.run_if_supported(e2e_command, properties=record_property)
         if shared:
             # Close at the last collected use while this case's single deadline

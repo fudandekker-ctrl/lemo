@@ -21,6 +21,21 @@ def command(case, *, hdfs=False):
 
 
 class SharedSelection(unittest.TestCase):
+    def test_hdfs_ddl_independent_cases_do_not_enter_generic_pool(self):
+        import e2e_workflow_cases as workflows
+        item = SimpleNamespace()
+        request = SimpleNamespace(node=item, session=SimpleNamespace(items=[item]))
+        pool, admission = Mock(), Mock()
+        entry = command('add_column_reject_reader', hdfs=True)
+        with patch.dict(os.environ, LEMO_E2E_CASE_TIMEOUT='9'), \
+             patch.object(workflows.signal, 'signal'), \
+             patch.object(workflows.signal, 'setitimer'), \
+             patch.object(workflows, 'run_workflow') as standalone:
+            workflows.test_workflow(entry, pool, admission, Mock(), request)
+        pool.run_if_supported.assert_not_called()
+        admission.run.assert_not_called()
+        standalone.assert_called_once()
+
     def test_only_reviewed_non_mutating_cases_share(self):
         self.assertIsNotNone(shared.shared_command(command('create_reject_default')))
         for case in ('create_managed_table_lifecycle', 'create_crash_before_publication'):
@@ -301,7 +316,7 @@ class SharedSelection(unittest.TestCase):
         with patch.dict(os.environ, LEMO_E2E_CASE_TIMEOUT='9'), \
              patch.object(workflows.signal, 'signal'), \
              patch.object(workflows.signal, 'setitimer', side_effect=lambda _, value: events.append(('timer', value))):
-            workflows.test_workflow(command('create_reject_default'), pool, Mock(), request)
+            workflows.test_workflow(command('create_reject_default'), pool, Mock(), Mock(), request)
         self.assertEqual(events, [('timer', 9.0), 'startup_and_case',
                                   ('close_or_keep', next_command), ('timer', 0)])
 

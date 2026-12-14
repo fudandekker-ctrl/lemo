@@ -96,7 +96,7 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="aqe-it-shared-fixture"></a>
 ### IT 共享夹具
 
-普通规划组合夹具可通过既有 `set_call_site` 或 native-safe 函数指针回调提供具名测试来源，避免每个派生 RDD 重复解析本机调用栈；当前覆盖 AQE 链式结果、Expand、Local Table、Sample 四个聚合分组、Read Planning 的普通 context、Nested Full Outer Join、Inner Sort Merge Join（含 computed-merge 子矩阵）及普通 Sort Exchanges。生产调用栈采集、专门的真实栈断言和并发请求调用位置隔离检查保留。诊断这些链路时可在 runner 前设置 `LEMO_AQE_CHAIN_TIMING=1`，逐轮记录准备、初始规划、边界合同、结果工厂与拒绝检查、协调器创建、执行、oracle/断言及清理的互斥区间。该开关默认关闭，计时输出不是无观测性能成绩；恢复失败分支未单独拆出 oracle 和清理阶段。
+普通语义夹具使用 `tests/support/semantic_call_site.hpp` 的 `LEMO_TEST_SEMANTIC_CALL_SITE()` 提供 native-safe、无捕获的文件/行号来源，避免每个派生 RDD 重复解析本机调用栈；Aggregate、AQE、Join/Gather、Window、Range、Limit/CollectLimit/TakeOrdered、Union、Coalesced 和 LocalTable 执行夹具使用同一 helper。已有具名 `set_call_site` 仍可覆盖来源。新增语义夹具沿用该入口；若测试职责是调用栈或来源传播，明确使用真实采集或专用来源，不套用语义 helper。生产采集、Read Planning 真实栈断言、请求来源隔离、RDD inline-stack 指标及 PG E2E 服务入口保留原路径；这不表示这些入口都需要或都不需要符号化。Read Planning 等已有轻量回调仍保留。诊断这些链路时可在 runner 前设置 `LEMO_AQE_CHAIN_TIMING=1`，逐轮记录准备、初始规划、边界合同、结果工厂与拒绝检查、协调器创建、执行、oracle/断言及清理的互斥区间。该开关默认关闭，计时输出不是无观测性能成绩；恢复失败分支未单独拆出 oracle 和清理阶段。
 
 `native_rdd_sample_aggregate`、`native_rdd_sample_count_star`、`native_rdd_sample_count_value` 和 `native_rdd_sample_count_other` 显式使用 4 个聚合 Shuffle 分区，并检查降低后的每个 Stage 不超过 4 个 Task；它们验证小数据的跨分区语义，不承担默认 200 分区的规模验收。独立的 Sample 采样入口及生产默认配置不因此改变。
 
@@ -323,6 +323,8 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 本地默认并发在启动时按有效 CPU 容量与当前可用内存计算一次：CPU 取在线数量、进程 affinity 与可读取的容器 quota 中的较小值，预留至少 1 核或约 25%；macOS 用 `vm_stat` 的 free + inactive 页保守估算可用内存，Linux 用 `MemAvailable` 并受可读取的容器剩余内存限制，不把 swap 算作容量。可用内存预留至少 2 GiB 或约 25%，剩余预算按测试槽位每项 2 GiB、编译任务每项 3 GiB 计算；两者最低为 1，并分别保持 8／12 的上限。内存探测失败按 2 GiB 可用内存保守回退为 1 并发；显式 `--jobs` / `--build-jobs` 仍覆盖默认值。这是给系统和其他应用留余量的启动时启发式预算，不是动态限流或整机资源保证。远端 nightly 独立使用站点持久配置的 **16 CPU、48 GiB、16 并发**，不采用本地保守默认。
 
 资源槽位由 `cmake/TestResources.cmake` 的 `resource_1/2/4` 分类维护，与 UT/IT/E2E 分层独立；各入口保留迁移前的槽位需求，实际占用按本次 `--jobs` 上限截断。`external_catalog` 保留 `lemo_hudi_oracle` 资源锁，其他显式 RUN_SERIAL 继续由 CTest 遵守。层级迁移不修改超时、故障等待、数据规模或已有互斥关系。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
+
+`pg_hdfs_iceberg_sql_ddl` 的 93 个场景按 ADD（29）、CREATE（55）、DROP（9）分组，在连续同组用例间共用服务及基础表；允许集合由 `iceberg_ddl_admission_cases.py` 维护。每项继续执行原有 SQLSTATE、结果/命令标签、metadata 与 PG 元数据断言；CREATE 清理临时表/角色并核对空命名空间、用户和 search_path，DROP 清理权限角色并核对原表身份、head 和 Prepared Statement。单选仍可独立运行。共享宿主通过测试私有 socket 接收用例，单 case 预算包含首次启动；断言失败、超时或宿主退出后销毁环境，后续 case 重新准备。离开组或切组时确认正常清理；其余 18 个场景继续独立启动，不回流通用池中另行接入的 HDFS 白名单；本地/真实 HDFS 的通用共享路径保持原归属，不修改串行限制。
 
 脚本驱动的多 case E2E 将入口原有的 `TIMEOUT` 用作每个 case 的执行预算。整入口运行的 CTest 外层期限覆盖所有已声明 case 与收尾时间，单独使用 `--case` 时只分配所选用例的预算与收尾时间。用例超时由 pytest 记录为失败，清理后继续执行同入口的其他用例。资源槽位和串行约束仍以入口为单位。
 

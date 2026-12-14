@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "file_backed_aqe_fixture.hpp"
 #include "native_job_running_cancel_fault.hpp"
@@ -222,7 +223,7 @@ void detached_range_region_contract() {
     host.invoke([&](e::PlanningOwnerAccess &) {
         auto binding=util::ThreadContext::bind_root();
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto services=Services::create(runtime,context);
         auto attachment=NativePlanningServicesAttachment::from(c::qualify_native(services));
@@ -282,7 +283,7 @@ Built compile(Input input) {
         auto thread_context = util::ThreadContext::bind_root();
 
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
@@ -835,7 +836,7 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
             auto prepared=prepare_native_read_query(query,4,options,true,true,false,broadcast_only);
             prepared.conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","-1");
             NativeReadPlanningApplication app(NativePlanningRuntime::create_native_safe(),
-                NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+                NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
                     NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{})));
             auto configure=[&](e::PlanningOwnerAccess &access) {
                 auto result=prepared.configure(access);
@@ -872,7 +873,7 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
     const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
     for(int mode:{0,1,2}) {
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         NativeReadPlanningApplication app(runtime,context);
         auto query=test::scan_query_fixture("orders",fixed);
@@ -972,7 +973,7 @@ void prepared_round_robin_local_read(const Directory &directory, bool scalar_onl
         const bool local = !split && !hash_scalar && scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
-        auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host = std::make_shared<e::PlanningHeapHost>();
         NativeReadPlanningRoots roots;
@@ -1209,7 +1210,7 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         const auto left=discover_parquet_table({left_file,left_file,left_file});
         const auto right=discover_parquet_table({right_file});
         auto runtime=NativePlanningRuntime::create_native_safe();
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
         host->invoke([&](e::PlanningOwnerAccess &access) {
@@ -1349,7 +1350,7 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
         fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe((cases == OrdinarySortCases::Regular ? &sort_fixture_call_site
-            : native_read_stack_call_site_capture()),
+            : LEMO_TEST_SEMANTIC_CALL_SITE()),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
         std::string oracle_sql;
@@ -1471,7 +1472,7 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers, bool replay_only = false) {
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe((replay_only ? native_read_stack_call_site_capture() : &sort_fixture_call_site),
+    auto context = NativeSparkContext::create_native_safe((replay_only ? LEMO_TEST_SEMANTIC_CALL_SITE() : &sort_fixture_call_site),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication app(runtime, context);
     d::DuckDB oracle_database(nullptr);
@@ -1828,7 +1829,7 @@ void native_disk_cache_reads(const Directory &directory) {
         }
     } jobs(registry,root);
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto host = std::make_shared<e::PlanningHeapHost>();
     NativeReadPlanningRoots roots;
