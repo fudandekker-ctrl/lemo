@@ -463,6 +463,11 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 std::string expected;
                 if(mode==3 || mode==5)expected="SELECT *,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN x END) OVER w AS mx,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN y END) OVER w AS my FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"")+" WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
                 else expected="SELECT AVG(x) AS mx,AVG(y) AS my FROM (SELECT "+std::string(mode==1?"DISTINCT ":"")+"x,y FROM read_parquet("+sql_string(source.string())+") WHERE x IS NOT NULL AND y IS NOT NULL"+(mode==2 || mode==4?" AND FALSE":"")+") p";
+                if(moving) {
+                    const auto actual_input="SELECT id,y,x FROM ("+actual+")";
+                    const auto expected_input="SELECT id,y,x FROM ("+expected+")";
+                    require(executor.query("("+actual_input+" EXCEPT ALL "+expected_input+") UNION ALL ("+expected_input+" EXCEPT ALL "+actual_input+")").rows==0,"regression moving frame changed input rows or identities");
+                }
                 const auto predicate="(a.mx IS NULL)<>(e.mx IS NULL) OR (a.my IS NULL)<>(e.my IS NULL) OR ABS(a.mx-e.mx)>1e-12 OR ABS(a.my-e.my)>1e-12";
                 require(executor.query("SELECT 1 FROM ("+actual+") a "+std::string(mode==3 || mode==5?"JOIN (":"CROSS JOIN (")+expected+") e"+(mode==3 || mode==5?" USING(id)":"")+" WHERE "+predicate).rows==0,"regression pair mean formula/NULL/distinct/chunk/frame mismatch");
                 require(executor.query(actual).rows==(mode==3?5000:mode==5?0:1),"regression means empty domain cardinality");
@@ -521,6 +526,9 @@ void native_execution_contract(const std::filesystem::path &directory) {
                     require(executor.query(actual).rows==1,"empty covariance must retain one global row");
                 }else{
                     const auto expected="SELECT *,COVAR_SAMP(a,b) OVER w AS samp,COVAR_POP(a,b) OVER w AS pop,NULLIF(CORR(a,b) OVER w,'NaN'::DOUBLE) AS corr,NULL::DOUBLE AS zero_corr FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"")+" WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
+                    const auto actual_input="SELECT id,a,b FROM ("+actual+")";
+                    const auto expected_input="SELECT id,a,b FROM ("+expected+")";
+                    require(executor.query("("+actual_input+" EXCEPT ALL "+expected_input+") UNION ALL ("+expected_input+" EXCEPT ALL "+actual_input+")").rows==0,"covariance moving frame changed input rows or identities");
                     require(executor.query("SELECT 1 FROM ("+actual+") a JOIN ("+expected+") e USING(id) WHERE (a.samp IS NULL)<>(e.samp IS NULL) OR (a.pop IS NULL)<>(e.pop IS NULL) OR ABS(a.samp-e.samp)>1e-9 OR ABS(a.pop-e.pop)>1e-9 OR (a.corr IS NULL)<>(e.corr IS NULL) OR ABS(a.corr-e.corr)>1e-9 OR a.zero_corr IS NOT NULL").rows==0 && executor.query(actual).rows==(mode==5?0:5000),"covariance moving frame/chunk/NULL mismatch");
                 }
             }
