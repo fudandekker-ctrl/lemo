@@ -28,6 +28,7 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_ordinal.hpp"
 #include "lemo/catalyst/analysis/star.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -167,6 +168,7 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
         // keeping them here does not mark them resolved or admit execution.
         if (dynamic_cast<const c::UnresolvedAttribute *>(expression.operator->()) ||
             dynamic_cast<const c::UnresolvedAlias *>(expression.operator->()) ||
+            dynamic_cast<const c::UnresolvedOrdinal *>(expression.operator->()) ||
             dynamic_cast<const c::Star *>(expression.operator->())) return expression;
         if (!expression->children_resolved())
             throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires resolved children");

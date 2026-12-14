@@ -632,7 +632,15 @@ public:
             window->partition_spec(),orders,sort,window->require_all_cluster_keys_for_distribution(),true);
         result->copy_tags_from(*window);
         if (const auto link=window->logical_link()) result->set_logical_link(link);
-        return result;
+        // Earlier physical preparation may have removed a consumer Sort using
+        // Window's inherited ordering. The phase graph deliberately publishes
+        // no such guarantee, so retain the ordering promised by the replaced node.
+        const auto promised = window->output_ordering();
+        if (promised.empty()) return result;
+        const auto single = c::NodeFactory<c::SinglePartition>::make(access);
+        const auto collected = c::NodeFactory<e::exchange::ShuffleExchangeExec>::make(access,single,result,
+            e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+        return c::NodeFactory<e::SortExec>::make(access,promised,true,collected);
     }
     e::SparkPlan::Ptr fixed_sort_plan() const { return e::CurrentAccess::get().local(fixed_sort_plan_); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,

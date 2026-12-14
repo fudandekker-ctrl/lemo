@@ -485,6 +485,27 @@ Spark v4.0.1 [resourceOffers/resourceOfferSingleTaskSet](https://github.com/apac
 
 #### 分配路径问题与验证边界
 
+<a id="e2e-submit-confirmation-20261214"></a>
+**MASTER-E2E-SUBMIT-01（Task，L2 待专项分析，工作线待分配，待同步总览）。**
+2026-12-14 的 `pg_native_query_aggregates/closed_grouping_broadcast_and_nested_loop_safety`
+在原 30 秒 CLI 限额超时。报告 `runs/test-runner/20261214T113437Z-18c831b4`；
+同次查询 `q-2fb7f960fc1f55483983f79c33132c62-2` 的 Worker 已发布 Stage 2/Task 0/Attempt 0 候选，
+master 随后记录 `submit unreachable/timeout`，最终由测试结束取消。此为提交确认/推进链的
+运行证据，不证明 Worker 计算慢，也尚未证明与下方千 Worker 问题同根因。
+原始提交记录保留于 `runs/pg-resident-5uor0ou_/shared-cases/closed_grouping_broadcast_and_nested_loop_safety/policy-master-0/logs/query-history.log`。
+后续 `runs/test-runner/20261214T135519Z-bb59523c` 中原生聚合及分组集两组通过，未增加原超时；
+尚未定位该偶发提交超时的原因，正常重跑不能作为机制已根治的证据，本项继续保留 L2。
+发布整合候选 `a46184c3c`（合入 main `726f00aa1`）在
+`runs/test-runner/20261214T143619Z-9e44b543` 的
+`pg_native_query_aggregates/closed_grouping_source_safety` 再次复现相同提交确认症状：
+请求 `q-62fdb3b6f45f696cd7cf90e4983d4341-1` 的 Stage 1/Task 0/Attempt 0 已发布候选，
+约 105 ms 后 master 记录 `submit unreachable/timeout`，最终触发原 30 秒 CLI 限额。
+现场保留于 `runs/pg-resident-qxs2wukx/shared-cases/closed_grouping_source_safety/`。
+该次其余 43 组 E2E 通过；本次发布继续保留此未解决项，不将先前正常运行写成根治证据。
+下一步在原具名 case 隔离复现，按相同 Attempt 关联 Submit 接纳、传输 deadline、控制线程回执
+与后续状态通知；核对正常、提交未知和取消清理后才提出机制修复。不以增加超时或重复全量回归关闭。
+
+
 以下区分静态代码风险、未实现策略与已观察的运行失败，不据此改变资源或恢复权威。 放置起点及等待诊断沿 `3416356d` 静态边界解释；目标绑定、查询锁争用与候选处理的局部取证见对应行。主 owner 为本节，尚无物理容量、公平性或操作演练结论。
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |

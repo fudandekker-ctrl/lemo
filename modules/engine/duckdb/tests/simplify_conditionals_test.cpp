@@ -6,6 +6,7 @@
 #include "lemo/catalyst/optimizer/simplify_conditionals.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -107,6 +108,15 @@ void source_contracts() {
     check(throwing_case && throwing_case->branches().size() == 2 &&
         throwing_case->branches()[1].first == throwing_p,
         "equal CASE outputs retain prefix through throwable condition and prune safe tail");
+    auto scalar = planning_node<c::ScalarSubquery>(planning_node<c::Union>(
+        c::LogicalPlan::Children{project(t),project(f)}));
+    auto scalar_if = if_then(scalar,v,v);
+    check(simplify(scalar_if)==scalar_if,"equal If outputs retain an opaque scalar query condition");
+    auto scalar_case = when({{scalar,v}},v);
+    auto retained_scalar_case=planning_cast<const c::CaseWhen>(simplify(scalar_case));
+    check(retained_scalar_case && retained_scalar_case->branches().size()==1 &&
+        retained_scalar_case->branches()[0].first->fast_equals(*scalar),
+        "equal CASE outputs retain scalar cardinality evaluation");
     auto volatile_output = if_then(p, volatile_q, volatile_q);
     check(simplify(volatile_output) == volatile_output, "pointer-identical volatile values are not semantically equal");
     equivalent(when({}, v), v);

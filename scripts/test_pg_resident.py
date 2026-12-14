@@ -585,7 +585,7 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'master','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','lemo_reader','--frontend-role','native_window_reader','--frontend-role','lemo_generator_reader','--consumer-lease-ms','2500']
+        master_args=[binary,'master','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','lemo_reader','--frontend-role','native_window_reader','--frontend-role','lemo_generator_reader','--frontend-role','lemo_slice_reader','--consumer-lease-ms','2500']
         if args.case == 'extension-assessment':
             master_args.extend(['--frontend-role', 'lemo_lateral_reader'])
         spark_source_files=[]
@@ -723,6 +723,26 @@ def main():
             clients.remove(client)
             drain_shared_queries()
             baseline = check_state() if check_state else None
+            def release_shared_cli_query(address, identity):
+                # Policy queries use the same short consumer lease as the base.
+                # An expired query may already have completed master-owned release.
+                directory = next(entry[1] for entry in policy_masters.values() if entry[0] == address)
+                def released():
+                    history = directory / 'logs' / 'query-history.log'
+                    if not history.is_file():
+                        return False
+                    return any(record.get('event') == 'query_released' and record.get('request_id') == identity
+                               for record in (json.loads(line) for line in history.read_text().splitlines()))
+                if released():
+                    return
+                try:
+                    run([binary, 'cluster-release', address, identity])
+                except RuntimeError:
+                    # Only an exact release receipt can discharge ownership;
+                    # transport errors and unknown cleanup remain failures.
+                    if not released():
+                        raise
+
             def execute_shared_case(case):
                 nonlocal client, db, active_case_root
                 case_root = fixture_root / 'shared-cases' / case
@@ -765,7 +785,7 @@ def main():
                     retire_case_services(children=children, logs=logs, workers=shared_workers,
                         marks=(child_mark, log_mark, worker_mark), queries=shared_cli_queries,
                         policies=policy_masters,
-                        release=lambda address, identity: run([binary, 'cluster-release', address, identity]),
+                        release=release_shared_cli_query,
                         drain=drain_shared_queries)
                     if reset_case:
                         reset_case(case_root)
@@ -1037,8 +1057,15 @@ def main():
                 except duckdb.Error as failure:assert oracle_message.casefold() in str(failure).casefold(),(sql,str(failure),oracle_message)
                 else:raise AssertionError(('native oracle did not fail',sql))
                 rows,errors,_,_=client.query(sql)
-                assert not rows and errors and errors[0]['C']==state and message.casefold() in errors[0]['M'].casefold(),(sql,rows,errors)
-                return {'sql':sql,'sqlstate':state,'message':message,'actual_message':errors[0]['M'],'oracle':'DuckDB 2.0.0'}
+                matches=bool(errors) and errors[0]['C']==state and message.casefold() in errors[0]['M'].casefold()
+                # The planner's stable scalar-cardinality condition and the
+                # task-local DuckDB exception represent the same independently
+                # confirmed error. No other SQLSTATE/message pair is equivalent.
+                if state=='XX000' and message=='more than one row' and errors:
+                    matches=matches or (errors[0]['C']=='21000' and
+                        'SCALAR_SUBQUERY_TOO_MANY_ROWS' in errors[0]['M'])
+                assert not rows and matches,(sql,rows,errors)
+                return {'sql':sql,'reference_sql':reference,'sqlstate':errors[0]['C'],'message':message,'actual_message':errors[0]['M'],'oracle':'DuckDB 2.0.0'}
             result=db.execute(reference);native_types=[str(field[1]) for field in result.description];native_names=[field[0].lower() for field in result.description]
             if any(kind in ('DATE','TIME') or kind.startswith('TIMESTAMP') for kind in native_types):
                 names=['__oracle_col_'+str(i) for i in range(len(native_types))]
@@ -1090,9 +1117,13 @@ def main():
                         match=next((i for i,other in enumerate(remaining) if same_row(row,other)),None)
                         if match is None:equal=False;break
                         remaining.pop(match)
+            if len(fields)!=len(native_types) or not equal:
+                plan_rows,plan_errors,_,_=client.query('EXPLAIN (FORMAT JSON) '+sql)
+                (root/'native-oracle-failure-plan.json').write_text(json.dumps({
+                    'sql':sql,'plan_rows':plan_rows,'plan_errors':plan_errors},indent=2)+'\n')
             assert len(fields)==len(native_types) and equal,(sql,rows,expected,fields,native_types)
-            return {'sql':sql,'rows':rows,'expected':[[None if value is None else str(value) for value in row] for row in expected],'fields':fields,'field_names':field_names,'native_types':native_types,'oracle':'DuckDB 2.0.0'}
-        def native_baseline(sql,reference=None,ordered=True,integer_slots=()):
+            return {'sql':sql,'reference_sql':reference,'rows':rows,'expected':[[None if value is None else str(value) for value in row] for row in expected],'fields':fields,'field_names':field_names,'native_types':native_types,'oracle':'DuckDB 2.0.0'}
+        def native_baseline(sql,reference=None,ordered=True,integer_slots=(),error_state='XX000'):
             reference=(reference or prepared_reference(sql,oracle_prepared)).replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','money').replace('business.date_values','read_parquet('+literal(dates_file)+')')
             reference=oracle_count_sql(oracle_numeric_sql(reference))
             try:
@@ -1105,7 +1136,7 @@ def main():
             except duckdb.Error as failure:
                 message=next((text for text in ['more than one row','division by zero','out of range','not in timestamp range','overflow','negative','must be greater than zero','Invalid RANGE PRECEDING value','Invalid RANGE FOLLOWING value','must appear in the GROUP BY clause','must be a constant expression','Could not cast value','NULL'] if text.casefold() in str(failure).casefold()),None)
                 assert message is not None,(sql,type(failure).__name__,str(failure))
-                record=native_oracle(sql,reference=reference,error=('XX000',message));record['native_error_type']=type(failure).__name__;record['native_error']=str(failure);return record
+                record=native_oracle(sql,reference=reference,error=(error_state,message));record['native_error_type']=type(failure).__name__;record['native_error']=str(failure);return record
             return native_oracle(sql,reference=reference,ordered=ordered,integer_slots=integer_slots)
         if args.case=='physical-boundary-contracts':
             # SQL exercises production composition. Optimizer-projected UNION arms
@@ -2135,7 +2166,7 @@ print(json.dumps(result))
             def execute_read_case(case_root, duckdb_cursor):
                 if args.shared_native_cases:
                     query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
-                return run_resident_pinned_queries(ROOT=ROOT, args=args, db=db, literal=literal, peer_endpoint=peer_endpoint, pin=pin, q96_path=q96_path, query=query, root=case_root, worker_endpoint=worker_endpoint)
+                return run_resident_pinned_queries(ROOT=ROOT, args=argparse.Namespace(**dict(vars(args), subcase=None if args.case is None else args.subcase)), db=db, literal=literal, peer_endpoint=peer_endpoint, pin=pin, q96_path=q96_path, query=query, root=case_root, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
                 run_shared_resident_cases(execute_read_case)
                 return
@@ -2260,13 +2291,26 @@ print(json.dumps(result))
                 assert oracle('SHOW shared_preload_libraries')==[['']]
                 oracle("CREATE TEMP TABLE items AS SELECT i::integer id,(i*10)::bigint amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::text label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::boolean active,DATE '2026-10-23' AS day FROM generate_series(0,22) t(i)")
             prepare_oracle_session()
-            def check(sql,ordered=True):
-                if args.case in ('aggregate-demand','window-prefix','calendar-expression') or (args.case=='expression-exists' and 'generate_series(' not in prepared_reference(sql,oracle_prepared)):
-                    reference=None
-                    if sql.startswith('EXECUTE scalar_case_parameter('):
+            def check(sql,ordered=True,error_state='XX000',reference=None):
+                native_reference_cases = (
+                    'aggregate-demand', 'window-prefix', 'calendar-expression', 'simple-case-nested',
+                    'conditional-nested-cardinality', 'filtered-window-aggregate', 'filtered-window-prefix',
+                    'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix',
+                    'window-consumer-audit', 'correlated-top-one', 'distinct-quantified', 'grouped-quantified',
+                    'mixed-distinct', 'mixed-numeric-quantified', 'constant-slice', 'correlated-slice',
+                    'parameter-slice', 'parameter-prefix', 'nested-distinct-hash', 'nested-slice-distinct',
+                    'derived-slice-demand', 'cte-slice-demand', 'global-aggregate-slice', 'distinct-scalar',
+                    'aggregate-operand-quantified',
+                )
+                reference_sql=prepared_reference(sql,oracle_prepared)
+                # FETCH WITH TIES is an explicit PG syntax extension absent
+                # from the pinned DuckDB parser; retain its independent PG oracle.
+                if 'WITH TIES' not in reference_sql.upper() and (args.case in native_reference_cases or (args.case=='expression-exists' and
+                        'generate_series(' not in reference_sql)):
+                    if reference is None and sql.startswith('EXECUTE scalar_case_parameter('):
                         argument=sql[len('EXECUTE scalar_case_parameter('):-1]
                         reference='SELECT id,CASE WHEN id<=CAST('+argument+' AS INTEGER) THEN 7 ELSE (SELECT id FROM read_parquet('+literal(typed)+')) END v FROM read_parquet('+literal(typed)+') LIMIT 1'
-                    record=native_baseline(sql,reference=reference,ordered=ordered);evidence.append(record);return record.get('rows',[])
+                    record=native_baseline(sql,reference=reference,ordered=ordered,error_state=error_state);evidence.append(record);return record.get('rows',[])
                 expected=oracle(sql.replace('business.items','items').replace('business.money','money').replace('business.date_values','date_values'))
                 rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
                 if not ordered:
@@ -2299,6 +2343,7 @@ print(json.dumps(result))
                         finally:
                             oracle_client = previous_oracle
                 oracle_client.close()
+                clients.remove(oracle_client)
                 run_shared_resident_cases(run_read_case)
             if args.case=='domain-adoption':
                 from pg_resident_additional_read_cases import run_domain_adoption
@@ -2312,7 +2357,7 @@ print(json.dumps(result))
             if args.case in ('nested-slice-distinct','nested-distinct-hash'):
                 from pg_resident_read_cases import run_nested_slice_distinct
                 def execute_oracle_case(case_root):
-                    run_nested_slice_distinct(case=args.case, subcase=args.subcase, client=client, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
+                    run_nested_slice_distinct(case=args.case, subcase=args.subcase, check=check, client=client, oracle=oracle, oracle_client=oracle_client, query=query, root=case_root)
                 if args.shared_native_cases:
                     run_shared_oracle_cases(execute_oracle_case)
                 else:
@@ -2519,7 +2564,7 @@ print(json.dumps(result))
             if args.case=='window-consumer-audit':
                 from pg_resident_additional_read_cases import run_window_consumer_audit
                 def execute_read_case(case_root):
-                    return run_window_consumer_audit(ROOT=ROOT, args=args, client=client, oracle_client=oracle_client, root=case_root)
+                    return run_window_consumer_audit(ROOT=ROOT, args=args, client=client, oracle_client=oracle_client, native_baseline=native_baseline, root=case_root)
                 if args.shared_native_cases:
                     run_shared_oracle_cases(execute_read_case)
                 else:
@@ -2612,6 +2657,7 @@ print(json.dumps(result))
                             oracle_client = previous_oracle
                 if args.shared_native_cases:
                     oracle_client.close()
+                    clients.remove(oracle_client)
                     run_shared_resident_cases(run_read_case)
                 else:
                     case_root=root
@@ -4737,6 +4783,8 @@ print(json.dumps(result))
         if args.case in ('resident-aqe',):
             from pg_resident_aqe import run_aqe
             def execute_special_case(case_root, duckdb_cursor):
+                if args.shared_native_cases:
+                    query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
                 run_aqe(subcase=args.subcase, binary=binary, client=client, db=db, endpoint=endpoint,
                     peer_endpoint=peer_endpoint, root=case_root, worker_endpoint=worker_endpoint,
                     execute_native=execute_native, literal=literal, observed_native_plan=observed_native_plan,
@@ -4814,7 +4862,9 @@ print(json.dumps(result))
             assert not any(root.rglob('*.intervals')) and not any(root.rglob('gateway-timings.json')),'retired trace files generated'
             print('PASS RPC trace boundaries paired=%s task_links=%s' % (len(paired),len(links)),flush=True)
         for index, client in enumerate(clients):
-            cleanup_action(f'close client {index}', client.close)
+            # Disconnect/recovery cases can already own and close this socket.
+            if client.socket.fileno() >= 0:
+                cleanup_action(f'close client {index}', client.close)
         if started:
             cleanup_action('stop PG', lambda: run([
                 install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']))

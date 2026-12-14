@@ -1857,7 +1857,8 @@ def run_aggregate_demand(*, args, check, client, db, error_evidence, evidence, e
         result_path = next(shlex.split(line.split('=', 1)[1])[0] for line in replay_output.splitlines()
                            if line.startswith('result='))
         replay_rows = db.execute('SELECT * FROM read_parquet('+literal(result_path)+')').fetchall()
-        assert replay_rows == expected, (shared_bound, replay_rows, expected)
+        replay_text=[[None if value is None else str(value) for value in row] for row in replay_rows]
+        assert replay_text == expected, (shared_bound, replay_rows, expected)
     if finish_environment is not None:
         finish_environment()
     (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':args.subcase in (None, 'union_with_constant'),'distributed_window_error':distributed_error,'native_query_saved':args.subcase in (None, 'shared_materialized_window_results_and_plan'),'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')

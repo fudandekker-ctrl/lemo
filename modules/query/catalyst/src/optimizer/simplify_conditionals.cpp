@@ -37,6 +37,12 @@ bool null_literal(const Expr &expression) {
 bool false_or_null(const Expr &expression) {
     return boolean_literal(expression, false) || null_literal(expression);
 }
+bool discardable_condition(const Expr &expression) {
+    // Plan expressions can fail in their query (notably scalar cardinality).
+    // Their row-expression children do not certify that plan as nonthrowing.
+    return expression->deterministic() && !expression->throwable() &&
+        !expression->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION);
+}
 Expr typed_null(const Expr &expression) {
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(expression->data_type()), expression->type_annotations()); }();
 }
@@ -64,7 +70,7 @@ std::optional<Expression::Ptr> SimplifyConditionals::simplify(const Expr &expres
         if (false_or_null(condition)) return no;
         if (boolean_literal(yes, true) && boolean_literal(no, false)) return boolean_result(condition, false);
         if (boolean_literal(yes, false) && boolean_literal(no, true)) return boolean_result(condition, true);
-        if (condition->deterministic() && !condition->throwable() && yes->semantic_equals(*no)) return yes;
+        if (discardable_condition(condition) && yes->semantic_equals(*no)) return yes;
         if (!condition->nullable()) {
             if (null_literal(yes) && boolean_literal(no, false)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, condition, yes); }();
             if (null_literal(yes) && boolean_literal(no, true)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Or>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, condition); }(), yes); }();
@@ -104,8 +110,7 @@ std::optional<Expression::Ptr> SimplifyConditionals::simplify(const Expr &expres
         size_t retained = branches.size();
         // Native CASE evaluates each retained condition before its value. Equal
         // outputs do not make a deterministic conversion error discardable.
-        while (retained > 0 && branches[retained - 1].first->deterministic() &&
-                !branches[retained - 1].first->throwable()) --retained;
+        while (retained > 0 && discardable_condition(branches[retained - 1].first)) --retained;
         if (retained == 0) return else_value;
         CaseWhen::Branches prefix;
         for (size_t i = 0; i < retained; ++i) prefix.emplace_back(branches[i].first, else_value);

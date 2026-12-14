@@ -24,6 +24,7 @@
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/window_functions.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
@@ -87,6 +88,17 @@ void aggregate_and_count(duckdb::Connection&connection,const DecorrelateInnerQue
        rebuilt->project_list()[0]->expr_id() == count->expr_id() &&
        rebuilt->child()->output().at(0)->nullable(),
        "parent Project must keep the COUNT identity and use its corrected nullable input");
+ auto ordered_count=make<SortOrder>(count->to_attribute(),SortDirection::ascending(),NullOrdering::nulls_first());
+ auto count_window=make<Window>(Names{},Expression::Children{},SortOrder::Ordering{ordered_count},aggregate);
+ auto corrected_window=as<Window>(DecorrelateInnerQuery::apply(count_window,out,s,true).first);
+ check(corrected_window->order_spec()[0]->child()->nullable() &&
+       corrected_window->order_spec()[0]->child()->semantic_equals(*count->to_attribute()),
+       "Window ORDER retains COUNT identity and corrected nullable input");
+ auto count_sort=make<Sort>(SortOrder::Ordering{ordered_count},true,aggregate);
+ auto corrected_sort=as<Sort>(DecorrelateInnerQuery::apply(count_sort,out,s,true).first);
+ check(corrected_sort->order()[0]->child()->nullable() &&
+       corrected_sort->order()[0]->child()->semantic_equals(*count->to_attribute()),
+       "Sort ORDER retains COUNT identity and corrected nullable input");
  auto lowered=DecorrelateInnerQuery::rewrite_domain_joins(out,corrected.first,corrected.second,s.domain);
  check(domains(lowered)==0,"generated COUNT domain lowered through original domain rewrite");
  auto missing=s;missing.eval_aggregate_on_zero_tuples={};rejects([&]{DecorrelateInnerQuery::apply(aggregate,out,missing,true);},"missing empty aggregate service rejects instead of wrong result");
@@ -145,6 +157,23 @@ void limits_and_generate(const DecorrelateInnerQueryServices&s,const lemo::Nativ
  auto metadata=s;metadata.row_number=closure<decltype(metadata.row_number)>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,Expression::Children partitions,SortOrder::Ordering orders)->PlanningBorrow<const WindowExpression>{return make<WindowExpression>(make<RowNumberMetadata>(),make<WindowSpecDefinition>(partitions,orders,make<SpecifiedWindowFrame>(RowFrame,make<UnboundedPreceding>(),make<CurrentRow>())));});
  auto per_domain=DecorrelateInnerQuery::apply(limit,out,metadata);auto trimmed=as<Project>(per_domain.first);auto limited=as<Filter>(trimmed->child());auto window=as<Window>(limited->child());
  check(window->partition_spec().size()==1 && bool(planning_cast<const LessThanOrEqual>(limited->condition())),"source per-domain Limit window/filter structure");
+ auto y=attr("y");
+ auto projected_domain=make<Project>(Names{make<Alias>(outer_ref(y),"owner_value")},limit);
+ auto projected_result=DecorrelateInnerQuery::apply(projected_domain,relation({x,y}),metadata);
+ PlanningBorrow<const Window> projected_window;
+ projected_result.first->foreach([&](const Plan &node){
+     if(const auto current=planning_cast<const Window>(node))projected_window=current;
+ });
+ no_outer(projected_result.first,projected_result.second);
+ check(projected_window && projected_window->partition_spec().size()==2,
+       "correlated LIMIT must isolate outer domains introduced by its parent projection");
+ auto compound_filter=make<Filter>(eq(a,make<Coalesce>(Expression::Children{outer_ref(x),lit(1)}),s),input);
+ auto compound_result=DecorrelateInnerQuery::apply(Limit::apply(lit(2),compound_filter),out,metadata);
+ auto compound_window=as<Window>(as<Filter>(as<Project>(compound_result.first)->child())->child());
+ no_outer(compound_result.first,compound_result.second);
+ check(compound_window->partition_spec().size()==1 && domains(compound_window->child())==1 &&
+       bool(planning_cast<const Filter>(compound_window->child())),
+       "outer expression equality remains below its domain-partitioned LIMIT");
  auto with_offset=Limit::apply(lit(2),make<Offset>(lit(1),filter));
  rejects([&]{DecorrelateInnerQuery::apply(with_offset,out,metadata);},"offset plus limit cannot proceed without native addition");
  auto native_add=metadata;native_add.add_offset_limit=closure<decltype(native_add.add_offset_limit)>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,Expr left,Expr right)->Expr{return lemo::bind_native_binary_arithmetic(*std::get<0>(captures).get().get(),make<Add>(left,right));});

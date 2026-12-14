@@ -1140,7 +1140,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         compile_sql = 'SELECT pg_catalog.lemo_compile'
         if subcase in (None, 'compile_sql_null'):
             assert query(f'{compile_sql}(NULL::text) IS NULL') == [['t']]
-        for case_id, (sql, state) in (
+        for case_id, sql, state in (
             ('compile_sql_empty', '', '0A000'),
             ('compile_sql_local_only', 'SELECT 1', '0A000'),
             ('compile_sql_multiple_statements', 'SELECT user_id FROM business.orders; SELECT user_id FROM business.orders', '0A000'),
@@ -3522,6 +3522,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         disconnected=suspended();disconnected.close();empty_registry(timeout=2)
 
     if subcase in (None, 'backend_termination_cleanup'):
+        # A backend SIGKILL makes PG restart sibling backends too. Retire
+        # the idle control connection before the fault; reconnect below.
+        client.close()
         killed=suspended();os.kill(killed.key[0],signal.SIGKILL);killed.socket.close();empty_registry(timeout=6)
         deadline=time.monotonic()+10
         while True:

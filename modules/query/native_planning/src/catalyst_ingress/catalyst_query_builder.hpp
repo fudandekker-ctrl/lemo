@@ -22,6 +22,54 @@ inline void require(bool value, const char *message, const char *file=__builtin_
     lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw std::invalid_argument(message); });
 }
 
+// Prove literals, range-safe Casts and checked integral addition/subtraction.
+// This is a shape/range proof, not evaluation of arbitrary frame expressions.
+inline std::optional<int64_t> frozen_integer_value(const Expression &expression) {
+    if (!expression) return {};
+    std::optional<int64_t> value;
+    if (expression->kind==ExpressionKind::Integer && expression->children.empty()) value=expression->integer;
+    else if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
+        value=frozen_integer_value(expression->children[0]);
+    else if ((expression->kind==ExpressionKind::Add || expression->kind==ExpressionKind::Subtract) &&
+            expression->children.size()==2) {
+        const auto left=frozen_integer_value(expression->children[0]);
+        const auto right=frozen_integer_value(expression->children[1]);
+        if (!left || !right) return {};
+        int64_t result;
+        if (expression->kind==ExpressionKind::Add) {
+            if (__builtin_add_overflow(*left,*right,&result)) return {};
+        } else if (__builtin_sub_overflow(*left,*right,&result)) return {};
+        value=result;
+    }
+    if (!value) return {};
+    switch (expression->type.kind) {
+    case TypeKind::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
+    case TypeKind::Integer: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
+    case TypeKind::BigInt: break;
+    default: return {};
+    }
+    return value;
+}
+
+inline bool frozen_null_literal(const Expression &expression) {
+    if (!expression) return false;
+    if (expression->kind==ExpressionKind::Null && expression->children.empty()) return true;
+    return expression->kind==ExpressionKind::Cast && expression->children.size()==1 &&
+        frozen_null_literal(expression->children[0]);
+}
+inline bool frozen_null_count(const Expression &expression) {
+    if (frozen_null_literal(expression)) return true;
+    if (!expression) return false;
+    if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
+        return frozen_null_count(expression->children[0]);
+    if ((expression->kind!=ExpressionKind::Add && expression->kind!=ExpressionKind::Subtract) ||
+        expression->children.size()!=2) return false;
+    const auto &left=expression->children[0],&right=expression->children[1];
+    const bool left_null=frozen_null_count(left),right_null=frozen_null_count(right);
+    return (left_null && (right_null || frozen_integer_value(right))) ||
+        (right_null && frozen_integer_value(left));
+}
+
 // Construction-local immutable VALUES templates. The descriptor address is
 // valid only during this build; no query/cache/execution handle is retained.
 using BoundValues = std::map<const NativeQueryInput *,execution::PlanningBorrow<const c::LocalRelation>>;

@@ -746,6 +746,31 @@ c::LogicalPlan::Ptr Builder::expression_slice(const NativeQueryBlock &block,cons
 c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
     auto access = execution::CurrentAccess::get();
     const bool expression_counts=bool(block.limit_expression) || bool(block.offset_expression);
+    if (expression_counts) {
+        NativeQueryBlock frozen = block;
+        bool changed = false;
+        if (const auto value = frozen_integer_value(block.limit_expression); value && *value >= 0) {
+            frozen.limit = uint64_t(*value);
+            frozen.limit_expression.reset();
+            changed = true;
+        }
+        if (const auto value = frozen_integer_value(block.offset_expression); value && *value >= 0) {
+            frozen.offset = uint64_t(*value);
+            frozen.offset_expression.reset();
+            changed = true;
+        }
+        if (block.limit_expression && frozen_null_count(block.limit_expression)) {
+            frozen.limit.reset();
+            frozen.limit_expression.reset();
+            changed = true;
+        }
+        if (block.offset_expression && frozen_null_count(block.offset_expression)) {
+            frozen.offset = 0;
+            frozen.offset_expression.reset();
+            changed = true;
+        }
+        if (changed) return terminal(frozen, project);
+    }
     if(!block.distinct_on.empty() || block.with_ties) {
         if(!expression_counts)return selection_terminal(block,project);
         require(!block.with_ties,"Catalyst ingress expression counts do not support WITH TIES");
