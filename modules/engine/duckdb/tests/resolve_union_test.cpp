@@ -24,7 +24,7 @@ using namespace lemo::catalyst;
 namespace d = duckdb;
 using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
-template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected union resolution rejection"); }
+template<class E,class F> void rejects(F f,const char *message) { try { f(); } catch (const E &error) { check(std::string(error.what()).find(message)!=std::string::npos,"unexpected union rejection diagnostic"); return; } throw std::runtime_error("expected union resolution rejection"); }
 template<class F> AnalysisException failure(F f, const char *condition) {
     try { f(); } catch (const AnalysisException &error) { check(error.condition == condition, "unexpected union diagnostic identity"); return error; }
     throw std::runtime_error("expected union analysis failure");
@@ -122,7 +122,7 @@ void run() {
     check(actual_left[1].IsNull() && actual_right[1].IsNull(), "NULL struct remains whole NULL rather than struct of NULL fields");
     auto field_error = failure([&] { resolved_union(*rule, {single(lt), single(rt)}, false); }, "FIELD_NOT_FOUND");
     check(field_error.parameters.at("fieldName") == "`a`" && field_error.sql_state == "42704", "nested field missing error identity");
-    rejects([&] { resolved_union(*planning_node<ResolveUnion>(), {single(lt), single(rt)}); });
+    rejects<std::logic_error>([&] { resolved_union(*planning_node<ResolveUnion>(), {single(lt), single(rt)}); }, "ResolveUnion native named struct binding is not configured");
 
     const auto sa = d::LogicalType::STRUCT({{"a", d::LogicalType::INTEGER}});
     const auto sb = d::LogicalType::STRUCT({{"b", d::LogicalType::INTEGER}});
@@ -159,7 +159,7 @@ void run() {
     auto literal = planning_node<Literal>(d::Value(sa), facts);
     check(literal->clone()->fast_equals(*literal) && same_type_annotations(literal->type_annotations(), facts) && literal->semantic_hash() == literal->clone()->semantic_hash(), "typed NULL keeps nested annotations in identity and copy");
     check(!literal->fast_equals(*planning_node<Literal>(d::Value(sa))), "different NULL type annotations retain distinct identity");
-    rejects([&] { planning_node<Literal>(d::Value(sb), facts); });
+    rejects<std::invalid_argument>([&] { planning_node<Literal>(d::Value(sb), facts); }, "annotations differ from native type");
     auto annotated_left = planning_node<AttributeReference>("s", sa, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, facts);
     auto nullable_facts = TypeAnnotations::struct_type(sa, {{"a", d::LogicalType::INTEGER, true, {}, {}}});
     auto annotated_right = planning_node<AttributeReference>("s", sa, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, nullable_facts);

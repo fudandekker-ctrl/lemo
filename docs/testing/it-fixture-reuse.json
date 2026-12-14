@@ -9323,8 +9323,49 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/plan_integrity_test.cpp": "e629f22252bd7190b089388d6f229f0ae2103ae6f253b56acd562919efeb9f96"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_plan_integrity/aggregation",
+            "location": "modules/query/catalyst/tests/plan_integrity_test.cpp:190",
+            "conclusion": "AnalysisException condition/SQLSTATE exact, nondeterministic internal error escape, grouping native type callback and correlated scalar rejection; no row execution claimed.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_plan_integrity/location_and_chain",
+            "location": "modules/query/catalyst/tests/plan_integrity_test.cpp:243",
+            "conclusion": "actual PlanHelper and RuleExecutor full/lightweight hooks, ordered schema/ExprId/dangling/aggregation failures; fixtures explicitly do not claim full Optimizer catalog.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_plan_integrity/main",
+            "location": "modules/query/catalyst/tests/plan_integrity_test.cpp:307",
+            "conclusion": "independent VARIANT grouping count 2.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          }
+        ],
+        "remaining": [
+          "Static only; no build/test execution. Registration confirmed in TestLabels/TestResources and existing ledger; generated runtime registration not executed.",
+          "Production full mechanisms beyond directly inspected RemoveRedundantAggregates, LogicalPlanIntegrity, OneRowSubquery and Except eligibility were not exhaustively audited."
+        ],
+        "static_findings": []
       }
     },
     {
@@ -10018,8 +10059,56 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/push_predicate_through_join_test.cpp": "e0bc161851c335d15d4899f9e1f462e07ad845942fec3253f23d9b794ce33a3c"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_push_predicate_join/direction_matrix",
+            "location": "modules/engine/duckdb/tests/push_predicate_through_join_test.cpp:52",
+            "conclusion": "九种join WHERE/ON完整固定树、hint、残余顺序、重复谓词；FullOuter不适用，LeftSingle ON保持原节点；semi/anti越域仅helper分区合同，不宣称Analyzer合法",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_push_predicate_join/facts_and_subqueries",
+            "location": "modules/engine/duckdb/tests/push_predicate_through_join_test.cpp:116",
+            "conclusion": "真实VARCHAR转换throwable与determinism分离；Exists单侧/跨侧分区；失败元数据具体消息及事件序列，FullOuter提前拒绝且不读facts",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_push_predicate_join/native_equivalence",
+            "location": "modules/engine/duckdb/tests/push_predicate_through_join_test.cpp:249",
+            "conclusion": "真实JoinSelection/EnsureRequirements/native Task到DuckDB；72个join方向/false/NULL/空侧前后完整排序行袋，重复次数保留；合法cast对照与Could not convert失败消息",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_push_predicate_join/batch_handoff",
+            "location": "modules/engine/duckdb/tests/push_predicate_through_join_test.cpp:323",
+            "conclusion": "真实RuleExecutor CombineFilters/ReorderJoin/PushPredicateThroughJoin到CBO；完整固定Project树、556行估计与tracker有效调用断言",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          }
+        ],
+        "remaining": "静态已完成；未构建/运行，不证明运行通过。进程内手工规划不证明PG/CLI、跨进程、跨分区或物理多机。注册已核main.cmake、TestLabels和TestResources；GoogleTest四入口具名case，另三入口为单包装工作流报告。无外部持久资源；独立DuckDB/连接/planning heap按scope持有。",
+        "static_findings": []
       }
     },
     {
@@ -10047,8 +10136,66 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/push_predicate_non_join_test.cpp": "fc757261ee09c5ceac22b9a10f3302ff1b01f66fc96c18605d5cd5709f43a830"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_push_predicate_non_join/project_and_aggregate",
+            "location": "modules/engine/duckdb/tests/push_predicate_non_join_test.cpp:61",
+            "conclusion": "Project别名替换/非确定性/子查询重叠及隐列；Aggregate分组键与聚合值分离、常量别名/裸常量/global/throwable边界，以完整树及引用集合判错",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_push_predicate_non_join/window_and_union",
+            "location": "modules/engine/duckdb/tests/push_predicate_non_join_test.cpp:99",
+            "conclusion": "Window仅Attribute分区及deterministic/rest顺序；Union按位置重映射、重复ExprId首位、越域具体拒绝，非确定性仅原节点",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_push_predicate_non_join/generic_unary",
+            "location": "modules/engine/duckdb/tests/push_predicate_non_join_test.cpp:138",
+            "conclusion": "十种白名单真实节点与元数据Generator/callable依赖；完整树、无变化identity、volatile表达式/Limit拒绝",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_push_predicate_non_join/composition",
+            "location": "modules/engine/duckdb/tests/push_predicate_non_join_test.cpp:176",
+            "conclusion": "真实Once RuleExecutor及PushDownPredicates复合规则；固定整树证明orElse优先级及向下遍历，不误要求同根重访",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_push_predicate_non_join/native_equivalence",
+            "location": "modules/engine/duckdb/tests/push_predicate_non_join_test.cpp:258",
+            "conclusion": "真实BasicOperators/EnsureRequirements/compile_native_task_region；Project/嵌套Project/Expand/Sort完整前后结果，NULL/重复/全排除；Sort保留顺序其余按袋",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          }
+        ],
+        "remaining": "静态已完成；未构建/运行，不证明运行通过。进程内手工规划不证明PG/CLI、跨进程、跨分区或物理多机。注册已核main.cmake、TestLabels和TestResources；GoogleTest四入口具名case，另三入口为单包装工作流报告。无外部持久资源；独立DuckDB/连接/planning heap按scope持有。",
+        "static_findings": []
       }
     },
     {
@@ -10075,8 +10222,59 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/ranking_window_functions_test.cpp": "692b00e7aec6523c054ab3cf1b0e889bacd3c72c5bf40e3c562a81eaaaac86fb"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_ranking_window_functions/structure_and_analysis",
+            "location": "modules/query/catalyst/tests/ranking_window_functions_test.cpp:74",
+            "conclusion": "real ResolveWindowFrame/Order + ExtractWindowExpressions; BIGINT/nonnullable, native zero args, invalid binding/frame/order scope reject.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_ranking_window_functions/native_rows_and_restore",
+            "location": "modules/query/catalyst/tests/ranking_window_functions_test.cpp:167",
+            "conclusion": "complete independently bound SQL bag for three ranking kinds × partition/direction/NULL-placement; identical peer a,p means row_number ties safely bag-equivalent; empty and producer teardown.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_ranking_window_functions/collated_partitions",
+            "location": "modules/query/catalyst/tests/ranking_window_functions_test.cpp:198",
+            "conclusion": "explicit/default/binary collations, independent SQL six-row bags with NULL partition.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_ranking_window_functions/definition_across_frames",
+            "location": "modules/query/catalyst/tests/ranking_window_functions_test.cpp:249",
+            "conclusion": "root/GC/clone identity, Origin/tags and consumer compile after producer destroyed; not value execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          }
+        ],
+        "remaining": [
+          "Static only; no build/test execution. Registration confirmed in TestLabels/TestResources and existing ledger; generated runtime registration not executed.",
+          "Production full mechanisms beyond directly inspected RemoveRedundantAggregates, LogicalPlanIntegrity, OneRowSubquery and Except eligibility were not exhaustively audited."
+        ],
+        "static_findings": []
       }
     },
     {
@@ -10104,8 +10302,58 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/remove_redundant_aggregates_test.cpp": "36acd5d66785e9874b6231cf387c1039a609978d52018ffec48a53e700cfa772"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_remove_redundant_aggregates/source_contracts",
+            "location": "modules/query/catalyst/tests/remove_redundant_aggregates_test.cpp:94",
+            "conclusion": "actual RemoveRedundantAggregates, sensitivity/native stale binding, deterministic alias, hint/tag, options and null rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aggregates/distinct_key_contracts",
+            "location": "modules/query/catalyst/tests/remove_redundant_aggregates_test.cpp:150",
+            "conclusion": "semi/anti aliased keys, lost keys, disabled propagation fresh trees, actual Optimizer exclusion scope restored.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aggregates/native_compositions",
+            "location": "modules/query/catalyst/tests/remove_redundant_aggregates_test.cpp:202",
+            "conclusion": "independent review of repaired explicit populated/empty bags for upper max, deduplicated count, raw count keys and guarded global; both original and rewritten compared to fixed expectations.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          }
+        ],
+        "remaining": [
+          "Static only; no build/test execution. Registration confirmed in TestLabels/TestResources and existing ledger; generated runtime registration not executed.",
+          "Production full mechanisms beyond directly inspected RemoveRedundantAggregates, LogicalPlanIntegrity, OneRowSubquery and Except eligibility were not exhaustively audited."
+        ],
+        "static_findings": [
+          {
+            "state": "resolved",
+            "location": "modules/query/catalyst/tests/remove_redundant_aggregates_test.cpp::native_compositions",
+            "issue": "Before/after comparison lacked independent complete expected bags for populated/empty upper, sensitive and keys plans.",
+            "resolution": "Both paths now checked against fixed full result bags; global lower one-row result retained.",
+            "reviewer": "/root/audit_twenty_a",
+            "validation": "static_only_no_build_or_tests"
+          }
+        ]
       }
     },
     {
@@ -10130,8 +10378,66 @@
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/reorder_associative_qualification_test.cpp": "083eb92878c64801d93f71d85190a93269c3d6962c419ddfd2cef02b241cd1a0"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_reorder_associative_qualification/source_add_repartition_counterexample",
+            "location": "modules/engine/duckdb/tests/reorder_associative_qualification_test.cpp:170",
+            "conclusion": "真实native checked加法执行证明max+1-1 overflow与重分组值差异；Task分别对独立SQL oracle；安全值/NULL对照、stale绑定拒绝",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_reorder_associative_qualification/source_multiply_repartition_counterexample",
+            "location": "modules/engine/duckdb/tests/reorder_associative_qualification_test.cpp:202",
+            "conclusion": "max*2*0直接overflow对重分组0，Task分别独立SQL oracle；安全值/NULL及后续folding nullable守卫",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_reorder_associative_qualification/identity_and_grouping_controls",
+            "location": "modules/engine/duckdb/tests/reorder_associative_qualification_test.cpp:228",
+            "conclusion": "真实+0/*1原生Task完整值对照；ExpressionSet grouping克隆语义barrier、nullable事实及legacy具体拒绝",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_reorder_associative_qualification/literal_context_cast_barrier",
+            "location": "modules/engine/duckdb/tests/reorder_associative_qualification_test.cpp:251",
+            "conclusion": "真实binder插入TINYINT字面量cast及INTEGER提升cast，防止将非匹配混域树伪称规则命中",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_reorder_associative_qualification/throwing_zero_boundary",
+            "location": "modules/engine/duckdb/tests/reorder_associative_qualification_test.cpp:263",
+            "conclusion": "真实VARCHAR转换错误消息；Task和独立SQL错误/值分类对应；明确未实现生产Reorder规则",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          }
+        ],
+        "remaining": "静态已完成；未构建/运行，不证明运行通过。进程内手工规划不证明PG/CLI、跨进程、跨分区或物理多机。注册已核main.cmake、TestLabels和TestResources；GoogleTest四入口具名case，另三入口为单包装工作流报告。无外部持久资源；独立DuckDB/连接/planning heap按scope持有。 本入口仅qualification witness，不存在已安装ReorderAssociativeOperator生产规则；本轮未检查固定Spark源码，不重新认证其上游完整同源性。",
+        "static_findings": []
       }
     },
     {
@@ -10159,8 +10465,46 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/reorder_join_test.cpp": "700eee37555a349b403a58db27fb1adf55ab1ad815d22b5245b81cb77452940d"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_reorder_join/source_plans",
+            "location": "modules/engine/duckdb/tests/reorder_join_test.cpp:51",
+            "conclusion": "真实ReorderJoin完整固定计划、Inner/Cross/mixed及原始输出顺序；谓词多重集逐次erase避免丢失/重复，fixed point和无条件/两输入守卫",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_reorder_join/predicate_and_identity_boundaries",
+            "location": "modules/engine/duckdb/tests/reorder_join_test.cpp:77",
+            "conclusion": "Exists/相关引用/空引用常量候选及终结分支；四种Cross组合、同指针重复删除与结构相等不同身份保留；越域只helper非Analyzer合法声明",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_reorder_join/star_consumer",
+            "location": "modules/engine/duckdb/tests/reorder_join_test.cpp:173",
+            "conclusion": "真实StarSchemaDetection接收统计并ReorderJoin恢复完整输出；CBO开时统计零读取并保持谓词多重集",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          }
+        ],
+        "remaining": "静态已完成；未构建/运行，不证明运行通过。进程内手工规划不证明PG/CLI、跨进程、跨分区或物理多机。注册已核main.cmake、TestLabels和TestResources；GoogleTest四入口具名case，另三入口为单包装工作流报告。无外部持久资源；独立DuckDB/连接/planning heap按scope持有。 此入口为计划交接，不执行行数据；NULL/重复行语义不能据此入口宣称通过。",
+        "static_findings": []
       }
     },
     {
@@ -10186,8 +10530,39 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/replace_except_qualification_test.cpp": "301798bce491b07b9202bf9003d18a1586079299741df8d25577d93548ad6316"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_replace_except_qualification/counterexample",
+            "location": "modules/query/catalyst/tests/replace_except_qualification_test.cpp:65",
+            "conclusion": "real throwable cast facts keep adjacent filters; rule retains EXCEPT with AntiJoin fallback, independent SQL oracle exactly 0|1| demonstrates unsafe source candidate empty.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_replace_except_qualification/real_rule_results",
+            "location": "modules/query/catalyst/tests/replace_except_qualification_test.cpp:124",
+            "conclusion": "real compiled replacement filter+distinct against independent EXCEPT full sorted bags, 3 input shapes × b/true/false, duplicates/NULL/empty.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          }
+        ],
+        "remaining": [
+          "Static only; no build/test execution. Registration confirmed in TestLabels/TestResources and existing ledger; generated runtime registration not executed.",
+          "Production full mechanisms beyond directly inspected RemoveRedundantAggregates, LogicalPlanIntegrity, OneRowSubquery and Except eligibility were not exhaustively audited."
+        ],
+        "static_findings": []
       }
     },
     {
@@ -10289,8 +10664,64 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/resolve_union_test.cpp": "671295925139bb6eb48055af6abba1b108a012fe1339d4691a10b796fb7d389f"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_resolve_union/run/top-level",
+            "location": "modules/engine/duckdb/tests/resolve_union_test.cpp:66",
+            "conclusion": "真实ResolveUnion完整位置/类型布局、missing typed NULL、nary reduce、右多列未resolved、case敏感与重复诊断参数/SQLSTATE；真实WidenSetOperationTypes RuleExecutor接续",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_resolve_union/run/nested",
+            "location": "modules/engine/duckdb/tests/resolve_union_test.cpp:66",
+            "conclusion": "真实compiler compile/snapshot到新DuckDB连接restore执行；完整手写STRUCT/LIST/嵌套LIST/struct-array值含整NULL/NULL元素/空数组；MAP明确不rewrite",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_resolve_union/run/annotations",
+            "location": "modules/engine/duckdb/tests/resolve_union_test.cpp:66",
+            "conclusion": "Literal克隆/哈希与嵌套注解身份、Union递归NULL旗标合并及左metadata/identity，未知注解保守性；重排struct手写完整值",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_resolve_union/run/guards-errors",
+            "location": "modules/engine/duckdb/tests/resolve_union_test.cpp:66",
+            "conclusion": "未resolved/analyzed/positional/unary/零列与tags/options/Origin守卫；缺binder与非法Literal已修为类型及具体诊断，逐处对照生产throw",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          }
+        ],
+        "remaining": "静态已完成；未构建/运行，不证明运行通过。进程内手工规划不证明PG/CLI、跨进程、跨分区或物理多机。注册已核main.cmake、TestLabels和TestResources；GoogleTest四入口具名case，另三入口为单包装工作流报告。无外部持久资源；独立DuckDB/连接/planning heap按scope持有。",
+        "static_findings": [
+          {
+            "location": "modules/engine/duckdb/tests/resolve_union_test.cpp:27",
+            "issue": "旧rejects接受任意std::exception使两拒绝可误通过",
+            "minimal_fix": "typed rejects并核具体消息",
+            "status": "fixed_independent_static_reviewed",
+            "evidence": "当前:125 logic_error及native named struct binding is not configured对应resolve_union.cpp:91；:162 invalid_argument及annotations differ from native type对应type_annotations.cpp:33，Literal::prepare:35调用。无异常不通过、错类型向外传播、错消息check失败。未运行。"
+          }
+        ]
       }
     },
     {
@@ -10315,8 +10746,56 @@
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/rewrite_distinct_aggregates_test.cpp": "e1152d470dc5b748cb3e176d87ffc124db6b8772639d729bc7e04283cd298796"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_rewrite_distinct_aggregates/run/rewrite-layout",
+            "location": "modules/engine/duckdb/tests/rewrite_distinct_aggregates_test.cpp:93",
+            "conclusion": "真实RewriteDistinctAggregates/RuleExecutor完整关键布局、fresh ExprId、gid、Max filter/First(ignoreNulls)/默认Coalesce与regular FILTER引用；Function为显式metadata替身",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_rewrite_distinct_aggregates/run/native-expand",
+            "location": "modules/engine/duckdb/tests/rewrite_distinct_aggregates_test.cpp:93",
+            "conclusion": "compiler到真实ExpressionExecutor两行投影；inactive typed NULL/regular输入/group/gid，含NULL；活跃distinct槽未逐格完整比较，不能外推完整聚合结果",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_rewrite_distinct_aggregates/run/edge-layouts",
+            "location": "modules/engine/duckdb/tests/rewrite_distinct_aggregates_test.cpp:93",
+            "conclusion": "嵌套STRUCT注解/typed null、hint默认、constant/零参数regular、global foldable distinct、重复FILTER last map、分组literal不替换函数参数",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_rewrite_distinct_aggregates/run/consumer-errors",
+            "location": "modules/engine/duckdb/tests/rewrite_distinct_aggregates_test.cpp:93",
+            "conclusion": "真实PhysicalAggregation到AggUtils两阶段ordinary计划；缺Max/First/equality及错误input/binding具体消息，source未变断言；未执行metadata aggregate",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          }
+        ],
+        "remaining": "静态已完成；未构建/运行，不证明运行通过。进程内手工规划不证明PG/CLI、跨进程、跨分区或物理多机。注册已核main.cmake、TestLabels和TestResources；GoogleTest四入口具名case，另三入口为单包装工作流报告。无外部持久资源；独立DuckDB/连接/planning heap按scope持有。 完整聚合值、空输入global DISTINCT/真实Max/First执行不在此metadata fixture证据内；native Expand仅部分槽断言。",
+        "static_findings": []
       }
     },
     {
@@ -10660,8 +11139,96 @@
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/simplify_casts_test.cpp": "cbe6b90ebf6622c554bb3c80b87367492a4792ffd9a3cc59c72c690577982339"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_simplify_casts/shapes",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:149",
+            "conclusion": "真实SimplifyCasts身份/注解放宽、双widening重绑定保留tag、IsNotNull保留throwing child/窄化；缺proof/bad descriptor/不支持temporal链/null plan具体拒绝",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_simplify_casts/native_chains",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:184",
+            "conclusion": "真实RuleExecutor到BasicOperators/EnsureRequirements/native Task，8种类型链Native/Try；输出类型与完整NULL/重复/空结果；浮点中间精度反例",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_simplify_casts/native_containers",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:213",
+            "conclusion": "LIST/MAP可空放宽实际删除并真实Task完整NULL和重复值对照",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_simplify_casts/native_failure_boundaries",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:225",
+            "conclusion": "INTEGER/DECIMAL/HUGEINT溢出Native异常CONVERSION/OUT_OF_RANGE分类一致；Try完整false固定expected",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_simplify_casts/custom_casts",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:244",
+            "conclusion": "三条注册cast边分别新Fixture，实际回调改变值反证不安全直达cast；原始与保留计划完整Task值",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_simplify_casts/unused_direct_bind",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:259",
+            "conclusion": "注册失败direct binder，调用计数始终0且合法原始Task可执行，避免可选优化引入错误",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_simplify_casts/unwrap_complete_rule",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:269",
+            "conclusion": "真实UnwrapCastInBinaryComparison numeric/temporal服务，类型域矩阵六运算双方向、NULL/端点/NaN/Inf、IN/INSET legacy；原始原生expression独立于rewrite作逐值oracle；精确shape/identity/fixed point/缺qualification/custom inverse/Date overflow守卫",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          },
+          {
+            "id": "catalyst_simplify_casts/unwrap_integral_comparisons",
+            "location": "modules/engine/duckdb/tests/simplify_casts_test.cpp:504",
+            "conclusion": "signed六运算端点双方向、IN/INSET/NOT空/NULL/重复/越域/legacy；Boolean积分/浮点/Decimal实际端点；Decimal精度与rounding，floating NaN/Inf/zero；每行NotDistinctFrom、cardinality/output/resolved及单source站点；缺/伪造/throwing proof和binder具体拒绝",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_b"
+            }
+          }
+        ],
+        "remaining": "静态已完成；未构建/运行，不证明运行通过。进程内手工规划不证明PG/CLI、跨进程、跨分区或物理多机。注册已核main.cmake、TestLabels和TestResources；GoogleTest四入口具名case，另三入口为单包装工作流报告。无外部持久资源；独立DuckDB/连接/planning heap按scope持有。",
+        "static_findings": []
       }
     },
     {
@@ -10995,8 +11562,36 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/sort_test.cpp": "03db60302a224dfe6cdd2407c99c99ed8ff0404d5cd9dba7e72c3cbf5dbc9956"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_sort/native_binding",
+            "location": "modules/engine/duckdb/tests/sort_test.cpp:50",
+            "conclusion": "BOOLEAN/INTEGER/HUGEINT/DECIMAL/DOUBLE/INTERVAL/带collation VARCHAR/BLOB/LIST/ARRAY/STRUCT/MAP逐型bind_order：新节点resolved且proof匹配，原节点仍未resolved，clone/hash保持；DESC literal编译得到DESCENDING。未绑定compile_order报capability binding；改child类型使旧proof失效，重绑定恢复；未知collation和ANY/嵌套ANY拒绝；throwing Cast仅做类型能力探测，不执行常量。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          },
+          {
+            "id": "catalyst_sort/logical_sort",
+            "location": "modules/engine/duckdb/tests/sort_test.cpp:80",
+            "conclusion": "实际构造global/local Sort与BOOLEAN源属性，expected输出/metadata相等，global max rows及partition为30，local partition为6；精确ordering、SORT pattern、distinct keys、constraints及CBO开关两种stats保持；clone/canonicalization保留hint，未绑定ordering使Sort unresolved，空ordering合法，Project alias保留proof；把SortOrder改成Literal必须拒绝Sort requires SortOrder。此入口不执行排序数据，不证明NULL顺序或重复行稳定性。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          }
+        ],
+        "remaining": "描述与原生绑定交接测试，不提供SQL完整结果集、重复行或NULL排序运行证明；本次未运行。",
+        "static_findings": []
       }
     },
     {
@@ -11114,8 +11709,49 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/star_schema_detection_test.cpp": "5442d61dde9a57e5a3b9230bc1f4aa36c54fd16b9933ae877807115fc96553b1"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_star_schema_detection/source_topologies",
+            "location": "modules/query/catalyst/tests/star_schema_detection_test.cpp:142",
+            "conclusion": "exact plan sequences, selective/nonselective, uniqueness NULL stats and missing rows, inequalities and Cross; metadata contract not row evaluator.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_star_schema_detection/access_and_selectivity",
+            "location": "modules/query/catalyst/tests/star_schema_detection_test.cpp:184",
+            "conclusion": "PhysicalOperation Filter/Project extraction, alias and volatile guards; CBO stats cache invalidated before setting change.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_star_schema_detection/metadata_boundaries",
+            "location": "modules/query/catalyst/tests/star_schema_detection_test.cpp:227",
+            "conclusion": "missing/incomplete/zero/negative/huge stats, tolerance and ratio equality, orientation, ordering and stats/reference failure propagation with fixed event sequence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          }
+        ],
+        "remaining": [
+          "Static only; no build/test execution. Registration confirmed in TestLabels/TestResources and existing ledger; generated runtime registration not executed.",
+          "Production full mechanisms beyond directly inspected RemoveRedundantAggregates, LogicalPlanIntegrity, OneRowSubquery and Except eligibility were not exhaustively audited."
+        ],
+        "static_findings": []
       }
     },
     {
@@ -11832,8 +12468,49 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/subquery_preparation_test.cpp": "1e9ae9de159535239dcfa0a2660e0e5d26dbe0033f94252bd6af96c9b112feb6"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_subquery_preparation/one_row_contracts",
+            "location": "modules/query/catalyst/tests/subquery_preparation_test.cpp:97",
+            "conclusion": "actual SourceBatch and default Host components, recursive scalar/lateral/Generate structures, duplicate/fallible/disabled/ON/correlation guards; exact outputs and identities at logical boundary.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_subquery_preparation/map_contracts",
+            "location": "modules/query/catalyst/tests/subquery_preparation_test.cpp:183",
+            "conclusion": "extracted MAP scalar alias reuse and full ExprId distinction; actual ColumnPruning and Pullup consume extracted integer, disabled/host/key guards and null rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_subquery_preparation/native_inline_values",
+            "location": "modules/query/catalyst/tests/subquery_preparation_test.cpp:242",
+            "conclusion": "compiled rewritten Add compared cellwise NotDistinctFrom independent scalar SQL, input includes NULL and duplicate; four-row single chunk is bounded fixture.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          }
+        ],
+        "remaining": [
+          "Static only; no build/test execution. Registration confirmed in TestLabels/TestResources and existing ledger; generated runtime registration not executed.",
+          "Production full mechanisms beyond directly inspected RemoveRedundantAggregates, LogicalPlanIntegrity, OneRowSubquery and Except eligibility were not exhaustively audited."
+        ],
+        "static_findings": []
       }
     },
     {
@@ -13249,8 +13926,39 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/window_test.cpp": "28c3e93fede06e1a0ff5ea371446898af6961241566370ffec19170c63919613"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_window/node_contracts",
+            "location": "modules/query/catalyst/tests/window_test.cpp:73",
+            "conclusion": "Window metadata/spec/output ExprIds/copy/clone/canonicalization; native order binding, invalid named/order maps reject invalid_argument; no ranking kernel claim.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          },
+          {
+            "id": "catalyst_window/statistics_and_empty",
+            "location": "modules/query/catalyst/tests/window_test.cpp:135",
+            "conclusion": "width scaling fixed1600, minimum1 not emptiness; actual PropagateEmptyRelation preserves complete output IDs and streaming for empty LocalRelation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_a"
+            }
+          }
+        ],
+        "remaining": [
+          "Static only; no build/test execution. Registration confirmed in TestLabels/TestResources and existing ledger; generated runtime registration not executed.",
+          "Production full mechanisms beyond directly inspected RemoveRedundantAggregates, LogicalPlanIntegrity, OneRowSubquery and Except eligibility were not exhaustively audited."
+        ],
+        "static_findings": []
       }
     },
     {
@@ -13275,8 +13983,36 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/window_expression_test.cpp": "7026e8ccfaa51ced97e027cd3019597c042875014ddf92a8e483af2fb860fd15"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_window_expression/frame_contracts",
+            "location": "modules/query/catalyst/tests/window_expression_test.cpp:22",
+            "conclusion": "special boundary为非nullable/nonfoldable SQLNULL描述；完整unbounded ROWS SQL与标志精确匹配。四种EXCLUDE参与identity/clone/child replacement/native binding，非NoOthers不再offset。BIGINT(-1,2)缺比较proof先报NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND，绑定后greater=false；(2,-1)报WRONG_COMPARISON，显式native ROWS才允许空frame且保留真实greater。child rewrite清proof，重绑定恢复；native ROWS不能用于RANGE。动态边界、混合类型、INTEGER ROWS、非法special bound分别精确错误码；INTERVAL可绑定；坏字符串Cast常量执行传播DuckDB异常。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          },
+          {
+            "id": "catalyst_window_expression/specification_contracts",
+            "location": "modules/query/catalyst/tests/window_expression_test.cpp:104",
+            "conclusion": "Unspecified unresolved且check抛logic_error；无order仅完全unbounded RANGE合法，current/current报RANGE_FRAME_WITHOUT_ORDER，多order报MULTI_ORDER。INTEGER order+INTEGER offset先缺native RANGE proof后绑定resolved；native RANGE DOUBLE/BIGINT两个offset类型分别认证，只有首类型proof与第二offset改型均报NOT_BOUND，重绑定记录实际第二类型。native policy/方向clone等价，ROWS拒绝native RANGE。DATE+INTEGER、TIMESTAMP+INTERVAL绑定合法，BOOLEAN+INTEGER报INVALID_TYPE；更换order使proof失效。partition/order/frame child与SQL片段准确；真实WindowExpression使Project/Aggregate unresolved而Window resolved；ignoreNulls只接受boolean literal，非boolean精确condition/sql_state/parameter。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          }
+        ],
+        "remaining": "描述与原生绑定交接测试，不提供SQL完整结果集、重复行或NULL排序运行证明；本次未运行。",
+        "static_findings": []
       }
     },
     {
@@ -13301,8 +14037,46 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/window_frame_type_coercion_test.cpp": "34ba51697b848b36fb25aeb20a5e175fc5f1ae00d3dcc2d9d40ec65671edd399"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_window_frame_type_coercion/source_gate_and_native_handoff",
+            "location": "modules/engine/duckdb/tests/window_frame_type_coercion_test.cpp:54",
+            "conclusion": "BIGINT order+INTEGER(3)/BIGINT(2147483648)经真实FixedPoint规则仅lower插Cast，partition unresolved保留、order/tag/Alias expr_id/原树保持；DuckDB常量结果BIGINT(3)，重复batch收敛。DATE与TIMESTAMP_TZ免转、special保持；未准备/未解析order等待；ROWS/零或多order/unspecified不处理；analyzed跳过，Combined规则消费相同结果。改写清frame/RANGE proof，真实binder补证且重复稳定；逆序bound仍报WRONG_COMPARISON。TIMESTAMP NTZ不豁免，INTERVAL->TIMESTAMP资格false保持原值，原生TIMESTAMP+INTERVAL RANGE仍合法。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          },
+          {
+            "id": "catalyst_window_frame_type_coercion/qualification_failures_and_lifetime",
+            "location": "modules/engine/duckdb/tests/window_frame_type_coercion_test.cpp:101",
+            "conclusion": "缺can_cast报qualification unavailable；明确false保持原tree，unknown报domain is not qualified，回调异常qualification failed传播。lower先于upper，upper失败时casts=1且原lower未被改写；native RANGE保留DOUBLE(-1.5)不向INTEGER窄化，binder接受实际DOUBLE类型；BIGINT->INTEGER未证明domain拒绝。坏Cast直到evaluate_constant才报错；保留transform在helper局部引用离开后可调用；注册custom INTEGER->BIGINT cast后拒绝未认证domain且不执行never_execute。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          },
+          {
+            "id": "catalyst_window_frame_type_coercion/producer_lifetime",
+            "location": "modules/engine/duckdb/tests/window_frame_type_coercion_test.cpp:139",
+            "conclusion": "producer owner-frame退出并collect后weak Connection必须expired；将BIGINT(-3) Cast descriptor导出root，原DuckDB销毁后在全新DuckDB/Connection重新编译求值得BIGINT(-3)，随后reset/collect/close。该明确生命周期不能用共用Connection替代。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          }
+        ],
+        "remaining": "描述与原生绑定交接测试，不提供SQL完整结果集、重复行或NULL排序运行证明；本次未运行。",
+        "static_findings": []
       }
     },
     {
@@ -13326,8 +14100,26 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/membership_scale_test.cpp": "2712999cc805d3267a6221cd2c38fba844402dbe066be55f8dbb13f0f1fbecdd"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_membership_gc/endpoint_replacement",
+            "location": "modules/query/runtime/master/tests/membership_scale_test.cpp:73",
+            "conclusion": "500ms lease的old身份过期550ms后，同endpoint注册new；旧SchedulingWorker valid=false且旧heartbeat=false，新heartbeat=true。继续以生产60秒retention轮询members直至空，再核旧身份仍拒绝，重新注册old得到不同token；与expire_locked lost-history回收、token生成相符。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          }
+        ],
+        "remaining": "控制面内存inventory替身，非真实Worker/RPC/SQL；NULL/行重复/值类型不适用。gc走true保留60秒回收和token更新；identity走false提前返回；scale不执行endpoint_replacement。未运行，墙钟/线程调度稳定性未验证。",
+        "static_findings": []
       }
     },
     {
@@ -13351,8 +14143,26 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/membership_scale_test.cpp": "2712999cc805d3267a6221cd2c38fba844402dbe066be55f8dbb13f0f1fbecdd"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_membership_identity/endpoint_replacement",
+            "location": "modules/query/runtime/master/tests/membership_scale_test.cpp:73",
+            "conclusion": "500ms lease的old身份过期550ms后，同endpoint注册new；旧SchedulingWorker valid=false且旧heartbeat=false，新heartbeat=true。check_retention=false立即返回，不执行GC或token再注册断言；与真实--identity命令一致。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          }
+        ],
+        "remaining": "控制面内存inventory替身，非真实Worker/RPC/SQL；NULL/行重复/值类型不适用。gc走true保留60秒回收和token更新；identity走false提前返回；scale不执行endpoint_replacement。未运行，墙钟/线程调度稳定性未验证。",
+        "static_findings": []
       }
     },
     {
@@ -13376,8 +14186,36 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e200dd8fafbf8ee84addef22b08bceb126ae518c",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/membership_scale_test.cpp": "2712999cc805d3267a6221cd2c38fba844402dbe066be55f8dbb13f0f1fbecdd"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_membership_scale/registration_storms",
+            "location": "modules/query/runtime/master/tests/membership_scale_test.cpp:33",
+            "conclusion": "阻塞两个inventory验证时第三注册必须WorkerBusy且entered=2；8次已存在healthy heartbeat仍成功。释放后两future完成；随后阻塞old验证，new同ID/endpoint先注册，old恢复必须WorkerBusy，new heartbeat保持有效，核对register_worker释放锁验证及观察registration竞争校验。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          },
+          {
+            "id": "cluster_membership_scale/scale_members_and_scheduler",
+            "location": "modules/query/runtime/master/tests/membership_scale_test.cpp:103",
+            "conclusion": "构造12000个不同ID/endpoint，inventory probes=count，discover=count；逐成员heartbeat/valid/reserve均成功且不产生额外reverse inventory探测。NetworkSchedulerBackend initialize后100次refresh仅一次membership snapshot、零valid逐成员重扫，workers=count。drain node-0后outputs_lost=false；伪造末成员registration必须valid/reserve/heartbeat全部false；最后release全部reservations。计时仅输出没有性能阈值。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_twenty_c"
+            }
+          }
+        ],
+        "remaining": "控制面内存inventory替身，非真实Worker/RPC/SQL；NULL/行重复/值类型不适用。gc走true保留60秒回收和token更新；identity走false提前返回；scale不执行endpoint_replacement。未运行，墙钟/线程调度稳定性未验证。",
+        "static_findings": []
       }
     },
     {
@@ -24086,10 +24924,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 242,
+    "pending": 222,
     "partial": 0,
-    "static_reviewed": 121,
+    "static_reviewed": 141,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 789
+    "distinct_reviewed_scenarios": 853
   }
 }
