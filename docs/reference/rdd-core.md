@@ -536,6 +536,14 @@ ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该�
 
 固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。本批五项通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继Single/Gather与普通Hash RDD及EP实现见[Shuffle接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
 
+### 编译作用域内的默认输出 layout 复用
+
+`NativeRDDLayoutReuseScope` 仅在一次 `to_rdd` 或一次 `lower_native_rdd_execution` 的词法作用域内，按实际 NativeBatchPlanningRDD 的精确对象身份复用默认 `NativeRDDOutputLayout`。两个阶段、嵌套编译及后续 AQE 编译各建空 scope；显式 storage schema 既不命中也不写入默认缓存。首次请求仍走完整 `prepare`，成功后才发布；错误不缓存，现有 `validate` / `validate_native` 仍复核实际 owner、属性、类型、NULL 和行域。该复用不缓存 RDD 执行结果、不改变 Task/Shuffle 协议或 local/final TopK 顺序。
+
+缓存只在 owner 线程上使用；原生容器保存受控 `PlanningRoot` 及无图引用、可防 ABA 的 `PlanningObjectIdentity`，不保存图裸指针或跨回调 Borrow。scope 退出（含异常展开）释放 roots。RDD 和 layout 的受管字段不因本优化发生变化。
+
+源码依据为 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [QueryPlan.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/QueryPlan.scala) 派生属性延迟复用、[QueryPlanSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/plans/QueryPlanSuite.scala) 的属性更新及新计划身份，以及 [limit.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 的局部候选到单分区最终 TopK 链。采用已构造对象的不可变派生值复用原则；这里缩短为单阶段词法作用域，不迁移 Spark 的对象级 lazy 生命周期、异常缓存或行格式。未运行上游测试。本地验证由 `native_rdd_layout_reuse` 覆盖身份隔离、显式 override、零列行载体、异常和跨帧 GC 生命周期；性能仅按同制品条件的独立对照报告解释。
+
 ### Native Context 的 Shuffle 声明宿主
 
 NativeShuffleHostOptions显式选择实际push配置、NoExternalDriverRegistration或真实ExternalShuffleDriver，以及可空cleaner。原capture-only Context无host，Shuffle能力继续拒绝。新host只分配原per-Context atomic Shuffle ID，并持私有identity token及无map registrar；NativeShuffleHandle不可复制，只保存不可变partitioner/分区数快照、token与weak dependency，校验真实Context/id/未发布注册与发布后dependency。不会持父Context形成环，不维护Attempt/location/有效输出/runtime layout。

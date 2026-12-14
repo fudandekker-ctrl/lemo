@@ -1,3 +1,6 @@
+#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
+#include <unordered_map>
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
@@ -191,6 +194,7 @@ c::SortOrder::Ordering NativeSortBinding::orders() const {
 void NativeSortBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
 void NativeSortBinding::validate(const e::SortExec &sort, const e::SparkPlan::Attributes &current_input,
         const Schema &schema) const {
+    StartupTrace trace_timing("master", "native_region.sort_validate");
     const auto original_input = input(); const auto original = original_orders();
     require(same_attributes(original_input, current_input) && same_attributes(original_input, sort.child()->output()) &&
         std::get<1>(fields_.get<0>()).get() == schema && std::get<5>(fields_.get<0>()) == sort.global() &&
@@ -296,6 +300,7 @@ e::SparkPlan::Attributes NativeRDDOutputLayout::actual_attributes(e::PlanningBor
 }
 NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAccess &access,
         e::PlanningBorrow<const NativeBatchPlanningRDD> owner, std::optional<Schema> storage) {
+    StartupTrace trace_timing("master", "native_region.layout_prepare");
     auto attributes = actual_attributes(owner);
     Schema schema; std::vector<uint32_t> mapping; std::optional<uint32_t> row_carrier;
     if (attributes.empty()) {
@@ -359,6 +364,7 @@ e::SparkPlan::Attributes NativeRDDOutputLayout::business_attributes() const {
 }
 void NativeRDDOutputLayout::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
 void NativeRDDOutputLayout::validate(const NativeBatchPlanningRDD &actual_owner, const Schema &schema) const {
+    StartupTrace trace_timing("master", "native_region.layout_validate");
     const auto local_owner = owner();
     require(local_owner == actual_owner.self() && same_attributes(actual_attributes(local_owner), business_attributes()) &&
         schema == storage_schema(), "native output layout differs from actual RDD owner/physical schema");
@@ -379,9 +385,47 @@ void NativeRDDOutputLayout::validate_native(const NativeBatchPlanningRDD &actual
         require(decode_duckdb_type(storage_schema()[i].type).EqualsIncludingCollation(native_boundary_storage_type(root.types[i])),
             "native output carrier type differs from sealed storage schema");
 }
+struct NativeRDDLayoutReuseScope::Impl {
+    struct Entry {
+        execution::PlanningObjectIdentity owner;
+        execution::PlanningRoot<const NativeRDDOutputLayout> layout;
+    };
+    std::unordered_multimap<size_t, Entry> layouts;
+};
+thread_local NativeRDDLayoutReuseScope *NativeRDDLayoutReuseScope::active_ = nullptr;
+NativeRDDLayoutReuseScope::NativeRDDLayoutReuseScope()
+    : impl_(std::make_unique<Impl>()), previous_(active_) {
+    (void)e::CurrentAccess::get().frame_stamp();
+    active_ = this;
+}
+NativeRDDLayoutReuseScope::~NativeRDDLayoutReuseScope() {
+    if (active_ != this) std::terminate();
+    active_ = previous_;
+}
+NativeRDDLayoutReuseScope::Layout NativeRDDLayoutReuseScope::find(const Owner &owner) const {
+    if (!owner) return {};
+    auto access = e::CurrentAccess::get();
+    const auto entries = impl_->layouts.equal_range(access.identity_hash(owner));
+    for (auto it = entries.first; it != entries.second; ++it)
+        if (access.matches_identity(it->second.owner, owner)) return access.borrow(it->second.layout);
+    return {};
+}
+void NativeRDDLayoutReuseScope::publish(const Owner &owner, const Layout &layout) {
+    auto access = e::CurrentAccess::get();
+    impl_->layouts.emplace(access.identity_hash(owner),
+        Impl::Entry{access.identity_key(owner), access.export_root(layout)});
+}
 NativeRDDOutputLayout::Ptr native_rdd_output_layout(e::PlanningBorrow<const NativeBatchPlanningRDD> owner,
         const std::optional<Schema> &schema) {
-    auto access = e::CurrentAccess::get(); return c::NodeFactory<NativeRDDOutputLayout>::make(access, owner, schema);
+    StartupTrace trace_timing("master", "native_region.output_layout");
+    auto *scope = schema ? nullptr : NativeRDDLayoutReuseScope::active_;
+    if (scope) if (auto cached = scope->find(owner)) return cached;
+    auto access = e::CurrentAccess::get();
+    auto layout = c::NodeFactory<NativeRDDOutputLayout>::make(access, owner, schema);
+    // Publish only after the ordinary complete constructor checks succeed.
+    // Explicit storage overrides never read or populate the default entry.
+    if (scope) scope->publish(owner, layout);
+    return layout;
 }
 
 
@@ -461,6 +505,7 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
         e::PlanningBorrow<const e::CollectLimitExec> actual, NativeCollectLimitScope scope,
         const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
         const NativeBatchPlanningRDD &parent) {
+    StartupTrace trace_timing("master", "native_region.collect_limit_validate");
     require(node.fast_equals(*actual) && node.offset() >= 0 &&
         (node.limit() >= 0 || (node.limit() == -1 && node.offset() > 0)),
         "native Collect immutable phase or supported bounds differ");
@@ -529,6 +574,7 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> actual, NativeTakeOrderedScope scope,
         const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
         const c::SortOrder::Ordering &orders, const std::vector<uint32_t> &ordinals, const NativeBatchPlanningRDD &parent) {
+    StartupTrace trace_timing("master", "native_region.topk_validate");
     require(node.fast_equals(*actual) &&
         node.limit() > 0 && node.offset() >= 0 && node.offset() < node.limit() && parent.get_num_partitions() > 0,
         "native TakeOrdered immutable phase or supported bounds differ");
@@ -1337,6 +1383,7 @@ void NativeAggregatePhaseBinding::validate(const e::aggregate::SortAggregateExec
 }
 void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
         const e::SparkPlan::Attributes &current_input, const Schema &schema) const {
+    StartupTrace trace_timing("master", "native_region.aggregate_validate");
     auto access = e::CurrentAccess::get();
     require(node.fast_equals(*actual_plan()) && same_attributes(current_input, input()) && schema == std::get<6>(fields_.get<0>()).get(),
         "native aggregate phase differs from frozen actual request/input layout");
@@ -1769,6 +1816,7 @@ void NativeWindowBinding::validate(const e::window::WindowExec &node, const Nati
 void NativeWindowBinding::validate_prepared(const e::window::WindowExec &node,
         e::PlanningBorrow<const e::window::WindowExec> actual, NativeRDDOutputLayout::Ptr layout,
         NativeHashShuffleBinding::Ptr hash, const NativeBatchPlanningRDD &parent) {
+    StartupTrace trace_timing("master", "native_region.window_validate");
     require(actual && layout->owner() == parent.self() && node.fast_equals(*actual),
         "native Window immutable actual plan/parent differs");
     require(window_parent_scope(node, parent,hash) == hash, "native Window Hash binding differs from its actual immutable owner");

@@ -64,6 +64,10 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 `adaptive_decision` 记录实际进入 AQE 选择的消费者 Stage、物化来源及 generation、策略门限和结果。Join 候选使用所读 Exchange 端口的实际字节。广播、倾斜和合并各有决策原因；已生成的候选可以因 Worker 能力或修订预算被拒绝，只有安装完成才记 `installed`。候选比较参考 Spark v4.0.1 的 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)、[AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 和 [AdaptiveQueryExecSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的广播选择与拒绝场景。lemo 使用现有本地决策证据和异步日志，未运行上游测试。
 
+`native_region_clone` 仅在 trace 开启时记录一次公开 `clone_native_region` 调用及其递归：`copy_calls` 是已成功返回的 `make_copy` 次数，不是整次编译的 heap 分配量；`retained_boundaries` 是保留实际身份并停止向下复制的边界出现次数。`source_plan_ids` 按访问顺序保留至多 256 个输入 PP 的 ID（可重复），`ids_truncated` 标识是否截断；这些 ID 属于本次调用看到的输入，不能追溯此前已生成副本的原始祖先。按查询 trace/时间窗去重输入 ID 可观察重复访问，截断或日志缺失时不能声称完整覆盖。`begin_unix_ns` / `duration_ns` 包含递归复制和计数，排除该条日志组装与写出；多调用区间先核对重叠再汇总，不与包含它的 `to_rdd` / 编译阶段相加。失败记录 `completed=0` 和已经完成的部分计数，不能混入成功复制总量。关闭 trace 走不收集 ID/计数/时钟的分支；复制策略、Metrics/AQE/带指标 Generate 的保留身份规则不变。此记录不进入 Task 协议、计划校验、缓存、回放或恢复决策。
+
+`native_region.*` 的 `startup_timing` 另覆盖 output layout 构造/校验，以及 Sort、CollectLimit、TopK、Aggregate、Window 绑定证书校验。它们是嵌套的本地墙钟区间，可能互相包含；先按 trace 及查询窗口关联，再核对重叠，不将累计校验耗时直接加到编译时间，也不据校验耗时判定可删除正确性检查。
+
 ### Worker 片段与候选发布的附加诊断
 
 同一查询采样上下文下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。

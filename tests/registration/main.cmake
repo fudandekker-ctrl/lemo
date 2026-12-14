@@ -994,6 +994,10 @@ macro(lemo_register_integration_tests_part_088)
       guc_savepoint_rollback guc_session_and_local_commit guc_set_default
       guc_savepoint_release guc_obsolete_names
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
+    lemo_add_e2e_workflows(pg_resident_tpcds_local --scenario
+      selected_tpcds_observation
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case tpcds-local)
+    set_tests_properties(pg_resident_tpcds_local PROPERTIES TIMEOUT 7200)
     lemo_add_e2e_workflows(pg_resident --subcases
       two_worker_query_acceptance
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
