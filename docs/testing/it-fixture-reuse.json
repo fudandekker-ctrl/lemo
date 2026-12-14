@@ -5535,28 +5535,22 @@
         "modules/query/catalyst/tests/logical_plan_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/logical_plan_test.cpp": "1da050e96348b4a9eefed1dd63f2b6aa0bfcf83ac64e0d2aac7ebd7564fecce5"
+        "modules/query/catalyst/tests/logical_plan_test.cpp": "f1ced42023d957c9f215bf16c2c7c8c222834252f408e719368501f863d946ec"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "partial",
+        "state": "static_reviewed",
         "baseline": "07060f2b600a21b1ef7fe33d59c6646c0e98e7ec",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/query/catalyst/tests/logical_plan_test.cpp": "1da050e96348b4a9eefed1dd63f2b6aa0bfcf83ac64e0d2aac7ebd7564fecce5"
+          "modules/query/catalyst/tests/logical_plan_test.cpp": "f1ced42023d957c9f215bf16c2c7c8c222834252f408e719368501f863d946ec"
         },
         "scenario_inventory": {
           "basis": "Distinct direct scenario calls in main PlanningHeapHost invocation, in source order.",
           "total": 111,
-          "reviewed": 106,
-          "pending": [
-            "metadata_resolution_origin_contracts",
-            "logical_relation_source_contracts",
-            "insert_hadoop_source_contracts",
-            "write_files_source_contracts",
-            "save_hive_description_contracts"
-          ]
+          "reviewed": 111,
+          "pending": []
         },
         "scenarios": [
           {
@@ -7402,11 +7396,117 @@
               "reviewer": "/root/review_three_it",
               "scope": "Batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
             }
+          },
+          {
+            "id": "catalyst_logical_plan/metadata_resolution_origin_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::metadata_resolution_origin_contracts",
+            "conclusion": "Metadata resolution errors preserve original owned SQL text and complete start/stop/line origin under another current origin.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "f1ced42023d957c9f215bf16c2c7c8c222834252f408e719368501f863d946ec"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/logical_relation_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::logical_relation_source_contracts",
+            "conclusion": "LogicalRelation schema acquisition/retry, ExprId map, catalog/provider stats, newInstance/canonical/metadata caching/refresh and scoped query configuration; no file execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "f1ced42023d957c9f215bf16c2c7c8c222834252f408e719368501f863d946ec"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-CONF-SCOPE-logical_relation_source_contracts",
+                "kind": "cleanup_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace success-only manual shared SQLConf restoration with existing exception-safe cloned configuration or ConfScope RAII; retain all modes/errors. Save CTE also checks exact query and empty definitions.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/insert_hadoop_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::insert_hadoop_source_contracts",
+            "conclusion": "Hadoop insert declaration/copy/partition/order/redaction/dynamic policy cache and missing-host refusal under exception-safe configuration scope.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "f1ced42023d957c9f215bf16c2c7c8c222834252f408e719368501f863d946ec"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-CONF-SCOPE-insert_hadoop_source_contracts",
+                "kind": "cleanup_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace success-only manual shared SQLConf restoration with existing exception-safe cloned configuration or ConfScope RAII; retain all modes/errors. Save CTE also checks exact query and empty definitions.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/write_files_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::write_files_source_contracts",
+            "conclusion": "WriteFiles complete Product/output/order/diagnostics and typed rewrites, provider-not-called, scoped display-limit configuration; no writing.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "f1ced42023d957c9f215bf16c2c7c8c222834252f408e719368501f863d946ec"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-CONF-SCOPE-write_files_source_contracts",
+                "kind": "cleanup_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace success-only manual shared SQLConf restoration with existing exception-safe cloned configuration or ConfScope RAII; retain all modes/errors. Save CTE also checks exact query and empty definitions.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/save_hive_description_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::save_hive_description_contracts",
+            "conclusion": "Save/Hive hidden/ordinary query roles, exact CTE, tags/clones, partition None/null/empty conversion, V1 metadata dispatch and backend refusal with scoped redaction.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "f1ced42023d957c9f215bf16c2c7c8c222834252f408e719368501f863d946ec"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-CONF-SCOPE-save_hive_description_contracts",
+                "kind": "cleanup_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Replace success-only manual shared SQLConf restoration with existing exception-safe cloned configuration or ConfScope RAII; retain all modes/errors. Save CTE also checks exact query and empty definitions.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
           }
         ],
-        "remaining": "106/111 groups statically reviewed; remaining 5 explicitly inventoried. Plan rewrites do not establish backend/data execution. No build/runtime validation.",
-        "fixture_reuse_recheck": "Managed owner/native workflow retained. Hive and SparkR scoped configuration use clones and existing RAII; no new environments/services.",
-        "previous_coverage_recheck": "Previous 95 scenario functions unchanged in this batch. Original review hashes retained; shared helpers/main registration unchanged."
+        "remaining": "All 111 invoked scenario groups statically reviewed. Metadata/description and rule-plan evidence remain distinct from native Task or backend execution; no build/runtime validation.",
+        "fixture_reuse_recheck": "Existing owner/engine workflow retained; configuration changes use exception-safe existing scopes, without new deployment/service.",
+        "previous_coverage_recheck": "Previous 106 scenario functions unchanged in this batch. Original review hashes retained; shared helpers/main registration unchanged."
       }
     },
     {
@@ -7908,13 +8008,128 @@
         "modules/query/catalyst/tests/normalize_floating_collections_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "6bdc7dbf24b703619bd44c8b0e93fefa1ddc1f1234891e2697d7157a54a087f0"
+        "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e01ffad85214199c4f3ccfabba8b186a8374e268",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_normalize_floating_collections/structural",
+            "location": "modules/query/catalyst/tests/normalize_floating_collections_test.cpp::structural",
+            "conclusion": "Real optimizer typed LIST/MAP lambdas, annotations, order/identity, no-op and idempotence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            },
+            "simplifications": [
+              {
+                "id": "IT-FLOAT-UNUSED-catalyst_normalize_floating_collections",
+                "state": "removed_static_reviewed",
+                "removed": "Unused anonymous structure(), double_bits(), double_from_bits() helpers.",
+                "retained_coverage": "All distinct inputs, native binding, ordered visits, source/Task/serialization/IEEE/error and lifetime checks retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_normalize_floating_collections/native_collections",
+            "location": "modules/query/catalyst/tests/normalize_floating_collections_test.cpp::native_collections",
+            "conclusion": "Native direct and serialized Project Task values versus independent SQL, FLOAT/DOUBLE canonical IEEE bits and unchanged MAP key payloads; empty/NULL values.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_collections/nested",
+            "location": "modules/query/catalyst/tests/normalize_floating_collections_test.cpp::nested",
+            "conclusion": "Nested LIST/MAP combinations versus fixed owned expected values including empty and NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_collections/generic_struct_source",
+            "location": "modules/query/catalyst/tests/normalize_floating_collections_test.cpp::generic_struct_source",
+            "conclusion": "Explicit controlled decomposition proof with native struct binder and source-shaped AST; not production repeated-evaluation qualification.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_collections/rejections_and_constructor_difference",
+            "location": "modules/query/catalyst/tests/normalize_floating_collections_test.cpp::rejections_and_constructor_difference",
+            "conclusion": "Unknown collection facts/generic STRUCT/fixed ARRAY refusal; constructor-all-children versus generic MAP-value-only difference.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_collections/evaluation_counts",
+            "location": "modules/query/catalyst/tests/normalize_floating_collections_test.cpp::evaluation_counts",
+            "conclusion": "Real volatile/fallible native LIST/MAP probe, exact once-per-row full results and first-error count, direct/serialized Task paths.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_collections/recovery",
+            "location": "modules/query/catalyst/tests/normalize_floating_collections_test.cpp::recovery",
+            "conclusion": "Producer engine/graph destruction before snapshot restoration, fixed zero/NULL output and dialect drift rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_collections_test.cpp": "b54fed627a15ba4d6e7868d8503fa605ef47aae69e978c131f3c3b721c750c37"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry static review complete; no compilation or runtime validation. Controlled planning proofs do not establish unqualified production capabilities.",
+        "fixture_reuse_recheck": "Existing managed owner/engine and producer/consumer boundaries retained; only unused or immediately overwritten construction removed."
       }
     },
     {
@@ -7934,13 +8149,86 @@
         "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "3bd7fa27711abca7928621443cf43b80a8c4021ec161b7b2e87eb6724b2c7c32"
+        "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "4264e11743ebf813cb7d002fdf29e3583739f201686aa359da851cd4bc57d222"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "e01ffad85214199c4f3ccfabba8b186a8374e268",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "4264e11743ebf813cb7d002fdf29e3583739f201686aa359da851cd4bc57d222"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_normalize_floating_constructors/constructor_contracts",
+            "location": "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp::constructor_contracts",
+            "conclusion": "Real native bindings and ordered struct/list/map constructor normalization, recursive annotations/NULL facts, Origin/tags and no-op boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "4264e11743ebf813cb7d002fdf29e3583739f201686aa359da851cd4bc57d222"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            },
+            "simplifications": [
+              {
+                "id": "IT-FLOAT-UNUSED-catalyst_normalize_floating_constructors",
+                "state": "removed_static_reviewed",
+                "removed": "Immediately overwritten initial native struct construction in each FLOAT/DOUBLE variant.",
+                "retained_coverage": "All distinct inputs, native binding, ordered visits, source/Task/serialization/IEEE/error and lifetime checks retained.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_normalize_floating_constructors/conditional_contracts",
+            "location": "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp::conditional_contracts",
+            "conclusion": "If/CaseWhen/Coalesce branch visitation and scalar-first behavior, actual Join and logical Window consumers; no Window backend evidence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "4264e11743ebf813cb7d002fdf29e3583739f201686aa359da851cd4bc57d222"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_constructors/native_values",
+            "location": "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp::native_values",
+            "conclusion": "Native direct and serialized Project Task results against independent SQL for FLOAT/DOUBLE, constructors/nesting/conditions/NULL, fixed DOUBLE IEEE bits.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "4264e11743ebf813cb7d002fdf29e3583739f201686aa359da851cd4bc57d222"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_normalize_floating_constructors/error_boundaries",
+            "location": "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp::error_boundaries",
+            "conclusion": "Native binder missing/invalid/wrong/throwing provider errors, unsupported generic STRUCT/fixed ARRAY and guarded cast evaluation/error paths.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/normalize_floating_constructors_test.cpp": "4264e11743ebf813cb7d002fdf29e3583739f201686aa359da851cd4bc57d222"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Isolated batch diff, configuration restoration and deletion context; unchanged scenarios statically audited by author."
+            }
+          }
+        ],
+        "remaining": "Full selected entry static review complete; no compilation or runtime validation. Controlled planning proofs do not establish unqualified production capabilities.",
+        "fixture_reuse_recheck": "Existing managed owner/engine and producer/consumer boundaries retained; only unused or immediately overwritten construction removed."
       }
     },
     {
@@ -19708,17 +19996,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Complete catalyst_logical_plan final 5 groups from metadata_resolution_origin_contracts through save_hive_description_contracts; then remaining pending entries.",
+      "Continue catalyst_normalize_floating_numbers and remaining pending entries; catalyst_logical_plan completed all111 groups.",
       "删除有证据的重复/闲置测试代码，保留独立语义与错误保障；保持入口/内部场景双计数。"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 279,
-    "partial": 1,
-    "static_reviewed": 83,
+    "pending": 277,
+    "partial": 0,
+    "static_reviewed": 86,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 510
+    "distinct_reviewed_scenarios": 526
   }
 }
