@@ -4452,3 +4452,9 @@ ANY/ALL 和 correlated window 测试。采用全部关联 delimiter key 分区�
 验证限本机正式 PG 入口、master 与双 Worker，不表示完整 518 组 E2E 重跑、任意条件求值需求或真实多机均通过。
 历史偶发提交超时仍归 [MASTER-E2E-SUBMIT-01](../design/master.md#e2e-submit-confirmation-20261214)，
 未因后续正常运行而宣布根治。当前无新增执行器、公共协议、依赖版本或恢复权威。
+
+发布整合验证：修复提交 `bac1cf2a1` 合入 main `726f00aa1` 后的候选为 `a46184c3c`。
+`runs/test-runner/20261214T143619Z-9e44b543` 完成 7 个 UT 入口（99 个用例）、4 个 IT 入口（6 个用例）及两个工程检查，均通过；
+44 组 E2E 中 43 组通过，349 个子用例中 348 个通过。
+唯一失败为上述 MASTER-E2E-SUBMIT-01 的提交确认超时，已追加同 Attempt 发布/丢失证据并保留现场。
+本次发布保留该已告知的未解决项，不将修复分支原 39/39 结果外推为整合候选全绿。

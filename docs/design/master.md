@@ -495,6 +495,13 @@ master 随后记录 `submit unreachable/timeout`，最终由测试结束取消�
 原始提交记录保留于 `runs/pg-resident-5uor0ou_/shared-cases/closed_grouping_broadcast_and_nested_loop_safety/policy-master-0/logs/query-history.log`。
 后续 `runs/test-runner/20261214T135519Z-bb59523c` 中原生聚合及分组集两组通过，未增加原超时；
 尚未定位该偶发提交超时的原因，正常重跑不能作为机制已根治的证据，本项继续保留 L2。
+发布整合候选 `a46184c3c`（合入 main `726f00aa1`）在
+`runs/test-runner/20261214T143619Z-9e44b543` 的
+`pg_native_query_aggregates/closed_grouping_source_safety` 再次复现相同提交确认症状：
+请求 `q-62fdb3b6f45f696cd7cf90e4983d4341-1` 的 Stage 1/Task 0/Attempt 0 已发布候选，
+约 105 ms 后 master 记录 `submit unreachable/timeout`，最终触发原 30 秒 CLI 限额。
+现场保留于 `runs/pg-resident-qxs2wukx/shared-cases/closed_grouping_source_safety/`。
+该次其余 43 组 E2E 通过；本次发布继续保留此未解决项，不将先前正常运行写成根治证据。
 下一步在原具名 case 隔离复现，按相同 Attempt 关联 Submit 接纳、传输 deadline、控制线程回执
 与后续状态通知；核对正常、提交未知和取消清理后才提出机制修复。不以增加超时或重复全量回归关闭。
 
