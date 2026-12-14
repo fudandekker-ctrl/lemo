@@ -39,8 +39,9 @@ template<class Aggregate> execution::aggregate::AggregateExecRequest aggregate_r
         aggregate.grouping_expressions(),aggregate.aggregate_expressions(),aggregate.aggregate_attributes(),aggregate.initial_input_buffer_offset(),
         aggregate.result_expressions(),aggregate.child()};
 }
-void validate_layout(const e::SparkPlan &node,d::LogicalOperator &native){
-    native.ResolveOperatorTypes();const auto output=node.output();
+void validate_layout(const e::SparkPlan &node,d::LogicalOperator &native, bool types_resolved = false){
+    if (!types_resolved) native.ResolveOperatorTypes();
+    const auto output=node.output();
     require(native.types.size()==output.size(),"Native Task region output width differs from its physical node");
     for(size_t i=0;i<output.size();++i)require(native.types[i].EqualsIncludingCollation(output[i]->data_type()),
         "Native Task region output type differs from its physical node");
@@ -209,6 +210,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument("Native Task region has unmet physical distribution or ordering requirements at " + node->node_name());
         require(node->children().size()==1,"Native unary region node must have one child");
         auto native=compile(node->children()[0]);
+        bool resolved_wrapper = false;
         if (const auto eval = c::CurrentAccess::get().cast<const e::python::EvalPythonExec>(node))
             native = compile_native_scalar_eval(connection, eval, std::move(native), allocate);
         else if (project && projects_merge_target_id(*project)) {
@@ -216,8 +218,13 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             const auto projection = allocate();
             native = compile_native_merge_target_id(connection, *project, std::move(native), window, projection);
         }
-        else if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
-        else if(filter)native=compile_native_filter(connection,*filter,std::move(native));
+        else if(project) {
+            native=compile_native_project(connection,*project,std::move(native),allocate(),true);
+            resolved_wrapper = true;
+        } else if(filter) {
+            native=compile_native_filter(connection,*filter,std::move(native),true);
+            resolved_wrapper = true;
+        }
         else if(full){const auto index=allocate();const auto aggregate=allocate();native=compile_native_full_outer_stage(connection,*full,std::move(native),index,aggregate);}
         else if(generate){
             const auto capture=allocate();const auto parameters=allocate();const auto series=allocate();const auto output=allocate();
@@ -258,7 +265,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
                 auto ordered=d::make_uniq<d::LogicalOrder>(std::move(orders));ordered->children.push_back(std::move(native));native=std::move(ordered);
             }
         }
-        validate_layout(*node,*native);return native;
+        validate_layout(*node,*native,resolved_wrapper);return native;
     };
     auto result=compile(root);
     const auto has_dependent=[](const auto &self,const d::LogicalOperator &node)->bool {

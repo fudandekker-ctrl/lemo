@@ -103,3 +103,75 @@ TEST(PhysicalCore, RegionSelectionNativeEvaluationProofRequiresUniqueSharedDomai
     EXPECT_THROW(pc::plan_execution_regions(graph,evidence),p::EvaluationBoundaryUnavailable);
 }
 }
+
+namespace {
+lemo::ExecutionPlan validation_region_fixture() {
+    using namespace lemo;
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    NativeTaskFragment leaf;
+    leaf.format_version=2;leaf.engine_version="v2.0.0";leaf.build_id=native_fragment_build_id;
+    leaf.payload="opaque validation fixture; never executed";
+    leaf.sources={{1,"input",schema}};leaf.output_schema=schema;
+    leaf.partitioning.scope=NativePartitionScope::RowLocal;
+    NativeTaskRegion region;
+    region.nodes={{11,leaf,{{1,0,7}}},{12,leaf,{{1,1,0}}}};
+    region.outputs={{0,2}};
+    auto computation=make_native_region_base(region,{{7,"input",schema}});
+    PlanStage stage;stage.id=0;stage.native_fragment=computation->fragment();stage.checked_computations={computation};
+    for (uint32_t i=0;i<8;++i) {
+        PlanTask task;task.id=i;
+        PlanInput input;input.uri="file:///validation-fixture/not-read.parquet";
+        task.inputs={input};task.input_ports={{7,{0},PartitionReadKind::Source,0}};
+        task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        stage.tasks.push_back(std::move(task));
+    }
+    ExecutionPlan plan;plan.partition_count=8;plan.result_stage=0;plan.stages.push_back(std::move(stage));
+    return plan;
+}
+TEST(PhysicalCore, RegionEvidenceRetainsPerTaskChecksAndUsedVariantIdentity) {
+    using namespace lemo;
+    const auto plan=validation_region_fixture();
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    EXPECT_EQ(validate_plan_reusing(plan,{},proof,reuse),std::vector<uint32_t>({0}));
+    ASSERT_TRUE(proof);
+    for (unsigned mutation=0;mutation<3;++mutation) {
+        auto bad=plan;
+        auto &task=bad.stages[0].tasks.back();
+        if(mutation==0)task.input_ports[0].port=99;
+        if(mutation==1)task.input_ports[0].read_group=1;
+        if(mutation==2)task.output_ports.clear();
+        std::shared_ptr<const ExecutionPlanValidation> rejected;
+        EXPECT_THROW(validate_plan_reusing(bad,proof,rejected,reuse),std::invalid_argument);
+    }
+    std::shared_ptr<const ExecutionPlanValidation> repeated;
+    EXPECT_NO_THROW(validate_plan_reusing(plan,proof,repeated,reuse));
+    EXPECT_EQ(reuse.checked_stages,0u);
+    auto variants=plan;
+    auto region=*plan.stages[0].checked_computations[0]->region();
+    region.nodes.back().identity=99;
+    auto other=make_native_region_base(region,{{7,"input",plan.stages[0].native_fragment->output_schema}});
+    variants.stages[0].native_variants.push_back(other->fragment());
+    variants.stages[0].checked_computations.push_back(other);
+    std::shared_ptr<const ExecutionPlanValidation> checked;
+    // An unused variant does not establish output aliases. Once consumed it
+    // must not change the computation owning the Stage's output port.
+    EXPECT_NO_THROW(validate_plan_reusing(variants,{},checked,reuse));
+    variants.stages[0].tasks.back().native_variant=1;
+    EXPECT_THROW(validate_plan_reusing(variants,{},checked,reuse),std::invalid_argument);
+    auto mixed=plan;
+    region=*plan.stages[0].checked_computations[0]->region();
+    region.nodes.front().fragment.payload+=" alternate computation";
+    auto alternate=make_native_region_base(region,{{7,"input",plan.stages[0].native_fragment->output_schema}});
+    mixed.stages[0].native_variants.push_back(alternate->fragment());
+    mixed.stages[0].checked_computations.push_back(alternate);
+    for (uint32_t first : {0u,1u}) {
+        for(size_t i=0;i<mixed.stages[0].tasks.size();++i)mixed.stages[0].tasks[i].native_variant=uint32_t((i+first)%2);
+        EXPECT_NO_THROW(validate_plan_reusing(mixed,{},checked,reuse));
+        EXPECT_NO_THROW(validate_plan_reusing(mixed,checked,repeated,reuse));
+        EXPECT_EQ(reuse.checked_stages,0u);
+    }
+    auto empty=plan;empty.stages[0].tasks.clear();
+    EXPECT_THROW(validate_plan_reusing(empty,{},checked,reuse),std::invalid_argument);
+}
+}

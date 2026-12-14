@@ -1,4 +1,5 @@
 #include "lemo/plan/capacity.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/plan/plan.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "validation_view.hpp"
@@ -2162,8 +2163,15 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     if(previous)for(const auto &stage:previous->stages)for(const auto &node:stage.second->nodes)
         collision|=(node.id!=stage.first && originals.count(node.id)) || node.id>UINT32_MAX-10000;
     if(collision)previous=nullptr;
-    auto checked=build_validation_evidence(plan,previous);
-    validation_detail::GraphView graph(plan);populate_validation_view(graph,*checked,&plan);
+    auto checked = [&] {
+        StartupTrace timing("master", "plan_validation.evidence");
+        return build_validation_evidence(plan,previous);
+    }();
+    validation_detail::GraphView graph(plan);
+    {
+        StartupTrace timing("master", "plan_validation.view");
+        populate_validation_view(graph,*checked,&plan);
+    }
     validation_detail::GraphView old_graph(previous?previous->header:plan);
     if(previous)populate_validation_view(old_graph,*previous);
     std::map<uint32_t,const NodeView *> old_nodes;
@@ -2191,8 +2199,15 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
                 "Shuffle read groups differ from computation/input domains");
         }
     }
-    const auto proof_order=validate_typed_impl(graph,reused,selected_range_actions(plan));std::vector<uint32_t> order;
-    validate_general_range_inputs(plan,*checked,reused);
+    const auto proof_order = [&] {
+        StartupTrace timing("master", "plan_validation.semantic");
+        return validate_typed_impl(graph,reused,selected_range_actions(plan));
+    }();
+    std::vector<uint32_t> order;
+    {
+        StartupTrace timing("master", "plan_validation.range");
+        validate_general_range_inputs(plan,*checked,reused);
+    }
     for(auto id:proof_order)if(originals.count(id))order.push_back(id);
     require(order.size()==plan.stages.size(),"region proof lost a Stage");
     reuse={reused.size(),graph.stages.size()-reused.size()};result=std::move(checked);return order;

@@ -1,4 +1,6 @@
 #include "gtest_runner.hpp"
+#include "lemo/spark_task/unary.hpp"
+#include <duckdb/planner/operator/logical_empty_result.hpp>
 #include "lemo/spark_task/region.hpp"
 #include "lemo/spark_task/empty_relation.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -101,6 +103,68 @@ TEST(TaskRegionContract, ExternalAndAllocatedNativeIndicesShareOneCollisionDomai
         auto repeated = f.options(); repeated.allocate_index = [] { return d::TableIndex(18000); };
         refuses([&] { lemo::compile_native_task_region(f.connection, f.boundary, {allocated}, repeated); }, "allocator returned a colliding index");
         EXPECT_NO_THROW(lemo::compile_native_task_region(f.connection, f.boundary, {allocated}, f.options()));
+    });
+}
+}
+
+namespace {
+class CountingEmpty final : public d::LogicalEmptyResult {
+public:
+    explicit CountingEmpty(size_t &resolutions)
+        : d::LogicalEmptyResult({d::LogicalType::BIGINT, d::LogicalType::VARCHAR},
+              {{d::TableIndex(17000), d::ProjectionIndex(0)}, {d::TableIndex(17000), d::ProjectionIndex(1)}}),
+          resolutions_(resolutions) {}
+protected:
+    void ResolveTypes() override { ++resolutions_; d::LogicalEmptyResult::ResolveTypes(); }
+private:
+    size_t &resolutions_;
+};
+TEST(TaskRegionContract, ProjectFilterDepthDoesNotRepeatResolvedInputTypeDerivation) {
+    e::PlanningHeapHost heap;
+    heap.invoke([](c::PlanningOwnerAccess &access) {
+        RegionFixture f(access);
+        for (bool incremental : {false, true}) {
+            for (size_t depth : {size_t(1), size_t(32), size_t(128)}) {
+                auto root = f.boundary;
+                auto condition = c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(true));
+                size_t resolutions = 0;
+                d::unique_ptr<d::LogicalOperator> native = d::make_uniq<CountingEmpty>(resolutions);
+                native->ResolveOperatorTypes();
+                for (size_t i = 0; i < depth; ++i) {
+                    auto filter = c::NodeFactory<e::FilterExec>::make(access, condition, root);
+                    native = lemo::compile_native_filter(f.connection, *filter, std::move(native), incremental);
+                    auto project = c::NodeFactory<e::ProjectExec>::make(access,
+                        e::ProjectExec::NamedList{f.columns[0], f.columns[1]}, filter);
+                    native = lemo::compile_native_project(f.connection, *project, std::move(native),
+                        d::TableIndex(18000 + i), incremental);
+                    root = project;
+                }
+                // Adding unchanged wrappers must not revisit their resolved input.
+                if (incremental) EXPECT_LE(resolutions, size_t(3)) << "depth=" << depth;
+                else EXPECT_GE(resolutions, depth);
+                RecordProperty(std::string("input_type_visits_") + (incremental ? "incremental_" : "recursive_") +
+                    std::to_string(depth), int(resolutions));
+                const auto types = native->types;
+                EXPECT_EQ(types, (d::vector<d::LogicalType>{d::LogicalType::BIGINT, d::LogicalType::VARCHAR}));
+                native->ResolveOperatorTypes();
+                EXPECT_EQ(native->types, types);
+            }
+        }
+        // Exercise the actual closed-region caller separately from deep native
+        // construction, whose cost contract must not depend on owner stack size.
+        auto condition = c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(true));
+        auto filter = c::NodeFactory<e::FilterExec>::make(access, condition, f.boundary);
+        auto project = c::NodeFactory<e::ProjectExec>::make(access,
+            e::ProjectExec::NamedList{f.columns[0], f.columns[1]}, filter);
+        size_t resolutions = 0;
+        lemo::NativeTaskInputBinding input{f.boundary,
+            [&](d::Connection &, const lemo::NativeTaskIndexAllocator &) {
+                return d::make_uniq<CountingEmpty>(resolutions);
+            }};
+        auto native = lemo::compile_native_task_region(f.connection, project, {input}, f.options());
+        EXPECT_LE(resolutions, size_t(3));
+        EXPECT_EQ(native->types, (d::vector<d::LogicalType>{d::LogicalType::BIGINT, d::LogicalType::VARCHAR}));
+
     });
 }
 }
