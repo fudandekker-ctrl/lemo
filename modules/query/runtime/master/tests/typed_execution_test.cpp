@@ -1099,6 +1099,7 @@ int main() {
                 bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"complete Narrow matching proof accepted missing/duplicate/foreign output");
             }
         }
+        { // Stop and join Worker services before removing their storage.
         DuckDBExecutor db((root/"fixture").string());
         const auto a=root/"a.parquet",b=root/"b.parquet",r=root/"r.parquet";
         db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(1,20),(NULL,30),(2,NULL)) t(k,v)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
@@ -1428,6 +1429,7 @@ int main() {
                 fs::is_regular_file(job/"result.parquet"),"typed query persisted a plan or lost its result");
         }
         diamond_execution(db,root,server,a,b);
+        }
         fs::remove_all(root);
         std::cout << "PASS native typed execution, missing output repair and shared diamond dependencies\n";
         return 0;
