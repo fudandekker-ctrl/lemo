@@ -11500,8 +11500,195 @@
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "76feaf710932415c7eba5bd431253b5bb2a8e0ac",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/unpivot_coercion_test.cpp": "d36701b4fe6f7f34e6be094e3b48a1eb366985f767a1a836eb308d8c8b645188"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_unpivot_coercion/numeric-alias",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/fixed-point",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/missing-finder",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/invalid-cast",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/deferred-evaluation",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/resolution-expand",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/partial-incompatible",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/finder-failure",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/ragged-values",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/tuple-common",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/schema-identity",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/sqlnull",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/unknown-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/list-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/array-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/map-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/native-batch",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/analyzed-scope",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          }
+        ],
+        "remaining": "Static only; no runtime proof. Bad-string evaluation retains generic exception assertion. Aggregated run is not independently selectable per internal scenario. Native Fetch internals not inspected; exhaustion check occurs after input consumption."
       }
     },
     {
@@ -22422,10 +22609,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 255,
+    "pending": 254,
     "partial": 0,
-    "static_reviewed": 108,
+    "static_reviewed": 109,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 634
+    "distinct_reviewed_scenarios": 652
   }
 }
