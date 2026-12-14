@@ -9350,8 +9350,65 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "31e5be670",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/project_test.cpp": "271694452a3f07d2e23ab155649ee54adc1148da715edd5e56a5177d6d4ffc29"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_project/project_contracts",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::project_contracts",
+            "conclusion": "Output identity/bounds, canonical metadata/reorder, hidden output clone, distinct/stats, generator and subquery scope, native constraints retry/disable.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/prepared_project_and_relation_alias_contracts",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::prepared_project_and_relation_alias_contracts",
+            "conclusion": "Invalid preparation, qualifiers/Origin/nullability, clone tags/schema independence, canonical cache, empty projection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/alias_ordering",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::alias_ordering",
+            "conclusion": "Alias candidate priority/caps, direction/NULL policy, prefix, equivalences/lazy Cartesian, Empty2Null proof and child invalidation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/alias_sequence_survives_source_collection",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::alias_sequence_survives_source_collection",
+            "conclusion": "Root survives owner collection; original Probe reclaimed; exact alias identities/order; root reset/collect.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/empty_to_null_native",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::empty_to_null_native",
+            "conclusion": "Empty/ASCII/Unicode/NULL values, wrong type, native ordering counterexample; all seven volatile rows now checked against independent alternating typed NULL/value, calls=7.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          }
+        ],
+        "remaining": "Static audit only; no build/runtime proof or complete SQL/Task execution. Internal variants aggregate within functions/registered cases; some schema/shape assertions are partial and diagnostic helpers do not always assert concrete exception types. Upstream internals not inspected. Outer source hash preserves historical fixture-reuse snapshot; correctness hash records current source."
       }
     },
     {
@@ -9376,8 +9433,65 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "31e5be670",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/propagate_empty_relation_test.cpp": "3a2da057d4214d35ca4f453e6be666cd2659c0f8a27d4c6b23b411f2cc14485a"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_propagate_empty/union_cases",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::union_cases",
+            "conclusion": "Empty union branches, identity alias restoration, positional reduction, optional disabled and streaming.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/join_cases",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::join_cases",
+            "conclusion": "Seven join kinds across 28 input emptiness combinations; typed NULL projections and empty exact outputs. FALSE left/right outer now check correct child, complete width, field position, ExprId and INTEGER NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/join_cases/guards",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::join_cases",
+            "conclusion": "Unconditional semi/anti, proof source, protected bypass, NULL-vs-FALSE, streaming and missing/incompatible factory.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/unary_and_root",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::unary_and_root",
+            "conclusion": "Unary empty propagation, scalar aggregate/Tail retain, user repartition/root traversal, automatic/explicit partitions, streaming guards.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/retained_cast_executor",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::retained_cast_executor",
+            "conclusion": "Retained native factory across GC/owner frames rewrites outer join and evaluates NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          }
+        ],
+        "remaining": "Static audit only; no build/runtime proof or complete SQL/Task execution. Internal variants aggregate within functions/registered cases; some schema/shape assertions are partial and diagnostic helpers do not always assert concrete exception types. Upstream internals not inspected. Outer source hash preserves historical fixture-reuse snapshot; correctness hash records current source."
       }
     },
     {
@@ -9770,8 +9884,55 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "31e5be670",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/replace_null_predicate_test.cpp": "44e499456d69da0b9d99ec1da36d66dfc180687efb1cb4d3d40a3175d04e4a71"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_replace_null_predicate/native_qualification",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::native_qualification",
+            "conclusion": "Native IN/INSET error classification, independent SQL NULL probe, safe TRUE-acceptance matrix, row conversion errors and empty/legacy membership guards.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          },
+          {
+            "id": "catalyst_replace_null_predicate/structural_contracts",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::structural_contracts",
+            "conclusion": "Boolean search contexts vs NOT/Coalesce/subquery stopping, projection NULL, IF/CASE condition-only behavior, Join/warning/testing backstop.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          },
+          {
+            "id": "catalyst_replace_null_predicate/remaining_source_branches",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::remaining_source_branches",
+            "conclusion": "DML/action/lambda descriptor-only preservation; three-valued Exists and explicit legacy setting now use cloned scoped SQLConf for failure restoration.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          },
+          {
+            "id": "catalyst_replace_null_predicate/native_results_and_combinations",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::native_results_and_combinations",
+            "conclusion": "Five expressions x NULL/FALSE/TRUE acceptance; native EqualNullSafe directions; five-rule fixed point, optional exclusion and conversion error preserved.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          }
+        ],
+        "remaining": "Static audit only; no build/runtime proof or complete SQL/Task execution. Internal variants aggregate within functions/registered cases; some schema/shape assertions are partial and diagnostic helpers do not always assert concrete exception types. Upstream internals not inspected. Outer source hash preserves historical fixture-reuse snapshot; correctness hash records current source."
       }
     },
     {
@@ -10913,8 +11074,282 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "4be09b0bd8b44370fd17f953adf3fd64ed0d4298",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp": "c86ad11c64114a2625f3e8f362d385b327cf4662cf44d476c0c4b77573fc3d22"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_string_promotion_type_coercion/single-value-sql-oracle",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::oracle",
+            "conclusion": "All oracle callers are scalar SELECT without FROM: arithmetic, timestamp/date literals, decimal literals and comparisons. Require exactly one column and one row, copy value before next Fetch, then require exhaustion. SQL remains an independent native binder/execution path rather than reusing the rule output.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_oracle"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/arithmetic-two-sides",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "One application changes left string, next right; fixed point preserves tags/Alias identity and original tree; bound native result compares independent SQL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/interval-directions",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Add/Subtract/Multiply/Divide x both directions preserve interval operands; right-only string branch retains left input.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/combined-implicit",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Later real ImplicitTypeCasts consumes preparation; DOUBLE operands execute to independent 4.5.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/wrapper-gates",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Unresolved children and analyzed plan skipped by wrapper.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/arithmetic-rejections",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::arithmetic_and_wrappers",
+            "conclusion": "Missing cast, invalid descriptor and bad text require diagnostic substrings; backend error concrete type not enforced.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/comparison-order",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Guard/body double common query followed by left/right casts; original children retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/no-common",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "None result queries once, performs no cast and retains node.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/changing-common",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Second missing result rejected with diagnostic and two calls.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/common-failures",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Guard and body injected native failures propagate diagnostic; body call count two.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/instant-provider",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Default custom instant cast refused; explicit query provider used with throwing finder proving bypass.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/instant-equalities",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "EqualTo/EqualNullSafe x both directions target TZ and execute true.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/ntz-equality",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "NTZ not instant special case and queries common once.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/typed-null",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "SQLNULL becomes typed literal rather than Cast and comparison executes NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/null-annotations",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Qualified VARCHAR annotations preserved in NULL literal; matching right child retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/nonliteral-null",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::comparison_mechanism",
+            "conclusion": "Bound nonliteral SQLNULL elimination rejected with diagnostic.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/source-eligibility",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Numeric/numeric and complex/string nonmatches retain identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/column-ordering",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Column VARCHAR/INTEGER ordering no common target; separate native SQL rejects. SQL error class remains unchecked.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/literal-targets",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Literal integer comparison targets INTEGER and decimal targets DECIMAL(6,2); independent SQL values compare results.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/same-string",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Same-type VARCHAR child identity preserved.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/date-instant",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Default custom cast rejected; explicit provider binds DATE/TZ and executes true; DATE/NTZ ineligible.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/legacy-policy",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Legacy datetime/string refusal scoped to eligible domain; other strings retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/bad-comparison",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Native bind/evaluate path rejects bad numeric text with input diagnostic; current assertion does not isolate the failing substage.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/collation-isolation",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::native_targets_and_lifetime",
+            "conclusion": "Separate DuckDB with nocase default is explicitly rejected; local owner lifetime prevents setting leakage.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/custom-cast",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::custom_cast_guard",
+            "conclusion": "Separate engine registers never_execute cast; default provider rejects before execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          },
+          {
+            "id": "catalyst_string_promotion_type_coercion/producer-lifetime",
+            "location": "modules/engine/duckdb/tests/string_promotion_type_coercion_test.cpp::producer_lifetime",
+            "conclusion": "Owner frame collection expires weak producer; retained native arithmetic descriptor executes on fresh engine to explicit DOUBLE 3.75; root reset/collect/close.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_string_completion"
+            }
+          }
+        ],
+        "remaining": "Static source audit complete, not runtime acceptance. Ordering SQL only checks HasError; rejection helper checks diagnostic but not concrete exception class. These evidence-strength limits remain. Single run aggregates internal groups. Upstream internals not inspected and no migration claim.",
+        "evidence": [
+          "modules/query/catalyst/src/analysis/string_promotion_type_coercion.cpp",
+          "modules/query/catalyst/src/analysis/type_coercion_rule.cpp",
+          "modules/query/native_planning/src/catalyst_binding/catalyst_type_coercion.cpp:523",
+          "modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp::evaluate_constant",
+          "modules/engine/tests/registration/main.cmake:514"
+        ]
       }
     },
     {
@@ -11445,8 +11880,220 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "79b8b0967",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/union_test.cpp": "0fd6cc4e1d053179c186986ed7b0b0b0f2405b9dd1a951fa2de3ee88a2be39ef"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_union/output-identity",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Variadic UnionBase, first output identity/name/metadata/qualifier, OR nullability and immutable input; no metadata/order/expressions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/lazy-eager",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Successful lazy output cached; explicit eager recomputes twice.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/duplicate-identities",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Resolution separate from duplicateResolved; per-child outputSet dedup and full process UUID considered.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/flags-clone",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "byName unresolved, clone flags/config/hash preserved, different flags unequal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/invalid-construction",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Missing child and invalid allowMissing/byName diagnostic rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/empty-unary",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Empty/unary descriptors unresolved; empty output/maxRows0; empty constraints rejected.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/width-type-collation",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Width/native type/collation mismatch unresolved; output rejects incompatible schema.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/unresolved-guard",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Unresolved child guard avoids failing output access.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/lazy-failure-retry",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Injected output failure does not publish partial schema; retry succeeds after flag reset.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/variadic-rewrite",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Traversal visits 3 branches plus root; child reorder adopts new first identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/zero-columns",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::structure_and_output",
+            "conclusion": "Two zero-column inputs resolved with empty output.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/bounds",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::bounds_stats_and_keys",
+            "conclusion": "Independent total35/perPartition11; unknown and int64 overflow short circuit later branches.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/statistics",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::bounds_stats_and_keys",
+            "conclusion": "Size-only300 excludes rows/column/runtime; arbitrary-precision byte sum; CBO known35 rows and first-success cache retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/distinct-empty",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::bounds_stats_and_keys",
+            "conclusion": "Union ALL drops child uniqueness; empty byte sum0.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/common-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Native-bound common predicate mapped to first identities, exact complete ExpressionSet expected.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/disjoint-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Different columns produce no common predicate.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/relaxed-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Single shared reference relaxes through OR; each branch conjunction grouped first; multiple columns relax independently.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/multi-reference",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Noncommon multicolumn predicate excluded from relaxation while common nonnull retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/disabled-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Disabled propagation avoids failing child output; local flags restored.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          },
+          {
+            "id": "catalyst_union/malformed-constraints",
+            "location": "modules/engine/duckdb/tests/union_test.cpp::constraints",
+            "conclusion": "Mismatched constraint output width rejected with owned diagnostic.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union"
+            }
+          }
+        ],
+        "evidence": [
+          "modules/query/catalyst/src/plans/logical/union.cpp",
+          "modules/query/catalyst/src/plans/logical/stats_estimation/union_estimation.cpp",
+          "modules/engine/tests/registration/main.cmake:716"
+        ],
+        "remaining": "Static audit only; no build/runtime proof. This entry checks logical descriptor/statistics/constraints with native comparison binding, not Union row execution. Rejection helper checks diagnostic substring, not concrete exception type. No production changes or upstream migration claim."
       }
     },
     {
@@ -11474,8 +12121,149 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "4757630e6",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/union_projection_test.cpp": "04eba57bd620ea78fd3f8908ac97bce45ffe15b6ad17b8a110a04401ec30e3f8"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_union_projection/branch-remapping",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Three branches preserve original sources; positional attribute mapping, first identities and alias metadata defaults on later branches; candidate limit kept, stale ordering proof cleared.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/alias-uniqueness",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "All three top Alias IDs distinct, duplicate resolved and rule fixed point.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/nested-alias",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Only top Alias identity reset; inner Alias ID retained while child maps to branch.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/zero-projection",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Empty projection preserves all three branches and empty output.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/resolution-flags",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "byName/allowMissing/lazyOutput flags preserved without extra resolved guard.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/nested-fixed-point",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Actual RuleExecutor pushes nested Projects and updates each outer reference to fresh branch-local inner alias.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/optional-disabled",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Disabled optional rule preserves legal original plan.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/nondeterminism",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Unstable projection not duplicated.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/pruning-empty-single",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Unaffected leaf/union and empty union preserved; one-child descriptor avoids output access.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/invalid-mapping",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Width mismatch and alien attribute diagnostic rejection match production invalid_argument/out_of_range paths.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/analyzer-guard",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Analyzer testing scope rejects forbidden transform method.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/native-execution",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::native_execution",
+            "conclusion": "Both original and rewritten expressions checked independently against fixed left/right,fallback,dummy values for every branch,column,row. Real DuckDB expression executor, not full Union execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/throwing-eligibility",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::native_execution",
+            "conclusion": "Deterministic throwing Cast remains eligible; tests descriptor rewrite only, does not execute bad Cast.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          }
+        ],
+        "evidence": [
+          "modules/query/catalyst/src/optimizer/push_projection_through_union.cpp",
+          "modules/engine/tests/registration/main.cmake:709"
+        ],
+        "remaining": "Static audit only; no build or runtime proof. NativeExecution checks expression batches, not full Union lowering or distributed execution. Rejection helper checks diagnostics, not concrete exception types. Upstream internals uninspected; no production mechanism changed."
       }
     },
     {
@@ -11500,8 +12288,195 @@
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "76feaf710932415c7eba5bd431253b5bb2a8e0ac",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/unpivot_coercion_test.cpp": "d36701b4fe6f7f34e6be094e3b48a1eb366985f767a1a836eb308d8c8b645188"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_unpivot_coercion/numeric-alias",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/fixed-point",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/missing-finder",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/invalid-cast",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/deferred-evaluation",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/resolution-expand",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/partial-incompatible",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/finder-failure",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/ragged-values",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/tuple-common",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/schema-identity",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/sqlnull",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/unknown-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/list-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/array-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/map-annotations",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/native-batch",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          },
+          {
+            "id": "catalyst_unpivot_coercion/analyzed-scope",
+            "location": "modules/engine/duckdb/tests/unpivot_coercion_test.cpp::run",
+            "conclusion": "Reviewed against UnpivotCoercion, Unpivot, CastSupport and native compiler; original assertions retained except duplicate missing-callback pair. Contract failures require logic_error diagnostics; injected runtime_error and ragged out_of_range checked. Fixed SQL input requires one row/two columns and exhaustion after evaluation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_unpivot"
+            }
+          }
+        ],
+        "remaining": "Static only; no runtime proof. Bad-string evaluation retains generic exception assertion. Aggregated run is not independently selectable per internal scenario. Native Fetch internals not inspected; exhaustion check occurs after input consumption."
       }
     },
     {
@@ -11522,13 +12497,120 @@
         "modules/engine/duckdb/tests/update_fields_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/update_fields_test.cpp": "b367ededaf45f30540635a722487cd12c603b603b50c230a27a0855121dd5b57"
+        "modules/engine/duckdb/tests/update_fields_test.cpp": "eb1c8eed657eb2e8728b48ae2f350ebbeecb7685ff803d1f5822b250f63c3c55"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "b5e886b44ead7f4d703583c7961b76295427a6e7",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/update_fields_test.cpp": "eb1c8eed657eb2e8728b48ae2f350ebbeecb7685ff803d1f5822b250f63c3c55"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_update_fields/source-shape",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "raw children/new expressions, metadata, unbound refusal",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/binding-nullability",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "resolved proof, cached If and nonnull constructor",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/ordered-operations",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "case sensitivity, replace/drop/append order and absent drop",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/invalid-operations",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "all-fields drop, scalar input and unevaluable operations diagnostics",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/rebind-clone",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "changed schema invalidates proof, rebind and clone",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/duplicate-empty-fields",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "duplicate replacement/drop and complete tuple values (9,9), empty-name positional schema",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/nested-path",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "bottom-up nested updates, absent annotations and unresolved extraction diagnostics",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/batch-null-values",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "three ordered rows retain complete fields and NULL container/fields",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/guarded-failure",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "NULL base skips bad cast; nonnull base conversion diagnostic",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          },
+          {
+            "id": "catalyst_update_fields/fresh-consumer",
+            "location": "modules/engine/duckdb/tests/update_fields_test.cpp::run",
+            "conclusion": "fresh native database evaluates complete independent STRUCT(1,2,3), exactly one row",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/complete_batch/review"
+            }
+          }
+        ],
+        "remaining": "No runtime verification. Current production UpdateFields::new_field_exprs/eval_expr and WithField/DropField source inspected; no upstream migration claimed."
       }
     },
     {
@@ -11553,8 +12635,262 @@
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "954af7db2",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/widen_set_operation_test.cpp": "abd7994f4527d7cd12f74120653296a662de64fc58d524073e9c495156c0ae40"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_widen_set_operation/union-mapping",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Only mismatching child Project; fresh named Alias, native bound Cast, parent identity/type/missing-input mapping.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/fixed-point",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Resolved plan identity retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/native-batch",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Complete three-row SMALLINT to BIGINT batch: -5, NULL, 8 independently asserted.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/except-distinct",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Except DISTINCT preserves parent mapping and ALL=false.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/except-all",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Except ALL preserves parent mapping and ALL=true.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/intersect-distinct",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Intersect DISTINCT preserves mapping and ALL=false.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/intersect-all",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Intersect ALL preserves mapping and ALL=true.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/nary-union",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Three children preserved, HUGEINT target and matching child unchanged.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/reference-all",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Mapping crosses unresolved ReferenceAllColumns fixture without unsafe references.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/resolution",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "RuleExecutor fixed point produces resolved parent.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/complex-schema",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Widened struct child BIGINT and cleared source root/nested metadata.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/setop-vs-unpivot",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Native ForceMax VARCHAR differs from Unpivot no-target policy.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/sql-type-oracles",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Two SQL binders compare return types only; not full set operation execution claims.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/null-default",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Top-level SQLNULL becomes INTEGER.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/null-retained",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Explicit can_contain_nulls retains SQLNULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/nested-null",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "LIST SQLNULL exchanges recursively to INTEGER.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/invalid-types",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Empty/incomplete input: invalid_argument with source-owned diagnostics.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/missing-service",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Resolved plan bypasses callbacks; unresolved widening requires finder logic_error.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/eligibility-gates",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "by-name, width mismatch, unresolved Pivot child and analyzed subtree remain unchanged.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/no-target",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "No target keeps raw plan without Cast provider.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/partial-target",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Missing second target retains attribute and unresolved result.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/query-before-cast",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "One query per position; all targets chosen before first cast.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/query-failure",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Second finder runtime_error propagates with diagnostic and zero casts.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/invalid-cast",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Unbound factory descriptor fails CastSupport logic_error with diagnostic.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          }
+        ],
+        "remaining": "Static only; no runtime proof or full set-operation row execution. Native SQL oracles deliberately compare type only. Grouped run remains a single registered entry. Upstream internals not inspected; no production mechanism changed.",
+        "evidence": [
+          "modules/query/catalyst/src/analysis/widen_set_operation_types.cpp",
+          "modules/query/catalyst/include/lemo/catalyst/analysis/cast_support.hpp",
+          "modules/engine/duckdb/src/semantic.cpp::find_native_set_operation_type",
+          "modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp::find_set_operation_type",
+          "modules/engine/tests/registration/main.cmake:286"
+        ]
       }
     },
     {
@@ -21638,8 +22974,65 @@
         "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp": "4a6de1f03e0376aa8c54f6364c7550e928d6fe142471e4aad58ca2f9c06ac967"
       },
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "scenarios": [
+          {
+            "id": "catalyst_remove_redundant_aliases/ordinary_and_metadata",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::ordinary_and_metadata",
+            "conclusion": "Same-name aliases removed; rename/calculation/metadata distinctions, immutable inputs, fixed point, tags, Aggregate/Window and SortOrder boundaries.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/sequential_join_union_and_subquery",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::sequential_join_union_and_subquery",
+            "conclusion": "Sequential Join avoids identity collision, Union first output protected, subquery public identity retained, held scalar subquery not traversed.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/subquery_reference_switch",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::subquery_reference_switch",
+            "conclusion": "Nested Exists protects references; disabled protection restores outer attrs and join condition mappings.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/original_rewrite_batch",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp::original_rewrite_batch",
+            "conclusion": "Real RewriteSubquery seven-rule order, excludedRules, services switch, EXISTS-to-Join and unassembled optimizer rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          },
+          {
+            "id": "catalyst_remove_redundant_aliases/retained_root_across_frames",
+            "location": "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp:234",
+            "conclusion": "Export root/collection preserves optimizer services and cleanup across owner frames; RAII database and scoped SQLConf.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_aliases"
+            }
+          }
+        ],
+        "baseline": "5072ddb37",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/remove_redundant_aliases_test.cpp": "4a6de1f03e0376aa8c54f6364c7550e928d6fe142471e4aad58ca2f9c06ac967"
+        },
+        "remaining": "Static audit only; no runtime proof. Registered IT includes direct rule shape checks and real optimizer/planner/native integration. No full SQL/data result execution claim. Some shape/output assertions are partial; internal variants aggregate within named TESTs. Upstream source not inspected."
       }
     },
     {
@@ -21660,8 +23053,55 @@
         "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp": "d1cb4999dbb8742310e4a9a80f94c8aad43a953d06cdea6cb3270c83665773e6"
       },
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "scenarios": [
+          {
+            "id": "catalyst_replace_cte_repartition/LoweringAndScope",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::lowering_and_scope",
+            "conclusion": "Shared definition, 16-way RoundRobin, fixed point, root subquery boundary, definition ordering, independent apply map and forward-reference rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          },
+          {
+            "id": "catalyst_replace_cte_repartition/SkipExistingAndRestoreIdentity",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::skip_existing_and_restore_identity",
+            "conclusion": "Three existing repartition variants, underSubquery, fresh ExprId restoration and duplicate output positions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          },
+          {
+            "id": "catalyst_replace_cte_repartition/OriginalBatchAndRealPlanning",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::original_batch_and_real_planning",
+            "conclusion": "Actual optimizer/planner/reuse handoff; required lowering remains with optional inline disabled, 8-way Exchange/origin, reuse switches and default inline.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          },
+          {
+            "id": "catalyst_replace_cte_repartition/NativeMaterializedSharing",
+            "location": "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp::native_materialized_sharing",
+            "conclusion": "Gather tag; optional reuse variants share producer, integer Union RR and DOUBLE Gather fallback, nested sharing, definition/filter conflicts rejected, post-failure retry now asserts two occurrences sharing one producer, different definition isolation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_cte_repartition"
+            }
+          }
+        ],
+        "baseline": "5072ddb37",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/replace_cte_ref_with_repartition_test.cpp": "f09568569601ee8b80d7df79363d435f5d4363721bf215df6b7f0bbfff3bf22f"
+        },
+        "remaining": "Static audit only; no runtime proof. Registered IT includes direct rule shape checks and real optimizer/planner/native integration. No full SQL/data result execution claim. Some shape/output assertions are partial; internal variants aggregate within named TESTs. Upstream source not inspected. Outer source_sha256 retains historical fixture-reuse review snapshot; current correctness-review hash identifies the modified source."
       }
     },
     {
@@ -22315,10 +23755,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 256,
+    "pending": 245,
     "partial": 0,
-    "static_reviewed": 107,
+    "static_reviewed": 118,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 624
+    "distinct_reviewed_scenarios": 758
   }
 }

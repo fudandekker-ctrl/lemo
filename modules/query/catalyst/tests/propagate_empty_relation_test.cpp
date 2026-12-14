@@ -130,8 +130,20 @@ void join_cases(const lemo::NativePlanningConnection &connection, lemo::Catalyst
         auto result = make<Executor>(factory)->execute(join);
         if (dynamic_cast<const FullOuter *>(&*type)) check(result == join, "source does not remove nonempty full outer false join");
         else if (dynamic_cast<const LeftAnti *>(&*type)) check(result == left, "source anti false join returns left");
-        else if (dynamic_cast<const LeftOuter *>(&*type) || dynamic_cast<const RightOuter *>(&*type))
-            check(dynamic_cast<const Project *>(&*result), "source outer false condition NULL projection");
+        else if (dynamic_cast<const LeftOuter *>(&*type) || dynamic_cast<const RightOuter *>(&*type)) {
+            const bool keep_left = bool(dynamic_cast<const LeftOuter *>(&*type));
+            auto projected = as<const Project>(result);
+            check(projected && projected->child() == (keep_left ? left : right) &&
+                projected->project_list().size() == 2 && projected->resolved() && projected->missing_input().empty(),
+                "false outer join preserves the correct surviving input and complete width");
+            check(projected->project_list()[keep_left ? 0 : 1] == (keep_left ? a : b),
+                "false outer join retains the surviving field in its original position");
+            auto nil = as<const Alias>(projected->project_list()[keep_left ? 1 : 0]);
+            auto native_null = nil ? as<const Cast>(nil->child()) : PlanningBorrow<const Cast>{};
+            check(native_null && native_null->data_type() == d::LogicalType::INTEGER &&
+                nil->expr_id() == (keep_left ? b : a)->expr_id() && compiler.evaluate_constant(native_null).IsNull(),
+                "false outer join fills the missing field with correctly positioned typed NULL and identity");
+        }
         else expect_empty(result, join->output());
     }
     auto left = relation(connection, a, true), right = relation(connection, b, true);
