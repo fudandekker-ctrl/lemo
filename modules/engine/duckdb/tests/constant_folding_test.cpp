@@ -247,7 +247,11 @@ void run() {
         auto fatal=planning_node<c::ConstantFolding>(fatal_evaluator);
         bool propagated = false;
         try { fatal->apply(project(planning_node<c::If>(p, expression, number(1)))); }
-        catch (const std::exception &) { propagated = true; }
+        catch (const lemo::Cancelled &) { propagated = failure_kind==0; }
+        catch (const std::bad_alloc &) { propagated = failure_kind==1; }
+        catch (const std::logic_error &error) {
+            propagated=failure_kind==2 && std::string(error.what())=="binding contract failure";
+        }
         check(propagated && !expression->get_tag_value(c::ConstantFolding::FAILED_TO_EVALUATE),
             "cancellation, OOM and binding errors propagate even inside conditional");
     }
