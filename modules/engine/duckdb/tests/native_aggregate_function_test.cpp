@@ -407,22 +407,23 @@ void run() {
     equal(execute(con,struct_first,"SELECT * FROM (VALUES (NULL::STRUCT(x INTEGER)),({'x': NULL}),({'x': 3})) t(v)"),query(con,"SELECT {'x': NULL}::STRUCT(x INTEGER)")->Collection().GetValue(0,0),"NULL struct differs from struct containing NULL");
     equal(execute(con,maximum,"SELECT * FROM (VALUES (0::INTEGER,2::INTEGER),(0,9),(1,3),(1,NULL)) t(part,v)",false,true),d::Value::INTEGER(9),"native partial state + combine_aggr + finalize pipeline");
     equal(execute(con,first_nonnull,"SELECT * FROM (VALUES (0::INTEGER,NULL::INTEGER),(0,2),(1,NULL),(1,2)) t(part,v)",false,true),d::Value::INTEGER(2),"all partials have same first valid value; no global ordering assertion");
-    equal(execute(con,count,values),query(con,"SELECT 3::BIGINT")->Collection().GetValue(0,0),"native Count ignores NULL values");
-    equal(execute(con,count_star,values),query(con,"SELECT 4::BIGINT")->Collection().GetValue(0,0),"native CountStar includes rows with NULL");
+    equal(execute(con,count,values),d::Value::BIGINT(3),"native Count ignores NULL values");
+    equal(execute(con,count_star,values),d::Value::BIGINT(4),"native CountStar includes rows with NULL");
     count_identity(count,count_star,maximum);
     equal(execute(con,count,"SELECT NULL::INTEGER v FROM range(3)"),d::Value::BIGINT(0),"verified argument Count sees three NULLs as zero");
     equal(execute(con,count_star,"SELECT NULL::INTEGER v FROM range(3)"),d::Value::BIGINT(3),"verified CountStar stays row count and is not source legacy Count(empty)");
 
-    equal(execute(con,count,"SELECT NULL::INTEGER v WHERE false"),count->default_result()->value(),"empty Count matches captured native default");
-    equal(execute(con,count_star,"SELECT NULL::INTEGER v WHERE false"),count_star->default_result()->value(),"empty CountStar is native zero");
+    equal(execute(con,count,"SELECT NULL::INTEGER v WHERE false"),d::Value::BIGINT(0),"empty Count matches captured native default");
+    equal(execute(con,count_star,"SELECT NULL::INTEGER v WHERE false"),d::Value::BIGINT(0),"empty CountStar is native zero");
+    equal(count_star->default_result()->value(),d::Value::BIGINT(0),"CountStar captured empty default is independently fixed zero");
     equal(execute(con,sum,values),query(con,"SELECT sum(v) FROM (VALUES (NULL::INTEGER),(2),(9),(3)) t(v)")->Collection().GetValue(0,0),"restored integer SUM preserves HUGEINT result");
     check(execute(con,sum,"SELECT NULL::INTEGER v").IsNull() && execute(con,sum,"SELECT NULL::INTEGER v WHERE false").IsNull(),"all-NULL and empty SUM stay NULL");
-    equal(execute(con,sum,values,true),query(con,"SELECT 14::HUGEINT")->Collection().GetValue(0,0),"SUM exported state roundtrip");
-    equal(execute(con,count,values,true),query(con,"SELECT 3::BIGINT")->Collection().GetValue(0,0),"Count exported state roundtrip");
+    equal(execute(con,sum,values,true),d::Value::HUGEINT(14),"SUM exported state roundtrip");
+    equal(execute(con,count,values,true),d::Value::BIGINT(3),"Count exported state roundtrip");
     const std::string parts="SELECT * FROM (VALUES (0::INTEGER,NULL::INTEGER),(0,2),(1,9),(1,3)) t(part,v)";
-    equal(execute(con,sum,parts,false,true),query(con,"SELECT 14::HUGEINT")->Collection().GetValue(0,0),"SUM partial/merge/finalize matches direct aggregate");
-    equal(execute(con,count,parts,false,true),query(con,"SELECT 3::BIGINT")->Collection().GetValue(0,0),"Count partial/merge/finalize preserves non-NULL row counts");
-    equal(execute(con,count_star,parts,false,true),query(con,"SELECT 4::BIGINT")->Collection().GetValue(0,0),"CountStar nullary template supports partial/merge");
+    equal(execute(con,sum,parts,false,true),d::Value::HUGEINT(14),"SUM partial/merge/finalize matches direct aggregate");
+    equal(execute(con,count,parts,false,true),d::Value::BIGINT(3),"Count partial/merge/finalize preserves non-NULL row counts");
+    equal(execute(con,count_star,parts,false,true),d::Value::BIGINT(4),"CountStar nullary template supports partial/merge");
     equal(execute(con,double_sum,"SELECT * FROM (VALUES (NULL::DOUBLE),(0.5),(1.25)) t(v)"),query(con,"SELECT sum(v) FROM (VALUES (NULL::DOUBLE),(0.5),(1.25)) t(v)")->Collection().GetValue(0,0),"floating SUM agrees for the same fixed input order");
     const std::string overflowing="SELECT * FROM (VALUES (60000000000000000000000000000000000000::DECIMAL(38,0)),(60000000000000000000000000000000000000::DECIMAL(38,0))) t(v)";
     rejects([&]{execute(con,decimal_sum,overflowing);},"Overflow in SUM of DECIMAL");
@@ -525,11 +526,13 @@ void run() {
     check(planning_cast<const c::Alias>(filter_prepared->aggregate_expressions().back())->child()==filtered_count,
         "group representative adaptation preserves complete aggregate FILTER subtree");
     auto filtered_result=execute_grouped(con,filter_prepared,"SELECT k COLLATE nocase AS k FROM (VALUES ('Z'::VARCHAR),('z')) t(k)");
-    check(filtered_result->RowCount()==1 && filtered_result->Collection().GetValue(1,0).GetValue<int64_t>()==0,
+    check(filtered_result->RowCount()==1 && filtered_result->Collection().GetValue(0,0).GetValue<std::string>()=="Z" &&
+        filtered_result->Collection().GetValue(1,0).GetValue<int64_t>()==0,
         "native filtered aggregate still evaluates its original predicate");
     { d::DuckDB other_database(nullptr); d::Connection other(other_database); query(other,"SET threads=1");
         auto restored=execute_grouped(other,prepared,"SELECT k COLLATE nocase AS k FROM (VALUES ('Z'::VARCHAR),('z')) t(k)");
-        check(restored->RowCount()==1 && restored->Collection().GetValue(0,0).GetValue<std::string>()=="Z",
+        check(restored->RowCount()==1 && restored->Collection().GetValue(0,0).GetValue<std::string>()=="Z" &&
+            restored->Collection().GetValue(1,0).GetValue<std::string>()=="Z" && restored->Collection().GetValue(2,0).GetValue<int64_t>()==2,
             "new engine instance restores prepared group key and original-value aggregate definitions"); }
     const auto default_key=attr("dk",d::LogicalType::VARCHAR);
     const auto default_input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{default_key});

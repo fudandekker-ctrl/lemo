@@ -202,6 +202,15 @@ std::vector<std::string> sql_values(Fixture &f, const std::string &expression, c
     for (size_t i = 0; i < result->RowCount(); ++i) values.push_back(result->Collection().GetValue(0, i).ToString());
     return values;
 }
+std::vector<std::string> sql_multi_values(Fixture &f,int kind,const Patterns &patterns,const Rows &rows) {
+    std::string body=kind<2?"true":"false";
+    for(const auto &pattern:patterns){
+        std::string term=pattern?"like_escape(v,"+quoted(*pattern)+",chr(92))":"NULL::BOOLEAN";
+        if(kind%2)term="NOT ("+term+")";
+        body="("+body+(kind<2?" AND ":" OR ")+term+")";
+    }
+    return sql_values(f,"CASE WHEN v IS NULL THEN NULL ELSE "+body+" END",rows);
+}
 struct Example { std::string pattern; Expr replacement; };
 void normal_source_branches_and_multi(Fixture &f) {
     auto input = attr("v", true, d::LogicalType::VARCHAR);
@@ -232,12 +241,14 @@ void normal_source_branches_and_multi(Fixture &f) {
             auto original = native_multi(f, kind, input, all);
             auto rewritten = source_multi_replacement(f, kind, input, {example.replacement}, remainder);
             check(c::CollapseProject::is_cheap(input), "source MultiLike child qualification is an actual attribute");
-            check(execute_branch(f, project(original, leaf), leaf, rows) ==
-                  execute_branch(f, project(rewritten, leaf), leaf, rows),
+            const auto expected_multi=sql_multi_values(f,kind,all,rows);
+            check(execute_branch(f, project(original, leaf), leaf, rows) == expected_multi &&
+                  execute_branch(f, project(rewritten, leaf), leaf, rows) == expected_multi,
                   "four source MultiLike quantifiers preserve residual NULL/escape patterns");
             auto no_remainder = source_multi_replacement(f, kind, input, {example.replacement}, {});
-            check(execute_branch(f, project(native_multi(f, kind, input, {example.pattern}), leaf), leaf, rows) ==
-                  execute_branch(f, project(no_remainder, leaf), leaf, rows),
+            const auto expected_singleton=sql_multi_values(f,kind,{example.pattern},rows);
+            check(execute_branch(f, project(native_multi(f, kind, input, {example.pattern}), leaf), leaf, rows) == expected_singleton &&
+                  execute_branch(f, project(no_remainder, leaf), leaf, rows) == expected_singleton,
                   "SPARK-39251 no-residual source branch preserves NULL and per-pattern NOT");
         }
     }
@@ -248,8 +259,9 @@ void normal_source_branches_and_multi(Fixture &f) {
         all.push_back(std::nullopt);
         auto original = native_multi(f, kind, input, all);
         auto rewritten = source_multi_replacement(f, kind, input, replacements, {std::nullopt});
-        check(execute_branch(f, project(original, leaf), leaf, rows) ==
-              execute_branch(f, project(rewritten, leaf), leaf, rows),
+        const auto expected=sql_multi_values(f,kind,all,rows);
+        check(execute_branch(f, project(original, leaf), leaf, rows) == expected &&
+              execute_branch(f, project(rewritten, leaf), leaf, rows) == expected,
               "source balanced multi-predicate reconstruction composes all normal branches");
     }
 }

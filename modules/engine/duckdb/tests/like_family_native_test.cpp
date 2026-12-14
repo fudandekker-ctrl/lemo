@@ -44,9 +44,8 @@ using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::Logi
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringPredicate rejection");}
 auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
@@ -293,7 +292,13 @@ void restoration() {
     {Fixture producer;frozen_like=lemo::bind_native_like(producer.connection,planning_node<c::Like>(a,literal(d::Value("%oo%"))));for(int k=0;k<4;++k)frozen_multi.push_back(lemo::bind_native_multi_like(producer.connection,multi(k,a,{"%oo%",std::nullopt})));}
     Fixture consumer;
     check(execute_branch(consumer,project(frozen_like,leaf),leaf,Rows{{"foo"}})==std::vector<std::string>{"true"},"Like cross-instance frozen Task restore");
-    for(const auto &m:frozen_multi){auto first=execute_branch(consumer,project(m,leaf),leaf,Rows{{"foo"},{d::Value(d::LogicalType::VARCHAR)}});auto second=execute_branch(consumer,project(m,leaf),leaf,Rows{{"foo"},{d::Value(d::LogicalType::VARCHAR)}});check(first==second,"MultiLike repeated cross-instance native rebind stable");}
+    const std::vector<std::string> expected_foo{"NULL","false","true","NULL"};
+    for(size_t kind=0;kind<frozen_multi.size();++kind){
+        const std::vector<std::string> expected{expected_foo[kind],"NULL"};
+        for(int pass=0;pass<2;++pass)
+            check(execute_branch(consumer,project(frozen_multi[kind],leaf),leaf,Rows{{"foo"},{d::Value(d::LogicalType::VARCHAR)}})==expected,
+                "each repeated cross-instance MultiLike restore matches fixed quantifier and NULL results");
+    }
     check(!consumer.connection.Query("SET default_collation='nocase'")->HasError(),"change default collation fixture");
     rejects([&]{lemo::restore_native_like(consumer.connection,*planning_cast<const c::Like>(frozen_like));},"");
     for(const auto &m:frozen_multi)rejects([&]{lemo::restore_native_multi_like(consumer.connection,*m);},"");
@@ -316,7 +321,7 @@ void evaluate_once(Fixture &f) {
         });
         check(replaced==1,"MultiLike single native input capture");
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER});input.SetChildCardinality(7);
-        f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);d::Vector output(d::LogicalType::BOOLEAN);executor.ExecuteExpression(input,output);for(d::idx_t i=0;i<7;++i)check(output.GetValue(i).IsNull()==bool(i%2),"volatile child NULL reaches MultiLike result");});
+        f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);d::Vector output(d::LogicalType::BOOLEAN);executor.ExecuteExpression(input,output);for(d::idx_t i=0;i<7;++i){const auto actual=output.GetValue(i);const bool expected=patterns.empty()?kind<2:kind%2==0;check(i%2?actual.IsNull():!actual.IsNull()&&actual.GetValue<bool>()==expected,"volatile child preserves fixed MultiLike truth values and NULL rows");}});
         check(calls==7,"MultiLike evaluates volatile child exactly once per input row including empty patterns");
     }
 }
