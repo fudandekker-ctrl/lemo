@@ -631,11 +631,13 @@ void native_execution_contract(const std::filesystem::path &directory) {
             }};
             DuckDBExecutor fused_executor(instance);
             std::string actual;
-            fused_executor.query(plan,[&](duckdb_data_chunk chunk){
+            const auto stats=fused_executor.query(plan,[&](duckdb_data_chunk chunk){
                 validate_chunk(chunk,result_schema);
-                actual=reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).ToString();return true;
+                auto &native=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+                require(native.size()==1,"fused aggregate emitted multiple rows in a chunk");
+                actual=native.GetValue(0,0).ToString();return true;
             });
-            require(actual=="7.00","fused arithmetic/CAST/SUM changed result or required temporary materialization");
+            require(stats.rows==1 && actual=="7.00","fused arithmetic/CAST/SUM changed result or cardinality");
         }
 }
 

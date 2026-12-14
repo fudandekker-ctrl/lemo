@@ -9120,7 +9120,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -10016,7 +10016,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -10086,7 +10086,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -10098,7 +10098,7 @@
         "baseline": "d672c816bf3375daed95d0ff1052432c9de4dcef",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12"
+          "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6"
         },
         "scenarios": [
           {
@@ -10330,9 +10330,60 @@
               "reviewer": "/root/review_three_it",
               "source_sha256": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12"
             }
+          },
+          {
+            "id": "worker_execution/temporal-cast",
+            "location": "modules/cluster/worker/tests/execution_native_contracts.cpp::native_execution_contract/temporal-cast",
+            "conclusion": "正常6000行转换按独立SQL完整bag核对；越界拒绝目前捕获任意std::exception，具体原因尚待固定DuckDB源码依据。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_scope_with_recorded_temporal_gap",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6"
+            },
+            "findings": [
+              {
+                "id": "IT-EXEC-TEMPORAL-CAST",
+                "kind": "assertion_gap",
+                "state": "confirmed_pending_evidence",
+                "fix": "正常6000行转换按独立SQL完整bag核对；越界拒绝目前捕获任意std::exception，具体原因尚待固定DuckDB源码依据。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_execution/semi-anti-residual",
+            "location": "modules/cluster/worker/tests/execution_native_contracts.cpp::native_execution_contract/semi-anti-residual",
+            "conclusion": "三模式×两种copies，两个source身份、重复文件输入及固定手工预期bag完整核对。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_scope_with_recorded_temporal_gap",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6"
+            }
+          },
+          {
+            "id": "worker_execution/fused-aggregate",
+            "location": "modules/cluster/worker/tests/execution_native_contracts.cpp::native_execution_contract/fused-aggregate",
+            "conclusion": "固定输入1,1,2,NULL加1求SUM预期7.00；新增chunk恰好一行与总行数恰好一行，保留schema检查。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_scope_with_recorded_temporal_gap",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6"
+            },
+            "findings": [
+              {
+                "id": "IT-EXEC-FUSED-AGGREGATE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "固定输入1,1,2,NULL加1求SUM预期7.00；新增chunk恰好一行与总行数恰好一行，保留schema检查。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
           }
         ],
-        "remaining": "temporal拒绝原因、semi/anti连接与最终融合聚合仍待核查；本入口保持partial。未编译或运行。"
+        "remaining": "源码场景已逐项静态核对；temporal越界拒绝断言仍待固定DuckDB版本错误原因/类型依据与修复，故入口保持partial。未编译或运行。"
       }
     },
     {
@@ -10360,7 +10411,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -10645,7 +10696,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -10954,7 +11005,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -11235,7 +11286,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e"
@@ -11886,7 +11937,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
@@ -11947,7 +11998,7 @@
         "modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp": "7b5ba44f9996a68d665010bec2785871c53ed63011f7f5d7eeb0ffafef74506a",
         "modules/cluster/worker/tests/execution_contract_test.cpp": "758e05fd33638ad1f93093030da24eb3ec74aa77f3a452ca5f9cc94b4a2ea0de",
         "modules/cluster/worker/tests/execution_input_contracts.cpp": "4d43ad559f4aa59f576223162304626946eeaeb9fca85e2b3710ac520271b608",
-        "modules/cluster/worker/tests/execution_native_contracts.cpp": "bdc00562316d25ae822e959a11d235581aad05c32fe4a39ee2f4039ea39e9e12",
+        "modules/cluster/worker/tests/execution_native_contracts.cpp": "1f8e7ea89d7318222a213a984b41b7eea67ed6590b93e2460128ab8375a426b6",
         "modules/cluster/worker/tests/execution_output_contracts.cpp": "ccc3eaf3c238a1f81863ad6467cbb7c3584aac480dfd10edb16dab390a020fe9",
         "modules/cluster/worker/tests/execution_shuffle_contracts.cpp": "01a2dfd2802aee81ecd60e506c9722080e2406470696144931ae00ca20c47cc6",
         "modules/cluster/worker/tests/result_store_contracts.cpp": "a0eca292d8fb569d4ca89cebac7f8c81098eecc2777f57cba5b66ac944d62a5e",
@@ -12631,6 +12682,6 @@
     "partial": 1,
     "static_reviewed": 15,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 74
+    "distinct_reviewed_scenarios": 77
   }
 }
