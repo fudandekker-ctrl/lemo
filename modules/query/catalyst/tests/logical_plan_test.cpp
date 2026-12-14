@@ -4307,7 +4307,10 @@ void object_group_description_contracts() {
         check(plan->as_code().find("group_field_26") != std::string::npos && plan->to_json().find("group_field_26") != std::string::npos, "group diagnostics do not truncate attributes");
         const auto replacement = make<c::AttributeReference>("new_group_obj", d::LogicalType::INTEGER, true);
         const auto rewritten = plan->map_expressions([&](const Expr &expression) { return expression == output ? Expr(replacement) : expression; });
-        check(rewritten->output() == Attrs{replacement}, "group expression rewrite preserves grouping/order widths");
+        auto expected_expressions = plan->expressions().to_vector();
+        expected_expressions.back() = replacement;
+        check(rewritten->output() == Attrs{replacement} && rewritten->expressions().to_vector() == expected_expressions,
+            "group expression rewrite preserves every grouping/data/order slot and replaces only output");
     }
     const auto swapped_group = make<c::MapGroups>(group_function, left_fields[0], left_fields[1], Attrs{left_fields[0]}, left_fields, c::SortOrder::Ordering{left_order}, output, left);
     check(!group->fast_equals(*swapped_group), "same flattened expression kinds do not collapse distinct grouping/data sequence boundaries");
@@ -4380,37 +4383,42 @@ void r_object_description_contracts() {
         const auto replacement = make<c::AttributeReference>("r_rewritten", d::LogicalType::INTEGER, true);
         const auto target = (plan == Ptr(map) || plan == Ptr(group)) ? object : arrow_output.back();
         const auto rewritten = plan->map_expressions([&](const Expr &expression) { return expression == target ? Expr(replacement) : expression; });
-        check(rewritten->output().back() == replacement, "R typed output rewriting preserves other schema and array fields");
+        auto expected_output = plan->output();
+        expected_output.back() = replacement;
+        check(same_attrs(rewritten->output(), expected_output), "R typed output rewriting preserves every unaffected output slot");
     }
     bool invalid_width = false; try { map->with_new_children({two}); } catch (const std::invalid_argument &) { invalid_width = true; }
     check(invalid_width && group->children().size() == 1 && group->child() == two, "only source R MapPartitions ObjectConsumer enforces one object field");
     const auto cls = make<DescriptionObjectClass>(false);
     const auto input_encoder = make<DescriptionEncoderPlan>(a, std::vector<c::NamedExpressionPtr>{a}, cls, input_schema);
     const auto output_encoder = make<DescriptionEncoderPlan>(object, serializers, cls, output_schema);
-    const auto conf = lemo::sql::internal::SQLConf::get();
+    const auto original_conf = lemo::sql::internal::SQLConf::get();
+    const auto conf = original_conf->clone();
     const std::string key = "spark.sql.execution.arrow.sparkr.enabled";
-    const auto previous = conf->get_conf_string(key);
-    conf->unset_conf(key); check(!conf->arrow_spark_r_enabled(), "SparkR Arrow LP selection defaults false");
-    const auto serialized_map = cast<const c::SerializeFromObject>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, output_encoder, two));
-    const auto selected_map = cast<const c::MapPartitionsInR>(serialized_map->child());
-    check(selected_map && cast<const c::DeserializeToObject>(selected_map->child())->child() == two && serialized_map->output() == arrow_output && !serialized_map->resolved(),
-        "R nonArrow companion composes deserializer, object mapping and serializer ASTs");
-    const auto serialized_group = cast<const c::SerializeFromObject>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, other, input_schema, Attrs{a}, Attrs{other}, two, output_encoder));
-    const auto selected_group = cast<const c::FlatMapGroupsInR>(serialized_group->child());
-    check(selected_group && cast<const c::UnresolvedDeserializer>(selected_group->key_deserializer())->input_attributes() == Attrs{a} &&
-        cast<const c::UnresolvedDeserializer>(selected_group->value_deserializer())->input_attributes() == Attrs{other}, "R nonArrow group factory binds key and value domains separately");
-    conf->set_conf_string(key, "true");
-    const auto selected_arrow = cast<const c::MapPartitionsInRWithArrow>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, {}, two));
-    const auto selected_arrow_group = cast<const c::FlatMapGroupsInRWithArrow>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, {}, input_schema, Attrs{a}, {}, two, {}));
-    check(selected_arrow && selected_arrow_group && selected_arrow->child() == two && selected_arrow_group->child() == two && selected_arrow->schema().fields == output_schema.fields &&
-        !selected_arrow_group->resolved() && cast<const c::UnresolvedDeserializer>(selected_arrow_group->key_deserializer())->input_attributes() == Attrs{a}, "R Arrow factories avoid unused value/output encoder AST and retain schema fields with fresh attribute IDs");
-    conf->set_conf_string(key, "false");
-    bool mismatched = false;
-    try { c::MapPartitionsInR::apply(access, function, packages, broadcasts, input_schema, input_encoder, output_encoder, two); } catch (const std::invalid_argument &) { mismatched = true; }
-    check(mismatched, "explicit native output Encoder AST must match source-created output schema");
-    bool invalid_boolean = false; try { conf->set_conf_string(key, "invalid"); } catch (const std::invalid_argument &) { invalid_boolean = true; }
-    check(invalid_boolean, "R Arrow LP configuration retains existing typed SQLConf validation");
-    if (previous) conf->set_conf_string(key, *previous); else conf->unset_conf(key);
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        conf->unset_conf(key); check(!conf->arrow_spark_r_enabled(), "SparkR Arrow LP selection defaults false");
+        const auto serialized_map = cast<const c::SerializeFromObject>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, output_encoder, two));
+        const auto selected_map = cast<const c::MapPartitionsInR>(serialized_map->child());
+        check(selected_map && cast<const c::DeserializeToObject>(selected_map->child())->child() == two && serialized_map->output() == arrow_output && !serialized_map->resolved(),
+            "R nonArrow companion composes deserializer, object mapping and serializer ASTs");
+        const auto serialized_group = cast<const c::SerializeFromObject>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, other, input_schema, Attrs{a}, Attrs{other}, two, output_encoder));
+        const auto selected_group = cast<const c::FlatMapGroupsInR>(serialized_group->child());
+        check(selected_group && cast<const c::UnresolvedDeserializer>(selected_group->key_deserializer())->input_attributes() == Attrs{a} &&
+            cast<const c::UnresolvedDeserializer>(selected_group->value_deserializer())->input_attributes() == Attrs{other}, "R nonArrow group factory binds key and value domains separately");
+        conf->set_conf_string(key, "true");
+        const auto selected_arrow = cast<const c::MapPartitionsInRWithArrow>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, {}, two));
+        const auto selected_arrow_group = cast<const c::FlatMapGroupsInRWithArrow>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, {}, input_schema, Attrs{a}, {}, two, {}));
+        check(selected_arrow && selected_arrow_group && selected_arrow->child() == two && selected_arrow_group->child() == two && selected_arrow->schema().fields == output_schema.fields &&
+            !selected_arrow_group->resolved() && cast<const c::UnresolvedDeserializer>(selected_arrow_group->key_deserializer())->input_attributes() == Attrs{a}, "R Arrow factories avoid unused value/output encoder AST and retain schema fields with fresh attribute IDs");
+        conf->set_conf_string(key, "false");
+        bool mismatched = false;
+        try { c::MapPartitionsInR::apply(access, function, packages, broadcasts, input_schema, input_encoder, output_encoder, two); } catch (const std::invalid_argument &) { mismatched = true; }
+        check(mismatched, "explicit native output Encoder AST must match source-created output schema");
+        bool invalid_boolean = false; try { conf->set_conf_string(key, "invalid"); } catch (const std::invalid_argument &) { invalid_boolean = true; }
+        check(invalid_boolean, "R Arrow LP configuration retains existing typed SQLConf validation");
+    });
+    check(lemo::sql::internal::SQLConf::get() == original_conf,
+        "R Arrow selection scope restores the original SQLConf identity");
 }
 
 class DescriptionProcedureCatalog final : public c::ProcedureCatalogDescription {
@@ -4489,8 +4497,9 @@ void procedure_description_contracts() {
     const auto full = make<c::Call>(procedure, many, false);
     check(full->as_code().find("call_arg_26") != std::string::npos && full->to_json().find("call_arg_26") != std::string::npos && full->expressions().size() == 27 &&
         full->simple_string(2).find("...") != std::string::npos, "CALL code/JSON preserve all arguments independently of bounded display");
-    const auto rewritten = cast<const c::Call>(call->map_expressions([&](const Expr &expr) { return expr == argument ? Expr(make<c::Literal>(d::Value::INTEGER(2))) : expr; }));
-    check(rewritten && rewritten->procedure() == procedure && rewritten->execute() && !rewritten->args()[0]->fast_equals(*argument), "CALL argument rewriting keeps procedure child and execute flag");
+    const auto replacement_argument = make<c::Literal>(d::Value::INTEGER(2));
+    const auto rewritten = cast<const c::Call>(call->map_expressions([&](const Expr &expr) { return expr == argument ? Expr(replacement_argument) : expr; }));
+    check(rewritten && rewritten->procedure() == procedure && rewritten->execute() && rewritten->args() == Exprs{replacement_argument}, "CALL argument rewriting keeps procedure child and execute flag");
 }
 
 class DescriptionRDDSession final : public lemo::execution::QueryExecutionSession {
@@ -5189,9 +5198,22 @@ void v2_column_description_contracts() {
     const auto alter = make<c::AlterColumns>(table, std::vector<c::PlanningBorrow<const c::AlterColumnSpec>>{spec});
     rejects([&] { alter->changes(); }, "default-column analysis provider is unavailable");
     const auto updates = alter->changes_with_analyzer(analyzer);
-    check(updates.size() == 5 && cast<const c::TableChange::UpdateColumnType>(updates[0]) && cast<const c::TableChange::UpdateColumnNullability>(updates[1]) &&
-        cast<const c::TableChange::UpdateColumnComment>(updates[2]) && cast<const c::TableChange::UpdateColumnPosition>(updates[3]) && cast<const c::TableChange::UpdateColumnDefaultValue>(updates[4])->new_default_value() == "42" &&
-        analyzer->calls().back() == "old|42|ALTER TABLE ALTER COLUMN" && analyzer->evaluations == 1, "ALTER COLUMNS emits type/nullability/comment/position/default in source order and only validates nonempty default SQL");
+    check(updates.size() == 5, "ALTER COLUMNS emits exactly five requested changes");
+    const auto type_change = cast<const c::TableChange::UpdateColumnType>(updates[0]);
+    const auto nullability_change = cast<const c::TableChange::UpdateColumnNullability>(updates[1]);
+    const auto comment_change = cast<const c::TableChange::UpdateColumnComment>(updates[2]);
+    const auto position_change = cast<const c::TableChange::UpdateColumnPosition>(updates[3]);
+    const auto default_change = cast<const c::TableChange::UpdateColumnDefaultValue>(updates[4]);
+    check(type_change && type_change->new_data_type() == c::AnnotatedType(d::LogicalType::INTEGER) &&
+        nullability_change && !nullability_change->nullable() && comment_change && comment_change->new_comment() == "updated comment" &&
+        position_change && position_change->position() == after->position() && default_change && default_change->new_default_value() == "42" &&
+        analyzer->calls().back() == "old|42|ALTER TABLE ALTER COLUMN" && analyzer->evaluations == 1,
+        "ALTER COLUMNS preserves every requested payload in source order and only validates nonempty default SQL");
+    for (const auto &update : updates) {
+        const auto column_change = cast<const c::TableChange::ColumnChange>(update);
+        check(column_change && column_change->field_names()->length() == 1 && column_change->field_names()->apply(0) == "old",
+            "every ALTER payload targets exactly the declared column path");
+    }
     const auto clear_default = make<c::AlterColumnSpec>(top_field, std::optional<c::AnnotatedType>{}, std::optional<bool>{}, std::optional<std::string>{}, c::PlanningBorrow<const c::FieldPosition>{}, std::optional<std::string>(""));
     const auto clear = make<c::AlterColumns>(table, std::vector<c::PlanningBorrow<const c::AlterColumnSpec>>{clear_default})->changes();
     check(clear.size() == 1 && cast<const c::TableChange::UpdateColumnDefaultValue>(clear[0])->new_default_value().empty(), "empty default removal bypasses unavailable SQL analysis");
