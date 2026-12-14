@@ -115,8 +115,35 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明性能收益",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "d061dd5a1e29e9c155fd77e6e56e610162f2a399",
+        "source_sha256": {
+          "modules/cluster/worker/tests/block_store_descriptors.cpp": "ce87b1e901315ad8af510cf1f6b7ec245f25cc48f1e9113ca3e2d4fc72d7356e"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "block_store_descriptors/sealed-disk-readability",
+            "location": "modules/cluster/worker/tests/block_store_descriptors.cpp::SealedBlocksRemainReadableUnderDescriptorPressure",
+            "conclusion": "128 soft descriptor ceiling and 2048 live sealed blocks with zero memory budget; every complete payload equals independent decimal index.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "block_store_descriptors/quota-release",
+            "location": "modules/cluster/worker/tests/block_store_descriptors.cpp::SealedBlocksRemainReadableUnderDescriptorPressure",
+            "conclusion": "Wait for store idle, release all blocks and require disk accounting zero; fixture directory removed on normal and exception exits.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Complete static entry review; no actual FD pressure executed. RLIMIT stays process-local and entry remains isolated."
       }
     },
     {
@@ -13580,17 +13607,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue pending entries; fixed scan runtime-pruning selected cases complete. Do not extrapolate to default executable cases.",
+      "Continue catalog_service and other pending entries; retain entry and internal-scene counts separately.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 342,
+    "pending": 341,
     "partial": 0,
-    "static_reviewed": 21,
+    "static_reviewed": 22,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 135
+    "distinct_reviewed_scenarios": 137
   }
 }
