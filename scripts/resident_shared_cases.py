@@ -1227,6 +1227,9 @@ SHARED_RESIDENT_READ_CASES = {
         'strict_null',
     }),
     'native-subqueries': frozenset({
+        'nested_exists_permission_granted',
+        'nested_scalar_permission_denied',
+        'nested_column_permission_revocation',
         'correlated_any_all',
         'correlated_empty_count',
         'correlated_max',

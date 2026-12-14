@@ -1937,7 +1937,7 @@ print(json.dumps(result))
             def execute_read_case(case_root, duckdb_cursor):
                 return run_native_subqueries(args=args, client=client, db=db, file=file, literal=literal, query=query, root=case_root)
             if args.shared_native_cases:
-                run_shared_resident_cases(execute_read_case)
+                run_shared_resident_cases(execute_read_case, check_state=shared_pg_state)
             else:
                 execute_read_case(root, db)
             return
