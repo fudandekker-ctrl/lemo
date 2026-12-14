@@ -3466,7 +3466,8 @@ void legacy_analysis_view_contracts() {
     check(captured->referred_temp_functions() == std::vector<std::string>({"a_function", "z_function"}) && captured->children().empty() && captured->query() == query,
         "later context set changes cannot mutate an analyzed view's function snapshot");
     const auto captured_again = cast<const command::AlterViewAsCommand>(captured->mark_as_analyzed(*context));
-    check(captured_again->referred_temp_functions().size() == 3 && captured->referred_temp_functions().size() == 2,
+    check(captured_again->referred_temp_functions() == std::vector<std::string>({"a_function", "later_function", "z_function"}) &&
+        captured->referred_temp_functions() == std::vector<std::string>({"a_function", "z_function"}),
         "repeated markAsAnalyzed copies the actually supplied current metadata rather than retaining stale or ambient state");
     const auto explicit_names = make<command::AlterViewAsCommand>(name, "sql", query, true, std::vector<std::string>{"dup", "dup", ""});
     const auto explicit_clone = cast<const command::AlterViewAsCommand>(explicit_names->clone());
@@ -3522,6 +3523,8 @@ void scripting_control_description_contracts() {
             error.parameters.at("sqlState") == "MIXED" && error.origin.line == 19 && std::string(error.what()).find("{LINE:19}") != std::string::npos,
             "duplicate trigger diagnostics retain source condition/SQLstate/parameter/line and do not mutate the set");
     }
+    check(shared_names->values() == std::set<std::string>{"MIXED"} && !triggers->sql_exception() && !triggers->not_found(),
+        "duplicate trigger rejection preserves the exact shared set and unrelated flags");
     triggers->add_unique_sql_exception(); triggers->add_unique_not_found();
     check(triggers->sql_exception() && triggers->not_found(), "trigger metadata permits both flags; parser/runtime combination checks are separate");
     try { triggers->add_unique_sql_exception(); throw std::runtime_error("duplicate SQLEXCEPTION accepted"); }
@@ -3529,6 +3532,8 @@ void scripting_control_description_contracts() {
     try { triggers->add_unique_not_found(); throw std::runtime_error("duplicate NOT FOUND accepted"); }
     catch (const c::SqlScriptingException &error) { check(error.parameters.at("condition") == "NOT FOUND", "duplicate NOT FOUND uses condition payload"); }
     rejects([&] { triggers->add_unique_condition(u8"é"); }, "Unicode ROOT uppercase");
+    check(shared_names->values() == std::set<std::string>{"MIXED"} && triggers->sql_exception() && triggers->not_found(),
+        "rejected special/Unicode triggers preserve the complete prior handler state");
     const auto statement = make<c::SingleStatement>(make<c::OneRowRelation>());
     const auto leave = make<c::LeaveStatement>("label");
     const auto empty_body = make<c::CompoundBody>(Children{}, std::optional<std::string>{"else"}, false);
@@ -3752,8 +3757,8 @@ void v2_partition_description_contracts() {
         show_table->output()[1]->name() == "tableName" && show_table->output()[2]->data_type() == duckdb::LogicalType::BOOLEAN &&
         !show_table->output()[3]->nullable() && show_table->expressions().size() == 5 && show_table->expressions()[0] == unresolved,
         "ShowTablePartition uses ShowTablesUtils default output after its spec Product expression");
-    check(add->if_not_exists() && add->parts().size() == 3 && add->parts()[0] == add->parts()[2] &&
-        drop->if_exists() && drop->purge() && drop->parts().size() == 2 && rename->from() == unresolved && rename->to() == resolved &&
+    check(add->if_not_exists() && add->parts() == Parts({unresolved, resolved, unresolved}) &&
+        drop->if_exists() && drop->purge() && drop->parts() == Parts({resolved, resolved}) && rename->from() == unresolved && rename->to() == resolved &&
         !add->allow_partial_partition_spec() && !drop->allow_partial_partition_spec() && !rename->allow_partial_partition_spec() &&
         !show_table->allow_partial_partition_spec() && truncate->allow_partial_partition_spec() && show->allow_partial_partition_spec(),
         "partition fields preserve repeated specs, flags and exactly the source partial-spec allowances");
@@ -3781,14 +3786,16 @@ void v2_partition_description_contracts() {
     const auto rewritten_add = cast<const c::AddPartitions>(add->map_expressions([&](const c::Expression::Ptr &expression) {
         return cast<const c::PartitionSpec>(expression) ? c::Expression::Ptr(resolved) : expression;
     }));
-    check(rewritten_add && rewritten_add->resolved() && rewritten_add->parts()[0] == resolved && rewritten_add->if_not_exists(),
+    check(rewritten_add && rewritten_add->resolved() && rewritten_add->parts() == Parts({resolved, resolved, resolved}) && rewritten_add->if_not_exists(),
         "partition expression rewrite changes resolution and retains declaration flags");
     const auto renamed_show = cast<const c::ShowTablePartition>(show_table->map_expressions([&](const c::Expression::Ptr &expression) {
         if (const auto attribute = cast<const c::Attribute>(expression)) return c::Expression::Ptr(attribute->with_name("renamed"));
         return c::Expression::Ptr(resolved);
     }));
-    check(renamed_show && renamed_show->resolved() && renamed_show->partition_spec() == resolved && renamed_show->output()[0]->name() == "renamed" &&
-        renamed_show->output()[0]->expr_id() == show_table->output()[0]->expr_id(), "spec and output expression slots rewrite in Product order");
+    Attrs expected_show_output;
+    for (const auto &attribute : show_table->output()) expected_show_output.push_back(attribute->with_name("renamed"));
+    check(renamed_show && renamed_show->resolved() && renamed_show->partition_spec() == resolved &&
+        same_attrs(renamed_show->output(), expected_show_output), "spec and every output expression slot rewrite in Product order");
     rejects([&] { add->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(duckdb::Value::INTEGER(1)); }); }, "must be PartitionSpec");
 }
 
@@ -4044,7 +4051,8 @@ void write_v2_description_contracts() {
         !node->fast_equals(*make<Write>(relation, writer, query, std::vector<c::PlanningBorrow<const c::connector::CustomMetric>>{second, first, first})), "writer identity and metric identity/order participate in Product equality");
     const auto unresolved = make<c::UnresolvedRelation>(std::vector<std::string>{"not_bound"});
     const auto replaced = cast<const Write>(node->with_new_children({unresolved}));
-    check(replaced && replaced->relation() == relation && replaced->batch_write() == writer && !replaced->resolved(), "query replacement propagates resolution and preserves other Product fields");
+    check(replaced && replaced->relation() == relation && replaced->batch_write() == writer && replaced->query() == unresolved &&
+        replaced->custom_metrics() == metrics && !replaced->resolved(), "query replacement propagates resolution and preserves other Product fields");
     const auto aliased = make<Write>(relation, writer, relation, metrics);
     const auto aliased_clone = cast<const Write>(aliased->clone());
     check(aliased_clone && aliased_clone->relation() != relation && aliased_clone->query() != relation &&
@@ -4067,7 +4075,7 @@ void python_group_diagnostic_contracts() {
     const auto other_child = make<TestLeaf>(802, groups, Attrs{}, c::Statistics(8, 1));
     const auto verify = [&](auto sample) {
         using Node = std::remove_const_t<std::remove_reference_t<decltype(*sample)>>;
-        const auto node = make<Node>(groups, function, output, child);
+        const auto node = sample;
         auto changed_groups = groups; changed_groups.back() = groups.back()->with_name("different_group");
         auto changed_output = output; changed_output.back() = output.back()->with_name("different_output");
         const auto code = node->as_code();
