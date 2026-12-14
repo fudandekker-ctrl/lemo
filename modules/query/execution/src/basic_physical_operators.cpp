@@ -91,8 +91,15 @@ SparkPlan::Ptr ProjectExec::copy_with_expressions(Expressions expressions) const
 bool ProjectExec::same_parameters(const SparkPlan &plan) const {
     const auto &other=static_cast<const ProjectExec &>(plan);
     if(alias_projection_options().candidate_limit!=other.alias_projection_options().candidate_limit ||
-        alias_projection_options().empty_to_null_ordering_compatible!=other.alias_projection_options().empty_to_null_ordering_compatible || project_list().size()!=other.project_list().size())return false;
-    for(size_t i=0;i<project_list().size();++i)if(!project_list()[i]->fast_equals(*other.project_list()[i]))return false;return true;
+        alias_projection_options().empty_to_null_ordering_compatible!=other.alias_projection_options().empty_to_null_ordering_compatible)return false;
+    // Each getter pins and copies the complete immutable list. Read each side
+    // once rather than materializing both lists again for every ordinal.
+    const auto projects = project_list();
+    const auto other_projects = other.project_list();
+    if (projects.size() != other_projects.size()) return false;
+    for (size_t i = 0; i < projects.size(); ++i)
+        if (!projects[i]->fast_equals(*other_projects[i])) return false;
+    return true;
 }
 size_t ProjectExec::parameter_hash() const {
     size_t hash=alias_projection_options().candidate_limit;hash=hash*31+alias_projection_options().empty_to_null_ordering_compatible;

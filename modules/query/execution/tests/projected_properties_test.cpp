@@ -1,4 +1,7 @@
 #include "gtest_runner.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/execution/alias_aware_output_expression.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
@@ -160,6 +163,44 @@ void canonical_host_services() {
     first.close(); second.close();
 }
 
+}
+
+TEST(SparkProjectedProperties, ProjectEqualityPreservesOrderedExpressionsAndOptions) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        NamedList projects;
+        c::LogicalPlan::Attributes output;
+        for (size_t i = 0; i < 64; ++i) {
+            auto attribute = attr(("column_" + std::to_string(i)).c_str());
+            projects.push_back(attribute); output.push_back(attribute);
+        }
+        auto child = make_node<Input>(make_node<c::UnknownPartitioning>(1));
+        auto left = make_node<e::ProjectExec>(projects, child);
+        auto equal = make_node<e::ProjectExec>(projects, child);
+        check(left != equal && left->fast_equals(*equal), "distinct wide Projects preserve ordered equality");
+        auto changed = projects;
+        changed.back() = attr("different");
+        check(!left->fast_equals(*make_node<e::ProjectExec>(changed, child)), "last ordinal mismatch remains visible");
+        changed = projects; std::swap(changed.front(), changed.back());
+        check(!left->fast_equals(*make_node<e::ProjectExec>(changed, child)), "expression ordering remains significant");
+        changed = projects; changed.pop_back();
+        check(!left->fast_equals(*make_node<e::ProjectExec>(changed, child)), "projection width remains significant");
+        c::AliasProjectionOptions options;
+        const auto defaults = options;
+        ++options.candidate_limit;
+        check(!left->fast_equals(*make_node<e::ProjectExec>(projects, child, options)), "physical alias candidate limit remains significant");
+        options = defaults;
+        options.empty_to_null_ordering_compatible = !options.empty_to_null_ordering_compatible;
+        check(!left->fast_equals(*make_node<e::ProjectExec>(projects, child, options)), "physical null ordering option remains significant");
+        auto logical_child = make_node<c::LocalRelation>(output);
+        auto logical = make_node<c::Project>(projects, logical_child);
+        check(logical->fast_equals(*make_node<c::Project>(projects, logical_child)), "wide logical Project equality");
+        changed = projects; std::swap(changed.front(), changed.back());
+        check(!logical->fast_equals(*make_node<c::Project>(changed, logical_child)), "logical expression ordering remains significant");
+        check(make_node<e::ProjectExec>(NamedList{}, child)->fast_equals(*make_node<e::ProjectExec>(NamedList{}, child)), "empty physical Projects remain equal");
+        check(make_node<c::Project>(NamedList{}, logical_child)->fast_equals(*make_node<c::Project>(NamedList{}, logical_child)), "empty logical Projects remain equal");
+    });
+    host.close();
 }
 
 TEST(SparkProjectedProperties, LimitsAndComposition) {
