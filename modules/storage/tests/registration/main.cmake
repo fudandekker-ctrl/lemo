@@ -288,6 +288,9 @@ macro(lemo_register_storage_tests_part_087)
       bigints_join bigints_group bigints_expression bigints_join_plan
       integers_join integers_group integers_expression integers_join_plan
       shortints_join shortints_group shortints_expression shortints_join_plan
+      times_join times_group times_expression times_join_plan
+      uuids_join uuids_group uuids_expression uuids_join_plan
+      uuids_group_keys_and_plan uuids_join_keys
       events_join events_group events_expression events_join_plan
       booleans_join booleans_group booleans_expression booleans_join_plan
       decimals9_join decimals9_group decimals9_expression decimals9_join_plan
@@ -295,15 +298,14 @@ macro(lemo_register_storage_tests_part_087)
       decimals38_join decimals38_group decimals38_expression decimals38_join_plan
       timestamps_join timestamps_group timestamps_expression timestamps_join_plan
       instants_join instants_group instants_expression instants_join_plan
-      strings_join strings_group strings_expression strings_join_plan
       blobs_join blobs_group blobs_expression blobs_join_plan
-      times_join times_group times_expression times_join_plan
-      uuids_join uuids_group uuids_expression uuids_join_plan
       reals_join reals_group reals_expression reals_join_plan
       doubles_join doubles_group doubles_expression doubles_join_plan
+      instants_group_keys_and_plan
+      strings_join strings_group strings_expression strings_join_plan
       day_timestamps_join day_timestamps_group day_timestamps_expression day_timestamps_join_plan
       day_instants_join day_instants_group day_instants_expression day_instants_join_plan
-      uuids_group_keys_and_plan instants_group_keys_and_plan day_instants_group_keys_and_plan uuids_join_keys
+      day_instants_group_keys_and_plan
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --partition-key-operations --master-scan "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_iceberg_partition_key_operations PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     add_test(NAME pg_iceberg_uuid_partition_hash_join COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_uuid_partition_hash_join --scenario uuid_partition_hash_join -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --uuid-partition-hash-join-only --master-scan "${LEMO_DUCKDB_EXTENSIONS}")
