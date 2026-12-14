@@ -536,6 +536,139 @@ class DurableRejectionBaseline(unittest.TestCase):
         self.assertTrue(item._lemo_case_failed)
 
 
+class IcebergCatalogSnapshot(unittest.TestCase):
+    def make_catalog(self, root, request):
+        with sqlite3.connect(root / 'catalog.db') as db:
+            for name in ('ice_reads', 'ice_read_transactions', 'ice_read_identity',
+                         'ice_tables', 'ice_commits'):
+                db.execute('CREATE TABLE ' + name + ' (unused)')
+            db.execute('CREATE TABLE ice_schema_clients (catalog TEXT,operation TEXT,request TEXT,note TEXT,payload BLOB,acknowledged INTEGER)')
+            db.execute('INSERT INTO ice_schema_clients VALUES (?,?,CAST(? AS TEXT),?,?,1)',
+                       ('local', 'schema-create', request, '分区键', b'\xff\x00'))
+            self.assertEqual(db.execute('SELECT typeof(request) FROM ice_schema_clients').fetchone(), ('text',))
+
+    def test_seed_probe_completion_precedes_fixed_catalog_baseline(self):
+        from iceberg_read_environment import settled_catalog_state, catalog_state
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_catalog(root, b'prepare\xff')
+            with sqlite3.connect(root / 'catalog.db') as db:
+                db.execute('CREATE TABLE ice_rewrite_probes (catalog,table_id,ns,name,base)')
+                db.execute("INSERT INTO ice_rewrite_probes VALUES ('local','id','dates','integers','head')")
+            pending = catalog_state(root)
+            def consume(_):
+                with sqlite3.connect(root / 'catalog.db') as db:
+                    db.execute('DELETE FROM ice_rewrite_probes')
+            health = Mock()
+            with patch('iceberg_read_environment.time.sleep', side_effect=consume) as wait:
+                ready = settled_catalog_state(root, health)
+            wait.assert_called_once()
+            self.assertEqual(health.call_count, 2)
+            self.assertEqual(ready, {**pending, 'ice_rewrite_probes': []})
+
+    def test_seed_ddl_acknowledgement_precedes_fixed_catalog_baseline(self):
+        from iceberg_read_environment import settled_catalog_state
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_catalog(root, b'prepare\xff')
+            with sqlite3.connect(root / 'catalog.db') as db:
+                db.execute('UPDATE ice_schema_clients SET acknowledged=0')
+            def acknowledge(_):
+                with sqlite3.connect(root / 'catalog.db') as db:
+                    db.execute('UPDATE ice_schema_clients SET acknowledged=1')
+            with patch('iceberg_read_environment.time.sleep', side_effect=acknowledge) as wait:
+                ready = settled_catalog_state(root, Mock())
+            wait.assert_called_once()
+            self.assertEqual(ready['ice_schema_clients'][0][-1], 1)
+
+    def test_seed_orphan_cleanup_precedes_fixed_catalog_baseline(self):
+        from iceberg_read_environment import settled_catalog_state
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_catalog(root, b'prepare\xff')
+            with sqlite3.connect(root / 'catalog.db') as db:
+                db.execute('CREATE TABLE ice_aborted_gc (catalog,path,attempts,done)')
+                db.execute("INSERT INTO ice_aborted_gc VALUES ('local','discarded',0,0)")
+            def collect(_):
+                with sqlite3.connect(root / 'catalog.db') as db:
+                    db.execute('UPDATE ice_aborted_gc SET attempts=1,done=1')
+            with patch('iceberg_read_environment.time.sleep', side_effect=collect) as wait:
+                ready = settled_catalog_state(root, Mock())
+            wait.assert_called_once()
+            self.assertEqual(ready['ice_aborted_gc'], [('local', 'discarded', 1, 1)])
+
+    def test_only_completed_owned_cleanup_receipts_exclude_discarded_objects(self):
+        from iceberg_read_environment import object_digests
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'head').write_bytes(b'fixed metadata')
+            state = {'ice_objects': [('local', 'discarded', 'op', 5, 'a' * 64, None)],
+                     'ice_tables': [('local', 'dates', 'events', 'id', 'head')],
+                     'ice_aborted_gc': [('local', 'discarded', 1, 1)]}
+            self.assertEqual(set(object_digests(state, lambda uri: root / uri)), {'head'})
+            for receipt in [('local', 'discarded', 1, 0), ('other', 'discarded', 1, 1)]:
+                with self.subTest(receipt=receipt):
+                    state['ice_aborted_gc'] = [receipt]
+                    with self.assertRaises(FileNotFoundError):
+                        object_digests(state, lambda uri: root / uri)
+
+    def test_live_objects_and_table_heads_remain_required_and_content_checked(self):
+        from iceberg_read_environment import object_digests
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'head').write_bytes(b'fixed metadata')
+            (root / 'data').write_bytes(b'original data')
+            state = {'ice_objects': [('local', 'data', 'op', 13, 'a' * 64, None)],
+                     'ice_tables': [('local', 'dates', 'events', 'id', 'head')],
+                     'ice_aborted_gc': []}
+            before = object_digests(state, lambda uri: root / uri)
+            (root / 'data').write_bytes(b'changed data')
+            self.assertNotEqual(object_digests(state, lambda uri: root / uri), before)
+            (root / 'head').unlink()
+            state['ice_aborted_gc'] = [('local', 'head', 1, 1)]
+            with self.assertRaises(FileNotFoundError):
+                object_digests(state, lambda uri: root / uri)
+
+    def test_stalled_seed_probe_rejects_shared_fixture_preparation(self):
+        from iceberg_read_environment import settled_catalog_state
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_catalog(root, b'prepare\xff')
+            with sqlite3.connect(root / 'catalog.db') as db:
+                db.execute('CREATE TABLE ice_rewrite_probes (catalog,table_id,ns,name,base)')
+                db.execute("INSERT INTO ice_rewrite_probes VALUES ('local','id','dates','integers','head')")
+            with patch('iceberg_read_environment.time.monotonic', side_effect=[0, 11]), \
+                 self.assertRaisesRegex(AssertionError, 'did not drain'):
+                settled_catalog_state(root, Mock())
+
+    def test_binary_text_snapshot_preserves_bytes_and_normal_text(self):
+        from iceberg_read_environment import catalog_state, validate_catalog_transition
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = b'prepare\x00\xff\x80\xc3('
+            self.make_catalog(root, request)
+            before = catalog_state(root)
+            row = before['ice_schema_clients'][0]
+            self.assertEqual(row[:2], ('local', 'schema-create'))
+            self.assertEqual(row[2].encode('utf-8', errors='surrogateescape'), request)
+            self.assertEqual(row[3:], ('分区键', b'\xff\x00', 1))
+            self.assertEqual(catalog_state(root), before)
+            validate_catalog_transition(before, catalog_state(root))
+
+    def test_binary_text_mutation_still_rejects_environment_reuse(self):
+        from iceberg_read_environment import catalog_state, validate_catalog_transition
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_catalog(root, b'prepare\x00\xff')
+            before = catalog_state(root)
+            with sqlite3.connect(root / 'catalog.db') as db:
+                db.execute('UPDATE ice_schema_clients SET request=CAST(? AS TEXT)', (b'prepare\x00\xfe',))
+            after = catalog_state(root)
+            self.assertNotEqual(before, after)
+            with self.assertRaisesRegex(AssertionError, 'ice_schema_clients'):
+                validate_catalog_transition(before, after)
+
+
 class SharedBaseline(unittest.TestCase):
     def test_unexpected_catalog_mutation_rejects_reuse_and_closes_case_session(self):
         with tempfile.TemporaryDirectory() as temporary:

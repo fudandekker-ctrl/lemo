@@ -15,10 +15,27 @@ NOOP_HISTORY = frozenset({'ice_operations', 'ice_unchanged_writes', 'ice_commit_
 def catalog_state(store):
     """One read-only SQLite transaction observes schema and all logical rows."""
     with sqlite3.connect((Path(store) / 'catalog.db').resolve().as_uri() + '?mode=ro', uri=True) as db:
+        # SQLite TEXT can contain serialized request bytes. Surrogate escapes
+        # preserve them losslessly while ordinary text stays str for the fences.
+        db.text_factory = lambda value: value.decode('utf-8', errors='surrogateescape')
         db.execute('BEGIN')
         names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         return {name: sorted(db.execute('SELECT * FROM "' + name.replace('"', '""') + '"').fetchall(), key=repr)
                 for name in names}
+
+
+def settled_catalog_state(store, health, timeout=10):
+    """Finish seed maintenance, DDL acknowledgements and orphan cleanup before the baseline."""
+    deadline = time.monotonic() + timeout
+    while True:
+        health()
+        state = catalog_state(store)
+        pending_ddl = any(not row[-1] for row in state.get('ice_schema_clients', ()))
+        pending_gc = any(not row[3] for row in state.get('ice_aborted_gc', ()))
+        if not state.get('ice_rewrite_probes') and not pending_ddl and not pending_gc:
+            return state
+        assert time.monotonic() < deadline, 'Seed maintenance, DDL acknowledgements or orphan cleanup did not drain'
+        time.sleep(.02)
 
 
 def validate_read_history(state):
@@ -85,7 +102,10 @@ def pg_objects(peer):
 
 def object_digests(state, object_path):
     # Negative byte counts reserve Attempt namespaces; they are not physical files.
-    paths = {r[1] for r in state['ice_objects'] if r[3] >= 0 and r[4] and len(r[4]) == 64}
+    # Completed cleanup receipts retain ownership records for discarded files.
+    retired = {(r[0], r[1]) for r in state.get('ice_aborted_gc', ()) if r[3] == 1}
+    paths = {r[1] for r in state['ice_objects'] if r[3] >= 0 and r[4] and len(r[4]) == 64
+             and (r[0], r[1]) not in retired}
     paths |= {r[4] for r in state['ice_tables']}
     return {uri: hashlib.sha256(object_path(uri).read_bytes()).hexdigest() for uri in sorted(paths)}
 
@@ -111,7 +131,7 @@ def shared_read_cases(root, store, new_client, prepare, execute, drain, health, 
     peer = new_client()
     try:
         objects = pg_objects(peer)
-        state = catalog_state(store)
+        state = settled_catalog_state(store, health)
         validate_read_history(state)
         files = object_digests(state, object_path)
     finally:
