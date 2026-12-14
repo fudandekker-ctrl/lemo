@@ -75,12 +75,16 @@ class RepositoryDownloads(unittest.TestCase):
                 downloads.archive(root, source.name, digest)
 
     def test_preparation_materializes_only_a_matching_pointer(self):
-        with tempfile.TemporaryDirectory() as temp, patch.object(downloads.subprocess, 'run') as smudge:
+        with tempfile.TemporaryDirectory() as temp, patch.object(downloads.subprocess, 'run') as smudge, \
+                patch.object(downloads, 'refresh_material_index'), \
+                patch.object(downloads.subprocess, 'check_output') as read_index:
             root = Path(temp).resolve()
             payload = b'fixed archive'
             source, digest = self.fixture(root, payload=payload)
             pointer = (f'version https://git-lfs.github.com/spec/v1\n'
                        f'oid sha256:{digest}\nsize {len(payload)}\n').encode()
+
+            read_index.return_value = pointer
 
             def materialize(args, **kwargs):
                 self.assertEqual(args, ['git-lfs', 'smudge', '--', str(source.relative_to(root))])
@@ -109,9 +113,7 @@ class RepositoryDownloads(unittest.TestCase):
                 self.assertEqual(downloads.archive(root, source.name).read_bytes(), payload)
                 smudge.assert_called_once()
                 source.unlink()
-                with patch.object(downloads.subprocess, 'check_output', return_value=pointer) as index:
-                    self.assertEqual(downloads.archive(root, source.name).read_bytes(), payload)
-                    index.assert_called_once()
+                self.assertEqual(downloads.archive(root, source.name).read_bytes(), payload)
                 source.write_bytes(pointer)
                 smudge.side_effect = None
                 smudge.return_value = subprocess.CompletedProcess([], 1, stderr=b'object unavailable')
@@ -130,11 +132,63 @@ class RepositoryDownloads(unittest.TestCase):
             subprocess.run(['git', 'init', '-q', temp], check=True)
             source, digest = self.fixture(root)
             data = source.read_bytes()
-            pointer = subprocess.check_output(
-                ['git-lfs', 'clean', '--', str(source.relative_to(root))], cwd=root, input=data)
+            def git(*args, **kwargs):
+                return subprocess.check_output(['git', *args], cwd=root, **kwargs)
+            git('config', 'user.name', 'Fixture')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('lfs', 'install', '--local')
+            (root / '.gitattributes').write_text('downloads/core/** filter=lfs diff=lfs merge=lfs -text\n')
+            (root / 'other.txt').write_text('original')
+            git('add', '.')
+            git('commit', '-qm', 'Fixture materials')
+            relative = str(source.relative_to(root))
+            pointer = git('show', ':' + relative)
             source.write_bytes(pointer)
+            git('add', '--', relative)
+            (root / 'other.txt').write_text('staged change')
+            git('add', 'other.txt')
+            staged_tree = git('write-tree')
             with patch.dict(os.environ, {'GIT_LFS_SKIP_SMUDGE': '1'}), downloads.material_preparation(True):
+                lock = root / '.git/index.lock'
+                lock.touch()
+                try:
+                    with self.assertRaisesRegex(downloads.DownloadError, 'Could not prepare Git LFS'):
+                        downloads.archive(root, source.name, digest)
+                    self.assertEqual(source.read_bytes(), data)
+                finally:
+                    lock.unlink()
                 self.assertEqual(downloads.archive(root, source.name, digest).read_bytes(), data)
+                self.assertEqual(git('status', '--porcelain', '--', 'downloads'), b'')
+                self.assertEqual(git('write-tree'), staged_tree)
+                self.assertEqual(downloads.archive(root, source.name, digest).read_bytes(), data)
+                linked = root / 'linked'
+                git('worktree', 'add', '--detach', str(linked), 'HEAD')
+                linked_tree = subprocess.check_output(['git', 'write-tree'], cwd=linked)
+                self.assertEqual(downloads.archive(linked, source.name, digest).read_bytes(), data)
+                self.assertEqual(subprocess.check_output(
+                    ['git', 'status', '--porcelain', '--', 'downloads'], cwd=linked), b'')
+                self.assertEqual(subprocess.check_output(['git', 'write-tree'], cwd=linked), linked_tree)
+                self.assertEqual(git('write-tree'), staged_tree)
+                # Refreshing stats must preserve a separately staged executable bit.
+                git('update-index', '--chmod=+x', relative)
+                staged_mode_tree = git('write-tree')
+                downloads.archive(root, source.name, digest)
+                self.assertEqual(git('write-tree'), staged_mode_tree)
+                git('update-index', '--chmod=-x', relative)
+                source.write_bytes(b'actual material edit')
+                with self.assertRaisesRegex(downloads.DownloadError, 'checksum/size mismatch'):
+                    downloads.archive(root, source.name, digest)
+                self.assertIn(relative.encode(), git('status', '--porcelain'))
+                source.write_bytes(pointer)
+                # A separately staged version must not be overwritten by preparation.
+                changed = pointer.replace(digest.encode(), b'0' * 64)
+                blob = git('hash-object', '-w', '--stdin', input=changed).strip().decode()
+                git('update-index', '--cacheinfo', '100644', blob, relative)
+                before = git('write-tree')
+                with self.assertRaisesRegex(downloads.DownloadError, 'Preserving changed Git index'):
+                    downloads.archive(root, source.name, digest)
+                self.assertEqual(git('write-tree'), before)
+                self.assertEqual(source.read_bytes(), pointer)
 
     def test_source_paths_and_repository_are_not_writable_destinations(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as other:

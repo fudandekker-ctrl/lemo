@@ -31,6 +31,7 @@ public:
     Fixture(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
     std::vector<c::AttributePtr> output()const{if(fail_output.exchange(false))throw std::runtime_error("fixture output failure");auto access=c::CurrentAccess::get();return c::FieldRead<Output>::read(access,fields_.get<0>());}
     c::AttributeSet output_set()const{const auto values=output();return c::AttributeSet::from_expressions(std::vector<Ptr>(values.begin(),values.end()));}
+    c::ExpressionSet supplied_constraints()const{auto access=c::CurrentAccess::get();return c::FieldRead<Valid>::read(access,fields_.get<1>());}
     mutable std::atomic<int> calls{0};
     mutable std::atomic<bool> fail{false},fail_output{false};
     void Trace(cppgc::Visitor *visitor)const override{PlanningHeapObject::Trace(visitor);c::QueryPlanConstraints<Fixture>::Trace(visitor);fields_.Trace(visitor);}
@@ -149,10 +150,10 @@ void equality_and_inference() {
     check(disabled->constraints({false}).empty() && disabled->constraints({true}).empty() && disabled->calls==0,"disabled lazy value skips inference and remains disabled");
     auto retry=planning_node<Fixture>(std::vector<c::AttributePtr>{a},c::ExpressionSet({a5}));retry->fail=true;
     rejects([&]{retry->constraints({});},"fixture inference failure");
-    check(!retry->constraints({}).empty() && retry->calls==2,"failed lazy publication retries");
+    check(retry->constraints({})==c::ExpressionSet({a5,planning_node<c::IsNotNull>(a)}) && retry->calls==2,"failed lazy publication retries");
     auto output_retry=planning_node<Fixture>(std::vector<c::AttributePtr>{a},c::ExpressionSet({a5}));output_retry->fail_output=true;
     rejects([&]{output_retry->constraints({});},"fixture output failure");
-    check(!output_retry->constraints({}).empty() && output_retry->calls==1,"validConstraints lazy success survives failure later in constraints computation");
+    check(output_retry->constraints({})==c::ExpressionSet({a5,planning_node<c::IsNotNull>(a)}) && output_retry->calls==1,"validConstraints lazy success survives failure later in constraints computation");
 
 }
 void concurrent_constraints(){
@@ -166,10 +167,13 @@ void concurrent_constraints(){
         shared=access.export_root(planning_node<Fixture>(std::vector<c::AttributePtr>{a},c::ExpressionSet({a5})));
     });
     std::atomic<int> good{0};std::vector<std::thread> threads;
-    for(int i=0;i<12;++i)threads.emplace_back([&]{if(host.invoke([&](c::PlanningOwnerAccess &access){return !access.borrow(shared)->constraints({}).empty();}))++good;});
+    for(int i=0;i<12;++i)threads.emplace_back([&]{if(host.invoke([&](c::PlanningOwnerAccess &access){auto fixture=access.borrow(shared);
+        const auto supplied=fixture->supplied_constraints().iterator();
+        const auto output=fixture->output();
+        return fixture->constraints({})==c::ExpressionSet({supplied.at(0),planning_node<c::IsNotNull>(output.at(0))});}))++good;});
     for(auto &thread:threads)thread.join();
     const auto calls=host.invoke([&](c::PlanningOwnerAccess &access){return access.borrow(shared)->calls.load();});
-    check(good==12 && calls==1,"concurrent reads publish one complete constraint set");
+    check(good==12 && calls==1,"all reader threads receive the complete supplied equality and inferred nonnull set once");
     shared.reset();host.collect();host.close();
 }
 void native_equality() {

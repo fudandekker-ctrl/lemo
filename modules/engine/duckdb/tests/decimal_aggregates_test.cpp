@@ -164,11 +164,15 @@ void ordinary_sums() {
         // Native aggregate errors are independent of frontend ANSI mode.
         const auto conf = lemo::sql::internal::SQLConf::get();
         const auto prior = conf->ansi_enabled();
-        conf->set_conf_string("spark.sql.ansi.enabled", prior ? "false" : "true");
-        const auto other_mode = planning_cast<const c::Aggregate>(rule->apply(original));
-        const auto other_decimal = planning_cast<const c::MakeDecimal>(planning_cast<const c::Alias>(other_mode->aggregate_expressions().back())->child());
-        check(other_decimal && !other_decimal->null_on_overflow(), "frontend ANSI mode must not suppress native SUM overflow");
-        conf->set_conf_string("spark.sql.ansi.enabled", prior ? "true" : "false");
+        const auto other_conf = conf->copy({{"spark.sql.ansi.enabled", prior ? "false" : "true"}});
+        lemo::sql::internal::SQLConf::with_existing_conf(other_conf, [&] {
+            check(lemo::sql::internal::SQLConf::get()->ansi_enabled() != prior, "alternate ANSI configuration is active");
+            const auto other_mode = planning_cast<const c::Aggregate>(rule->apply(original));
+            const auto other_decimal = planning_cast<const c::MakeDecimal>(planning_cast<const c::Alias>(other_mode->aggregate_expressions().back())->child());
+            check(other_decimal && !other_decimal->null_on_overflow(), "frontend ANSI mode must not suppress native SUM overflow");
+        });
+        check(lemo::sql::internal::SQLConf::get() == conf && conf->ansi_enabled() == prior,
+            "alternate ANSI configuration does not mutate or replace the caller configuration");
     }
     const auto wide = planning_node<c::AttributeReference>("wide", d::LogicalType::DECIMAL(9, 1), true);
     const auto wide_sum = lemo::bind_native_sum(connection, wide)->to_aggregate_expression();

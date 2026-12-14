@@ -195,7 +195,9 @@ void contracts(Fixture &f){
     auto conditional=planning_node<c::If>(c::Literal::true_literal(),factorial(f,number(5)),factorial(f,number(-1)));
     auto original=project(conditional,leaf);auto optimized=folding->apply(original);
     check(planning_cast<const c::Literal>(value(optimized))&&value(optimized)->data_type()==d::LogicalType::HUGEINT,"native Factorial participates in source ConstantFolding");
-    check(execute_branch(f,original,leaf,Rows{{1}})==execute_branch(f,optimized,leaf,Rows{{1}}),"folding preserves inactive factorial error branch");
+    const std::vector<std::string> expected{"120"};
+    check(execute_branch(f,original,leaf,Rows{{1}})==expected &&
+          execute_branch(f,optimized,leaf,Rows{{1}})==expected,"folding preserves the selected factorial value and inactive error branch");
 }
 void restoration(){
     Expr frozen;{Fixture producer;frozen=factorial(producer,number(5));}
