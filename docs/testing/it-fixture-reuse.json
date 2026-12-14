@@ -13048,7 +13048,7 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/native_planning/tests/fixed_scan_test.cpp": "0a7b47fd95ff69295673eb0c5ec32441edd171b3bdcecb3ad8fd7abf76e00c29"
+        "modules/query/native_planning/tests/fixed_scan_test.cpp": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
       },
       "correctness_review": {
         "state": "pending",
@@ -13070,11 +13070,60 @@
       ],
       "admission_sha256": null,
       "source_sha256": {
-        "modules/query/native_planning/tests/fixed_scan_test.cpp": "0a7b47fd95ff69295673eb0c5ec32441edd171b3bdcecb3ad8fd7abf76e00c29"
+        "modules/query/native_planning/tests/fixed_scan_test.cpp": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
       },
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "ad87e3aeed56a4639d1d9ec87571e67ab6aea51e",
+        "source_sha256": {
+          "modules/query/native_planning/tests/fixed_scan_test.cpp": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "native_fixed_scan_runtime_pruning/pruned-domain",
+            "location": "modules/query/native_planning/tests/fixed_scan_test.cpp::pruned-domain",
+            "conclusion": "Pinned snapshot and original file multiplicities; selected URI splits, typed empty slot and foreign exclusion rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
+            }
+          },
+          {
+            "id": "native_fixed_scan_runtime_pruning/bigint-runtime",
+            "location": "modules/query/native_planning/tests/fixed_scan_test.cpp::bigint-runtime",
+            "conclusion": "BIGINT runtime filter typing, occurrence isolation, plan validation, completed/unfinished/empty keys and disabled pruning copy; effective partition URI list checked.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
+            },
+            "findings": [
+              {
+                "id": "IT-FIXED-PRUNING-EFFECTIVE-SLICES",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Compare effective selected URI lists through real native input adapter, including multiplicities, across both integer widths.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "native_fixed_scan_runtime_pruning/integer-runtime",
+            "location": "modules/query/native_planning/tests/fixed_scan_test.cpp::integer-runtime",
+            "conclusion": "INTEGER same full matrix with inverted wrong-type key; effective partition URI list checked.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "95af6070a4ea70d74a946da7750c7f96a88e9b2f112b90c60d01337c49fda059"
+            }
+          }
+        ],
+        "remaining": "Three selected cases statically reviewed. Synthetic files are not opened; membership uses controlled completed results. No build, test execution or file I/O evidence."
       }
     },
     {
@@ -13474,17 +13523,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue native_fixed_scan_runtime_pruning and other pending entries; metadata_runtime static coverage complete.",
+      "Continue pending entries; fixed scan runtime-pruning selected cases complete. Do not extrapolate to default executable cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 344,
+    "pending": 343,
     "partial": 0,
-    "static_reviewed": 19,
+    "static_reviewed": 20,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 127
+    "distinct_reviewed_scenarios": 130
   }
 }
