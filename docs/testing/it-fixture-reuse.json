@@ -3175,16 +3175,16 @@
         "modules/engine/duckdb/tests/division_type_coercion_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/division_type_coercion_test.cpp": "cc2a1edfd119b5955f73a1d43c5cf53f275d4bd930bd0ec538ca546dc64c2e3e"
+        "modules/engine/duckdb/tests/division_type_coercion_test.cpp": "99a5d2d87a291b76bcfd1159d5ab420a0f282cc58d59a48ac4eec457c7bebc54"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
         "state": "static_reviewed",
-        "baseline": "a61e951fd7bdbb62be7e404cbf1dc5f69db1c031",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/engine/duckdb/tests/division_type_coercion_test.cpp": "cc2a1edfd119b5955f73a1d43c5cf53f275d4bd930bd0ec538ca546dc64c2e3e"
+          "modules/engine/duckdb/tests/division_type_coercion_test.cpp": "99a5d2d87a291b76bcfd1159d5ab420a0f282cc58d59a48ac4eec457c7bebc54"
         },
         "scenarios": [
           {
@@ -3210,12 +3210,24 @@
           {
             "id": "catalyst_division_type_coercion/source_rule_and_handoff",
             "location": "modules/engine/duckdb/tests/division_type_coercion_test.cpp::source_rule_and_handoff",
-            "conclusion": "左右 cast 次序、source guard、固定点/标签、原生绑定 SQL 对照及组合规则；ordinary/ANSI 标签循环使用同一 Division helper，不声称两套执行模式覆盖。",
+            "conclusion": "左右cast次序、source guard、固定点/标签、原生绑定SQL及组合规则；7组不同输入各执行一次，移除只换标签却使用同一helper的重复遍历。",
             "review": {
               "method": "static_only_no_build_or_tests",
-              "independent_review": "not_required_no_behavior_change",
-              "reviewer": "/root"
-            }
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/division_type_coercion_test.cpp": "99a5d2d87a291b76bcfd1159d5ab420a0f282cc58d59a48ac4eec457c7bebc54"
+              }
+            },
+            "simplifications": [
+              {
+                "id": "IT-DIVISION-REMOVE-DUPLICATE-LABEL-LOOP",
+                "state": "removed_static_reviewed",
+                "removed": "未使用ordinary/ANSI标签导致同一helper的7组输入重复执行。",
+                "retained_coverage": "全部7组不同输入、cast次序、固定点、tag/identity、native SQL结果与真实EvalMode/setting qualification保留。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
           },
           {
             "id": "catalyst_division_type_coercion/native_qualification",
@@ -3228,7 +3240,9 @@
             }
           }
         ],
-        "remaining": "入口已完成静态核对；未编译、未运行，不证明运行通过。"
+        "remaining": "入口已完成静态核对；未编译、未运行，不证明运行通过。",
+        "previous_baseline": "a61e951fd7bdbb62be7e404cbf1dc5f69db1c031",
+        "source_change_review": "删除未使用ordinary/ANSI标签的重复外层循环；其他函数未变，不新增入口/场景计数。"
       }
     },
     {
@@ -4060,8 +4074,45 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/generators_test.cpp": "99d78eeb633084e6476fc93f022d5cd5c0c82b8478ae1ddac71e1fa16c9296ba"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_generators/collection_schemas",
+            "location": "modules/engine/duckdb/tests/generators_test.cpp::collection_schemas",
+            "conclusion": "Explode/PosExplode LIST/MAP/ARRAY 元素schema、位置与NULL/嵌套annotations；真实Generate消费/outer输出可空，原始输入/复制/type诊断。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_generators/inline_schemas",
+            "location": "modules/engine/duckdb/tests/generators_test.cpp::inline_schemas",
+            "conclusion": "Inline struct/list/map递归asNullable、元数据和输入不变；TUPLE输出由真实Generate消费；无完整generator执行声明。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_generators/stack_binding",
+            "location": "modules/engine/duckdb/tests/generators_test.cpp::stack_binding",
+            "conclusion": "真实native求值numRows、schema/列类型、控制子节点失效重绑、极大descriptor不分配行、非法值/类型/不可折叠/转换错误，Task scalar拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no build or runtime proof. Schema/binding-only generator and subquery evidence does not imply complete Task execution."
       }
     },
     {
@@ -4089,8 +4140,45 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/implicit_type_coercion_test.cpp": "5697b2fa53ad8e55796f0981ad235e4ec5becaf54fcd98fd9131a8caa178797f"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_implicit_type_coercion/declared_function_and_real_lookup",
+            "location": "modules/engine/duckdb/tests/implicit_type_coercion_test.cpp::declared_function_and_real_lookup",
+            "conclusion": "真实函数registry/catalog resolve->declared pow参数转换->native执行独立SQL；alias身份/固定点、NULL target、无转换/arity拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_implicit_type_coercion/binary_and_null_requirements",
+            "location": "modules/engine/duckdb/tests/implicit_type_coercion_test.cpp::binary_and_null_requirements",
+            "conclusion": "真实common-type/cast后显式parent绑定，算术/比较独立SQL；decimal责任、typedNULL/date及Combined顺序、未就绪/已分析守卫。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_implicit_type_coercion/service_errors",
+            "location": "modules/engine/duckdb/tests/implicit_type_coercion_test.cpp::service_errors",
+            "conclusion": "缺失/不完整common服务、错误cast/default、受控native失败；临时rule释放后helper transform存活及未注册rule身份。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no build or runtime proof. Schema/binding-only generator and subquery evidence does not imply complete Task execution."
       }
     },
     {
@@ -4115,8 +4203,55 @@
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/in_test.cpp": "6d0a4a52828b45e7b104732777a8eda0341c0ee7618af5c400bb83bbaba631b9"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_in/contracts",
+            "location": "modules/engine/duckdb/tests/in_test.cpp::contracts",
+            "conclusion": "IN value/list次序与重复、unbound保守能力、native绑定/clone/canonical/hash、type/count/collation失效、empty及错误/diagnostics。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in/constants",
+            "location": "modules/engine/duckdb/tests/in_test.cpp::constants",
+            "conclusion": "普通/legacy空列表NULL策略；固定match/miss/NULL、Float/Double NaN和signed zero、BLOB/NUL、nested、宽DECIMAL。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in/batches",
+            "location": "modules/engine/duckdb/tests/in_test.cpp::batches",
+            "conclusion": "真实native COMPARE_IN，nocase与同名不同ExprId三行固定true/false/NULL，collation变化失效。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in/observable_inputs",
+            "location": "modules/engine/duckdb/tests/in_test.cpp::observable_inputs",
+            "conclusion": "真实sequence IN RHS即使前项命中仍求值一次、现代empty跳过value；原生Binder写属性仅低层fixture、不宣称生产Task迁移。volatile折叠不运行，error sentinel及坏cast边界。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no build or runtime proof. Schema/binding-only generator and subquery evidence does not imply complete Task execution."
       }
     },
     {
@@ -4141,8 +4276,55 @@
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/in_set_test.cpp": "5c91fcfcbb6e5964e2d077a4cd0b0827dd928adb6e6271a8da34b3b7d6776204"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_in_set/set_identity",
+            "location": "modules/engine/duckdb/tests/in_set_test.cpp::set_identity",
+            "conclusion": "原生描述值set的NaN/zero/NULL、type/collation/BLOB/nested/VARIANT语义与hash；mutable/external owner脱离及内部immutable payload clone身份。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in_set/contracts",
+            "location": "modules/engine/duckdb/tests/in_set_test.cpp::contracts",
+            "conclusion": "InSet unary与hset参数区别、native binding/identity/canonical、child/count/collation/伪造失效、typedNULL/未解析/诊断及非法输入。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in_set/native_execution",
+            "location": "modules/engine/duckdb/tests/in_set_test.cpp::native_execution",
+            "conclusion": "普通/legacy NULL/empty、NaN/zero/BLOB/nested/DECIMAL和十类整数最大值固定expected；真实nocase列批次，raw hset未被执行改写。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in_set/errors_and_volatility",
+            "location": "modules/engine/duckdb/tests/in_set_test.cpp::errors_and_volatility",
+            "conclusion": "坏probe到shared folding错误、现代empty跳过/legacy求值；真实volatile error probe不折叠但native执行传播精确sentinel。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no build or runtime proof. Schema/binding-only generator and subquery evidence does not imply complete Task execution."
       }
     },
     {
@@ -4170,8 +4352,55 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/in_subquery_test.cpp": "68e1666938dd914c669be397b5ae5ba3048539e2d89926f5e847085ed70e53a0"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_in_subquery/scalar_and_nullability",
+            "location": "modules/engine/duckdb/tests/in_subquery_test.cpp::scalar_and_nullability",
+            "conclusion": "left/right/legacy完整可空矩阵、type-only绑定/引用/clone、真实SimplifyBinaryComparison消费nullable证明；scalar Task显式不支持。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in_subquery/rows_and_copy",
+            "location": "modules/engine/duckdb/tests/in_subquery_test.cpp::rows_and_copy",
+            "conclusion": "multi-value lazy row命名与缓存、copy重建ExprId、rename失效重绑、hidden query columns和相关outer attrs；ListQuery尾child拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in_subquery/native_row_values",
+            "location": "modules/engine/duckdb/tests/in_subquery_test.cpp::native_row_values",
+            "conclusion": "duplicate logical字段名称保留annotations，真实native composite输出固定1/2位置；不宣称完整IN子查询执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_in_subquery/failures",
+            "location": "modules/engine/duckdb/tests/in_subquery_test.cpp::failures",
+            "conclusion": "未绑定、宽度/type/struct字段名 mismatch、两侧signature失效、伪造native facts、缺query及empty-head源边界。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no build or runtime proof. Schema/binding-only generator and subquery evidence does not imply complete Task execution."
       }
     },
     {
@@ -4191,13 +4420,82 @@
         "modules/engine/duckdb/tests/in_type_coercion_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "1751e56fa086ae1a41d33345126e80eac7d447dfaf60017d6c499540b55ed4c8"
+        "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "cf105fa0723b929dd5b384a2ff878f9b2188a67def9401fc11b1b9f81b42b827"
       },
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "cf105fa0723b929dd5b384a2ff878f9b2188a67def9401fc11b1b9f81b42b827"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_in_type_coercion/list_contracts_and_execution",
+            "location": "modules/engine/duckdb/tests/in_type_coercion_test.cpp::list_contracts_and_execution",
+            "conclusion": "六组异构IN全部operands有序cast后显式native绑定，对照独立SQL；NULL/duplicate四行、same-type/empty/ready/arity/Combined。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "cf105fa0723b929dd5b384a2ff878f9b2188a67def9401fc11b1b9f81b42b827"
+              }
+            }
+          },
+          {
+            "id": "catalyst_in_type_coercion/subquery_rewrite_and_consumers",
+            "location": "modules/engine/duckdb/tests/in_type_coercion_test.cpp::subquery_rewrite_and_consumers",
+            "conclusion": "RHS-only/LHS-only/多列coercion保留query身份/hints/相关附件；RewritePredicateSubquery真实semi-join精确LHS/RHS键与Cast投影、固定match/miss/NULL谓词native执行；不宣称完整subquery Task执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "cf105fa0723b929dd5b384a2ff878f9b2188a67def9401fc11b1b9f81b42b827"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-IN-COERCION-SEMI-JOIN-HANDOFF",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "核对原LHS/转换RHS键及Cast投影；native执行固定true/false/NULL/NULL谓词结果。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_in_type_coercion/provider_contracts_and_lifetime",
+            "location": "modules/engine/duckdb/tests/in_type_coercion_test.cpp::provider_contracts_and_lifetime",
+            "conclusion": "无common保留、缺失/非法/throwing服务；all-pairs先查再cast，None不吞后续错误、collation拒绝、retained transform helper寿命。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "cf105fa0723b929dd5b384a2ff878f9b2188a67def9401fc11b1b9f81b42b827"
+              }
+            }
+          },
+          {
+            "id": "catalyst_in_type_coercion/producer_lifetime",
+            "location": "modules/engine/duckdb/tests/in_type_coercion_test.cpp::producer_lifetime",
+            "conclusion": "producer Connection释放，保留type descriptor到fresh consumer重新绑定IN并对照独立SQL。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/in_type_coercion_test.cpp": "cf105fa0723b929dd5b384a2ff878f9b2188a67def9401fc11b1b9f81b42b827"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; no build or runtime proof. Schema/binding-only generator and subquery evidence does not imply complete Task execution.",
+        "fixture_reuse_recheck": "复用决策与既有owner/engine/producer边界不变；只补结果oracle或删除已有承接覆盖的裸primitive冒烟。"
       }
     },
     {
@@ -4248,14 +4546,57 @@
         "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp": "a9eed4f9f5b4eb37a0a339c466d98c770cbd8d7e460f8882cdc8a6e4821c148d"
+        "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp": "85324079618bd8ed9bc299c18014d3d3ba1ee7d55baa377c35b916352ba94b8a"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "16bf6d974187c53c429542627027180056b5b4f5",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp": "85324079618bd8ed9bc299c18014d3d3ba1ee7d55baa377c35b916352ba94b8a"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_infer_filters_from_generate/structure",
+            "location": "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp::structure",
+            "conclusion": "Explode/PosExplode/Inline推导精确IsNotNull+size>0，身份/options/tag/idempotence；outer/非attribute/已有constraint守卫、provider错误和实际optimizer两rule批次/禁用/exclusion。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp": "85324079618bd8ed9bc299c18014d3d3ba1ee7d55baa377c35b916352ba94b8a"
+              }
+            }
+          },
+          {
+            "id": "catalyst_infer_filters_from_generate/native_data",
+            "location": "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp::native_data",
+            "conclusion": "两种Size(NULL)策略下真实LocalRelation四行固定false/false/true/true；native filter/UNNEST完整三个常量1输出。ARRAY/MAP裸Size冒烟移除，专门collection_creators用例保留更强精确Size覆盖。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/infer_filters_from_generate_test.cpp": "85324079618bd8ed9bc299c18014d3d3ba1ee7d55baa377c35b916352ba94b8a"
+              }
+            },
+            "simplifications": [
+              {
+                "id": "IT-GENERATE-REMOVE-BARE-SIZE-SMOKES",
+                "state": "removed_static_reviewed",
+                "removed": "两个未调用推导规则的ARRAY/MAP Size>0冒烟。",
+                "retained_coverage": "modules/engine/duckdb/tests/collection_creators_test.cpp::run: 精确MAP/ARRAY Size、NULL/empty；本入口结构规则和native filter/UNNEST仍保留。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete; no build or runtime proof. Schema/binding-only generator and subquery evidence does not imply complete Task execution.",
+        "fixture_reuse_recheck": "复用决策与既有owner/engine/producer边界不变；只补结果oracle或删除已有承接覆盖的裸primitive冒烟。"
       }
     },
     {
@@ -16468,17 +16809,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_generators, catalyst_implicit_type_coercion, catalyst_in and subsequent pending entries.",
-      "保持逐入口/内部场景双计数，集中修复并独立静态复审。"
+      "Continue catalyst_infer_filters, catalyst_infer_window_group_limit and subsequent pending entries.",
+      "继续删除已证实重复/无独立行为价值的测试代码，保留有明确断言与故障合同的用例；保持入口/场景双计数。"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 302,
+    "pending": 295,
     "partial": 0,
-    "static_reviewed": 61,
+    "static_reviewed": 68,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 319
+    "distinct_reviewed_scenarios": 343
   }
 }

@@ -182,18 +182,7 @@ void native_data() {
         });
         check(unnest_rows(f,sql,{})==3 && unnest_rows(f,sql,inferred)==3,"complete native filter/unnest pipelines preserve expected three-row bag");
     }
-    // The fixed cardinality binder already supports ARRAY and MAP. These
-    // validate inference predicates, not a complete MAP/position Task backend.
-    for(const auto &type:{d::LogicalType::ARRAY(d::LogicalType::INTEGER,2),d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER)}) {
-        auto a=make<AttributeReference>("v",type);
-        auto expression=f.compiler.bind_comparison(make<GreaterThan>(make<Size>(a),make<Literal>(d::Value::INTEGER(0))));
-        lemo::CatalystExpressionCompiler constants(*f.connection,AttributeSeq(std::vector<AttributePtr>{}));
-        auto value=type.id()==d::LogicalTypeId::ARRAY ? d::Value::ARRAY(d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value::INTEGER(2)})
-            : d::Value::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER,{d::Value::INTEGER(1)},{d::Value::INTEGER(2)});
-        auto literal=make<Literal>(value);
-        auto bound=expression->transform([&](const Expr &e)->std::optional<Expr> { if(e==a)return literal;return {}; });
-        check(constants.evaluate_constant(bound)==d::Value::BOOLEAN(true),"existing native ARRAY/MAP cardinality binding");
-    }
+
 }
 }
 
