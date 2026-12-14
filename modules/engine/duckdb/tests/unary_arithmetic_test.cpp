@@ -37,9 +37,8 @@ using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::Logi
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
 auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
@@ -113,7 +112,19 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
     result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
 }
 
-std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
+bool same_values(const std::vector<d::Value> &actual,const std::vector<d::Value> &expected) {
+    if(actual.size()!=expected.size())return false;
+    for(size_t i=0;i<expected.size();++i) {
+        if(!actual[i].type().EqualsIncludingCollation(expected[i].type())||!d::Value::NotDistinctFrom(actual[i],expected[i]))return false;
+        if(!actual[i].IsNull()&&(actual[i].type()==d::LogicalType::FLOAT||actual[i].type()==d::LogicalType::DOUBLE)) {
+            const double a=actual[i].GetValue<double>(),b=expected[i].GetValue<double>();
+            if(a==0&&b==0&&std::signbit(a)!=std::signbit(b))return false;
+        }
+    }
+    return true;
+}
+
+std::vector<d::Value> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
@@ -121,7 +132,7 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
     auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
-    std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+    std::vector<d::Value> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i));return values;
 }
 
 
@@ -147,10 +158,10 @@ void matrix(Fixture &f) {
                 catch (const d::Exception &error) { rejected=true; check(d::ErrorData(error).Type()==oracle->GetErrorType(), "native error class agrees with SQL oracle"); }
                 check(rejected,"native unary overflow is preserved");
             } else {
-                std::vector<std::string> expected;
-                for (size_t i=0;i<oracle->RowCount();++i) expected.push_back(oracle->Collection().GetValue(0,i).ToString());
+                std::vector<d::Value> expected;
+                for (size_t i=0;i<oracle->RowCount();++i) expected.push_back(oracle->Collection().GetValue(0,i));
                 check(expressions[n]->data_type().EqualsIncludingCollation(oracle->GetTypes()[0]),"native unary result type agrees with SQL");
-                check(execute_branch(f,project(expressions[n],leaf),leaf,rows)==expected,"native unary Task values/NULL/duplicates agree with SQL");
+                check(same_values(execute_branch(f,project(expressions[n],leaf),leaf,rows),expected),"native unary Task values/NULL/duplicates agree with SQL");
             }
             check(execute_branch(f,project(expressions[n],leaf),leaf,{}).empty(),"empty native unary Task");
         }
@@ -219,7 +230,7 @@ void boundaries(Fixture &f) {
     auto condition=attr("condition",true,d::LogicalType::BOOLEAN);Plan leaf=planning_node<c::LocalRelation>(Attrs{condition,v});
     auto nested=bind_arithmetic(f,planning_node<c::Abs>(planning_node<c::If>(condition,v,number(-5))));
     Rows rows{{d::Value(true),d::Value::INTEGER(-3)},{d::Value(false),d::Value::INTEGER(-3)}};
-    check(execute_branch(f,project(nested,leaf),leaf,rows)==std::vector<std::string>{"3","5"},"composite child uses actual Task input slots");
+    check(same_values(execute_branch(f,project(nested,leaf),leaf,rows),{d::Value::INTEGER(3),d::Value::INTEGER(5)}),"composite child uses actual Task input slots");
     auto interval=f.connection.Query("SELECT INTERVAL '-2 days'")->Collection().GetValue(0,0);
     auto interval_literal=planning_node<c::Literal>(interval);
     check(f.compiler.evaluate_constant(planning_node<c::UnaryPositive>(interval_literal))==interval,"source positive replacement supports interval without native plus overload");
@@ -231,7 +242,6 @@ void boundaries(Fixture &f) {
     auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"native arithmetic dialect fixture");
     rejects([&]{lemo::restore_native_unary_arithmetic(consumer.connection,static_cast<const c::UnaryArithmeticExpression &>(*frozen));},"binding environment changed");
 
-    auto changed=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!changed->HasError(),"dialect fixture");
     rejects([&]{consumer.compiler.compile(frozen);},"binding environment changed");
 }
 } // namespace

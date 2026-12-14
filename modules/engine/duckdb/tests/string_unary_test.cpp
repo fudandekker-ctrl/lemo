@@ -44,7 +44,7 @@ using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::Logi
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message, int line = __builtin_LINE()){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringUnary rejection at line " + std::to_string(line) + ": " + message);}
 auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
@@ -202,11 +202,21 @@ public:
     bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original()->hash_code();}
 private:Fields fields_;
 };
+d::Value sample_result(Kind kind){
+    switch(kind){
+    case Kind::Length:return d::Value::BIGINT(3);
+    case Kind::BitLength:return d::Value::BIGINT(24);
+    case Kind::OctetLength:return d::Value::BIGINT(3);
+    case Kind::Ascii:return d::Value::INTEGER(97);
+    case Kind::Chr:return d::Value("A");
+    }
+    throw std::invalid_argument("invalid sample kind");
+}
 void contracts(Fixture &f){
     for(auto kind:{Kind::Length,Kind::BitLength,Kind::OctetLength,Kind::Ascii,Kind::Chr}){
         Expr input=kind==Kind::Chr?number(65):literal(d::Value("abc"));auto descriptor=raw(kind,input);check(!descriptor->resolved(),"raw source node unresolved before native binding");
         auto expression=bind_expression(f,kind,input);check(expression->resolved()&&expression->foldable()&&expression->null_intolerant()&&!expression->nullable(),"direct native string unary facts");check(expression->clone()->fast_equals(*expression),"string unary clone keeps native signature");
-        auto changed=expression->with_new_children({literal(d::Value::BLOB("x"))});if(kind==Kind::Chr||kind==Kind::Ascii)check(!changed->resolved(),"changed input domain invalidates binding");else check(!changed->resolved(),"same source family changed type still invalidates binding");
+        auto changed=expression->with_new_children({literal(d::Value::BLOB("x"))});check(!changed->resolved(),"changed input domain invalidates binding");
         c::Origin origin;origin.line=23;auto source=c::CurrentOrigin::with_origin(origin,[&]{return raw(kind,input);});const c::TreeNodeTag<std::string> tag{"string-unary"};source->set_tag_value(tag,std::string("kept"));
         Expr bound;
         switch(kind){
@@ -218,10 +228,12 @@ case Kind::Chr:bound=lemo::bind_native_string_unary(f.connection,planning_cast<c
         }
         check(bound->origin().line==23&&bound->get_tag_value(tag)==std::optional<std::string>{"kept"},"native string unary binding preserves Origin/tag");
         auto a=attr("v",true,kind==Kind::Chr?d::LogicalType::INTEGER:d::LogicalType::VARCHAR);Plan leaf=planning_node<c::LocalRelation>(Attrs{a});auto nested=bind_expression(f,kind,planning_node<c::If>(c::Literal::true_literal(),a,input));
-        auto expected=f.compiler.evaluate_constant(expression).ToString();check(execute_branch(f,project(nested,leaf),leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==std::vector<std::string>{expected},"string unary compiles full child expression");
+        auto expected=sample_result(kind).ToString();check(execute_branch(f,project(nested,leaf),leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==std::vector<std::string>{expected},"string unary compiles full child expression");
         auto fail=f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")),d::LogicalType::INTEGER));Expr inactive_input=kind==Kind::Chr?fail:f.compiler.bind_cast(planning_node<c::Cast>(fail,d::LogicalType::VARCHAR));
         auto branch=planning_node<c::If>(c::Literal::true_literal(),expression,bind_expression(f,kind,inactive_input));auto original=project(branch,leaf);auto fold=folding(f);auto optimized=fold->apply(original);
-        check(bool(planning_cast<const c::Literal>(value(optimized))),"source ConstantFolding consumes native unary string expression");check(execute_branch(f,original,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==execute_branch(f,optimized,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}}),"string unary folding preserves unselected error");
+        check(bool(planning_cast<const c::Literal>(value(optimized))),"source ConstantFolding consumes native unary string expression");check(execute_branch(f,original,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==std::vector<std::string>{expected}&&
+            execute_branch(f,optimized,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==std::vector<std::string>{expected},
+            "string unary folding matches fixed result and skips unselected error");
     }
     auto length=planning_cast<const c::Length>(bind_expression(f,Kind::Length,literal(d::Value("abc"))));auto fake=planning_node<c::Length>(length->child(),planning_node<Lookalike>(length->function()));check(fake->resolved(),"fake unary provider can copy type facts");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
     auto wrong=planning_node<c::BitLength>(length->child(),length->function());check(!wrong->resolved(),"independent source node kinds cannot share binding");

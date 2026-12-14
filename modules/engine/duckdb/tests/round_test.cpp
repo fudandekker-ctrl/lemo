@@ -127,7 +127,25 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
     result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
 }
 
-std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
+bool same_values(const std::vector<d::Value> &actual,const std::vector<d::Value> &expected) {
+    if(actual.size()!=expected.size())return false;
+    for(size_t i=0;i<expected.size();++i) {
+        if(!actual[i].type().EqualsIncludingCollation(expected[i].type())||!d::Value::NotDistinctFrom(actual[i],expected[i]))return false;
+        if(!actual[i].IsNull()&&(actual[i].type()==d::LogicalType::FLOAT||actual[i].type()==d::LogicalType::DOUBLE)) {
+            const double a=actual[i].GetValue<double>(),b=expected[i].GetValue<double>();
+            if(a==0&&b==0&&std::signbit(a)!=std::signbit(b))return false;
+        }
+    }
+    return true;
+}
+
+std::vector<d::Value> sql_values(Fixture &f,const std::string &query){
+    auto result=f.connection.Query(query);result->Complete();if(result->HasError())result->ThrowError();
+    check(result->GetTypes().size()==1,"round SQL oracle has one column");
+    std::vector<d::Value> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i));return values;
+}
+
+std::vector<d::Value> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
@@ -135,13 +153,12 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
     auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
-    std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+    std::vector<d::Value> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i));return values;
 }
 
 
 
 
-auto factorial(Fixture &f,Expr child){return lemo::bind_native_factorial(f.connection,planning_node<c::Factorial>(child));}
 enum class Kind { Round, BRound };
 auto raw(Kind kind,Expr value,Expr scale,bool ansi=true)->e::PlanningBorrow<const c::RoundBase>{if(kind==Kind::Round)return planning_node<c::Round>(value,scale,ansi);return planning_node<c::BRound>(value,scale,ansi);}
 auto round(Fixture &f,Kind kind,Expr value,Expr scale,bool ansi=true){return lemo::bind_native_round(f.connection,raw(kind,value,scale,ansi));}
@@ -156,9 +173,9 @@ void compare_impl(Fixture &f,Kind kind,const std::string &type,int precision,con
     if(expected->HasError()){
         bool failed=false;try{execute_branch(f,project(expression,leaf),leaf,rows);}catch(const d::Exception &error){failed=true;check(d::ErrorData(error).Type()==expected->GetErrorType(),"native round error class");}check(failed,"round runtime errors retained");
     }else{
-        check(expression->data_type().EqualsIncludingCollation(expected->GetTypes()[0]),"round native result type");std::vector<std::string> result;
-        for(size_t i=0;i<expected->RowCount();++i)result.push_back(expected->Collection().GetValue(0,i).ToString());
-        check(execute_branch(f,project(expression,leaf),leaf,rows)==result,"round full Task values/NULL/duplicates");
+        check(expression->data_type().EqualsIncludingCollation(expected->GetTypes()[0]),"round native result type");std::vector<d::Value> result;
+        for(size_t i=0;i<expected->RowCount();++i)result.push_back(expected->Collection().GetValue(0,i));
+        check(same_values(execute_branch(f,project(expression,leaf),leaf,rows),result),"round full Task values/NULL/duplicates");
     }
     check(execute_branch(f,project(expression,leaf),leaf,{}).empty(),"round empty Task");
 }
@@ -182,7 +199,9 @@ void null_scale(Fixture &f){
     for(auto kind:{Kind::Round,Kind::BRound})for(auto type:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::DOUBLE,d::LogicalType::DECIMAL(4,0)}){
         auto input=attr("v",true,d::LogicalType::VARCHAR);Plan leaf=planning_node<c::LocalRelation>(Attrs{input});
         auto failing=f.compiler.bind_cast(planning_node<c::Cast>(input,type));auto expression=round(f,kind,failing,null());
-        check(execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value("not-a-number")}})==std::vector<std::string>{"NULL"},"NULL scale skips failing value child in complete Task");
+        const auto expected=sql_values(f,std::string("SELECT ")+name(kind)+"(CAST(0 AS "+type.ToString()+"),NULL::INTEGER)");
+        check(same_values(execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value("not-a-number")}}),expected),
+            "NULL scale skips failing child and retains independently typed NULL in complete Task");
     }
 }
 class Lookalike final:public c::NativeRoundDefinition{
@@ -213,9 +232,9 @@ void contracts(Fixture &f){
         auto nonfold=attr("precision");auto bad=raw(kind,number(1),nonfold);check(bad->check_input_data_types().message=="NON_FOLDABLE_INPUT","source scale nonfoldable diagnostic");rejects([&]{lemo::bind_native_round(f.connection,bad);},"NON_FOLDABLE_INPUT");
         auto scale=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));
         auto composite=round(f,kind,literal(d::Value::DOUBLE(1.005)),scale);auto normalized=planning_cast<const c::RoundBase>(composite->with_new_children({composite->child(),number(2)}));check(normalized->binding_matches_input(),"folded scale literal retains identical cached native scale");
-        check(f.compiler.evaluate_constant(composite)==f.compiler.evaluate_constant(normalized),"normalized scale compiles to same result");
+        check(same_values({f.compiler.evaluate_constant(composite),f.compiler.evaluate_constant(normalized)},{d::Value::DOUBLE(1),d::Value::DOUBLE(1)}),"composite and normalized scales match fixed native floating result");
         auto v=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{v});auto nested=round(f,kind,planning_node<c::If>(c::Literal::true_literal(),v,literal(d::Value::DOUBLE(0))),number(0));
-        check(execute_branch(f,project(nested,leaf),leaf,Rows{{d::Value::DOUBLE(2.5)}})==std::vector<std::string>{d::Value::DOUBLE(kind==Kind::Round?3:2).ToString()},"round compiles full value child");
+        check(same_values(execute_branch(f,project(nested,leaf),leaf,Rows{{d::Value::DOUBLE(2.5)}}),{d::Value::DOUBLE(kind==Kind::Round?3:2)}),"round compiles full value child");
         for(bool ansi:{true,false}){
             auto overflow=round(f,kind,literal(d::Value::TINYINT(127)),number(-1),ansi);bool failed=false;try{f.compiler.evaluate_constant(overflow);}catch(const d::Exception &error){failed=true;check(d::ErrorData(error).Type()==d::ExceptionType::OUT_OF_RANGE,"round native overflow class");}check(failed,"native rounding overflow does not use Spark legacy wrap");
         }
@@ -228,16 +247,19 @@ void cached_scale(){
     auto narrow=f.compiler.bind_cast(planning_node<c::Cast>(number(2),d::LogicalType::SMALLINT));auto scale=f.compiler.bind_cast(planning_node<c::Cast>(narrow,d::LogicalType::INTEGER));
     auto value=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{value});scale_evaluations=0;
     auto expression=round(f,Kind::Round,value,scale);check(scale_evaluations==1,"round binds cached scale through native evaluator once");
-    execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value::DOUBLE(1.005)},{d::Value::DOUBLE(2.555)}});
-    execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value::DOUBLE(3.555)}});
+    check(same_values(execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value::DOUBLE(1.005)},{d::Value::DOUBLE(2.555)}}),
+        sql_values(f,"SELECT round(v,2) FROM (VALUES (1.005::DOUBLE),(2.555::DOUBLE)) t(v)")),"cached scale first Task matches independent SQL");
+    check(same_values(execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value::DOUBLE(3.555)}}),
+        sql_values(f,"SELECT round(3.555::DOUBLE,2)")),"cached scale repeated Task matches independent SQL");
     check(scale_evaluations==1,"round Task restoration and repeated compilation do not evaluate cached scale again");
 }
 void native_precision_state(Fixture &f){
     for(auto name:{"round","round_even","trunc"}){
         d::vector<d::unique_ptr<d::Expression>> args;auto value=f.connection.Query("SELECT 9999::DECIMAL(4,0)")->Collection().GetValue(0,0);
         args.push_back(d::make_uniq<d::BoundConstantExpression>(value));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(-1)));
-        auto expression=lemo::bind_native_scalar(f.connection,"main",name,std::move(args));auto expected=lemo::evaluate_native_constant(f.connection,*expression);
-        for(int pass=0;pass<3;++pass){auto snapshot=lemo::snapshot_native_expression(f.connection,*expression);expression=lemo::restore_native_expression(f.connection,snapshot);check(lemo::evaluate_native_constant(f.connection,*expression)==expected,"native Decimal precision state remains stable through repeated round/trunc serialization");}
+        auto expression=lemo::bind_native_scalar(f.connection,"main",name,std::move(args));const auto expected=sql_values(f,std::string("SELECT ")+name+"(9999::DECIMAL(4,0),-1)");
+        check(same_values({lemo::evaluate_native_constant(f.connection,*expression)},expected),"native precision before serialization matches SQL type/value");
+        for(int pass=0;pass<3;++pass){auto snapshot=lemo::snapshot_native_expression(f.connection,*expression);expression=lemo::restore_native_expression(f.connection,snapshot);check(same_values({lemo::evaluate_native_constant(f.connection,*expression)},expected),"native Decimal precision matches independent SQL through repeated round/trunc serialization");}
     }
 }
 void metadata_and_folding(Fixture &f){
@@ -254,14 +276,15 @@ void metadata_and_folding(Fixture &f){
     auto scale=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));auto expression=round(f,Kind::Round,variable,scale);
     auto fold=make_folding(f);auto original=project(expression,leaf);auto optimized=fold->apply(original);
     auto after=planning_cast<const c::RoundBase>(value(optimized));check(after&&after->binding_matches_input()&&planning_cast<const c::Literal>(after->scale()),"ConstantFolding keeps cached scale signature after literal replacement");
-    check(execute_branch(f,original,leaf,Rows{{d::Value::DOUBLE(1.005)}})==execute_branch(f,optimized,leaf,Rows{{d::Value::DOUBLE(1.005)}}),"scale fold preserves full Task result");
+    check(same_values(execute_branch(f,original,leaf,Rows{{d::Value::DOUBLE(1.005)}}),{d::Value::DOUBLE(1)})&&
+        same_values(execute_branch(f,optimized,leaf,Rows{{d::Value::DOUBLE(1.005)}}),{d::Value::DOUBLE(1)}),"scale fold matches fixed complete Task result");
     check(f.compiler.evaluate_constant(round(f,Kind::Round,literal(d::Value::DOUBLE(1.005)),number(2)))==d::Value::DOUBLE(1),"native floating round retains binary scaling result instead of JVM BigDecimal rounding");
     for(auto function:{"round","round_even"}){auto result=f.connection.Query(std::string("SELECT ")+function+"(12.34::DECIMAL(4,2),NULL::INTEGER)");check(!result->HasError()&&result->Collection().GetValue(0,0).IsNull()&&result->GetTypes()[0]==d::LogicalType::DECIMAL(4,0),"native NULL precision has a complete Decimal type");}
 }
 void restoration(){
     for(auto kind:{Kind::Round,Kind::BRound})for(auto type:{"DOUBLE","DECIMAL(4,0)","DECIMAL(9,0)","DECIMAL(18,3)"}){
-        Expr frozen;d::Value expected;d::Value value;{Fixture producer;value=producer.connection.Query(std::string("SELECT CAST(9999 AS ")+type+")")->Collection().GetValue(0,0);frozen=round(producer,kind,literal(value),number(-1));expected=producer.compiler.evaluate_constant(frozen);}
-        Fixture consumer;check(consumer.compiler.evaluate_constant(frozen)==expected,"round restores after producer destruction including Decimal carry width");
+        Expr frozen;d::Value expected;d::Value value;{Fixture producer;value=producer.connection.Query(std::string("SELECT CAST(9999 AS ")+type+")")->Collection().GetValue(0,0);frozen=round(producer,kind,literal(value),number(-1));expected=sql_values(producer,std::string("SELECT ")+name(kind)+"(CAST(9999 AS "+type+"),-1)")[0];}
+        Fixture consumer;check(same_values({consumer.compiler.evaluate_constant(frozen)},{expected}),"round restores after producer destruction including Decimal carry width");
         d::DuckDB settings_database(nullptr);
         d::Connection non_ieee(settings_database);
         auto ieee = non_ieee.Query("SET ieee_floating_point_ops=false");
@@ -269,7 +292,7 @@ void restoration(){
         lemo::CatalystExpressionCompiler non_ieee_compiler(non_ieee, c::AttributeSeq({}));
         rejects([&] { non_ieee_compiler.evaluate_constant(frozen); }, "binding environment changed");
         const auto rebound = lemo::bind_native_round(non_ieee, raw(kind, literal(value), number(-1)));
-        check(non_ieee_compiler.evaluate_constant(rebound) == expected,
+        check(same_values({non_ieee_compiler.evaluate_constant(rebound)},{expected}),
             "result is unchanged after rebinding in the non-IEEE environment");
 
         d::DuckDB dialect_database(nullptr);
