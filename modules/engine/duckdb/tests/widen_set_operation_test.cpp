@@ -20,8 +20,8 @@ namespace d = duckdb;
 using lemo::test::planning_node;using lemo::test::planning_cast;
 using Finder=WidenSetOperationTypes::FindWiderType;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
-template<class Function> void rejects(Function function) {
-    try { function(); } catch (const std::exception &) { return; }
+template<class Error, class Function> void rejects(Function function, const char *message) {
+    try { function(); } catch (const Error &error) { check(std::string(error.what()).find(message) != std::string::npos, "unexpected set-operation rejection diagnostic"); return; }
     throw std::runtime_error("expected set-operation coercion rejection");
 }
 PlanningBorrow<const LocalRelation> relation(std::vector<d::LogicalType> types) {
@@ -152,11 +152,11 @@ void run() {
         "query scope may explicitly retain SQLNULL");
     check(lemo::find_native_set_operation_type(connection, {d::LogicalType::LIST(d::LogicalType::SQLNULL)}) == d::LogicalType::LIST(d::LogicalType::INTEGER),
         "native NULL type exchange recurses through collections");
-    rejects([&] { lemo::find_native_set_operation_type(connection, {}); });
-    rejects([&] { lemo::find_native_set_operation_type(connection, {d::LogicalType(d::LogicalTypeId::ANY)}); });
+    rejects<std::invalid_argument>([&] { lemo::find_native_set_operation_type(connection, {}); }, "types are empty");
+    rejects<std::invalid_argument>([&] { lemo::find_native_set_operation_type(connection, {d::LogicalType(d::LogicalTypeId::ANY)}); }, "type is incomplete");
     auto missing=planning_node<WidenSetOperationTypes>();
     check(missing->apply(result) == result, "already resolved plans need no backend callbacks");
-    rejects([&] { missing->apply(raw); });
+    rejects<std::logic_error>([&] { missing->apply(raw); }, "native set-operation common type binding is not configured");
     auto by_name = planning_node<Union>(LogicalPlan::Children{small, big}, true, true);
     check(missing->apply(by_name) == by_name, "by-name union delegated to ResolveUnion without premature type queries");
     auto mismatch = planning_node<Union>(LogicalPlan::Children{small, relation({d::LogicalType::BIGINT, d::LogicalType::INTEGER})});
@@ -180,9 +180,9 @@ void run() {
     check(queries == 2 && casts > 0, "one common type query per position");
     queries = 0; casts = 0;
     auto failure=Finder::make(access,FindCapture{finder,observations},[](PlanningOwnerAccess &,const FindCapture &captured,const std::vector<AnnotatedType> &inputs)->std::optional<AnnotatedType>{if(++std::get<1>(captured)->queries==2)throw std::runtime_error("native binding failed");return std::get<0>(captured)(inputs);});
-    rejects([&] { planning_node<WidenSetOperationTypes>(failure,ordered_caster)->apply(planning_node<Union>(left, right)); });
+    rejects<std::runtime_error>([&] { planning_node<WidenSetOperationTypes>(failure,ordered_caster)->apply(planning_node<Union>(left, right)); }, "native binding failed");
     check(casts == 0, "native type failure propagates before building any Cast");
-    rejects([&] { planning_node<WidenSetOperationTypes>(finder,CastSupport::CastFactory::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{return planning_node<Cast>(value,type);}))->apply(raw); });
+    rejects<std::logic_error>([&] { planning_node<WidenSetOperationTypes>(finder,CastSupport::CastFactory::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{return planning_node<Cast>(value,type);}))->apply(raw); }, "native Cast factory returned an incompatible descriptor");
 }
 }
 int main() {

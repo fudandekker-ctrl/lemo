@@ -11864,8 +11864,262 @@
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "954af7db2",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/widen_set_operation_test.cpp": "abd7994f4527d7cd12f74120653296a662de64fc58d524073e9c495156c0ae40"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_widen_set_operation/union-mapping",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Only mismatching child Project; fresh named Alias, native bound Cast, parent identity/type/missing-input mapping.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/fixed-point",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Resolved plan identity retained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/native-batch",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Complete three-row SMALLINT to BIGINT batch: -5, NULL, 8 independently asserted.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/except-distinct",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Except DISTINCT preserves parent mapping and ALL=false.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/except-all",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Except ALL preserves parent mapping and ALL=true.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/intersect-distinct",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Intersect DISTINCT preserves mapping and ALL=false.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/intersect-all",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Intersect ALL preserves mapping and ALL=true.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/nary-union",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Three children preserved, HUGEINT target and matching child unchanged.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/reference-all",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Mapping crosses unresolved ReferenceAllColumns fixture without unsafe references.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/resolution",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "RuleExecutor fixed point produces resolved parent.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/complex-schema",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Widened struct child BIGINT and cleared source root/nested metadata.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/setop-vs-unpivot",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Native ForceMax VARCHAR differs from Unpivot no-target policy.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/sql-type-oracles",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Two SQL binders compare return types only; not full set operation execution claims.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/null-default",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Top-level SQLNULL becomes INTEGER.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/null-retained",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Explicit can_contain_nulls retains SQLNULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/nested-null",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "LIST SQLNULL exchanges recursively to INTEGER.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/invalid-types",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Empty/incomplete input: invalid_argument with source-owned diagnostics.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/missing-service",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Resolved plan bypasses callbacks; unresolved widening requires finder logic_error.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/eligibility-gates",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "by-name, width mismatch, unresolved Pivot child and analyzed subtree remain unchanged.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/no-target",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "No target keeps raw plan without Cast provider.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/partial-target",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Missing second target retains attribute and unresolved result.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/query-before-cast",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "One query per position; all targets chosen before first cast.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/query-failure",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Second finder runtime_error propagates with diagnostic and zero casts.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          },
+          {
+            "id": "catalyst_widen_set_operation/invalid-cast",
+            "location": "modules/engine/duckdb/tests/widen_set_operation_test.cpp::run",
+            "conclusion": "Unbound factory descriptor fails CastSupport logic_error with diagnostic.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_widen"
+            }
+          }
+        ],
+        "remaining": "Static only; no runtime proof or full set-operation row execution. Native SQL oracles deliberately compare type only. Grouped run remains a single registered entry. Upstream internals not inspected; no production mechanism changed.",
+        "evidence": [
+          "modules/query/catalyst/src/analysis/widen_set_operation_types.cpp",
+          "modules/query/catalyst/include/lemo/catalyst/analysis/cast_support.hpp",
+          "modules/engine/duckdb/src/semantic.cpp::find_native_set_operation_type",
+          "modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp::find_set_operation_type",
+          "modules/engine/tests/registration/main.cmake:286"
+        ]
       }
     },
     {
@@ -22626,10 +22880,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 253,
+    "pending": 252,
     "partial": 1,
-    "static_reviewed": 109,
+    "static_reviewed": 110,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 653
+    "distinct_reviewed_scenarios": 677
   }
 }
