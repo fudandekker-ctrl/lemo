@@ -2675,7 +2675,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "核查到独立原生环境、注册/语义设置对照、恢复或资源弱引用退出边界；保留这些局部计算实例及owner作用域，不将被测状态提升为跨入口共享环境。",
       "evidence": [
@@ -2693,13 +2693,55 @@
         "modules/query/catalyst/tests/constraint_expressions_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/constraint_expressions_test.cpp": "f4b4813d4e7776ee6f9c87805ea6f6f7b53018b329b86d4966bc2a14909595d0"
+        "modules/query/catalyst/tests/constraint_expressions_test.cpp": "5260512e93478f3108471e384b8c69fee818d1d1eca07972c11ed055885fdc12"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "a61e951fd7bdbb62be7e404cbf1dc5f69db1c031",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/constraint_expressions_test.cpp": "5260512e93478f3108471e384b8c69fee818d1d1eca07972c11ed055885fdc12"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_constraint_expressions/permanent_contract",
+            "location": "modules/query/catalyst/tests/constraint_expressions_test.cpp::permanent_contract",
+            "conclusion": "透明标记的元数据、标注、引用、复制/哈希、替换及不支持子节点边界。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/constraint_expressions_test.cpp": "5260512e93478f3108471e384b8c69fee818d1d1eca07972c11ed055885fdc12"
+              }
+            }
+          },
+          {
+            "id": "catalyst_constraint_expressions/native_transparency",
+            "location": "modules/query/catalyst/tests/constraint_expressions_test.cpp::native_transparency",
+            "conclusion": "真实原生执行；字面值、typed NULL、负零直接对照独立输入；易失/抛错探针精确值、调用次数和异常传播。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/query/catalyst/tests/constraint_expressions_test.cpp": "5260512e93478f3108471e384b8c69fee818d1d1eca07972c11ed055885fdc12"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CONSTRAINT-MARKER-INDEPENDENT-VALUE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "plain/tagged 各自对照输入原值及原始负零 signbit。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "入口已完成静态核对；未编译、未运行，不证明运行通过。"
       }
     },
     {
@@ -2783,8 +2825,45 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "a61e951fd7bdbb62be7e404cbf1dc5f69db1c031",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/date_days_test.cpp": "7f55f1ffd21d0c171e4d92b451523e3d9446de9ef44930205af695b59c59bf4d"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_date_days/descriptions_and_resolution",
+            "location": "modules/engine/duckdb/tests/date_days_test.cpp::descriptions_and_resolution",
+            "conclusion": "三种 EvalMode 日期解析、反向加法、嵌套、身份/标签、未就绪与不支持分支。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_date_days/native_values",
+            "location": "modules/engine/duckdb/tests/date_days_test.cpp::native_values",
+            "conclusion": "不同整数宽度/正负天数与独立日期 SQL 对照、NULL、无效类型、子错误与溢出拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_date_days/new_instance_rows",
+            "location": "modules/engine/duckdb/tests/date_days_test.cpp::new_instance_rows",
+            "conclusion": "producer 销毁后的新实例重绑定；固定闰日、NULL 和重复行完整四行断言。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "入口已完成静态核对；未编译、未运行，不证明运行通过。"
       }
     },
     {
@@ -2809,8 +2888,55 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "a61e951fd7bdbb62be7e404cbf1dc5f69db1c031",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/datetime_coercion_test.cpp": "c48a7385c4c16e73b5904c9707710ea9261aa0283a35fa17bebc5894d5e99e37"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_datetime_coercion/native_types_and_source_rules",
+            "location": "modules/engine/duckdb/tests/datetime_coercion_test.cpp::native_types_and_source_rules",
+            "conclusion": "普通/ANSI 源规则，五种时间戳、加减、真实 native cast 和独立 SQL；NULL/错误/类型就绪守卫。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_datetime_coercion/provider_contract_and_composition",
+            "location": "modules/engine/duckdb/tests/datetime_coercion_test.cpp::provider_contract_and_composition",
+            "conclusion": "缺失/不兼容 provider 拒绝、捕获存活、组合顺序及一次 cast。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_datetime_coercion/column_rows_and_new_binding",
+            "location": "modules/engine/duckdb/tests/datetime_coercion_test.cpp::column_rows_and_new_binding",
+            "conclusion": "真实 VARCHAR 列转换/日期减法，固定日期、NULL 及重复行四行断言。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_datetime_coercion/producer_lifetime",
+            "location": "modules/engine/duckdb/tests/datetime_coercion_test.cpp::producer_lifetime",
+            "conclusion": "producer Connection 释放和 fresh consumer 日期描述恢复。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "入口已完成静态核对；未编译、未运行，不证明运行通过。"
       }
     },
     {
@@ -2866,8 +2992,55 @@
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "a61e951fd7bdbb62be7e404cbf1dc5f69db1c031",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/division_type_coercion_test.cpp": "cc2a1edfd119b5955f73a1d43c5cf53f275d4bd930bd0ec538ca546dc64c2e3e"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_division_type_coercion/analysis_type_contract",
+            "location": "modules/engine/duckdb/tests/division_type_coercion_test.cpp::analysis_type_contract",
+            "conclusion": "未绑定分析类型不授予执行资格；绑定/变更失效、异常重试及 decimal 边界。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_division_type_coercion/analysis_type_concurrent",
+            "location": "modules/engine/duckdb/tests/division_type_coercion_test.cpp::analysis_type_concurrent",
+            "conclusion": "八读者、两次类型读取、变更子节点不复用缓存；host 串行化不等同并行执行证明。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_division_type_coercion/source_rule_and_handoff",
+            "location": "modules/engine/duckdb/tests/division_type_coercion_test.cpp::source_rule_and_handoff",
+            "conclusion": "左右 cast 次序、source guard、固定点/标签、原生绑定 SQL 对照及组合规则；ordinary/ANSI 标签循环使用同一 Division helper，不声称两套执行模式覆盖。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "catalyst_division_type_coercion/native_qualification",
+            "location": "modules/engine/duckdb/tests/division_type_coercion_test.cpp::native_qualification",
+            "conclusion": "IEEE/strict/NULL-on-zero 设置、过期描述拒绝、错误模式、不交换与 producer 销毁重绑定。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "入口已完成静态核对；未编译、未运行，不证明运行通过。"
       }
     },
     {
@@ -15522,17 +15695,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_constraint_expressions and subsequent pending entries by actual selected cases.",
-      "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
+      "Continue catalyst_constraints (cache/concurrent complete-set assertions), catalyst_cost_based_join_reorder and catalyst_decimal_aggregates.",
+      "保持逐入口/内部场景双计数，集中修复并独立静态复审。"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 317,
+    "pending": 313,
     "partial": 0,
-    "static_reviewed": 46,
+    "static_reviewed": 50,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 257
+    "distinct_reviewed_scenarios": 270
   }
 }
