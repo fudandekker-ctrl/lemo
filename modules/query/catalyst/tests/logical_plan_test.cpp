@@ -4667,26 +4667,28 @@ void write_files_source_contracts() {
         code.find("option_26") != std::string::npos && code.find("value_26") != std::string::npos &&
         code.find("\"part\":\"value\"") != std::string::npos,
         "asCode includes all six Product fields and untruncated maps independently of stringArgs");
-    const auto conf = lemo::sql::internal::SQLConf::get();
-    const std::string limit_key = "spark.sql.debug.maxToStringFields";
-    const bool was_set = conf->contains(limit_key);
-    const auto old_limit = conf->get_conf_string(limit_key, std::nullopt);
-    conf->set_conf_string(limit_key, "1");
-    const auto fields = node->json_fields();
-    check(fields.size() == 6 && fields[0].first == "child" && fields[0].second == child->to_json() &&
-        fields[1] == std::make_pair(std::string("fileFormat"), std::string("null")) &&
-        fields[2].first == "partitionColumns" && fields[2].second.find("file_1") != std::string::npos &&
-        fields[3].first == "bucketSpec" && fields[3].second.find("[file_0, ... 26 more fields]") != std::string::npos &&
-        fields[3].second.find("\"sortColumnNames\":[]") != std::string::npos &&
-        fields[4] == std::make_pair(std::string("options"), std::string("null")) &&
-        fields[5] == std::make_pair(std::string("staticPartitions"), std::string("null")) &&
-        node->code_arguments().find("option_26") != std::string::npos &&
-        node->code_arguments().find("Some(BucketSpec(8,[\"file_0\",\"file_1\"") != std::string::npos,
-        "source JSON preserves opaque fields as null and truncates only nonempty BucketSpec string sequences");
-    conf->set_conf_string(limit_key, "0");
-    check(node->json_fields()[3].second.find("[... 27 more fields]") != std::string::npos,
-        "BucketSpec JSON uses global zero limit while ordinary argString stays empty");
-    if (was_set) conf->set_conf_string(limit_key, *old_limit); else conf->unset_conf(limit_key);
+    const auto original_conf = lemo::sql::internal::SQLConf::get();
+    const auto conf = original_conf->clone();
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        const std::string limit_key = "spark.sql.debug.maxToStringFields";
+        conf->set_conf_string(limit_key, "1");
+        const auto fields = node->json_fields();
+        check(fields.size() == 6 && fields[0].first == "child" && fields[0].second == child->to_json() &&
+            fields[1] == std::make_pair(std::string("fileFormat"), std::string("null")) &&
+            fields[2].first == "partitionColumns" && fields[2].second.find("file_1") != std::string::npos &&
+            fields[3].first == "bucketSpec" && fields[3].second.find("[file_0, ... 26 more fields]") != std::string::npos &&
+            fields[3].second.find("\"sortColumnNames\":[]") != std::string::npos &&
+            fields[4] == std::make_pair(std::string("options"), std::string("null")) &&
+            fields[5] == std::make_pair(std::string("staticPartitions"), std::string("null")) &&
+            node->code_arguments().find("option_26") != std::string::npos &&
+            node->code_arguments().find("Some(BucketSpec(8,[\"file_0\",\"file_1\"") != std::string::npos,
+            "source JSON preserves opaque fields as null and truncates only nonempty BucketSpec string sequences");
+        conf->set_conf_string(limit_key, "0");
+        check(node->json_fields()[3].second.find("[... 27 more fields]") != std::string::npos,
+            "BucketSpec JSON uses global zero limit while ordinary argString stays empty");
+    });
+    check(lemo::sql::internal::SQLConf::get() == original_conf,
+        "configuration scope restores the original SQLConf identity");
     const auto none = make<ds::WriteFiles>(child, format, Attrs{}, std::nullopt, ds::WriteFilesOptions{}, ds::TablePartitionSpec{});
     check(none->json_fields()[2].second == "[]" && none->json_fields()[3].second == "null" &&
         none->json_fields()[4].second == "null" && none->code_arguments().find(",None,{},{}") != std::string::npos &&
@@ -4777,146 +4779,148 @@ public:
 void logical_relation_source_contracts() {
     namespace ds = lemo::execution::datasources;
     auto access = c::CurrentAccess::get();
-    const auto conf = lemo::sql::internal::SQLConf::get();
-    const std::vector<std::string> keys{"spark.sql.cbo.enabled", "spark.sql.cbo.planStats.enabled", "spark.sql.caseSensitive", "spark.test.noSerdeInExplain"};
-    std::vector<std::pair<bool, std::optional<std::string>>> previous;
-    for (const auto &key : keys) previous.emplace_back(conf->contains(key), conf->get_conf_string(key, std::nullopt));
-    conf->set_conf_string(keys[3], "false");
-    c::PlanSchema schema;
-    for (int i = 0; i < 27; ++i) schema.fields.push_back({"relation_col_" + std::to_string(i), d::LogicalType::INTEGER, i != 0, {}, {}});
-    const auto nested_type = d::LogicalType::STRUCT({{"nested", d::LogicalType::INTEGER}});
-    const auto nested_facts = c::TypeAnnotations::struct_type(nested_type, {c::StructField{"nested", d::LogicalType::INTEGER, false, {}, {}}});
-    schema.fields[0] = c::StructField{"relation_col_0", nested_type, false, {}, nested_facts};
-    const auto raw = c::MetadataBuilder{}.put("__CHAR_VARCHAR_TYPE_STRING", std::string("varchar(12)")).build();
-    schema.fields.back() = c::StructField{"relation_col_26", d::LogicalType::VARCHAR, true, raw, {}};
-    const auto provider = make<LogicalRelationSourceProbe>(schema, 321);
-    const auto plain = ds::LogicalRelation::from_relation(access, provider);
-    check(provider->schema_calls == 1 && plain->output().size() == 27 && !plain->catalog_table() && !plain->is_streaming() && !plain->get_stream() &&
-        c::same_type_annotations(plain->output()[0]->type_annotations(), nested_facts) && !plain->output()[0]->nullable() &&
-        plain->output().back()->metadata() == raw && plain->output().back()->data_type() == d::LogicalType::VARCHAR,
-        "factory reads already-qualified schema once and preserves nested facts and raw character annotations");
-    auto table = description_metadata(c::TableIdentifier("source", "db", "cat"));
-    table.schema = {}; table.storage.serde = "FixtureSerde";
-    table.stats = c::CatalogStatistics{c::BigInt(256), c::BigInt(7), {}};
-    const auto node = ds::LogicalRelation::from_relation(access, provider, table);
-    check(provider->schema_calls == 2 && node->catalog_table() == std::optional<c::CatalogTable>(table) && node->children().empty() &&
-        node->expressions().size() == 27 && node->output()[1]->expr_id() != plain->output()[1]->expr_id(),
-        "table factory still uses relation schema and creates fresh attributes, not catalog schema");
-    provider->fail_schema = true;
-    rejects([&] { ds::LogicalRelation::from_relation(access, provider); }, "schema probe failure");
-    provider->fail_schema = false;
-    const auto recovered_factory = ds::LogicalRelation::from_relation(access, provider);
-    check(provider->schema_calls == 4 && recovered_factory->output().size() == 27, "factory failure propagates and does not prevent a later schema acquisition");
-    provider->fail_schema = true;
-    const auto attrs = node->output();
-    const auto last_same_id = attrs[1]->with_name("later_same_id");
-    const auto duplicate_ids = make<ds::LogicalRelation>(provider, Attrs{attrs[1], last_same_id});
-    const auto last_mapping = duplicate_ids->attribute_map().get(*attrs[1]);
-    check(last_mapping && *last_mapping == last_same_id, "attributeMap source map construction keeps the last value for a repeated ExprId");
-    const auto mapped = node->attribute_map().get(*attrs[1]->with_name("different_capitalization"));
-    check(mapped && *mapped == attrs[1] && node->attribute_map().get(*attrs[2]) == std::optional<c::PlanningBorrow<const c::AttributeReference>>(cast<const c::AttributeReference>(attrs[2])),
-        "attributeMap retains original attribute objects and uses ExprId rather than display name");
-    check(node->simple_string(0) == "Relation cat.db.source[... 27 more fields] SourceRelationFixture" &&
-        node->simple_string(1) == "Relation cat.db.source[" + attrs[0]->simple_string(1) + ",... 26 more fields] SourceRelationFixture" &&
-        plain->simple_string(0) == "Relation [... 27 more fields] SourceRelationFixture",
-        "custom Relation simpleString includes unquoted catalog identity and exact truncation count");
-    check(node->arg_string(1).find("SourceRelationFixture, [") == 0 && node->arg_string(1).find("FixtureSerde") != std::string::npos &&
-        node->code_arguments().find("relation_col_26") != std::string::npos && node->code_arguments().find("FixtureSerde") != std::string::npos,
-        "generic Product argString and full code stay separate from custom simpleString");
-    const auto json = node->json_fields();
-    check(json.size() == 5 && json[0] == std::make_pair(std::string("relation"), std::string("null")) &&
-        json[1].first == "output" && json[1].second.find("relation_col_26") != std::string::npos &&
-        json[2].first == "catalogTable" && json[2].second.find("FixtureSerde") != std::string::npos &&
-        json[3] == std::make_pair(std::string("isStreaming"), std::string("false")) &&
-        json[4] == std::make_pair(std::string("stream"), std::string("null")), "JSON retains all five Product fields with opaque provider/stream descriptors");
-    conf->set_conf_string(keys[3], "true");
-    check(node->arg_string(1).find("FixtureSerde") == std::string::npos && node->simple_string(0).find("cat.db.source") != std::string::npos &&
-        node->code_arguments().find("FixtureSerde") != std::string::npos, "test serde display flag does not erase full Product diagnostics");
-    conf->set_conf_string(keys[3], "TrUe");
-    check(node->arg_string(1).find("FixtureSerde") == std::string::npos, "serde flag follows Scala case-insensitive true");
-    conf->set_conf_string(keys[3], u8"fal\u017fe");
-    check(node->arg_string(1).find("FixtureSerde") != std::string::npos, "Java LONG S fold remains false in the fixed Scala boolean grammar");
-    conf->set_conf_string(keys[3], " false ");
-    rejects([&] { node->arg_string(1); }, "invalid boolean");
-    conf->set_conf_string(keys[3], "invalid");
-    rejects([&] { node->arg_string(1); }, "invalid boolean");
-    check(node->simple_string(0).find("Relation cat.db.source[") == 0, "custom simpleString does not read the generic CatalogTable serde flag");
-    conf->set_conf_string(keys[3], "false");
-    conf->set_conf_string(keys[0], "false"); conf->set_conf_string(keys[1], "false");
-    const auto stats_node = make<ds::LogicalRelation>(provider, Attrs{attrs[1]}, table);
-    provider->fail_size = true;
-    check(stats_node->compute_stats({}).size_in_bytes == c::BigInt(256) && !stats_node->compute_stats({}).row_count,
-        "catalog stats bypass provider size and Session when estimation flags are off");
-    conf->set_conf_string(keys[1], "true");
-    check(stats_node->compute_stats({}).row_count == c::BigInt(7), "planStats flag uses active query SQLConf rather than provider Session");
-    conf->set_conf_string(keys[1], "false"); conf->set_conf_string(keys[0], "true");
-    check(stats_node->compute_stats({}).row_count == c::BigInt(7), "CBO flag independently enables catalog row statistics");
-    provider->fail_size = false;
-    check(plain->compute_stats({}).size_in_bytes == c::BigInt(321) && provider->size_calls == 1 && provider->session_calls == 0,
-        "absent catalog statistics alone use the provider's size estimate");
-    check(plain->metadata_output().empty() && plain->with_metadata_columns() == plain, "non-file relation has no metadata output and keeps identity");
-    const c::TreeNodeTag<std::string> tag{"logical-relation-source-contract"}; node->set_tag_value(tag, std::string("retained")); node->set_analyzed();
-    const auto clone = cast<const ds::LogicalRelation>(node->clone());
-    const auto fresh = cast<const ds::LogicalRelation>(node->new_instance());
-    check(clone && clone != node && clone->relation() == provider && clone->output() == attrs && clone->analyzed() &&
-        clone->get_tag_value(tag) == std::optional<std::string>("retained") && clone->fast_equals(*node) && clone->hash_code() == node->hash_code(),
-        "ordinary leaf clone shares output objects and provider while preserving tags/analyzed/equality/hash");
-    check(fresh && fresh->relation() == provider && fresh->catalog_table() == node->catalog_table() && !fresh->analyzed() && !fresh->get_tag_value(tag) &&
-        fresh->output()[1]->expr_id() != attrs[1]->expr_id() && fresh->output()[1]->name() == attrs[1]->name() &&
-        c::same_type_annotations(fresh->output()[0]->type_annotations(), attrs[0]->type_annotations()), "newInstance freshens every ExprId with source plain-copy tag/analysis semantics");
-    const auto canonical = cast<const ds::LogicalRelation>(node->canonicalized());
-    check(canonical && canonical->relation() == provider && !canonical->catalog_table() && canonical->output()[0]->expr_id().id == 0 &&
-        canonical->fast_equals(*fresh->canonicalized()), "canonicalization ignores catalog metadata and normalizes output identity");
-    const auto without_table = make<ds::LogicalRelation>(provider, attrs);
-    const auto different_provider = make<ds::LogicalRelation>(make<LogicalRelationSourceProbe>(schema, 321), attrs, table);
-    check(!node->fast_equals(*without_table) && !node->fast_equals(*different_provider) &&
-        node->canonicalized()->fast_equals(*without_table->canonicalized()),
-        "catalog presence and provider equality affect Product identity while canonicalization removes catalog only");
-    const auto found = ds::LogicalRelationWithTable::unapply(node);
-    check(found && found->first == provider && found->second == node->catalog_table() && !ds::LogicalRelationWithTable::unapply(make<c::OneRowRelation>()),
-        "LogicalRelationWithTable extracts the original provider and optional catalog only for this role");
-    node->refresh(); check(provider->session_calls == 0, "ordinary BaseRelation refresh does not consult a Session");
-    conf->set_conf_string(keys[2], "false");
-    const auto session = make<DescriptionRDDSession>(99);
-    const auto index = make<LogicalRelationIndexProbe>();
-    const auto format = make<LogicalRelationMetadataFormat>();
-    c::PlanSchema file_schema; file_schema.fields.push_back({"_METADATA", d::LogicalType::INTEGER, false, {}, {}});
-    const auto fs = make<ds::HadoopFsRelation>(index, c::PlanSchema{}, file_schema, std::nullopt, format, ds::WriteOptions{}, session);
-    const auto session_reads = session->conf_reads;
-    const auto user = make<c::AttributeReference>("_METADATA", d::LogicalType::INTEGER, false);
-    const auto file_node = make<ds::LogicalRelation>(fs, Attrs{user});
-    file_node->set_tag_value(tag, std::string("file"));
-    const auto file_hash = file_node->hash_code();
-    conf->set_conf_string(keys[2], "true"); format->fail_metadata = true;
-    rejects([&] { file_node->metadata_output(); }, "metadata probe failure");
-    format->fail_metadata = false;
-    const auto metadata = file_node->metadata_output();
-    check(metadata.size() == 1 && metadata[0]->name() == "_metadata" && format->metadata_reads == 2 &&
-        file_node->metadata_output() == metadata && session->conf_reads == session_reads,
-        "metadata lazy failure retries and then caches using query case sensitivity without provider Session reads");
-    check(file_node->hash_code() == file_hash && file_node->fast_equals(*make<ds::LogicalRelation>(fs, Attrs{user})),
-        "derived metadata cache is excluded from equality and hash");
-    conf->set_conf_string(keys[2], "false");
-    check(file_node->metadata_output() == metadata && format->metadata_reads == 2, "cached metadata is not recomputed when later query configuration changes");
-    const auto insensitive = make<ds::LogicalRelation>(fs, Attrs{user});
-    check(insensitive->metadata_output()[0]->name() == "__metadata", "fresh instance resolves case-insensitive metadata conflict by prefix");
-    const auto extended = cast<const ds::LogicalRelation>(file_node->with_metadata_columns());
-    check(extended && extended != file_node && extended->output().size() == 2 && extended->output()[1] == metadata[0] &&
-        extended->get_tag_value(tag) == std::optional<std::string>("file") && extended->with_metadata_columns() == extended,
-        "metadata extension preserves tags and becomes identity-idempotent by actual metadata ExprId");
-    const auto file_clone = cast<const ds::LogicalRelation>(file_node->clone());
-    const auto before_clone_metadata = format->metadata_reads;
-    check(file_clone->metadata_output()[0]->expr_id() != metadata[0]->expr_id() && format->metadata_reads == before_clone_metadata + 1,
-        "ordinary leaf clone rebuilds derived metadata lazy state");
-    file_node->refresh();
-    check(index->refresh_calls == 1 && format->forbidden_calls == 0 && session->conf_reads == session_reads,
-        "file refresh delegates once to the index and never enumerates files or initializes a writer");
-    rejects([&] { make<ds::LogicalRelation>(lemo::sql::sources::BaseRelation::Ptr{}, attrs); }, "actual BaseRelation");
-    rejects([&] { make<ds::LogicalRelation>(provider, Attrs{c::AttributePtr{}}); }, "AttributeReference");
-    rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "requires AttributeReference");
-    rejects([&] { node->make_copy({plain}); }, "is a leaf");
-    for (size_t i = 0; i < keys.size(); ++i) { if (previous[i].first) conf->set_conf_string(keys[i], *previous[i].second); else conf->unset_conf(keys[i]); }
-    check(provider->session_calls == 0 && provider->schema_calls == 4, "pure LP helpers do not re-read provider schema or Session");
+    const auto original_conf = lemo::sql::internal::SQLConf::get();
+    const auto conf = original_conf->clone();
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        const std::vector<std::string> keys{"spark.sql.cbo.enabled", "spark.sql.cbo.planStats.enabled", "spark.sql.caseSensitive", "spark.test.noSerdeInExplain"};
+        conf->set_conf_string(keys[3], "false");
+        c::PlanSchema schema;
+        for (int i = 0; i < 27; ++i) schema.fields.push_back({"relation_col_" + std::to_string(i), d::LogicalType::INTEGER, i != 0, {}, {}});
+        const auto nested_type = d::LogicalType::STRUCT({{"nested", d::LogicalType::INTEGER}});
+        const auto nested_facts = c::TypeAnnotations::struct_type(nested_type, {c::StructField{"nested", d::LogicalType::INTEGER, false, {}, {}}});
+        schema.fields[0] = c::StructField{"relation_col_0", nested_type, false, {}, nested_facts};
+        const auto raw = c::MetadataBuilder{}.put("__CHAR_VARCHAR_TYPE_STRING", std::string("varchar(12)")).build();
+        schema.fields.back() = c::StructField{"relation_col_26", d::LogicalType::VARCHAR, true, raw, {}};
+        const auto provider = make<LogicalRelationSourceProbe>(schema, 321);
+        const auto plain = ds::LogicalRelation::from_relation(access, provider);
+        check(provider->schema_calls == 1 && plain->output().size() == 27 && !plain->catalog_table() && !plain->is_streaming() && !plain->get_stream() &&
+            c::same_type_annotations(plain->output()[0]->type_annotations(), nested_facts) && !plain->output()[0]->nullable() &&
+            plain->output().back()->metadata() == raw && plain->output().back()->data_type() == d::LogicalType::VARCHAR,
+            "factory reads already-qualified schema once and preserves nested facts and raw character annotations");
+        auto table = description_metadata(c::TableIdentifier("source", "db", "cat"));
+        table.schema = {}; table.storage.serde = "FixtureSerde";
+        table.stats = c::CatalogStatistics{c::BigInt(256), c::BigInt(7), {}};
+        const auto node = ds::LogicalRelation::from_relation(access, provider, table);
+        check(provider->schema_calls == 2 && node->catalog_table() == std::optional<c::CatalogTable>(table) && node->children().empty() &&
+            node->expressions().size() == 27 && node->output()[1]->expr_id() != plain->output()[1]->expr_id(),
+            "table factory still uses relation schema and creates fresh attributes, not catalog schema");
+        provider->fail_schema = true;
+        rejects([&] { ds::LogicalRelation::from_relation(access, provider); }, "schema probe failure");
+        provider->fail_schema = false;
+        const auto recovered_factory = ds::LogicalRelation::from_relation(access, provider);
+        check(provider->schema_calls == 4 && recovered_factory->output().size() == 27, "factory failure propagates and does not prevent a later schema acquisition");
+        provider->fail_schema = true;
+        const auto attrs = node->output();
+        const auto last_same_id = attrs[1]->with_name("later_same_id");
+        const auto duplicate_ids = make<ds::LogicalRelation>(provider, Attrs{attrs[1], last_same_id});
+        const auto last_mapping = duplicate_ids->attribute_map().get(*attrs[1]);
+        check(last_mapping && *last_mapping == last_same_id, "attributeMap source map construction keeps the last value for a repeated ExprId");
+        const auto mapped = node->attribute_map().get(*attrs[1]->with_name("different_capitalization"));
+        check(mapped && *mapped == attrs[1] && node->attribute_map().get(*attrs[2]) == std::optional<c::PlanningBorrow<const c::AttributeReference>>(cast<const c::AttributeReference>(attrs[2])),
+            "attributeMap retains original attribute objects and uses ExprId rather than display name");
+        check(node->simple_string(0) == "Relation cat.db.source[... 27 more fields] SourceRelationFixture" &&
+            node->simple_string(1) == "Relation cat.db.source[" + attrs[0]->simple_string(1) + ",... 26 more fields] SourceRelationFixture" &&
+            plain->simple_string(0) == "Relation [... 27 more fields] SourceRelationFixture",
+            "custom Relation simpleString includes unquoted catalog identity and exact truncation count");
+        check(node->arg_string(1).find("SourceRelationFixture, [") == 0 && node->arg_string(1).find("FixtureSerde") != std::string::npos &&
+            node->code_arguments().find("relation_col_26") != std::string::npos && node->code_arguments().find("FixtureSerde") != std::string::npos,
+            "generic Product argString and full code stay separate from custom simpleString");
+        const auto json = node->json_fields();
+        check(json.size() == 5 && json[0] == std::make_pair(std::string("relation"), std::string("null")) &&
+            json[1].first == "output" && json[1].second.find("relation_col_26") != std::string::npos &&
+            json[2].first == "catalogTable" && json[2].second.find("FixtureSerde") != std::string::npos &&
+            json[3] == std::make_pair(std::string("isStreaming"), std::string("false")) &&
+            json[4] == std::make_pair(std::string("stream"), std::string("null")), "JSON retains all five Product fields with opaque provider/stream descriptors");
+        conf->set_conf_string(keys[3], "true");
+        check(node->arg_string(1).find("FixtureSerde") == std::string::npos && node->simple_string(0).find("cat.db.source") != std::string::npos &&
+            node->code_arguments().find("FixtureSerde") != std::string::npos, "test serde display flag does not erase full Product diagnostics");
+        conf->set_conf_string(keys[3], "TrUe");
+        check(node->arg_string(1).find("FixtureSerde") == std::string::npos, "serde flag follows Scala case-insensitive true");
+        conf->set_conf_string(keys[3], u8"fal\u017fe");
+        check(node->arg_string(1).find("FixtureSerde") != std::string::npos, "Java LONG S fold remains false in the fixed Scala boolean grammar");
+        conf->set_conf_string(keys[3], " false ");
+        rejects([&] { node->arg_string(1); }, "invalid boolean");
+        conf->set_conf_string(keys[3], "invalid");
+        rejects([&] { node->arg_string(1); }, "invalid boolean");
+        check(node->simple_string(0).find("Relation cat.db.source[") == 0, "custom simpleString does not read the generic CatalogTable serde flag");
+        conf->set_conf_string(keys[3], "false");
+        conf->set_conf_string(keys[0], "false"); conf->set_conf_string(keys[1], "false");
+        const auto stats_node = make<ds::LogicalRelation>(provider, Attrs{attrs[1]}, table);
+        provider->fail_size = true;
+        check(stats_node->compute_stats({}).size_in_bytes == c::BigInt(256) && !stats_node->compute_stats({}).row_count,
+            "catalog stats bypass provider size and Session when estimation flags are off");
+        conf->set_conf_string(keys[1], "true");
+        check(stats_node->compute_stats({}).row_count == c::BigInt(7), "planStats flag uses active query SQLConf rather than provider Session");
+        conf->set_conf_string(keys[1], "false"); conf->set_conf_string(keys[0], "true");
+        check(stats_node->compute_stats({}).row_count == c::BigInt(7), "CBO flag independently enables catalog row statistics");
+        provider->fail_size = false;
+        check(plain->compute_stats({}).size_in_bytes == c::BigInt(321) && provider->size_calls == 1 && provider->session_calls == 0,
+            "absent catalog statistics alone use the provider's size estimate");
+        check(plain->metadata_output().empty() && plain->with_metadata_columns() == plain, "non-file relation has no metadata output and keeps identity");
+        const c::TreeNodeTag<std::string> tag{"logical-relation-source-contract"}; node->set_tag_value(tag, std::string("retained")); node->set_analyzed();
+        const auto clone = cast<const ds::LogicalRelation>(node->clone());
+        const auto fresh = cast<const ds::LogicalRelation>(node->new_instance());
+        check(clone && clone != node && clone->relation() == provider && clone->output() == attrs && clone->analyzed() &&
+            clone->get_tag_value(tag) == std::optional<std::string>("retained") && clone->fast_equals(*node) && clone->hash_code() == node->hash_code(),
+            "ordinary leaf clone shares output objects and provider while preserving tags/analyzed/equality/hash");
+        check(fresh && fresh->relation() == provider && fresh->catalog_table() == node->catalog_table() && !fresh->analyzed() && !fresh->get_tag_value(tag) &&
+            fresh->output()[1]->expr_id() != attrs[1]->expr_id() && fresh->output()[1]->name() == attrs[1]->name() &&
+            c::same_type_annotations(fresh->output()[0]->type_annotations(), attrs[0]->type_annotations()), "newInstance freshens every ExprId with source plain-copy tag/analysis semantics");
+        const auto canonical = cast<const ds::LogicalRelation>(node->canonicalized());
+        check(canonical && canonical->relation() == provider && !canonical->catalog_table() && canonical->output()[0]->expr_id().id == 0 &&
+            canonical->fast_equals(*fresh->canonicalized()), "canonicalization ignores catalog metadata and normalizes output identity");
+        const auto without_table = make<ds::LogicalRelation>(provider, attrs);
+        const auto different_provider = make<ds::LogicalRelation>(make<LogicalRelationSourceProbe>(schema, 321), attrs, table);
+        check(!node->fast_equals(*without_table) && !node->fast_equals(*different_provider) &&
+            node->canonicalized()->fast_equals(*without_table->canonicalized()),
+            "catalog presence and provider equality affect Product identity while canonicalization removes catalog only");
+        const auto found = ds::LogicalRelationWithTable::unapply(node);
+        check(found && found->first == provider && found->second == node->catalog_table() && !ds::LogicalRelationWithTable::unapply(make<c::OneRowRelation>()),
+            "LogicalRelationWithTable extracts the original provider and optional catalog only for this role");
+        node->refresh(); check(provider->session_calls == 0, "ordinary BaseRelation refresh does not consult a Session");
+        conf->set_conf_string(keys[2], "false");
+        const auto session = make<DescriptionRDDSession>(99);
+        const auto index = make<LogicalRelationIndexProbe>();
+        const auto format = make<LogicalRelationMetadataFormat>();
+        c::PlanSchema file_schema; file_schema.fields.push_back({"_METADATA", d::LogicalType::INTEGER, false, {}, {}});
+        const auto fs = make<ds::HadoopFsRelation>(index, c::PlanSchema{}, file_schema, std::nullopt, format, ds::WriteOptions{}, session);
+        const auto session_reads = session->conf_reads;
+        const auto user = make<c::AttributeReference>("_METADATA", d::LogicalType::INTEGER, false);
+        const auto file_node = make<ds::LogicalRelation>(fs, Attrs{user});
+        file_node->set_tag_value(tag, std::string("file"));
+        const auto file_hash = file_node->hash_code();
+        conf->set_conf_string(keys[2], "true"); format->fail_metadata = true;
+        rejects([&] { file_node->metadata_output(); }, "metadata probe failure");
+        format->fail_metadata = false;
+        const auto metadata = file_node->metadata_output();
+        check(metadata.size() == 1 && metadata[0]->name() == "_metadata" && format->metadata_reads == 2 &&
+            file_node->metadata_output() == metadata && session->conf_reads == session_reads,
+            "metadata lazy failure retries and then caches using query case sensitivity without provider Session reads");
+        check(file_node->hash_code() == file_hash && file_node->fast_equals(*make<ds::LogicalRelation>(fs, Attrs{user})),
+            "derived metadata cache is excluded from equality and hash");
+        conf->set_conf_string(keys[2], "false");
+        check(file_node->metadata_output() == metadata && format->metadata_reads == 2, "cached metadata is not recomputed when later query configuration changes");
+        const auto insensitive = make<ds::LogicalRelation>(fs, Attrs{user});
+        check(insensitive->metadata_output()[0]->name() == "__metadata", "fresh instance resolves case-insensitive metadata conflict by prefix");
+        const auto extended = cast<const ds::LogicalRelation>(file_node->with_metadata_columns());
+        check(extended && extended != file_node && extended->output().size() == 2 && extended->output()[1] == metadata[0] &&
+            extended->get_tag_value(tag) == std::optional<std::string>("file") && extended->with_metadata_columns() == extended,
+            "metadata extension preserves tags and becomes identity-idempotent by actual metadata ExprId");
+        const auto file_clone = cast<const ds::LogicalRelation>(file_node->clone());
+        const auto before_clone_metadata = format->metadata_reads;
+        check(file_clone->metadata_output()[0]->expr_id() != metadata[0]->expr_id() && format->metadata_reads == before_clone_metadata + 1,
+            "ordinary leaf clone rebuilds derived metadata lazy state");
+        file_node->refresh();
+        check(index->refresh_calls == 1 && format->forbidden_calls == 0 && session->conf_reads == session_reads,
+            "file refresh delegates once to the index and never enumerates files or initializes a writer");
+        rejects([&] { make<ds::LogicalRelation>(lemo::sql::sources::BaseRelation::Ptr{}, attrs); }, "actual BaseRelation");
+        rejects([&] { make<ds::LogicalRelation>(provider, Attrs{c::AttributePtr{}}); }, "AttributeReference");
+        rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "requires AttributeReference");
+        rejects([&] { node->make_copy({plain}); }, "is a leaf");
+        check(provider->session_calls == 0 && provider->schema_calls == 4, "pure LP helpers do not re-read provider schema or Session");
+    });
+    check(lemo::sql::internal::SQLConf::get() == original_conf,
+        "configuration scope restores the original SQLConf identity");
 }
 void insert_hadoop_source_contracts() {
     namespace ds = lemo::execution::datasources;
@@ -4977,68 +4981,70 @@ void insert_hadoop_source_contracts() {
         rewritten->static_partitions() == statics && rewritten->bucket_spec() == bucket && rewritten->file_index() == index &&
         rewritten->options() == options && rewritten->catalog_table() == table && !rewritten->fast_equals(*node),
         "partition expression rewrite does not rewrite static map keys or other source fields");
-    const auto conf = lemo::sql::internal::SQLConf::get();
-    const std::vector<std::string> keys{"spark.sql.sources.partitionOverwriteMode", "spark.sql.maxConcurrentOutputFileWriters",
-        "spark.sql.debug.maxToStringFields", "spark.sql.redaction.options.regex", "spark.test.noSerdeInExplain"};
-    std::vector<std::pair<bool, std::optional<std::string>>> saved;
-    for (const auto &key : keys) saved.emplace_back(conf->contains(key), conf->get_conf_string(key, std::nullopt));
-    conf->set_conf_string(keys[0], "DYNAMIC"); conf->set_conf_string(keys[1], "0"); conf->set_conf_string(keys[4], "false");
-    const auto lazy = build({});
-    check(lazy->dynamic_partition_overwrite(), "dynamic overwrite uses current query configuration on first evaluation");
-    conf->set_conf_string(keys[0], "STATIC");
-    check(lazy->dynamic_partition_overwrite() && !build({})->dynamic_partition_overwrite() &&
-        build({{"PARTITIONOVERWRITEMODE", "dYnAmIc"}})->dynamic_partition_overwrite() &&
-        !build({{"partitionOverwriteMode", "STATIC"}})->dynamic_partition_overwrite(),
-        "successful lazy value is retained, fresh nodes see configuration, case-insensitive option overrides config");
-    check(!build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Append)->dynamic_partition_overwrite() &&
-        !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Ignore)->dynamic_partition_overwrite() &&
-        !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Overwrite, {{names[0], "a"}, {names[1], "b"}})->dynamic_partition_overwrite(),
-        "dynamic overwrite requires overwrite mode and at least one nonstatic partition column");
-    const auto invalid = build({{"partitionOverwriteMode", "unsupported"}});
-    rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
-    rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
-    const auto no_bucket = build({}, lemo::sql::SaveMode::Overwrite, statics);
-    const auto ordering = no_bucket->required_ordering();
-    check(ordering.size() == 1 && ordering[0]->child()->fast_equals(*attrs[1]),
-        "required ordering delegates the actual output and static-prefix count to V1WritesUtils");
-    conf->set_conf_string(keys[1], "1");
-    check(no_bucket->required_ordering().empty(), "qualified concurrent-writer option suppresses ordinary partition ordering");
-    rejects([&] { node->required_ordering(); }, "bucket");
-    const auto short_text = node->arg_string(1);
-    check(short_text.find("/source/path") != std::string::npos && short_text.find("... 26 more fields") != std::string::npos &&
-        short_text.find("8 buckets, bucket columns: [insert_2], sort columns: [insert_3]") != std::string::npos &&
-        short_text.find("InsertFixtureSerde") != std::string::npos && short_text.find("credential-value") == std::string::npos &&
-        short_text.find("*********(redacted)") != std::string::npos && short_text.find("Sort ") == std::string::npos,
-        "human Product display redacts maps then truncates lists, keeps bucket/catalog and omits the query child");
-    conf->set_conf_string(keys[4], "true");
-    check(node->arg_string(100).find("InsertFixtureSerde") == std::string::npos && node->options() == options,
-        "serde control and display redaction leave stored fields unchanged");
-    const auto code = node->code_arguments();
-    check(code.find("insert_26") != std::string::npos && code.find("InsertFixtureSerde") != std::string::npos &&
-        code.find("credential-value") != std::string::npos && code.find("Some(FileIndex@") != std::string::npos &&
-        code.find(query->as_code()) != std::string::npos && code.find("Some(BucketSpec(8,") != std::string::npos,
-        "full code preserves twelve source fields without human truncation or provider invocation");
-    conf->set_conf_string(keys[2], "1");
-    const auto fields = node->json_fields();
-    check(fields.size() == 12 && fields[0] == std::make_pair(std::string("outputPath"), std::string("null")) &&
-        fields[1].second == "null" && fields[2].second == "true" && fields[3].second.find("insert_1") != std::string::npos &&
-        fields[4].second.find("numBuckets") != std::string::npos && fields[5].second == "null" && fields[6].second == "null" &&
-        fields[7].second == query->to_json() && fields[8].second == "null" && fields[9].second.find("InsertFixtureSerde") != std::string::npos &&
-        fields[10].second == "null" && fields[11].second == "\"[insert_0, ... 26 more fields]\"",
-        "source JSON uses opaque nulls/maps and global string-sequence limit, with native expanded child/catalog descriptors");
-    conf->set_conf_string(keys[3], "custom");
-    rejects([&] { node->arg_string(25); }, "custom Java SQLConf option redaction regex");
-    check(!node->code_arguments().empty(), "full code does not depend on human Java regex qualification");
-    const auto physical = make<DescriptionRDDPartitioningExec>(make<c::UnknownPartitioning>(0));
-    const auto session = make<DescriptionRDDSession>(99);
-    rejects([&] { node->run(session, physical); }, "actual file-relation insert Session/filesystem/catalog host unavailable");
-    check(index->refresh_calls == 0 && format->calls == 0 && session->conf_reads == 0,
-        "uninstalled native host refuses before filesystem/catalog/format/Session side effects");
-    rejects([&] { node->make_copy({}); }, "one logical query child");
-    rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "not an Attribute");
-    rejects([&] { make<ds::InsertIntoHadoopFsRelationCommand>("", statics, false, partitions, std::nullopt, format,
-        options, query, lemo::sql::SaveMode::Overwrite, std::nullopt, e::CacheFileIndex::Ptr{}, names); }, "actual output path");
-    for (size_t i = 0; i < keys.size(); ++i) { if (saved[i].first) conf->set_conf_string(keys[i], *saved[i].second); else conf->unset_conf(keys[i]); }
+    const auto original_conf = lemo::sql::internal::SQLConf::get();
+    const auto conf = original_conf->clone();
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        const std::vector<std::string> keys{"spark.sql.sources.partitionOverwriteMode", "spark.sql.maxConcurrentOutputFileWriters",
+            "spark.sql.debug.maxToStringFields", "spark.sql.redaction.options.regex", "spark.test.noSerdeInExplain"};
+        conf->set_conf_string(keys[0], "DYNAMIC"); conf->set_conf_string(keys[1], "0"); conf->set_conf_string(keys[4], "false");
+        const auto lazy = build({});
+        check(lazy->dynamic_partition_overwrite(), "dynamic overwrite uses current query configuration on first evaluation");
+        conf->set_conf_string(keys[0], "STATIC");
+        check(lazy->dynamic_partition_overwrite() && !build({})->dynamic_partition_overwrite() &&
+            build({{"PARTITIONOVERWRITEMODE", "dYnAmIc"}})->dynamic_partition_overwrite() &&
+            !build({{"partitionOverwriteMode", "STATIC"}})->dynamic_partition_overwrite(),
+            "successful lazy value is retained, fresh nodes see configuration, case-insensitive option overrides config");
+        check(!build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Append)->dynamic_partition_overwrite() &&
+            !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Ignore)->dynamic_partition_overwrite() &&
+            !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Overwrite, {{names[0], "a"}, {names[1], "b"}})->dynamic_partition_overwrite(),
+            "dynamic overwrite requires overwrite mode and at least one nonstatic partition column");
+        const auto invalid = build({{"partitionOverwriteMode", "unsupported"}});
+        rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
+        rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
+        const auto no_bucket = build({}, lemo::sql::SaveMode::Overwrite, statics);
+        const auto ordering = no_bucket->required_ordering();
+        check(ordering.size() == 1 && ordering[0]->child()->fast_equals(*attrs[1]),
+            "required ordering delegates the actual output and static-prefix count to V1WritesUtils");
+        conf->set_conf_string(keys[1], "1");
+        check(no_bucket->required_ordering().empty(), "qualified concurrent-writer option suppresses ordinary partition ordering");
+        rejects([&] { node->required_ordering(); }, "bucket");
+        const auto short_text = node->arg_string(1);
+        check(short_text.find("/source/path") != std::string::npos && short_text.find("... 26 more fields") != std::string::npos &&
+            short_text.find("8 buckets, bucket columns: [insert_2], sort columns: [insert_3]") != std::string::npos &&
+            short_text.find("InsertFixtureSerde") != std::string::npos && short_text.find("credential-value") == std::string::npos &&
+            short_text.find("*********(redacted)") != std::string::npos && short_text.find("Sort ") == std::string::npos,
+            "human Product display redacts maps then truncates lists, keeps bucket/catalog and omits the query child");
+        conf->set_conf_string(keys[4], "true");
+        check(node->arg_string(100).find("InsertFixtureSerde") == std::string::npos && node->options() == options,
+            "serde control and display redaction leave stored fields unchanged");
+        const auto code = node->code_arguments();
+        check(code.find("insert_26") != std::string::npos && code.find("InsertFixtureSerde") != std::string::npos &&
+            code.find("credential-value") != std::string::npos && code.find("Some(FileIndex@") != std::string::npos &&
+            code.find(query->as_code()) != std::string::npos && code.find("Some(BucketSpec(8,") != std::string::npos,
+            "full code preserves twelve source fields without human truncation or provider invocation");
+        conf->set_conf_string(keys[2], "1");
+        const auto fields = node->json_fields();
+        check(fields.size() == 12 && fields[0] == std::make_pair(std::string("outputPath"), std::string("null")) &&
+            fields[1].second == "null" && fields[2].second == "true" && fields[3].second.find("insert_1") != std::string::npos &&
+            fields[4].second.find("numBuckets") != std::string::npos && fields[5].second == "null" && fields[6].second == "null" &&
+            fields[7].second == query->to_json() && fields[8].second == "null" && fields[9].second.find("InsertFixtureSerde") != std::string::npos &&
+            fields[10].second == "null" && fields[11].second == "\"[insert_0, ... 26 more fields]\"",
+            "source JSON uses opaque nulls/maps and global string-sequence limit, with native expanded child/catalog descriptors");
+        conf->set_conf_string(keys[3], "custom");
+        rejects([&] { node->arg_string(25); }, "custom Java SQLConf option redaction regex");
+        check(!node->code_arguments().empty(), "full code does not depend on human Java regex qualification");
+        const auto physical = make<DescriptionRDDPartitioningExec>(make<c::UnknownPartitioning>(0));
+        const auto session = make<DescriptionRDDSession>(99);
+        rejects([&] { node->run(session, physical); }, "actual file-relation insert Session/filesystem/catalog host unavailable");
+        check(index->refresh_calls == 0 && format->calls == 0 && session->conf_reads == 0,
+            "uninstalled native host refuses before filesystem/catalog/format/Session side effects");
+        rejects([&] { node->make_copy({}); }, "one logical query child");
+        rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "not an Attribute");
+        rejects([&] { make<ds::InsertIntoHadoopFsRelationCommand>("", statics, false, partitions, std::nullopt, format,
+            options, query, lemo::sql::SaveMode::Overwrite, std::nullopt, e::CacheFileIndex::Ptr{}, names); }, "actual output path");
+    });
+    check(lemo::sql::internal::SQLConf::get() == original_conf,
+        "configuration scope restores the original SQLConf identity");
 }
 
 void save_hive_description_contracts() {
@@ -5063,12 +5069,14 @@ void save_hive_description_contracts() {
         clone->query()->get_tag_value(query_tag) == "child" && !clone->get_tag_value(parent_tag), "source custom Save clone preserves map container kind and clones hidden query, without copying parent tags");
     check(save->children().empty() && save->inner_children().size() == 1 && save->expressions().empty() && save->output().empty() && save->resolved(), "Save has hidden inner query rather than ordinary child or expression");
     const auto cte_save = cast<const ds::SaveIntoDataSourceCommand>(save->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte_save->query()) && cte_save->data_source() == provider && cte_save->options().index() == save->options().index(), "Save CTE wrapping changes only hidden query");
+    const auto saved_query = cast<const c::WithCTE>(cte_save->query());
+    check(saved_query && saved_query->plan() == query && saved_query->cte_defs().empty() &&
+        cte_save->data_source() == provider && cte_save->options().index() == save->options().index(),
+        "Save CTE wrapping retains the exact hidden query and empty definitions");
     rejects([&] { save->run({}); }, "no enabled creatable provider/cache consumer");
-    const auto conf = lemo::sql::internal::SQLConf::get(); const std::string redaction_key = "spark.sql.redaction.options.regex";
-    const bool was_set = conf->contains(redaction_key); const auto old_pattern = conf->get_conf_string(redaction_key, std::nullopt);
-    conf->set_conf_string(redaction_key, "custom-pattern"); rejects([&] { save->simple_string(); }, "custom Java SQLConf option redaction regex is not qualified");
-    if (was_set) conf->set_conf_string(redaction_key, *old_pattern); else conf->unset_conf(redaction_key);
+    ConfScope{}.with_sql_conf({{"spark.sql.redaction.options.regex", "custom-pattern"}}, [&] {
+        rejects([&] { save->simple_string(); }, "custom Java SQLConf option redaction regex is not qualified");
+    });
     auto table = description_metadata(c::TableIdentifier("hive_target", "db", "cat")); table.table_type = c::CatalogTableType::MANAGED;
     table.storage = {std::string("relative-hive-output"), std::string("input"), std::string("output"), std::string("serde"), true, {{"format-option", "retained"}}};
     table.schema.fields.clear();
@@ -5400,7 +5408,7 @@ void metadata_resolution_origin_contracts() {
         catch (const c::NameResolutionError &error) {
             caught = true;
             check(error.parameters.at("objectName") == "`missing`.`path`" && error.parameters.at("proposal") == "`candidate`.`path`", "metadata error uses parsed multipart SQL identifiers");
-            check(error.origin.line == 31 && error.origin.start_index == 4 && error.origin.sql_text && *error.origin.sql_text == *external_sql && error.origin.sql_text != external_sql,
+            check(error.origin.line == 31 && error.origin.start_index == 4 && error.origin.stop_index == 9 && error.origin.sql_text && *error.origin.sql_text == *external_sql && error.origin.sql_text != external_sql,
                 "metadata error preserves originating plan location with owned SQL text instead of current thread origin");
         }
     });
@@ -6640,7 +6648,7 @@ void replace_data_source_contracts() {
         full->expressions().size() == 2 && full->expressions()[0] == condition && full->expressions()[1] == filter &&
         full->references() == query->output_set() && access.same_identity(full->store_analyzed_query(), full),
         "ReplaceData keeps seven fields, two ordered expressions, query references, false by-name and no V1 fallback");
-    check(full->operation() == provider && full->operation() == provider && full->output_resolved() && full->resolved(),
+    check(full->operation() == provider && full->output_resolved() && full->resolved(),
         "operation-table metadata and row schema resolve while UPDATE relaxes unpreserved metadata nullability");
     const auto query2 = make<c::LocalRelation>(Attrs{operation_attr});
     const auto moved = cast<const c::ReplaceData>(full->with_new_query(query2));
@@ -6656,7 +6664,9 @@ void replace_data_source_contracts() {
         mapped->condition() == filter && *mapped->group_filter_condition() == condition && mapped->query() == query && mapped->write() == write,
         "query/table/write/expression copy paths retain all untouched ReplaceData fields");
     const auto cte = cast<const c::ReplaceData>(full->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->original_table() == original && cte->group_filter_condition() == full->group_filter_condition(), "ReplaceData CTE wraps query only");
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table &&
+        cte->original_table() == original && cte->group_filter_condition() == full->group_filter_condition(), "ReplaceData CTE retains the exact query and empty definitions");
     const c::TreeNodeTag<std::string> tag{"replace-clone"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->clone()->analyzed(), "unanalysed ReplaceData clone stays unanalysed");
     full->set_analyzed();
@@ -6824,12 +6834,25 @@ void rewrite_update_delta_contracts() {
             check(expand && delta->projections().row_id_projection.col_ordinals == std::vector<int32_t>{1},
                 "split UPDATE uses the input ID for deletes");
             const auto outputs = expand->projections();
-            check(outputs[0][1] == id && cast<const c::Literal>(outputs[0][2])->value().IsNull() &&
-                outputs[1][1] == new_id && !delta->row_projection_schema()->fields[1].nullable,
+            check(outputs.size() == 2 && outputs[0].size() == 3 && outputs[1].size() == 3,
+                "split UPDATE emits exactly one delete and one reinsert row");
+            check(cast<const c::Literal>(outputs[0][0])->value().GetValue<int32_t>() == 1 &&
+                outputs[0][1] == id && cast<const c::Literal>(outputs[0][2])->value().IsNull() &&
+                outputs[0][2]->data_type() == d::LogicalType::INTEGER &&
+                cast<const c::Literal>(outputs[1][0])->value().GetValue<int32_t>() == 4 &&
+                outputs[1][1] == new_id && outputs[1][2] == row && !delta->row_projection_schema()->fields[1].nullable,
                 "split UPDATE only nullifies the non-ID row column in the delete output");
         } else {
-            check(delta->projections().row_id_projection.col_ordinals == std::vector<int32_t>{3},
+            const auto project = cast<const c::Project>(delta->query());
+            check(project && project->project_list().size() == 4 &&
+                delta->projections().row_id_projection.col_ordinals == std::vector<int32_t>{3},
                 "direct UPDATE projects the original ID separately from the new value");
+            const auto expressions = project->project_list();
+            check(cast<const c::Literal>(cast<const c::Alias>(expressions[0])->child())->value().GetValue<int32_t>() == 2 &&
+                cast<const c::Alias>(expressions[1])->child() == new_id &&
+                cast<const c::Alias>(expressions[2])->child() == row &&
+                cast<const c::Alias>(expressions[3])->child() == id,
+                "direct UPDATE preserves the operation marker, new values and original row ID in order");
         }
     }
 }
@@ -6883,7 +6906,9 @@ void write_delta_source_contracts() {
         mapped->condition() == other_condition && mapped->query() == query && mapped->original_table() == original && mapped->write() == write,
         "query/table/write/expression replacement retains untouched six-field Product metadata");
     const auto cte = cast<const c::WriteDelta>(full->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->original_table() == original && cte->write() == write, "delta CTE wraps query only");
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table &&
+        cte->original_table() == original && cte->write() == write, "delta CTE retains the exact query and empty definitions");
     const c::TreeNodeTag<std::string> tag{"delta-clone"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->clone()->analyzed(), "unanalysed WriteDelta clone stays unanalysed"); full->set_analyzed();
     const auto clone = cast<const c::WriteDelta>(full->clone());

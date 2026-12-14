@@ -140,11 +140,6 @@ c::NormalizeFloatingNumbersBindings bindings(Fixture &f){
     });
     return result;
 }
-auto structure(Fixture &f,Expr first,Expr second={}){
-    c::Expression::Children fields{literal(d::Value("a")),std::move(first)};
-    if(second){fields.push_back(literal(d::Value("b")));fields.push_back(std::move(second));}
-    return f.compiler.bind_named_struct(make<c::CreateNamedStruct>(std::move(fields)));
-}
 PlanningBorrow<const c::NormalizeNaNAndZero> normalized(const Expr &expression){
     auto marker=cast<const c::KnownFloatingPointNormalized>(expression);
     check(bool(marker),"source Known marker wraps scalar normalizer");
@@ -172,8 +167,6 @@ std::vector<d::Value> check_both(Fixture &f,const Expr &expression,const Attrs &
     auto leaf=make<c::LocalRelation>(attributes);auto actual=execute_branch(f,project(expression,leaf),leaf,rows);same_values(actual,expected);
     check(execute_branch(f,project(expression,leaf),leaf,{}).empty(),"empty Project Task preserves normalized result type");return actual;
 }
-uint64_t double_bits(double value){uint64_t bits;std::memcpy(&bits,&value,sizeof(bits));return bits;}
-double double_from_bits(uint64_t bits){double value;std::memcpy(&value,&bits,sizeof(value));return value;}
 std::string canonical(const std::string &value,const std::string &type){return "CASE WHEN isnan("+value+") THEN CAST('NaN' AS "+type+") WHEN "+value+"=CAST(0 AS "+type+") THEN CAST(0 AS "+type+") ELSE "+value+" END";}
 
 template<class T,class Bits>T from_bits(Bits bits){T value;static_assert(sizeof(value)==sizeof(bits));std::memcpy(&value,&bits,sizeof(value));return value;}

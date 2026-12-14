@@ -179,11 +179,11 @@ private:mutable PlanningFields<Stored> fields_;
 using VisitCaptures=std::pair<Native,PlanningBorrow<const Visits>>;
 void constructor_contracts(Fixture &f){
     for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::FLOAT,d::LogicalType::DOUBLE}){
-        auto a=attr("a",type),b=attr("b",type,false);auto original=structure(f,a,b);
+        auto a=attr("a",type),b=attr("b",type,false);
         auto visits=make<Visits>();auto options=bindings(f);options.bind_normalize=closure<NormalizeCallback>(VisitCaptures{qualify_native(f.lease),visits},[](PlanningOwnerAccess &,const VisitCaptures &captures,const NormalizeNode &node){captures.second->append(node->child());return lemo::bind_native_normalize_nan_and_zero(*captures.first.get().get(),node);});
         auto rule=make<c::NormalizeFloatingNumbers>(options);
         c::Origin origin;origin.line=47;
-        original=c::CurrentOrigin::with_origin(origin,[&]{return structure(f,a,b);});
+        auto original=c::CurrentOrigin::with_origin(origin,[&]{return structure(f,a,b);});
         const c::TreeNodeTag<std::string> tag{"normalize-constructors"};original->set_tag_value(tag,std::string("retained"));original->set_tag_value(c::CreateNamedStruct::FUNC_ALIAS,std::string("named_struct"));
         auto result=cast<const c::CreateNamedStruct>(rule->normalize(original));
         check(result&&result->binding_matches_input()&&result->resolved()&&visits->values()==std::vector<Expr>{a,b},"source struct visits value fields in source order through real native factory");
