@@ -9350,8 +9350,65 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "31e5be670",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/project_test.cpp": "271694452a3f07d2e23ab155649ee54adc1148da715edd5e56a5177d6d4ffc29"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_project/project_contracts",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::project_contracts",
+            "conclusion": "Output identity/bounds, canonical metadata/reorder, hidden output clone, distinct/stats, generator and subquery scope, native constraints retry/disable.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/prepared_project_and_relation_alias_contracts",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::prepared_project_and_relation_alias_contracts",
+            "conclusion": "Invalid preparation, qualifiers/Origin/nullability, clone tags/schema independence, canonical cache, empty projection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/alias_ordering",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::alias_ordering",
+            "conclusion": "Alias candidate priority/caps, direction/NULL policy, prefix, equivalences/lazy Cartesian, Empty2Null proof and child invalidation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/alias_sequence_survives_source_collection",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::alias_sequence_survives_source_collection",
+            "conclusion": "Root survives owner collection; original Probe reclaimed; exact alias identities/order; root reset/collect.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          },
+          {
+            "id": "catalyst_project/empty_to_null_native",
+            "location": "modules/engine/duckdb/tests/project_test.cpp::empty_to_null_native",
+            "conclusion": "Empty/ASCII/Unicode/NULL values, wrong type, native ordering counterexample; all seven volatile rows now checked against independent alternating typed NULL/value, calls=7.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_project"
+            }
+          }
+        ],
+        "remaining": "Static audit only; no build/runtime proof or complete SQL/Task execution. Internal variants aggregate within functions/registered cases; some schema/shape assertions are partial and diagnostic helpers do not always assert concrete exception types. Upstream internals not inspected. Outer source hash preserves historical fixture-reuse snapshot; correctness hash records current source."
       }
     },
     {
@@ -9376,8 +9433,65 @@
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "31e5be670",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/propagate_empty_relation_test.cpp": "3a2da057d4214d35ca4f453e6be666cd2659c0f8a27d4c6b23b411f2cc14485a"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_propagate_empty/union_cases",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::union_cases",
+            "conclusion": "Empty union branches, identity alias restoration, positional reduction, optional disabled and streaming.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/join_cases",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::join_cases",
+            "conclusion": "Seven join kinds across 28 input emptiness combinations; typed NULL projections and empty exact outputs. FALSE left/right outer now check correct child, complete width, field position, ExprId and INTEGER NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/join_cases/guards",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::join_cases",
+            "conclusion": "Unconditional semi/anti, proof source, protected bypass, NULL-vs-FALSE, streaming and missing/incompatible factory.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/unary_and_root",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::unary_and_root",
+            "conclusion": "Unary empty propagation, scalar aggregate/Tail retain, user repartition/root traversal, automatic/explicit partitions, streaming guards.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          },
+          {
+            "id": "catalyst_propagate_empty/retained_cast_executor",
+            "location": "modules/query/catalyst/tests/propagate_empty_relation_test.cpp::retained_cast_executor",
+            "conclusion": "Retained native factory across GC/owner frames rewrites outer join and evaluates NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_empty"
+            }
+          }
+        ],
+        "remaining": "Static audit only; no build/runtime proof or complete SQL/Task execution. Internal variants aggregate within functions/registered cases; some schema/shape assertions are partial and diagnostic helpers do not always assert concrete exception types. Upstream internals not inspected. Outer source hash preserves historical fixture-reuse snapshot; correctness hash records current source."
       }
     },
     {
@@ -9770,8 +9884,55 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "31e5be670",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/catalyst/tests/replace_null_predicate_test.cpp": "44e499456d69da0b9d99ec1da36d66dfc180687efb1cb4d3d40a3175d04e4a71"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_replace_null_predicate/native_qualification",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::native_qualification",
+            "conclusion": "Native IN/INSET error classification, independent SQL NULL probe, safe TRUE-acceptance matrix, row conversion errors and empty/legacy membership guards.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          },
+          {
+            "id": "catalyst_replace_null_predicate/structural_contracts",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::structural_contracts",
+            "conclusion": "Boolean search contexts vs NOT/Coalesce/subquery stopping, projection NULL, IF/CASE condition-only behavior, Join/warning/testing backstop.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          },
+          {
+            "id": "catalyst_replace_null_predicate/remaining_source_branches",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::remaining_source_branches",
+            "conclusion": "DML/action/lambda descriptor-only preservation; three-valued Exists and explicit legacy setting now use cloned scoped SQLConf for failure restoration.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          },
+          {
+            "id": "catalyst_replace_null_predicate/native_results_and_combinations",
+            "location": "modules/query/catalyst/tests/replace_null_predicate_test.cpp::native_results_and_combinations",
+            "conclusion": "Five expressions x NULL/FALSE/TRUE acceptance; native EqualNullSafe directions; five-rule fixed point, optional exclusion and conversion error preserved.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/audit_null_predicate"
+            }
+          }
+        ],
+        "remaining": "Static audit only; no build/runtime proof or complete SQL/Task execution. Internal variants aggregate within functions/registered cases; some schema/shape assertions are partial and diagnostic helpers do not always assert concrete exception types. Upstream internals not inspected. Outer source hash preserves historical fixture-reuse snapshot; correctness hash records current source."
       }
     },
     {
@@ -23594,10 +23755,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 248,
+    "pending": 245,
     "partial": 0,
-    "static_reviewed": 115,
+    "static_reviewed": 118,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 744
+    "distinct_reviewed_scenarios": 758
   }
 }
