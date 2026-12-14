@@ -190,7 +190,10 @@ void definition_boundaries(Fixture &f){
     Expr frozen;{Fixture producer;frozen=concat(producer,{a,b});}
     Fixture consumer;auto fresh=concat(consumer,{a,b});check(frozen->fast_equals(*fresh),"Concat structural identity remains stable across engine instances");
     Rows rows{{d::Value("a"),d::Value("b")},{d::Value(d::LogicalType::VARCHAR),d::Value("b")}};
-    check(execute_branch(consumer,project(frozen,leaf),leaf,rows)==execute_branch(consumer,project(fresh,leaf),leaf,rows),"frozen Concat executes after producer instance destruction");
+    const std::vector<std::string> expected{"ab","NULL"};
+    check(execute_branch(consumer,project(frozen,leaf),leaf,rows)==expected &&
+          execute_branch(consumer,project(fresh,leaf),leaf,rows)==expected,
+          "frozen Concat differs from fixed string/NULL results after producer destruction");
     d::DuckDB other_database(nullptr);
     d::Connection other_dialect(other_database);
     auto setting=other_dialect.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"Concat dialect fixture setup");

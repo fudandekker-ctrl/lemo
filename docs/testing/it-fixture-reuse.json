@@ -1744,7 +1744,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "GoogleTest case各自进入owner frame并按需构造本地原生绑定/计算对象；无重复外部服务部署或固定文件生成。当前没有完整catalog/semantic/GC复位合同，保留原case隔离，不把缺少复位证明写成永久不能共享。",
       "evidence": [
@@ -1762,18 +1762,60 @@
         "modules/engine/duckdb/tests/collection_creators_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/collection_creators_test.cpp": "4c0c4d102ac78d3393d3fba2791836c1e3c991cc52833a7741095495f835093e"
+        "modules/engine/duckdb/tests/collection_creators_test.cpp": "d13ba0fd5da9f5ec3c1f435c2015cd7154ed8accc7c7640b91e05a04c00e7936"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "11d065d928086fe5a9baa9c267e8e0ed63676909",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/collection_creators_test.cpp": "d13ba0fd5da9f5ec3c1f435c2015cd7154ed8accc7c7640b91e05a04c00e7936"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_collection_creators/creators-size",
+            "location": "modules/engine/duckdb/tests/collection_creators_test.cpp::creators-size",
+            "conclusion": "LIST/MAP creation type/NULL/freshness/arity plus scalar SQL and complete attribute container values; extraction and sizes remain checked.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collection_creators_test.cpp": "d13ba0fd5da9f5ec3c1f435c2015cd7154ed8accc7c7640b91e05a04c00e7936"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CATALYST_COLLECTION_CREATORS-INDEPENDENT-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "LIST/MAP creation type/NULL/freshness/arity plus scalar SQL and complete attribute container values; extraction and sizes remain checked.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_collection_creators/map-parts",
+            "location": "modules/engine/duckdb/tests/collection_creators_test.cpp::map-parts",
+            "conclusion": "MapKeys/Values scalar+nested annotation+invalid/duplicate/NULL key rejection and flat/dictionary full SQL oracle.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collection_creators_test.cpp": "d13ba0fd5da9f5ec3c1f435c2015cd7154ed8accc7c7640b91e05a04c00e7936"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically reviewed. Structural fixtures and local native execution boundaries recorded separately; no build/tests or distributed execution evidence."
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "GoogleTest case各自进入owner frame并按需构造本地原生绑定/计算对象；无重复外部服务部署或固定文件生成。当前没有完整catalog/semantic/GC复位合同，保留原case隔离，不把缺少复位证明写成永久不能共享。",
       "evidence": [
@@ -1791,18 +1833,112 @@
         "modules/engine/duckdb/tests/column_pruning_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/column_pruning_test.cpp": "8f3fa2a6b8739a1228cc5dd29845f027120cc9696ed91ab7bfb0e89bdcf00e32"
+        "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "11d065d928086fe5a9baa9c267e8e0ed63676909",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_column_pruning/merge-metadata",
+            "location": "modules/engine/duckdb/tests/column_pruning_test.cpp::merge-metadata",
+            "conclusion": "MergeRows instruction/group/ref metadata, implicit ROW_ID resolver and pruning retention; structural only.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_column_pruning/basic-pruning",
+            "location": "modules/engine/duckdb/tests/column_pruning_test.cpp::basic-pruning",
+            "conclusion": "Project/Aggregate/Expand COUNTSTAR zero-field domains, generated sequence and object deserializer references.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_column_pruning/join-set-window-cte",
+            "location": "modules/engine/duckdb/tests/column_pruning_test.cpp::join-set-window-cte",
+            "conclusion": "Union position mapping, join keys, window output metadata, CTE isolation and conservative set-operation barriers.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_column_pruning/generator-cleanup",
+            "location": "modules/engine/duckdb/tests/column_pruning_test.cpp::generator-cleanup",
+            "conclusion": "Generate required/unrequired indices and project/filter/subquery/alias cleanup barriers.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_column_pruning/nested-handoff",
+            "location": "modules/engine/duckdb/tests/column_pruning_test.cpp::nested-handoff",
+            "conclusion": "Real optimizer batches consume nested column and generator alias helpers; disabled option keeps valid full struct.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_column_pruning/native-equivalence",
+            "location": "modules/engine/duckdb/tests/column_pruning_test.cpp::native-equivalence",
+            "conclusion": "Sort/Expand/renamed coalesce full Task outputs preserve order/names and independently fixed value multiplicities.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/column_pruning_test.cpp": "17b882fd9eb02370175206af9a18bcbe943fbce9d57d8bbebb4553c05ca1e0d3"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CATALYST_COLUMN_PRUNING-INDEPENDENT-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Sort/Expand/renamed coalesce full Task outputs preserve order/names and independently fixed value multiplicities.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected entry statically reviewed. Structural fixtures and local native execution boundaries recorded separately; no build/tests or distributed execution evidence."
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "包含自定义cast/function/catalog变更及原生描述恢复检查；实例中的注册状态属于被测语义环境，保留独立，避免污染其他入口。 未发现可从该入口外提的重复服务部署或固定外部数据准备。",
       "evidence": [
@@ -1820,17 +1956,111 @@
         "modules/engine/duckdb/tests/combine_concats_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/combine_concats_test.cpp": "30dae6204cd10f22173c44c2e873cf6fe0eccb7d09204b8ae9411ed83590c8f5"
+        "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "11d065d928086fe5a9baa9c267e8e0ed63676909",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_combine_concats/semantic-probes",
+            "location": "modules/engine/duckdb/tests/combine_concats_test.cpp::semantic-probes",
+            "conclusion": "Independent SQL exposes concat/operator NULL distinction, LIST nonhomomorphic text and bytewise BLOB escaping.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_combine_concats/shapes",
+            "location": "modules/engine/duckdb/tests/combine_concats_test.cpp::shapes",
+            "conclusion": "Nested flatten order, explicit casts, NULL policies and invalid binding/qualification fences.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_combine_concats/native-matrix",
+            "location": "modules/engine/duckdb/tests/combine_concats_test.cpp::native-matrix",
+            "conclusion": "VARCHAR/BLOB/LIST operator/function NULL/duplicates/empty matrix and BLOB cast distribution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_combine_concats/explicit-coercion",
+            "location": "modules/engine/duckdb/tests/combine_concats_test.cpp::explicit-coercion",
+            "conclusion": "ARRAY to LIST and mixed VARCHAR/BLOB explicit native casts with fixed escaped-byte result.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_combine_concats/definition-boundaries",
+            "location": "modules/engine/duckdb/tests/combine_concats_test.cpp::definition-boundaries",
+            "conclusion": "Lookalike refusal, frozen/fresh producer-free result each fixed ab/NULL and semantic environment fences.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CATALYST_COMBINE_CONCATS-INDEPENDENT-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Lookalike refusal, frozen/fresh producer-free result each fixed ab/NULL and semantic environment fences.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_combine_concats/custom-cast",
+            "location": "modules/engine/duckdb/tests/combine_concats_test.cpp::custom-cast",
+            "conclusion": "Nonhomomorphic BLOB cast blocks distribution; unused LIST binder must not run; nary native values fixed.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_concats_test.cpp": "589c5ddb2da4ff70c959d8def21283fbe386a0deec546c0b071bd0daf02df9f3"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically reviewed. Structural fixtures and local native execution boundaries recorded separately; no build/tests or distributed execution evidence."
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "GoogleTest case各自进入owner frame并按需构造本地原生绑定/计算对象；无重复外部服务部署或固定文件生成。当前没有完整catalog/semantic/GC复位合同，保留原case隔离，不把缺少复位证明写成永久不能共享。",
       "evidence": [
@@ -1848,14 +2078,69 @@
         "modules/engine/duckdb/tests/combine_filters_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/combine_filters_test.cpp": "b85fa730cf76c1fa9fcd9cc8e81b74f8cd7b13fc483b98f69d610ea69f1c41e5"
+        "modules/engine/duckdb/tests/combine_filters_test.cpp": "d974327306fa948c5cdef91bf389655a6c740d1c7cb3199dbd8fa53582ffb946"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "11d065d928086fe5a9baa9c267e8e0ed63676909",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/combine_filters_test.cpp": "d974327306fa948c5cdef91bf389655a6c740d1c7cb3199dbd8fa53582ffb946"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_combine_filters/rule-contracts",
+            "location": "modules/engine/duckdb/tests/combine_filters_test.cpp::rule-contracts",
+            "conclusion": "Conjunct identities, duplicate/nondeterminism/throwing gates, fixedpoint, disabled rule and limit barrier.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_filters_test.cpp": "d974327306fa948c5cdef91bf389655a6c740d1c7cb3199dbd8fa53582ffb946"
+              }
+            }
+          },
+          {
+            "id": "catalyst_combine_filters/prepared-filter",
+            "location": "modules/engine/duckdb/tests/combine_filters_test.cpp::prepared-filter",
+            "conclusion": "Constructor preconditions, origin/tags, independent caches/canonicalization, copy and real Filter/And integration.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_filters_test.cpp": "d974327306fa948c5cdef91bf389655a6c740d1c7cb3199dbd8fa53582ffb946"
+              }
+            }
+          },
+          {
+            "id": "catalyst_combine_filters/native-selection",
+            "location": "modules/engine/duckdb/tests/combine_filters_test.cpp::native-selection",
+            "conclusion": "27-row three-valued input; fixed exact selected identities/order for four scenarios and native throwing facts.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/combine_filters_test.cpp": "d974327306fa948c5cdef91bf389655a6c740d1c7cb3199dbd8fa53582ffb946"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CATALYST_COMBINE_FILTERS-INDEPENDENT-RESULT",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "27-row three-valued input; fixed exact selected identities/order for four scenarios and native throwing facts.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected entry statically reviewed. Structural fixtures and local native execution boundaries recorded separately; no build/tests or distributed execution evidence."
       }
     },
     {
@@ -14842,17 +15127,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_collection_creators and subsequent pending entries by actual selected cases.",
+      "Continue catalyst_combine_unions, catalyst_comparison and subsequent pending entries by actual selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 326,
+    "pending": 322,
     "partial": 0,
-    "static_reviewed": 37,
+    "static_reviewed": 41,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 213
+    "distinct_reviewed_scenarios": 230
   }
 }

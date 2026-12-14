@@ -195,9 +195,20 @@ void run() {
         check(!description->foldable(), "attribute-dependent collection is not foldable");
         auto native = compiler.compile(description);
         d::Vector output(description->data_type());
+        std::vector<d::Value> expected_values;
+        for(d::idx_t i=0;i<input.size();++i) {
+            const auto source=input.GetValue(0,i).ToSQLString();
+            auto expected=connection.Query(description==built ? "SELECT list_value("+source+",4)" :
+                "SELECT map([1,2],["+source+",4])");
+            expected->Complete();if(expected->HasError())expected->ThrowError();
+            expected_values.push_back(expected->Collection().GetValue(0,0));
+        }
         connection.context->RunFunctionInTransaction([&] {
             d::ExpressionExecutor executor(*connection.context, *native);
             executor.ExecuteExpression(input, output);
+            for(d::idx_t i=0;i<input.size();++i)
+                check(d::Value::NotDistinctFrom(output.GetValue(i),expected_values[i]),
+                      "complete native container differs from independent SQL values");
         });
         check(!output.GetValue(1).IsNull(), "native container stays non-NULL when value is NULL");
         Expr lookup;
