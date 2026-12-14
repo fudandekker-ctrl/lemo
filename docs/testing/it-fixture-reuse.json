@@ -11748,8 +11748,149 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "4757630e6",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/union_projection_test.cpp": "04eba57bd620ea78fd3f8908ac97bce45ffe15b6ad17b8a110a04401ec30e3f8"
+        },
+        "scenarios": [
+          {
+            "id": "catalyst_union_projection/branch-remapping",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Three branches preserve original sources; positional attribute mapping, first identities and alias metadata defaults on later branches; candidate limit kept, stale ordering proof cleared.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/alias-uniqueness",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "All three top Alias IDs distinct, duplicate resolved and rule fixed point.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/nested-alias",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Only top Alias identity reset; inner Alias ID retained while child maps to branch.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/zero-projection",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Empty projection preserves all three branches and empty output.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/resolution-flags",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "byName/allowMissing/lazyOutput flags preserved without extra resolved guard.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/nested-fixed-point",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Actual RuleExecutor pushes nested Projects and updates each outer reference to fresh branch-local inner alias.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/optional-disabled",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Disabled optional rule preserves legal original plan.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/nondeterminism",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Unstable projection not duplicated.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/pruning-empty-single",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Unaffected leaf/union and empty union preserved; one-child descriptor avoids output access.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/invalid-mapping",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Width mismatch and alien attribute diagnostic rejection match production invalid_argument/out_of_range paths.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/analyzer-guard",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::rewrite_contracts",
+            "conclusion": "Analyzer testing scope rejects forbidden transform method.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/native-execution",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::native_execution",
+            "conclusion": "Both original and rewritten expressions checked independently against fixed left/right,fallback,dummy values for every branch,column,row. Real DuckDB expression executor, not full Union execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          },
+          {
+            "id": "catalyst_union_projection/throwing-eligibility",
+            "location": "modules/engine/duckdb/tests/union_projection_test.cpp::native_execution",
+            "conclusion": "Deterministic throwing Cast remains eligible; tests descriptor rewrite only, does not execute bad Cast.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/review_union_projection"
+            }
+          }
+        ],
+        "evidence": [
+          "modules/query/catalyst/src/optimizer/push_projection_through_union.cpp",
+          "modules/engine/tests/registration/main.cmake:709"
+        ],
+        "remaining": "Static audit only; no build or runtime proof. NativeExecution checks expression batches, not full Union lowering or distributed execution. Rejection helper checks diagnostics, not concrete exception types. Upstream internals uninspected; no production mechanism changed."
       }
     },
     {
@@ -23137,10 +23278,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 252,
+    "pending": 251,
     "partial": 0,
-    "static_reviewed": 111,
+    "static_reviewed": 112,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 702
+    "distinct_reviewed_scenarios": 715
   }
 }
