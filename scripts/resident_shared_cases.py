@@ -67,11 +67,18 @@ INDEPENDENT_NATIVE_CASES = {
 }
 
 
+SHARED_SCHEMA_OWNER_CASES = frozenset({
+    'schema_create_missing_owner', 'schema_create_explicit_owner', 'schema_alter_missing_owner',
+    'schema_alter_owner_current_user', 'schema_alter_owner_current_role', 'schema_alter_owner_session_user',
+})
+
+
 def can_share_native_case(family, case):
     if family is None:
         return case in SHARED_SESSION_GUCS
     if family == 'resident-lifecycle':
-        return case in SHARED_SESSION_CASES or case in SHARED_RESIDENT_READ_CASES.get(family, ())
+        return (case in SHARED_SESSION_CASES or case in SHARED_SCHEMA_OWNER_CASES
+                or case in SHARED_RESIDENT_READ_CASES.get(family, ()))
     if family in SHARED_RESIDENT_READ_CASES:
         return case in SHARED_RESIDENT_READ_CASES[family]
     return (family in SHARED_NATIVE_FAMILIES and is_named_case(case)

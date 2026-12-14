@@ -203,6 +203,12 @@ class SharedSelection(unittest.TestCase):
                 self.assertTrue(can_share_native_case(family, next(iter(cases))))
                 self.assertFalse(can_share_native_case(family, 'unreviewed_future_case'))
         for family, case in (
+            ('resident-lifecycle', 'schema_create_missing_owner'),
+            ('resident-lifecycle', 'schema_create_explicit_owner'),
+            ('resident-lifecycle', 'schema_alter_missing_owner'),
+            ('resident-lifecycle', 'schema_alter_owner_current_user'),
+            ('resident-lifecycle', 'schema_alter_owner_current_role'),
+            ('resident-lifecycle', 'schema_alter_owner_session_user'),
             ('resident-lifecycle', 'portal_schema_decimal_round'),
             ('resident-lifecycle', 'cursor_fetch_exact'),
             ('native-lifecycle', 'integer_text_binary_null'),

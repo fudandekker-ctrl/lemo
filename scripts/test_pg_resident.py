@@ -984,7 +984,7 @@ def main():
                     finally:
                         close(observer)
             if args.shared_native_cases:
-                from resident_shared_cases import SHARED_SESSION_CASES
+                from resident_shared_cases import SHARED_SESSION_CASES, SHARED_SCHEMA_OWNER_CASES
                 db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
                 def empty_session_registry(timeout=6):
                     deadline=time.monotonic()+timeout
@@ -1004,7 +1004,18 @@ def main():
                             master_process=master_process,postmaster=postmaster,query=query,failed=failed,
                             literal=literal,replace_client=replace_client,subcase=args.subcase,
                             prepare_oracle=False,fixture_root=root,chain_reference=chain_reference)
-                run_shared_resident_cases(run_session_case, check_state=shared_pg_state)
+                def reset_schema_owner_role(case_root):
+                    if args.subcase not in SHARED_SCHEMA_OWNER_CASES:
+                        return
+                    from resident_fixture_state import checked_query, close
+                    observer = Client(sockets/'.s.PGSQL.55439')
+                    try:
+                        checked_query(observer, 'REVOKE USAGE ON SCHEMA business FROM lemo_reader; '
+                            'DROP ROLE lemo_reader')
+                    finally:
+                        close(observer)
+                run_shared_resident_cases(run_session_case, reset_case=reset_schema_owner_role,
+                    check_state=shared_pg_state)
                 return
             run_lifecycle(binary=binary,root=root,endpoint=endpoint,run=run,start=start,
                 install=install,sockets=sockets,frontend=frontend,db=db,file=file,typed=typed,
