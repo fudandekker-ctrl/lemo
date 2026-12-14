@@ -888,12 +888,175 @@
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "52ea08ff772bddcd4b9a3bd21b5799a6289d71aa",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_binary_arithmetic/matrix",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::matrix",
+            "conclusion": "Fourteen native type domains, Add/Subtract/Multiply SQL results or exact native error class, NULL/duplicates and empty Task.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/mixed-numeric",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::mixed-numeric",
+            "conclusion": "HUGEINT/Decimal multiplication both operand orders versus independent SQL, NULL and bound signature.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/coercion-restore",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::coercion-restore",
+            "conclusion": "Literal-context signature/domain fences, Decimal preparation, cross-instance fixed result and dialect refusal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/nested-arithmetic",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::nested-arithmetic",
+            "conclusion": "Twelve nested arithmetic/cast steps have independent fixed result13.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/canonical-contracts",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::canonical-contracts",
+            "conclusion": "Source commutative pair identities, Decimal domains, no unsafe reassociation, TRY overflow and fixed overflow/floating counterexamples.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/native-reassociation",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::native-reassociation",
+            "conclusion": "BIGINT success/overflow domains and floating SQL counterexamples constrain canonical identities.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/checked-predicate",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::checked-predicate",
+            "conclusion": "Overflow propagation in comparison/In, WHERE NULL filtering and error barriers behind safe guards.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/integral-division",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::integral-division",
+            "conclusion": "Fixed7/2 and -7/2 results, NULLs and divide-zero rejection in full native Task.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/division",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::division",
+            "conclusion": "Fixed quotients, independent SQL Inf/NaN/NULL plus IEEE settings identity and strict zero refusal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/string-promotion",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::string-promotion",
+            "conclusion": "Promoted arithmetic/comparison fixed results and invalid string cause.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/ansi-string-promotion",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::ansi-string-promotion",
+            "conclusion": "Native literal signature and date string casts with fixed leap-day values/NULL/error.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/string-literal",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::string-literal",
+            "conclusion": "Folded literal integer day, DateAdd/Sub complete fixed results and NULL.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically reviewed. Controlled Input/Planner supplies native task-local input, not distributed execution evidence. No build/tests."
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "包含自定义cast/function/catalog变更及原生描述恢复检查；实例中的注册状态属于被测语义环境，保留独立，避免污染其他入口。 未发现可从该入口外提的重复服务部署或固定外部数据准备。",
       "evidence": [
@@ -911,13 +1074,94 @@
         "modules/engine/duckdb/tests/binary_math_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/binary_math_test.cpp": "f9095888e0467c86056b37c738225c361e3cd8f153f70041904c09b7ce9cf339"
+        "modules/engine/duckdb/tests/binary_math_test.cpp": "ebd9244f0395a794691a57dde99db7635348319c03684ddd21359695986cd9e3"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "52ea08ff772bddcd4b9a3bd21b5799a6289d71aa",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/binary_math_test.cpp": "ebd9244f0395a794691a57dde99db7635348319c03684ddd21359695986cd9e3"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_binary_math/matrix",
+            "location": "modules/engine/duckdb/tests/binary_math_test.cpp::matrix",
+            "conclusion": "Two IEEE modes, four math functions across sixteen numeric type pairs and special values vs independent SQL/errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_math_test.cpp": "ebd9244f0395a794691a57dde99db7635348319c03684ddd21359695986cd9e3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_math/registered-cast",
+            "location": "modules/engine/duckdb/tests/binary_math_test.cpp::registered-cast",
+            "conclusion": "Custom NULL-introducing cast remains observable in complete native Task.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_math_test.cpp": "ebd9244f0395a794691a57dde99db7635348319c03684ddd21359695986cd9e3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_math/precision",
+            "location": "modules/engine/duckdb/tests/binary_math_test.cpp::precision",
+            "conclusion": "Hypot huge/tiny range, naive overflow/underflow counterexamples, atan2 signed-zero/quadrant.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_math_test.cpp": "ebd9244f0395a794691a57dde99db7635348319c03684ddd21359695986cd9e3"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_math/contracts",
+            "location": "modules/engine/duckdb/tests/binary_math_test.cpp::contracts",
+            "conclusion": "Binding clone/stale/lookalike/child contracts; producer restoration uses independent SQL reference in both IEEE modes and dialect fences.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_math_test.cpp": "ebd9244f0395a794691a57dde99db7635348319c03684ddd21359695986cd9e3"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-BINARY-MATH-RESTORE-ORACLE",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Binding clone/stale/lookalike/child contracts; producer restoration uses independent SQL reference in both IEEE modes and dialect fences.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_binary_math/leaves",
+            "location": "modules/engine/duckdb/tests/binary_math_test.cpp::leaves",
+            "conclusion": "Pi/Euler/native ln independent SQL, leaf constant task and cross-instance recovery.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_math_test.cpp": "ebd9244f0395a794691a57dde99db7635348319c03684ddd21359695986cd9e3"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically reviewed. Controlled Input/Planner supplies native task-local input, not distributed execution evidence. No build/tests."
       }
     },
     {
@@ -2330,8 +2574,41 @@
       "audit_note": "--nested-arithmetic在main早返回，不可用同文件默认分支的dialect/restore/自定义cast检查推定该入口必须隔离；留待按选择器核查。",
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "52ea08ff772bddcd4b9a3bd21b5799a6289d71aa",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_binary_arithmetic/nested-arithmetic",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::nested-arithmetic",
+            "conclusion": "Twelve nested arithmetic/cast steps have independent fixed result13.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          },
+          {
+            "id": "catalyst_binary_arithmetic/mixed-numeric",
+            "location": "modules/engine/duckdb/tests/binary_arithmetic_test.cpp::mixed-numeric",
+            "conclusion": "HUGEINT/Decimal multiplication both operand orders versus independent SQL, NULL and bound signature.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/binary_arithmetic_test.cpp": "063b6862f9ef465edbfeff4ac760da2569de5b14b5eae47cc74c59666d5787ff"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected entry statically reviewed. Controlled Input/Planner supplies native task-local input, not distributed execution evidence. No build/tests."
       }
     },
     {
@@ -14125,17 +14402,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_binary_arithmetic and subsequent pending entries by actual selected cases.",
+      "Continue catalyst_boolean_simplification and subsequent pending entries by actual selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 334,
+    "pending": 331,
     "partial": 0,
-    "static_reviewed": 29,
+    "static_reviewed": 32,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 169
+    "distinct_reviewed_scenarios": 186
   }
 }
