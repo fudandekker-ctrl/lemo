@@ -61,13 +61,16 @@ def material_preparation(enabled):
 def prepare_lfs_archive(root, path, item, pointer):
     relative = item['path']
     try:
+        indexed_pointer = subprocess.check_output(
+            ['git', 'show', ':' + relative], cwd=root, stderr=subprocess.PIPE, timeout=10)
         if pointer is None:
-            pointer = subprocess.check_output(
-                ['git', 'show', ':' + relative], cwd=root, stderr=subprocess.PIPE, timeout=10)
+            pointer = indexed_pointer
         expected = ['version https://git-lfs.github.com/spec/v1',
                     'oid sha256:' + item['sha256'], 'size ' + str(item['size'])]
         if pointer.decode('ascii').splitlines() != expected:
             raise DownloadError('Git LFS pointer disagrees with the downloads manifest: ' + relative)
+        if indexed_pointer != pointer:
+            raise DownloadError('Preserving changed Git index for material: ' + relative)
 
         with tempfile.TemporaryDirectory(dir=path.parent, prefix='.lemo-lfs-') as temporary:
             staged = Path(temporary) / 'archive'
@@ -89,11 +92,26 @@ def prepare_lfs_archive(root, path, item, pointer):
                     initial = current.read(len(pointer) + 1)
                 if initial != pointer:
                     if path.stat().st_size == item['size'] and sha256(path) == item['sha256']:
+                        refresh_material_index(root, relative, pointer)
                         return
                     raise DownloadError('Git LFS destination changed during preparation: ' + relative)
             staged.replace(path)
+            refresh_material_index(root, relative, pointer)
     except (subprocess.SubprocessError, FileNotFoundError, UnicodeError) as error:
         raise DownloadError('Could not prepare Git LFS archive ' + relative + ': ' + str(error)) from error
+
+
+def refresh_material_index(root, relative, pointer):
+    # Like Git LFS 3.6.1 singleCheckout.Run: refresh only the checked-out path.
+    # Never replace a staged pointer with the manifest's version.
+    indexed = subprocess.check_output(
+        ['git', 'show', ':' + relative], cwd=root, stderr=subprocess.PIPE, timeout=10)
+    if indexed != pointer:
+        raise DownloadError('Preserving changed Git index for material: ' + relative)
+    subprocess.run(
+        ['git', '-c', 'core.filemode=false', 'update-index', '-q', '-z', '--stdin'], cwd=root,
+        input=os.fsencode(relative) + b'\0', stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, check=True, timeout=120)
 
 
 def archive(root, name, expected=None):
@@ -133,6 +151,17 @@ def archive(root, name, expected=None):
             raise DownloadError('Repository download unavailable: ' + name + '; run git lfs pull')
     if path.stat().st_size != item['size'] or sha256(path) != item['sha256']:
         raise DownloadError('Repository download checksum/size mismatch: ' + name)
+    if (os.environ.get('LEMO_PREPARE_LFS_MATERIALS') == '1' and not configured_directory()
+            and (root / '.git').exists()):
+        try:
+            attributes = subprocess.check_output(
+                ['git', 'check-attr', '-z', 'filter', '--', item['path']], cwd=root, timeout=10)
+            if attributes.split(b'\0')[-2] == b'lfs':
+                pointer = (f'version https://git-lfs.github.com/spec/v1\n'
+                           f'oid sha256:{item["sha256"]}\nsize {item["size"]}\n').encode('ascii')
+                refresh_material_index(root, item['path'], pointer)
+        except subprocess.SubprocessError as error:
+            raise DownloadError('Could not refresh Git LFS material: ' + name + ': ' + str(error)) from error
     return path
 
 
