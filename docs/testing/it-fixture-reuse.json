@@ -147,7 +147,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "真实Catalog子进程stop/start恢复相同sqlite并验证receipt、reference index、GC fence；独立进程与数据库生命周期不可共享成常驻服务。",
       "evidence": [
@@ -167,18 +167,137 @@
         "modules/catalog/metastore/tests/catalog_service_test.cpp"
       ],
       "source_sha256": {
-        "modules/application/src/cluster.cpp": "5f5202cf25ec820be8a14b1265e752025ccbdcd4dfa508b3b7ab4f2372f145d2",
-        "modules/application/src/internal_execution.cpp": "d27045a45bd0986784dc39fdc61db4c125bb7335cab3188b214f586b44e840f4",
         "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
-        "modules/application/src/metadata_cli.cpp": "46c63a3c7bed628eb0ee53fabc3867c2cb5b8cf53e6f48864c4d0f5eb134bc4a",
-        "modules/application/src/open_table_execution.cpp": "e556192b1809940308eba4532b69ad52b939321d250a122d73864a17e0edffb3",
-        "modules/catalog/metastore/tests/catalog_service_test.cpp": "223922c5b6d0f0731ff2587776fe139e53ac5f5a45fbd4b2e45fd27de3836ba5"
+        "modules/catalog/metastore/tests/catalog_service_test.cpp": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "002dce2209428cd8d7ed37ac426c44b8f945274a",
+        "source_sha256": {
+          "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
+          "modules/catalog/metastore/tests/catalog_service_test.cpp": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalog_service/retired-catalog-cli",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::retired-catalog-cli",
+            "conclusion": "Twelve retired CLI variants reject before catalog RPC or historical-file mutation; full file snapshot and durable state checks.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            }
+          },
+          {
+            "id": "catalog_service/retired-metadata-cli",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::retired-metadata-cli",
+            "conclusion": "Retired commands reject before FIFO parsing or transaction RPC; supported typed metadata verbs still dispatch.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            }
+          },
+          {
+            "id": "catalog_service/commit-schema-replay",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::commit-schema-replay",
+            "conclusion": "Create/update/pinned revision, DATE and all integer schema transport, replay identity and typed conflict.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            }
+          },
+          {
+            "id": "catalog_service/ownership-receipts",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::ownership-receipts",
+            "conclusion": "Complete owned paths and immutable legacy/new publication receipt identities; changed/unreserved/empty digest rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            },
+            "findings": [
+              {
+                "id": "IT-CATALOG-OWNERSHIP-RECEIPTS-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Complete owned paths and immutable legacy/new publication receipt identities; changed/unreserved/empty digest rejection.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalog_service/reference-indexes",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::reference-indexes",
+            "conclusion": "Flat and hierarchical sealed roots/groups, backfill immutability and retired method UNIMPLEMENTED without state mutation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            }
+          },
+          {
+            "id": "catalog_service/typed-rejections",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::typed-rejections",
+            "conclusion": "Negative revision and malformed BeginWrite require exact INVALID_ARGUMENT causes instead of arbitrary exceptions.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            },
+            "findings": [
+              {
+                "id": "IT-CATALOG-TYPED-REJECTIONS-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Negative revision and malformed BeginWrite require exact INVALID_ARGUMENT causes instead of arbitrary exceptions.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalog_service/restart-recovery",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::restart-recovery",
+            "conclusion": "Receipt/index/write state persistence, old replay does not move current head, durable abort and prepared commit recovery.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            }
+          },
+          {
+            "id": "catalog_service/gc-fences",
+            "location": "modules/catalog/metastore/tests/catalog_service_test.cpp::gc-fences",
+            "conclusion": "History indexing gate, abort GC immutable object descriptors, full fence identity after restart and strict commit gate.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "616f5a8ec0b46e61f075415e9af105b5427cbc346c28f8b3608dfef3098a56f8"
+            },
+            "findings": [
+              {
+                "id": "IT-CATALOG-GC-FENCES-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "History indexing gate, abort GC immutable object descriptors, full fence identity after restart and strict commit gate.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Complete static entry. CLI peers are controlled and s3 URIs are metadata; no object-store interop or service/restart execution evidence."
       }
     },
     {
@@ -13607,17 +13726,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalog_service and other pending entries; retain entry and internal-scene counts separately.",
+      "Continue remaining pending Catalyst integration entries by actual registered commands and selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 341,
+    "pending": 340,
     "partial": 0,
-    "static_reviewed": 22,
+    "static_reviewed": 23,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 137
+    "distinct_reviewed_scenarios": 145
   }
 }
