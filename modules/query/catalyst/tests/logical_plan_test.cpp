@@ -1423,7 +1423,9 @@ void existing_catalog_command_description_contracts() {
             if (expr == original) return custom;
             return {};
         });
-        check(rewritten->output()[0] == custom && rewritten->children()[0] == child,
+        auto expected_output = plan->output();
+        expected_output[0] = custom;
+        check(same_attrs(rewritten->output(), expected_output) && rewritten->children()[0] == child,
             "command output expression rewrite preserves target and parameter fields");
         rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
             if (expr == original) return make<c::Literal>(d::Value(1));
@@ -1542,9 +1544,8 @@ void cache_variable_description_contracts() {
 
 void basic_boundary_description_contracts() {
     const auto one = make<c::OneRowRelation>();
-    check(one->children().empty() && one->output().empty() && one->expressions().empty() && one->resolved() &&
-        one->max_rows() == 1 && one->max_rows_per_partition() == 1 && one->stats({}).size_in_bytes == 1 && !one->stats({}).row_count,
-        "OneRowRelation keeps a one-row bound and size-only statistics without inventing a rowCount estimate");
+    check(one->children().empty() && one->expressions().empty(),
+        "OneRowRelation is a leaf without Product expressions; state and statistics are covered by main_contracts");
     const auto input = make<c::Range>(0, 5, 2, 2);
     const auto replacement = make<c::Range>(10, 20, 2, 1);
     const auto answer = make<c::ReturnAnswer>(input);
@@ -1680,7 +1681,9 @@ void python_evaluation_description_contracts() {
             if (expr == udf) return other_udf;
             return {};
         });
-        check(rewritten->expressions()[0] == other_udf && rewritten->references() == c::AttributeSet::from_expressions({b}),
+        check(rewritten->expressions().to_vector() == Exprs({other_udf, other_udf, out, out}) &&
+            rewritten->output() == Attrs({a, b, out, out}) &&
+            rewritten->references() == c::AttributeSet::from_expressions({b}),
             "typed UDF rewrite retains result fields and refreshes reference semantics");
         rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
             if (expr == udf) return literal;
@@ -1878,7 +1881,9 @@ void resource_command_description_contracts() {
             "resource declarations retain real Runnable/LeafRunnable/Command LP roles and empty default metrics");
         rejects([&] { runnable->run({}); }, "LP has no enabled resource consumer");
         const auto output = plan->output();
-        if (!output.empty()) {
+        const bool lists_resources = plan == list_files || plan == list_jars || plan == list_archives;
+        check(output.size() == (lists_resources ? 1U : 0U), "resource command output width follows its declared role");
+        if (lists_resources) {
             check(output.size() == 1 && output[0]->name() == "Results" && output[0]->data_type() == d::LogicalType::VARCHAR &&
                 !output[0]->nullable() && plan->output()[0] == output[0] && plan->produced_attributes() == c::AttributeSet::from_expressions({output[0]}),
                 "list command body output is stable per instance, Results VARCHAR NOT NULL, and produced by command");
@@ -1887,12 +1892,10 @@ void resource_command_description_contracts() {
         const auto clone = plan->clone();
         check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->get_tag_value(tag) == "saved",
             "resource command clone preserves source case-class fields and tags");
-        if (!output.empty()) check(clone->output()[0]->expr_id() != output[0]->expr_id() && clone->expressions().empty(),
+        if (lists_resources) check(clone->output().size() == 1 && clone->output()[0]->expr_id() != output[0]->expr_id() && clone->expressions().empty(),
             "constructor-body output is freshly allocated by copy but is not a Product expression or equality/hash field");
         rejects([&] { plan->with_new_children({make<c::OneRowRelation>()}); }, "Incorrect number of children");
     }
-    check(add_jars->output().empty() && add_files->output().empty() && add_archives->output().empty(),
-        "ADD resource commands have source empty output");
     check(list_files->fast_equals(*make<command::ListFilesCommand>(paths)) &&
         !list_files->fast_equals(*make<command::ListFilesCommand>(std::vector<std::string>{"different"})) &&
         !add_jars->fast_equals(*add_files), "resource equality compares exact source fields and concrete command type, excluding generated output IDs");
@@ -2075,7 +2078,8 @@ void database_description_contracts() {
     const auto create = make<command::CreateDatabaseCommand>("", true, std::optional<std::string>{""}, std::optional<std::string>{}, props);
     props.clear();
     check(create->database_name().empty() && create->if_not_exists() && create->path().has_value() &&
-        create->path()->empty() && !create->comment() && create->props().size() == 3,
+        create->path()->empty() && !create->comment() &&
+        create->props() == std::map<std::string, std::string>({{"Case", "x"}, {"case", "y"}, {"", ""}}),
         "create database preserves option presence and case-sensitive owned properties without parsing locations");
     check(!create->fast_equals(*make<command::CreateDatabaseCommand>("", true, std::optional<std::string>{}, std::optional<std::string>{}, create->props())),
         "absent database location differs from present empty location");
@@ -2325,7 +2329,11 @@ void boundary_placeholder_contracts() {
         const auto clone = plan->clone();
         check(plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(), "boundary placeholder clones retain source fields");
         const auto replacement = plan->with_new_children(plan == ordered ? Children{right, left} : Children{right});
-        check(replacement->children()[0] == right, "boundary placeholder typed child replacement retains new input");
+        const auto expected_children = plan == ordered ? Children{right, left} : Children{right};
+        const auto original_children = plan == ordered ? Children{left, right} : Children{left};
+        check(replacement->children().to_vector() == expected_children &&
+            replacement->with_new_children(original_children)->fast_equals(*plan),
+            "boundary placeholder replacement preserves every child role and declaration field");
     }
 }
 
@@ -2382,6 +2390,7 @@ void partition_command_description_contracts() {
         !serde->serde_properties() && serde->part_spec().has_value() && empty_props->serde_properties().has_value(),
         "serde constructor requires option presence, accepts present-empty class/properties and preserves partition presence");
     std::vector<std::pair<Spec, std::optional<std::string>>> specs_and_locs{{old_spec, std::nullopt}, {old_spec, ""}, {old_spec, "relative path"}};
+    const auto expected_specs_and_locs = specs_and_locs;
     const auto add = make<command::AlterTableAddPartitionCommand>(id, specs_and_locs, true);
     specs_and_locs.clear();
     const auto rename = make<command::AlterTableRenamePartitionCommand>(id, old_spec, new_spec);
@@ -2390,7 +2399,7 @@ void partition_command_description_contracts() {
     const auto custom_repair = make<command::RepairTableCommand>(id, true, true, "custom repair");
     const auto location = make<command::AlterTableSetLocationCommand>(id, OptionalSpec{Spec{}}, "relative path");
     const auto load = make<command::LoadDataCommand>(id, "not/read path", true, false, OptionalSpec{old_spec});
-    check(add->table_name() == id && add->if_not_exists() && add->partition_specs_and_locs().size() == 3 &&
+    check(add->table_name() == id && add->if_not_exists() && add->partition_specs_and_locs() == expected_specs_and_locs &&
         !add->partition_specs_and_locs()[0].second && add->partition_specs_and_locs()[1].second->empty() &&
         *add->partition_specs_and_locs()[2].second == "relative path", "add partition owns ordered duplicate specs and preserves location option presence");
     check(rename->old_partition() == old_spec && rename->new_partition() == new_spec &&
