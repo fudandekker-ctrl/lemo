@@ -11243,7 +11243,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "专用子进程按startup资源配置、在线SET/draining及restart旧incarnation拒绝分组；资源参数在构造时捕获，保留独立Worker。",
       "evidence": [
@@ -11263,18 +11263,128 @@
         "scripts/test_worker_resources.py"
       ],
       "source_sha256": {
-        "modules/application/src/cluster.cpp": "5f5202cf25ec820be8a14b1265e752025ccbdcd4dfa508b3b7ab4f2372f145d2",
-        "modules/application/src/internal_execution.cpp": "d27045a45bd0986784dc39fdc61db4c125bb7335cab3188b214f586b44e840f4",
         "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
-        "modules/application/src/metadata_cli.cpp": "46c63a3c7bed628eb0ee53fabc3867c2cb5b8cf53e6f48864c4d0f5eb134bc4a",
-        "modules/application/src/open_table_execution.cpp": "e556192b1809940308eba4532b69ad52b939321d250a122d73864a17e0edffb3",
-        "scripts/test_worker_resources.py": "3a6968cce167e5dba6c40e9c91d342edac88409a441acb4d6fe220b7e9e575ef"
+        "scripts/test_worker_resources.py": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
       },
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "4c8e42e97792d20b64832b01862c94678167d648",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
+          "scripts/test_worker_resources.py": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+        },
+        "scenarios": [
+          {
+            "id": "worker_resources/startup-invalid",
+            "location": "scripts/test_worker_resources.py::main/startup-invalid",
+            "conclusion": "16组非法启动预算非零退出及配置诊断，进程finally停止。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            }
+          },
+          {
+            "id": "worker_resources/concurrent-cancel-shutdown",
+            "location": "scripts/test_worker_resources.py::main/concurrent-cancel-shutdown",
+            "conclusion": "原两槽同时运行与资源精确记录、独立取消、复用及优雅shutdown。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            }
+          },
+          {
+            "id": "worker_resources/online-drain-replay",
+            "location": "scripts/test_worker_resources.py::main/online-drain-replay",
+            "conclusion": "在线内存更新、线程drain期间status/cancel与拒绝新task、旧请求幂等重放及输出保留。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            }
+          },
+          {
+            "id": "worker_resources/three-slot-capacity",
+            "location": "scripts/test_worker_resources.py::main/three-slot-capacity",
+            "conclusion": "补三任务同时running与各任务revision5实际资源完整记录，防止串行取消误通过。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            },
+            "findings": [
+              {
+                "id": "IT-RESOURCES-THREE-SLOT-CAPACITY",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "补三任务同时running与各任务revision5实际资源完整记录，防止串行取消误通过。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_resources/persisted-config",
+            "location": "scripts/test_worker_resources.py::main/persisted-config",
+            "conclusion": "补完整持久配置字段，覆盖spill与partial开关，重启更换session。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            },
+            "findings": [
+              {
+                "id": "IT-RESOURCES-PERSISTED-CONFIG",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "补完整持久配置字段，覆盖spill与partial开关，重启更换session。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_resources/pending-drain-restart",
+            "location": "scripts/test_worker_resources.py::main/pending-drain-restart",
+            "conclusion": "draining目标落盘，shutdown/restart跨不同env恢复目标并重放原receipt，任务实际资源完整记录。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            }
+          },
+          {
+            "id": "worker_resources/old-incarnation",
+            "location": "scripts/test_worker_resources.py::main/old-incarnation",
+            "conclusion": "重启后旧session请求必须以incarnation changed拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            }
+          },
+          {
+            "id": "worker_resources/oom-recovery",
+            "location": "scripts/test_worker_resources.py::main/oom-recovery",
+            "conclusion": "OOM失败原因、无最终/临时输出及之后任务成功。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "719262895fa86162bb940f4829d8981aec590b9850ac5184df115e7d389d2090"
+            }
+          }
+        ],
+        "remaining": "完整入口静态核查完成；未运行三槽并发、重启或OOM，不形成资源治理运行验证结论。"
       }
     },
     {
@@ -12970,17 +13080,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "继续worker_resources及库存中其余pending独立入口，按注册命令与实际过滤范围核对",
+      "继续其余pending入口，优先核对metadata_runtime及native_fixed_scan_runtime_pruning实际选择范围",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 346,
+    "pending": 345,
     "partial": 0,
-    "static_reviewed": 17,
+    "static_reviewed": 18,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 92
+    "distinct_reviewed_scenarios": 100
   }
 }
