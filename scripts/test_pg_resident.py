@@ -720,6 +720,7 @@ def main():
                     assert time.monotonic() < deadline, (diagnostic, capacities)
                     time.sleep(.02)
             client.close()
+            clients.remove(client)
             drain_shared_queries()
             baseline = check_state() if check_state else None
             def execute_shared_case(case):
