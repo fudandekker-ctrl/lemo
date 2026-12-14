@@ -4265,14 +4265,14 @@
         "modules/catalog/metastore/tests/metadata_runtime_test.cpp"
       ],
       "source_sha256": {
-        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
+        "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
       },
       "admission_sha256": null,
       "correctness_review": {
         "state": "partial",
         "baseline": "e27738d78132e7c860c52990af6445fa8490c7b0",
         "source_sha256": {
-          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "143ed90c18402330b11c9af21dfa7909398620aa4cd8c257e35008ea5d9c0d87"
+          "modules/catalog/metastore/tests/metadata_runtime_test.cpp": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
         },
         "method": "static_only_no_build_or_tests",
         "scenarios": [
@@ -4410,9 +4410,82 @@
                 "validation": "not_run_by_user_instruction"
               }
             ]
+          },
+          {
+            "id": "metadata_runtime/drop",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::drop_contract",
+            "conclusion": "pending writer冲突、legacy身份迁移/歧义围栏、old/new reader隔离、purge重启恢复、retain及receipt重放。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
+            }
+          },
+          {
+            "id": "metadata_runtime/seal-budget",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::seal-budget_contract",
+            "conclusion": "独立编码1MiB边界、oversize具体原因与无状态变更、停服务证明本地拒绝。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
+            }
+          },
+          {
+            "id": "metadata_runtime/schema",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::schema_contract",
+            "conclusion": "并发描述版本一致、旧reader与writer围栏、增加列完整名称/类型/nullable与已有列保持、receipt重启/recreate重放。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-SCHEMA-COLUMN-DEFINITION",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "并发描述版本一致、旧reader与writer围栏、增加列完整名称/类型/nullable与已有列保持、receipt重启/recreate重放。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/sql-schema",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::sql-schema_contract",
+            "conclusion": "prepare/recover/ack、mapping冲突、commit完整新增列与真实head、重启receipt和宽schema预算清理。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
+            },
+            "findings": [
+              {
+                "id": "IT-METADATA-SQL-SCHEMA-COLUMN-DEFINITION",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "prepare/recover/ack、mapping冲突、commit完整新增列与真实head、重启receipt和宽schema预算清理。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "metadata_runtime/sql-drop",
+            "location": "modules/catalog/metastore/tests/metadata_runtime_test.cpp::sql-drop_contract",
+            "conclusion": "prepare/recover/late commit围栏、重启后same-name replacement与old receipt隔离，ack不改replacement。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "205ae3fbf59643bf4392886e64b8492da4f4ec3bf474da70affc1a09c59ac9f9"
+            }
           }
         ],
-        "remaining": "view publication/RPC、DDL/schema/seal/overwrite/partition及main剩余流程待审；已审九个具名场景不外推全入口。"
+        "remaining": "view publication/RPC、SQL create、full/partition overwrite、legacy bounds及main剩余流程待审。"
       }
     },
     {
@@ -13233,6 +13306,6 @@
     "partial": 1,
     "static_reviewed": 18,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 109
+    "distinct_reviewed_scenarios": 114
   }
 }

@@ -856,7 +856,8 @@ void schema_contract(const fs::path &root) {
                   description.revision == expected.revision, "concurrent description mixed table definition versions");
         }
         check(after.table_id==before.table_id && after.metadata!=before.metadata && after.schema_id!=before.schema_id,"Schema update did not publish one new definition");
-        check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==initial[0] && after.schema[1].id>1 && after.schema[1].nullable,"native Schema IDs or snapshot changed");
+        check(after.snapshot==before.snapshot && after.schema.size()==2 && after.schema[0]==initial[0] && after.schema[1].id>1 && after.schema[1].nullable &&
+              after.schema[1].name=="note" && after.schema[1].type==DataType{TypeKind::Varchar},"native Schema definition or snapshot changed");
         check(c.schema_change_status(add)=="committed","Schema receipt missing");
         rejects(MetadataErrorCode::Validation,[&]{c.abort_schema_change(add);});
         check(c.begin_read_transaction(t,"schema-reader",0,before.table_id).schema==held.schema,"existing reader followed current Schema");
@@ -881,7 +882,10 @@ void schema_contract(const fs::path &root) {
         rejects(MetadataErrorCode::Validation,[&]{c.add_nullable_column(duplicate);});c.abort_schema_change(duplicate);
         auto second=duplicate;second.operation="schema-second";second.name="another";second.type={TypeKind::BigInt};
         auto latest=c.add_nullable_column(second);
-        check(latest.schema.back().id>after.schema.back().id,"field ID reused");
+        check(latest.schema.size()==3 && latest.schema[0]==after.schema[0] && latest.schema[1]==after.schema[1] &&
+              latest.schema.back().id>after.schema.back().id && latest.schema.back().name=="another" &&
+              latest.schema.back().type==DataType{TypeKind::BigInt} && latest.schema.back().nullable,
+              "second Schema addition changed existing columns or its new definition");
         check(c.add_nullable_column(add).metadata==after.metadata && c.describe_table(t).metadata==latest.metadata,"receipt replay reapplied old Schema");
         c.commit_read_transaction(t,"schema-reader");c.commit_read_transaction(t,"schema-fresh");c.commit_read_transaction(t,"schema-historical");
         server.stop();server.join();
@@ -915,6 +919,11 @@ void sql_schema_contract(const fs::path &root) {
         control(c,"ack");check(control(c,"list").items_size()==0,"aborted SQL DDL remains pending");
         q.set_operation("ddl-after");control(c,"prepare");auto committed=control(c,"commit");
         check(committed.items(0).state()=="committed" && committed.items(0).result().schema_size()==2,"SQL DDL did not commit");
+        const auto result=protobuf::from_wire(committed.items(0).result());
+        check(result.table_id==base.table_id && result.metadata!=base.metadata && result.schema[0]==schema[0] &&
+              result.schema[1].name=="added" && result.schema[1].type==DataType{TypeKind::BigInt} &&
+              result.schema[1].nullable && c.describe_table(table).schema==result.schema &&
+              c.describe_table(table).metadata==result.metadata,"SQL DDL committed the wrong column or head");
         check(control(c,"prepare").items(0).base().metadata()==base.metadata,"DDL prepare replay followed new head");
         server.stop();server.join();
     }
