@@ -218,9 +218,11 @@ std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Rows 
 void native_equivalence(Fixture &f) {
     auto original=project({named(field(f.s,0,"MixedCase"))},f.sort(f.leaf));auto optimized=*planning_node<c::NestedColumnAliasing>()->unapply(original);
     Rows rows{{f.scalar("{'MixedCase':1,'unused':9,'nested':{'a':2,'b':3}}"),3},{f.scalar("{'MixedCase':NULL,'unused':4,'nested':{'a':NULL,'b':5}}"),1},{d::Value(f.type),2},{f.scalar("{'MixedCase':1,'unused':9,'nested':{'a':2,'b':3}}"),4}};
-    check(execute_task(f,original,rows,true)==execute_task(f,optimized,rows,true),"native complete Sort/Project Task preserves order, duplicates and null structs after alias rewrite");
+    const std::vector<std::string> expected{"NULL","NULL","1","1"};
+    check(execute_task(f,original,rows,true)==expected && execute_task(f,optimized,rows,true)==expected,"native complete Sort/Project Task preserves order, duplicates and null structs after alias rewrite");
     auto original_nested=project({named(field(field(f.s,2),0))},f.sort(f.leaf));auto optimized_nested=*planning_node<c::NestedColumnAliasing>()->unapply(original_nested);
-    check(execute_task(f,original_nested,rows,true)==execute_task(f,optimized_nested,rows,true),"native complete Task preserves nested path semantics");
+    const std::vector<std::string> nested_expected{"NULL","NULL","2","2"};
+    check(execute_task(f,original_nested,rows,true)==nested_expected && execute_task(f,optimized_nested,rows,true)==nested_expected,"native complete Task preserves nested path semantics");
 }
 } // namespace
 

@@ -256,6 +256,22 @@ void source_six_leaf_shape(const Expr &expression, int kind) {
           planning_cast<const c::Literal>(abc->right())->value().GetValue<std::string>()=="abc",
           "source distinct empty/equality leaves retain their literal identity");
 }
+std::vector<std::string> sql_like_results(Fixture &f,const Rows &rows,const Patterns &patterns,int kind=-1,char16_t escape=u'\\') {
+    const auto term=[&](const std::optional<std::string> &pattern) {
+        return pattern ? "like_escape(v,"+d::Value(*pattern).ToSQLString()+",chr("+std::to_string(int(escape))+"))" : std::string("NULL::BOOLEAN");
+    };
+    std::string expression;
+    if(kind<0){check(patterns.size()==1,"single LIKE SQL reference needs one pattern");expression=term(patterns.front());}
+    else{
+        expression=kind<2?"true":"false";
+        for(const auto &pattern:patterns){auto item=term(pattern);if(kind%2)item="NOT ("+item+")";expression="("+expression+(kind<2?" AND ":" OR ")+item+")";}
+        expression="CASE WHEN v IS NULL THEN NULL ELSE "+expression+" END";
+    }
+    std::string sql="SELECT "+expression+" FROM (VALUES ";
+    for(size_t i=0;i<rows.size();++i){if(i)sql+=',';sql+='('+rows[i][0].ToSQLString()+')';}
+    auto result=f.connection.Query(sql+") t(v)");result->Complete();if(result->HasError())result->ThrowError();
+    std::vector<std::string> values;for(d::idx_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+}
 void single_branches(Fixture &f) {
     auto input = attr("v", true, d::LogicalType::VARCHAR);
     LP leaf = make<c::LocalRelation>(Attrs{input});
@@ -276,7 +292,8 @@ void single_branches(Fixture &f) {
         check(planning_cast<const c::Alias>(planning_cast<const c::Project>(rewritten)->project_list()[0])->expr_id() ==
               planning_cast<const c::Alias>(planning_cast<const c::Project>(original)->project_list()[0])->expr_id(),
               "rewriting preserves output ExprId");
-        check(execute_branch(f, original, leaf, rows) == execute_branch(f, rewritten, leaf, rows),
+        const auto expected=sql_like_results(f,rows,{example.pattern});
+        check(execute_branch(f, original, leaf, rows) == expected && execute_branch(f, rewritten, leaf, rows) == expected,
               "real Rule preserves native Task results in source-qualified single-pattern branches");
         check(make<c::LikeSimplification>(bindings(f))->apply(rewritten) == rewritten, "single-pattern result is idempotent");
         if (example.pattern == "abc%def") {
@@ -293,12 +310,14 @@ void single_branches(Fixture &f) {
     auto null_literal=planning_cast<const c::Literal>(result(null_result));
     check(null_literal && null_literal->value().IsNull() && result(null_result)->data_type() == d::LogicalType::BOOLEAN,
           "qualified NULL pattern becomes typed BOOLEAN NULL");
-    check(execute_branch(f, null_pattern, leaf, rows) == execute_branch(f, null_result, leaf, rows),
+    const std::vector<std::string> null_expected(rows.size(),"NULL");
+    check(execute_branch(f, null_pattern, leaf, rows) == null_expected && execute_branch(f, null_result, leaf, rows) == null_expected,
           "safe NULL elimination preserves native Task results");
     auto custom = project(native_like(f, input, text("abc%"), u'#'), leaf);
     auto custom_result = make<SourceOnce>(bindings(f))->execute(custom);
+    const auto custom_expected=sql_like_results(f,rows,{"abc%"},-1,u'#');
     check(result(custom_result)->node_name() == "StartsWith" &&
-          execute_branch(f, custom, leaf, rows) == execute_branch(f, custom_result, leaf, rows),
+          execute_branch(f, custom, leaf, rows) == custom_expected && execute_branch(f, custom_result, leaf, rows) == custom_expected,
           "non-present custom ASCII escape does not inhibit source simplification");
     for (const auto &pattern : std::vector<std::string>{"%", "%%", "a_b", "abc\\%", "\\abc%", "abc%def%xyz"}) {
         auto original = project(native_like(f, input, text(pattern)), leaf);
@@ -335,7 +354,8 @@ void multi_branches(Fixture &f) {
             }
         }
         check(primitive_count==2 && residual_count==1, "duplicate source replacements survive with one residual source family");
-        check(execute_branch(f, original, leaf, rows)==execute_branch(f, rewritten, leaf, rows), "four MultiLike source splits preserve native Task values");
+        const auto expected=sql_like_results(f,rows,patterns,kind);
+        check(execute_branch(f, original, leaf, rows)==expected && execute_branch(f, rewritten, leaf, rows)==expected, "four MultiLike source splits match independent SQL values");
         auto singleton=project(native_multi(f,kind,input,{"abc%"}),leaf);
         auto no_residual=make<SourceOnce>(bindings(f))->execute(singleton);
         auto singleton_result=result(no_residual);
@@ -343,7 +363,8 @@ void multi_branches(Fixture &f) {
             auto negated=planning_cast<const c::Not>(singleton_result);
             check(negated && negated->child()->node_name()=="StartsWith", "source no-residual negative branch negates each replacement");
         } else check(singleton_result->node_name()=="StartsWith", "source no-residual positive branch returns replacement");
-        check(execute_branch(f,singleton,leaf,rows)==execute_branch(f,no_residual,leaf,rows), "source singleton/no-residual split preserves NULL");
+        const auto singleton_expected=sql_like_results(f,rows,{"abc%"},kind);
+        check(execute_branch(f,singleton,leaf,rows)==singleton_expected && execute_branch(f,no_residual,leaf,rows)==singleton_expected, "source singleton/no-residual split matches independent SQL including NULL");
         for(const auto &ps:std::vector<Patterns>{{},{std::nullopt},{std::nullopt,std::nullopt},{"a_b","%"}}) {
             auto unchanged=project(native_multi(f,kind,input,ps),leaf);
             check(make<c::LikeSimplification>()->apply(unchanged)==unchanged,"empty/all-NULL/no-match MultiLike preserves identity without services");
@@ -351,12 +372,14 @@ void multi_branches(Fixture &f) {
         auto balanced=project(native_multi(f,kind,input,{"abc%","%xyz","abc%def","%mn%","","abc"}),leaf);
         auto combined=make<SourceOnce>(bindings(f))->execute(balanced);
         source_six_leaf_shape(result(combined),kind);
-        check(execute_branch(f,balanced,leaf,rows)==execute_branch(f,combined,leaf,rows),"all six source normal replacements compose through balanced native predicates");
+        const auto balanced_expected=sql_like_results(f,rows,{"abc%","%xyz","abc%def","%mn%","","abc"},kind);
+        check(execute_branch(f,balanced,leaf,rows)==balanced_expected && execute_branch(f,combined,leaf,rows)==balanced_expected,"all six source normal replacements match independent SQL through balanced predicates");
     }
     // Fixed source SPARK-40228 accepts foldable children, including literals.
     auto constant=project(native_multi(f,2,text("abc"),{"abc%","","ab"}),leaf);
     auto folded=make<SourceOnce>(bindings(f))->execute(constant);
-    check(execute_branch(f,constant,leaf,rows)==execute_branch(f,folded,leaf,rows),"foldable cheap source child remains eligible");
+    const std::vector<std::string> constant_expected(rows.size(),"true");
+    check(execute_branch(f,constant,leaf,rows)==constant_expected && execute_branch(f,folded,leaf,rows)==constant_expected,"foldable cheap source child matches fixed TRUE on every input row");
 }
 void approved_qualification_and_no_match(Fixture &f) {
     auto input = attr("v", true, d::LogicalType::VARCHAR);
