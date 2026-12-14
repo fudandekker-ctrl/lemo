@@ -5535,7 +5535,7 @@
         "modules/query/catalyst/tests/logical_plan_test.cpp"
       ],
       "source_sha256": {
-        "modules/query/catalyst/tests/logical_plan_test.cpp": "fb9fda6e06cbf5bcdbb84aa54a0525f250138e8d1b349b7f404c5d4ba24cdab5"
+        "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
@@ -5544,21 +5544,13 @@
         "baseline": "07060f2b600a21b1ef7fe33d59c6646c0e98e7ec",
         "method": "static_only_no_build_or_tests",
         "source_sha256": {
-          "modules/query/catalyst/tests/logical_plan_test.cpp": "fb9fda6e06cbf5bcdbb84aa54a0525f250138e8d1b349b7f404c5d4ba24cdab5"
+          "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
         },
         "scenario_inventory": {
           "basis": "Distinct direct scenario calls in main PlanningHeapHost invocation, in source order.",
           "total": 111,
-          "reviewed": 87,
+          "reviewed": 95,
           "pending": [
-            "project_schema_description_contracts",
-            "project_nested_schema_contracts",
-            "cache_tail_description_contracts",
-            "v2_write_command_source_contracts",
-            "append_data_source_contracts",
-            "overwrite_expression_source_contracts",
-            "overwrite_dynamic_source_contracts",
-            "row_level_write_source_contracts",
             "replace_data_source_contracts",
             "rewrite_update_copy_on_write_contracts",
             "rewrite_update_delta_contracts",
@@ -7065,11 +7057,177 @@
               "reviewer": "/root/review_three_it",
               "scope": "Isolated batch diff, changed assertions and necessary consumers; unchanged groups statically audited by author."
             }
+          },
+          {
+            "id": "catalyst_logical_plan/project_schema_description_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::project_schema_description_contracts",
+            "conclusion": "Project schema order/identity/nullability, fixed metadata precedence and typed missing fields, structured errors and provider refusal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-FIXED-SCHEMA-project_schema_description_contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Use fixed expected merged metadata instead of repeating production merge; nested case also checks both extraction ordinals and shared source.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/project_nested_schema_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::project_nested_schema_contracts",
+            "conclusion": "Nested STRUCT/ARRAY/MAP schema AST/provider observations, exact field ordinals, fixed metadata, null narrowing/type/case errors; no native execution binding.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-FIXED-SCHEMA-project_nested_schema_contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Use fixed expected merged metadata instead of repeating production merge; nested case also checks both extraction ordinals and shared source.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/cache_tail_description_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::cache_tail_description_contracts",
+            "conclusion": "Cache metadata/stats update snapshots, output-derived schema and physical-wrapper conversion, diagnostics and provider failure order; no cache execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            }
+          },
+          {
+            "id": "catalyst_logical_plan/v2_write_command_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::v2_write_command_source_contracts",
+            "conclusion": "Abstract V2 write lazy true/false/retry/short-circuit, exact CTE definitions and directional nested schema compatibility; no write execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-EXACT-CTE-v2_write_command_source_contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check exact held query and complete supplied definition list, rather than wrapper existence only.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/append_data_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::append_data_source_contracts",
+            "conclusion": "AppendData modes/options, saved-query/clone semantics, exact CTE query and empty definitions, opaque write identity and diagnostics; no writes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-EXACT-CTE-append_data_source_contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check exact held query and complete supplied definition list, rather than wrapper existence only.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/overwrite_expression_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::overwrite_expression_source_contracts",
+            "conclusion": "OverwriteByExpression table-bound predicate, copy/clone/saved-query/CTE, lazy predicate resolution and failure order; no overwrite execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-EXACT-CTE-overwrite_expression_source_contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check exact held query and complete supplied definition list, rather than wrapper existence only.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/overwrite_dynamic_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::overwrite_dynamic_source_contracts",
+            "conclusion": "Dynamic overwrite factories/copies/no-fallback identity, exact CTE wrapping, diagnostics and lazy schema resolution; no writes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            },
+            "findings": [
+              {
+                "id": "IT-LP-EXACT-CTE-overwrite_dynamic_source_contracts",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Check exact held query and complete supplied definition list, rather than wrapper existence only.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_logical_plan/row_level_write_source_contracts",
+            "location": "modules/query/catalyst/tests/logical_plan_test.cpp::row_level_write_source_contracts",
+            "conclusion": "Row-level metadata ordering/duplicates and operation head checks, provider failure/case/ambiguity paths, concrete references and unavailable operation rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "source_sha256": {
+                "modules/query/catalyst/tests/logical_plan_test.cpp": "659ea6a934441ff9b60a64258a887271b810818687210ab925dde47677b57e29"
+              },
+              "reviewer": "/root/review_three_it",
+              "scope": "Batch diff, revised structural wrapper assertion and necessary consumers; unchanged groups statically audited by author."
+            }
           }
         ],
-        "remaining": "87/111 groups statically reviewed; remaining 24 explicitly inventoried. Metadata/description cases do not establish backend/data execution. No build/runtime validation.",
+        "remaining": "95/111 groups statically reviewed; remaining 16 explicitly inventoried. Metadata/description cases do not establish backend/data execution. No build/runtime validation.",
         "fixture_reuse_recheck": "Managed owner/native workflow retained. Hive and SparkR scoped configuration use clones and existing RAII; no new environments/services.",
-        "previous_coverage_recheck": "Previous 75 scenario functions unchanged in this batch. Original review hashes retained; shared helpers/main registration unchanged."
+        "previous_coverage_recheck": "Previous 87 scenario functions unchanged in this batch. Original review hashes retained; shared helpers/main registration unchanged."
       }
     },
     {
@@ -19371,7 +19529,7 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_logical_plan from project_schema_description_contracts: 87/111 groups reviewed, 24 pending; then remaining pending entries.",
+      "Continue catalyst_logical_plan from replace_data_source_contracts: 95/111 groups reviewed, 16 pending; then remaining pending entries.",
       "删除有证据的重复/闲置测试代码，保留独立语义与错误保障；保持入口/内部场景双计数。"
     ],
     "execution": "no_build_no_test_execution"
@@ -19382,6 +19540,6 @@
     "partial": 1,
     "static_reviewed": 83,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 491
+    "distinct_reviewed_scenarios": 499
   }
 }

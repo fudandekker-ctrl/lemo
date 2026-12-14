@@ -5792,7 +5792,7 @@ void project_schema_description_contracts() {
     const auto project = c::Project::match_schema(access, input, schema, conf);
     const auto output = project->output();
     check(output.size() == 3 && output[0]->expr_id() == b->expr_id() && output[1]->expr_id() == a->expr_id() && !output[1]->nullable() &&
-        output[1]->metadata() == c::MetadataBuilder{}.with_metadata(original).with_metadata(target).build() && output[2]->nullable() && output[2]->data_type() == d::LogicalType::BIGINT,
+        output[1]->metadata() == c::MetadataBuilder{}.put("a", std::string("left")).put("b", std::string("new")).put("c", std::string("right")).build() && output[2]->nullable() && output[2]->data_type() == d::LogicalType::BIGINT,
         "Project.matchSchema follows target order, preserves actual nullability/ExprIds and merges metadata with target precedence");
     const auto absent = cast<const c::Alias>(project->project_list()[2]);
     check(absent && cast<const c::Literal>(absent->child())->value().IsNull(), "missing nullable schema field is a typed null Alias");
@@ -5855,9 +5855,11 @@ void project_nested_schema_contracts() {
     const auto second = cast<const c::Alias>(values[0]);
     const auto first = cast<const c::Alias>(values[1]);
     const auto extract = cast<const c::GetStructField>(first->child());
+    const auto second_extract = cast<const c::GetStructField>(second->child());
     check(values.size() == 3 && second->name() == "SECOND" && first->name() == "first" && extract && extract->ordinal() == 0 &&
+        second_extract && second_extract->ordinal() == 1 && second_extract->child()->fast_equals(*extract->child()) &&
         cast<const c::KnownNotNull>(extract->child()) && !first->nullable() &&
-        first->metadata() == c::MetadataBuilder{}.with_metadata(original).with_metadata(updated).build() &&
+        first->metadata() == c::MetadataBuilder{}.put("old", std::string("kept")).put("replace", std::string("new")).build() &&
         cast<const c::Literal>(cast<const c::Alias>(values[2])->child())->value().IsNull(),
         "nested target order, positional extraction, actual field nullability, metadata precedence and missing nullable field follow source");
     check(provider->calls() == std::vector<std::string>{"field:0:known", "field:1:known", "struct", "guard"},
@@ -6056,7 +6058,9 @@ void append_data_source_contracts() {
         prepared->write() == write2 && prepared->query() == replacement && prepared->analyzed_query() == command->analyzed_query(),
         "ordinary child/table/write preparation copies preserve all untouched Product fields");
     const auto cte = cast<const c::AppendData>(command->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->analyzed_query() == command->analyzed_query(), "CTE wrapping changes query only");
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table &&
+        cte->analyzed_query() == command->analyzed_query(), "CTE wrapping preserves the exact query and empty definitions");
     const c::TreeNodeTag<std::string> tag{"append-data-copy"}; command->set_tag_value(tag, std::string("kept"));
     check(!command->analyzed() && !command->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
     command->set_analyzed();
@@ -6165,8 +6169,9 @@ void overwrite_expression_source_contracts() {
     const auto saved = cast<const c::OverwriteByExpression>(positional->store_analyzed_query());
     const auto resaved = cast<const c::OverwriteByExpression>(moved->store_analyzed_query());
     const auto cte = cast<const c::OverwriteByExpression>(full->with_cte_defs({}));
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
     check(saved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(query) && resaved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(query2) &&
-        cast<const c::WithCTE>(cte->query()) && cte->delete_expr() == a && cte->table() == table && cte->analyzed_query() == full->analyzed_query(), "save captures current query and CTE touches query only");
+        cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->delete_expr() == a && cte->table() == table && cte->analyzed_query() == full->analyzed_query(), "save captures current query and CTE touches query only");
     const c::TreeNodeTag<std::string> tag{"overwrite-copy"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->analyzed() && !full->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
     full->set_analyzed();
@@ -6243,7 +6248,8 @@ void overwrite_dynamic_source_contracts() {
         !moved->analyzed_query() && !retabled->analyzed_query() && !prepared->analyzed_query() && access.same_identity(prepared->store_analyzed_query(), prepared),
         "query/table/write copies retain untouched fields without manufacturing analyzedQuery storage");
     const auto cte = cast<const c::OverwritePartitionsDynamic>(full->with_cte_defs({}));
-    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->write() == write && cte->write_options() == options &&
+    const auto cte_query = cast<const c::WithCTE>(cte->query());
+    check(cte_query && cte_query->plan() == query && cte_query->cte_defs().empty() && cte->table() == table && cte->write() == write && cte->write_options() == options &&
         !cte->analyzed_query() && access.same_identity(cte->store_analyzed_query(), cte), "CTE wrapping touches query only and preserves no-fallback identity behavior");
     const c::TreeNodeTag<std::string> tag{"dynamic-overwrite-copy"}; full->set_tag_value(tag, std::string("kept"));
     check(!full->analyzed() && !full->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
@@ -7325,7 +7331,9 @@ void v2_write_command_source_contracts() {
     check(make<V2WriteProbe>(skip, query)->resolved() && skip->output_reads() == 0, "resolved skip-schema table avoids all schema-output reads");
     const auto definition = make<c::CTERelationDef>(query);
     const auto wrapped = cast<const V2WriteProbe>(command->with_cte_defs(c::WithCTE::Definitions{definition}));
-    check(wrapped->table() == table && cast<const c::WithCTE>(wrapped->query())->plan() == query && wrapped->children().size() == 1,
+    const auto wrapped_query = cast<const c::WithCTE>(wrapped->query());
+    check(wrapped->table() == table && wrapped_query && wrapped_query->plan() == query &&
+        wrapped_query->cte_defs().size() == 1 && wrapped_query->cte_defs()[0] == definition && wrapped->children().size() == 1,
         "CTEInChildren wraps only the query and does not transform the table Product field");
     const auto compare = [&](d::LogicalType type, c::TypeAnnotationsPtr from, c::TypeAnnotationsPtr to) {
         return V2WriteProbe::compatible(Attrs{make<c::AttributeReference>("x", type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, from)},
