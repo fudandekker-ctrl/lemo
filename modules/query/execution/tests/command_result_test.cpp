@@ -259,6 +259,59 @@ TEST(CommandResult, Lifetime) {
     command_result_fixture::lifetime();
 }
 
+
+TEST(CommandResult, NativeBackendRejectsInvalidResultShapeAndSliceCounts) {
+    lemo::test::physical::owner_run([] {
+        using namespace command_result_fixture;
+        d::DuckDB database(nullptr);
+        auto connection = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto rows = lemo::collected_native_plan_result(native_rows(connection, "SELECT 7::BIGINT AS k"));
+        auto output = attributes(rows);
+        auto logical = make<c::LocalRelation>(output);
+        auto physical = make<e::EmptyRelationExec>(logical);
+        auto backend = make<lemo::NativeSparkPlanRDDBackend>(
+            lemo::NativePlanningServicesAttachment::from(c::qualify_native(Services::create())));
+        rejects([&] { backend->completed_result_rdd({}, rows, 1); }, "actual region and native rows");
+        rejects([&] { backend->completed_result_rdd(physical, {}, 1); }, "actual region and native rows");
+        for (int32_t slices : {-1, 0}) {
+            rejects([&] { backend->completed_result_rdd(physical, rows, slices); }, "legal slice count");
+        }
+        auto no_columns = make<e::EmptyRelationExec>(make<c::LocalRelation>(c::LogicalPlan::Attributes{}));
+        rejects([&] { backend->completed_result_rdd(no_columns, rows, 1); }, "output width differs");
+        auto wrong = make<c::AttributeReference>("k", d::LogicalType::VARCHAR, true);
+        auto wrong_types = make<e::EmptyRelationExec>(make<c::LocalRelation>(c::LogicalPlan::Attributes{wrong}));
+        rejects([&] { backend->completed_result_rdd(wrong_types, rows, 1); }, "output native type differs");
+        const auto valid = backend->completed_result_rdd(physical, rows, 2);
+        check(valid && valid->region() == physical && valid->core()->partitions()->size() == 2,
+            "backend accepts explicit slices after refusing invalid metadata");
+        auto empty = backend->completed_result_rdd(physical, rows->take(0), 0);
+        check(empty && empty->core()->partitions()->empty(), "zero slices are legal for an actual empty result");
+    });
+}
+
+TEST(CommandResult, NativeBackendRejectsPartitionFromAnotherCompletedResult) {
+    lemo::test::physical::owner_run([] {
+        using namespace command_result_fixture;
+        d::DuckDB database(nullptr);
+        auto connection = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto rows = lemo::collected_native_plan_result(native_rows(connection, "SELECT 7::BIGINT AS k"));
+        auto physical = make<e::EmptyRelationExec>(make<c::LocalRelation>(attributes(rows)));
+        auto backend = make<lemo::NativeSparkPlanRDDBackend>(
+            lemo::NativePlanningServicesAttachment::from(c::qualify_native(Services::create())));
+        const auto first = backend->completed_result_rdd(physical, rows, 1)->core();
+        const auto second = backend->completed_result_rdd(physical, rows, 1)->core();
+        const auto own = first->partitions(); const auto foreign = second->partitions();
+        check(own->size() == 1 && foreign->size() == 1, "actual result cores have one partition each");
+        auto task = std::make_shared<Task>(0, 1, lemo::executor::TaskMetrics::empty());
+        rejects([&] { first->compute(*foreign->front(), *task); }, "foreign partition");
+        auto cursor = first->compute(*own->front(), *task);
+        check(cursor && cursor->has_next(), "foreign partition refusal does not poison the actual owned partition");
+        const auto batch = cursor->next();
+        check(batch && batch->size() == 1 && batch->GetValue(0, 0).GetValue<int64_t>() == 7 && !cursor->has_next(),
+            "owned partition still exposes the original immutable native result");
+    });
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
     lemo::test::initialize_googletest(argc, argv);

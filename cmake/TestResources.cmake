@@ -1,7 +1,14 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
-  result_cursor_contract
+  native_analysis_contract
+  catalyst_constraint_inference_contract
+  metrics_completion_contract
+  native_fragment_input_contract
+  catalyst_case_key_when_contract
+  native_cache_runtime_contract
+  disk_cache_generation_contract
+  result_cursor_contract query_protocol_contract scheduler_lifecycle_contract scheduler_retirement_contract scheduler_cleanup_contract dag_event_contract dag_recovery_contract dag_stage_budget_contract
   application_cli_admission
   application_parameter_contract application_compaction_contract application_open_table_contract
   foundation_artifact_contract
@@ -60,7 +67,7 @@ lemo_label_tests(resource_1
   catalyst_rules_failure_retry
   planning_owner_nested_failure
   registry_identity_stale_incarnation registry_identity_stale_registration registry_identity_retry registry_identity_endpoint_conflict registry_identity_identity_conflict
-  dag_installation_duplicate_stage dag_installation_abort_fence dag_installation_contract stage_output_contract
+  dag_installation_duplicate_stage dag_installation_abort_fence dag_installation_contract stage_output_contract stage_input_loss_contract shared_input_loss_contract
   resource_rejection_invalid_id resource_rejection_oversized_id resource_rejection_stale_revision resource_rejection_invalid_budget
   memory_admission_unknown_rss_recovery memory_admission_headroom_overflow memory_admission_tiny_limit
   task_admission_stopping task_admission_registration_pending task_admission_reconciling task_admission_stale_registration task_admission_context_failure
@@ -311,6 +318,12 @@ lemo_label_tests(resource_1
   catalyst_eliminate_limits
   catalyst_eliminate_offsets
   catalyst_optimize_join_condition
+  catalyst_extract_python_join_condition
+  catalyst_merge_scalar_subqueries
+  catalyst_rewrite_distinct_contract
+  catalyst_runtime_filter_optional
+  table_partition_domain
+  metadata_rewrite_contract
   catalyst_limit_push_down
   catalyst_remove_redundant_sorts
   catalyst_eliminate_sorts
@@ -380,6 +393,7 @@ lemo_label_tests(resource_1
   catalyst_global_aggregates
   catalyst_resolve_ordinals
   catalyst_generator_resolution
+  catalyst_row_level_assignments
   catalyst_window_resolution
   catalyst_extract_window_expressions
   catalyst_resolve_natural_and_using_join

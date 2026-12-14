@@ -52,6 +52,13 @@ template<class Error> void retained_original(Error error) {
 void closed_stock_runtime_producers() {
     auto cancelled = std::make_exception_ptr(Cancelled());
     e::PlanningHeapHost host;
+    bool missing_refused=false;
+    try {
+        host.invoke([](e::PlanningOwnerAccess &access) { (void)capture_native_materialization_failure(access,{}); });
+    } catch (const std::invalid_argument &error) {
+        missing_refused=std::string(error.what())=="materialization failure capture requires an actual exception";
+    }
+    check(missing_refused,"missing materialization exception cannot become a terminal record");
     auto normal = failure([&] { host.invoke([&](e::PlanningOwnerAccess &access) { (void)c::PlanningFailure::capture(access, cancelled); }); });
     check(normal == cancelled, "ordinary planning capture must preserve cancellation control flow");
     host.close();
@@ -72,6 +79,14 @@ void closed_stock_runtime_producers() {
     retained_original<ClusterQueryError>(std::make_exception_ptr(ClusterQueryError("57014", "hook error")), [](const ClusterQueryError &error) {
         check(error.sqlstate == "57014", "ClusterQueryError lost its actual SQL state");
     });
+    for (bool dispatched : {false,true}) {
+        retained_original<CachePartitionUnavailable>(std::make_exception_ptr(
+            CachePartitionUnavailable((uint64_t(1)<<40)+7,9,dispatched)),[&](const CachePartitionUnavailable &error) {
+            check(error.generation==(uint64_t(1)<<40)+7 && error.partition==9 && error.dispatched==dispatched &&
+                std::string(error.what())=="cache partition unavailable",
+                "cache loss replay changed generation, partition or dispatch ownership");
+        });
+    }
     const std::string details("detail\0bytes", 12);
     retained_original<RpcStatusError>(std::make_exception_ptr(RpcStatusError(grpc::Status(grpc::StatusCode::NOT_FOUND, "RPC missing", details))),
         [&](const RpcStatusError &error) {

@@ -83,6 +83,21 @@ void adaptive_shuffle_read_policy_contract() {
     rejects([&] { validate_adaptive_shuffle_read_policy(plan,bad); });
     bad = off; bad.advisory_bytes = 0;
     rejects([&] { validate_adaptive_shuffle_read_policy(plan,bad); });
+    const auto rejects_source_domain = [&](const AdaptiveShuffleReadPolicy &candidate, const char *message) {
+        try { validate_adaptive_shuffle_read_policy(plan,candidate); }
+        catch (const std::invalid_argument &error) {
+            check(std::string(error.what()).find(message) != std::string::npos,
+                "source-only permission rejected for an unrelated reason");
+            return;
+        }
+        throw std::runtime_error("invalid source-only read permission accepted");
+    };
+    bad = off; bad.source_groups.emplace(9,policy.groups.at(9));
+    rejects_source_domain(bad,"invalid source-only read domain");
+    bad = off; bad.source_groups = bad.groups; bad.groups.clear();
+    rejects_source_domain(bad,"unsupported original adaptive read domain");
+    bad = off; bad.minimum_bytes = 0;
+    rejects([&] { validate_adaptive_shuffle_read_policy(plan,bad); });
     // Absence of a declared read group remains a valid conservative plan,
     // even when the independent analyzer can derive a candidate read domain.
     auto conservative = plan; conservative.stages.back().shuffle_reads.clear();
@@ -159,4 +174,67 @@ void adaptive_compilation_contract() {
     changed = false;
     lowered.execution.stages[0].native_variants.push_back(*stage.native_fragment);
     check(compile()->regions.empty(), "stage with existing variants admitted a template");
+
+    // Checked format53 metadata, without executing opaque computation bytes.
+    auto cartesian = *stage.native_fragment;
+    cartesian.format_version = 53;
+    cartesian.partition_pairs = true;
+    cartesian.sources = {{2,"probe",cartesian.output_schema},{5,"build",cartesian.output_schema}};
+    cartesian.partitioning.scope = NativePartitionScope::PartitionedNestedLoopJoin;
+    cartesian.partitioning.broadcast = NativeBroadcastJoin{5,2};
+    p::LoweringResult pairs;
+    PlanStage pair_stage; pair_stage.id = 19; pair_stage.native_fragment = cartesian;
+    pairs.execution.stages.push_back(pair_stage);
+    AdaptiveCompilationCallbacks no_binding;
+    no_binding.inspect = [](const auto &) -> std::optional<p::AdaptiveFragmentTemplate> {
+        throw std::runtime_error("Cartesian admission must not request a Hash template");
+    };
+    no_binding.encode = [](const auto &) -> p::EncodedPhysicalFragment {
+        throw std::runtime_error("Cartesian admission must not re-encode a Hash template");
+    };
+    auto pair_context = prepare_adaptive_physical_plan(pairs,{},no_binding);
+    check(pair_context->regions.size()==1 && pair_context->regions.at(19).cartesian_ports &&
+        *pair_context->regions.at(19).cartesian_ports==std::array<uint32_t,2>{2,5},
+        "Cartesian admission lost probe/build port order or required unrelated lowering trace");
+    check(!pair_context->regions.at(19).request && !pair_context->regions.at(19).ordinary_join &&
+        same_native_task_fragment(pair_context->regions.at(19).original,cartesian),
+        "Cartesian admission manufactured Hash provenance or changed native metadata");
+    NativeTaskRegion region;
+    NativeExecutionRegionNode head;
+    head.identity = 11; head.fragment = cartesian;
+    head.inputs = {{2,0,11},{5,0,13}};
+    region.nodes.push_back(head);
+    auto tail_fragment = *stage.native_fragment;
+    tail_fragment.format_version = 2;
+    tail_fragment.sources = {{1,"tail",cartesian.output_schema}};
+    tail_fragment.partitioning.scope = NativePartitionScope::RowLocal;
+    NativeExecutionRegionNode tail;
+    tail.identity = 12; tail.fragment = tail_fragment; tail.inputs = {{1,1,0}};
+    region.nodes.push_back(tail); region.outputs = {{0,2}};
+    const std::vector<NativeTaskSource> external{{11,"probe",cartesian.output_schema},
+        {13,"build",cartesian.output_schema}};
+    const auto region_context = [&](const NativeTaskRegion &graph) {
+        auto checked = make_native_region_base(graph,external);
+        p::LoweringResult lowered_region;
+        PlanStage region_stage; region_stage.id = 23; region_stage.native_fragment = checked->fragment();
+        region_stage.checked_computations = {checked};
+        lowered_region.execution.stages.push_back(std::move(region_stage));
+        return prepare_adaptive_physical_plan(lowered_region,{},no_binding);
+    };
+    auto mapped = region_context(region);
+    check(mapped->regions.size()==1 && mapped->regions.at(23).cartesian_ports &&
+        *mapped->regions.at(23).cartesian_ports==std::array<uint32_t,2>{11,13},
+        "Cartesian region did not remap probe/build roles to external ports");
+    auto global_tail = region;
+    global_tail.nodes.back().fragment.partitioning.scope = NativePartitionScope::Single;
+    check(region_context(global_tail)->regions.empty(),
+        "non-row-local continuation received Cartesian split permission");
+    auto multiple_outputs = region;
+    multiple_outputs.nodes.front().shared = true;
+    multiple_outputs.outputs.push_back({1,1});
+    check(region_context(multiple_outputs)->regions.empty(),
+        "multi-output Cartesian region received isolated split permission");
+    pairs.execution.stages.front().native_variants.push_back(cartesian);
+    check(prepare_adaptive_physical_plan(pairs,{},no_binding)->regions.empty(),
+        "Cartesian with pre-existing variants bypassed capability exclusion");
 }

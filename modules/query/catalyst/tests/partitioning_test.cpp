@@ -138,6 +138,26 @@ void concurrent_positions(){
 
 }
 
+TEST(CatalystPartitioning, MissingConstructionInputsRejectBeforeMetadataPublication) {
+    lemo::test::physical::owner_run([] {
+        const auto a = attr("a");
+        const auto hash = make_hash({a}, 2);
+        const auto clustered = make_clustered({a});
+        EXPECT_THROW(make_spec({}, clustered), std::invalid_argument);
+        EXPECT_THROW(make_spec(hash, {}), std::invalid_argument);
+        EXPECT_THROW(planning_node<c::CoalescedHashShuffleSpec>(c::ShuffleSpecPtr{},
+                     std::vector<c::CoalescedBoundary>{}), std::invalid_argument);
+        EXPECT_THROW(make_collection({c::ShuffleSpecPtr{}}), std::invalid_argument);
+        EXPECT_THROW(make_partitionings({c::PartitioningPtr{}}), std::invalid_argument);
+        EXPECT_THROW(make_hash({c::Expression::Ptr{}}, 2), std::invalid_argument);
+        EXPECT_THROW(make_clustered({c::Expression::Ptr{}}), std::invalid_argument);
+        EXPECT_THROW(planning_node<c::RangePartitioning>(c::SortOrder::Ordering{c::SortOrder::Ptr{}}, 2),
+                     std::invalid_argument);
+        EXPECT_EQ(make_spec(hash, clustered)->num_partitions(), 2);
+        EXPECT_EQ(make_partitionings({hash})->num_partitions(), 2);
+    });
+}
+
 TEST(CatalystPartitioning, Distributions) {
     lemo::test::physical::owner_run([] { distributions(); });
 }

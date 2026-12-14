@@ -613,6 +613,98 @@ TEST(NativeQueryContract, NativeQueryValidationAndWireRoundTrips) {
     }
 }
 
+TEST(NativeQueryContract, ExecutableEnvelopeRequiresQuotedPayloadAndCompleteInput) {
+    TableDefinition source;
+    source.schema={{1,"value",{TypeKind::BigInt},true}};
+    source.files={"/fixture/not-read.parquet"};
+    const auto query=test::scan_query_fixture("fixture",source);
+    const auto wire=encode_native_query(query);
+    EXPECT_EQ(encode_native_query(decode_native_query(wire)),wire);
+    EXPECT_EQ(encode_native_query(decode_native_query(wire+" \t\r\n")),wire);
+    EXPECT_THROW(decode_native_query(""),std::invalid_argument);
+    EXPECT_THROW(decode_native_query("OTHER \"payload\""),std::invalid_argument);
+    EXPECT_THROW(decode_native_query("LEMO_NATIVE_QUERY unquoted"),std::runtime_error);
+    EXPECT_THROW(decode_native_query("LEMO_NATIVE_QUERY \"unterminated"),std::runtime_error);
+    EXPECT_THROW(decode_native_query(wire+" trailing"),std::runtime_error);
+}
+
+TEST(NativeQueryContract, ExecutableEnvelopeRejectsNulAndEnforcesExactFourMiBLimit) {
+    TableDefinition source;
+    source.schema={{1,"value",{TypeKind::BigInt},true}};
+    source.files={"/fixture/not-read.parquet"};
+    const auto wire=encode_native_query(test::scan_query_fixture("fixture",source));
+    auto nul=wire; nul.push_back('\0');
+    EXPECT_THROW(decode_native_query(nul),std::invalid_argument);
+    constexpr size_t limit=4u*1024u*1024u;
+    ASSERT_LT(wire.size(),limit);
+    auto exact=wire; exact.resize(limit,' ');
+    EXPECT_EQ(encode_native_query(decode_native_query(exact)),wire);
+    exact.push_back(' ');
+    try { (void)decode_native_query(exact); FAIL() << "oversized executable envelope accepted"; }
+    catch (const std::invalid_argument &error) { EXPECT_STREQ(error.what(),"native query wire limit"); }
+}
+
+TEST(SourceBindingContract, FixedDescriptorCopiesSchemaSnapshotAndQuotedIdentity) {
+    TableDefinition table;
+    table.schema={{7,"amount",{TypeKind::Decimal,18,3},false},{19,"value",{TypeKind::Varchar},true}};
+    table.snapshot=SourceSnapshot{"table-id",7,"/metadata/version 7.json",0};
+    const std::string name="fixed \"source\"";
+    const auto binding=source_binding(name,table);
+    const auto wire=encode_source_binding(binding);
+    const auto decoded=decode_source_binding(wire);
+    EXPECT_EQ(decoded.source_name,name); EXPECT_EQ(decoded.source_schema,table.schema);
+    ASSERT_TRUE(decoded.snapshot); EXPECT_EQ(decoded.snapshot->table_id,"table-id");
+    EXPECT_EQ(decoded.snapshot->catalog_revision,7); EXPECT_EQ(decoded.snapshot->snapshot_id,0);
+    EXPECT_EQ(decoded.snapshot->metadata_uri,"/metadata/version 7.json");
+    EXPECT_EQ(encode_source_binding(decoded),wire);
+    table.schema.clear(); table.snapshot.reset();
+    EXPECT_EQ(binding.source_schema.size(),2u); ASSERT_TRUE(binding.snapshot);
+    EXPECT_EQ(binding.snapshot->catalog_revision,7);
+    auto unfixed=binding; unfixed.snapshot.reset();
+    EXPECT_FALSE(decode_source_binding(encode_source_binding(unfixed)).snapshot);
+}
+TEST(SourceBindingContract, DescriptorValidationRejectsInvalidIdentityAndSnapshotBeforeEncoding) {
+    const SourceBinding valid{"source",{{1,"value",{TypeKind::BigInt},true}},
+        SourceSnapshot{"table",1,"/metadata/v1",0}};
+    for (const auto &name : std::vector<std::string>{"",std::string("a\0b",3),std::string(16385,'x')}) {
+        auto invalid=valid; invalid.source_name=name;
+        EXPECT_THROW(validate_source_binding(invalid),std::invalid_argument);
+        EXPECT_THROW(encode_source_binding(invalid),std::invalid_argument);
+    }
+    for (int mode=0;mode<5;++mode) {
+        auto invalid=valid;
+        if (mode==0) invalid.snapshot->table_id.clear();
+        if (mode==1) invalid.snapshot->metadata_uri.clear();
+        if (mode==2) invalid.snapshot->catalog_revision=0;
+        if (mode==3) invalid.snapshot->snapshot_id=-1;
+        if (mode==4) invalid.source_schema[0].id=0;
+        EXPECT_THROW(validate_source_binding(invalid),std::invalid_argument) << mode;
+        EXPECT_THROW(encode_source_binding(invalid),std::invalid_argument) << mode;
+    }
+    const DataType internal_list{TypeKind::InternalList,0,0,{},{{TypeKind::BigInt}}};
+    const DataType internal_struct{TypeKind::InternalStruct,0,0,{"field"},{{TypeKind::BigInt}}};
+    for (const auto &type : {internal_list,internal_struct}) {
+        auto invalid=valid; invalid.source_schema[0].type=type;
+        EXPECT_NO_THROW(validate_storage_schema(invalid.source_schema));
+        EXPECT_THROW(validate_source_binding(invalid),std::invalid_argument);
+        EXPECT_THROW(encode_source_binding(invalid),std::invalid_argument);
+    }
+    auto boundary=valid; boundary.source_name.assign(16384,'x');
+    EXPECT_EQ(decode_source_binding(encode_source_binding(boundary)).source_name,boundary.source_name);
+}
+TEST(SourceBindingContract, WireRejectsVersionTrailingNulAndOversizedEnvelope) {
+    const SourceBinding binding{"source",{{1,"value",{TypeKind::BigInt},true}},{}};
+    const auto wire=encode_source_binding(binding);
+    EXPECT_EQ(decode_source_binding(wire+" \t\n").source_name,"source");
+    auto version=wire; const auto at=version.find("LEMO_SOURCE_BINDING 1"); ASSERT_EQ(at,0u);
+    version.replace(0,std::string("LEMO_SOURCE_BINDING 1").size(),"LEMO_SOURCE_BINDING 2");
+    EXPECT_THROW(decode_source_binding(version),std::runtime_error);
+    EXPECT_THROW(decode_source_binding(wire+" trailing"),std::runtime_error);
+    auto nul=wire; nul.push_back('\0');
+    EXPECT_THROW(decode_source_binding(nul),std::invalid_argument);
+    EXPECT_THROW(decode_source_binding(std::string(512u*1024u+1u,' ')),std::invalid_argument);
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();

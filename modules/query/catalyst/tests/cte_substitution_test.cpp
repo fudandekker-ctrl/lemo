@@ -190,6 +190,43 @@ TEST(CatalystCteSubstitution, CommandsAndRecursion) {
     heap.invoke([](PlanningOwnerAccess &) { commands_and_recursion(); });
 }
 
+TEST(CatalystCteSubstitution, ConfiguredResolverControlsReferenceMatchingAndNestedConflicts) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        const auto input = with(table("MiXeD"), {{"mixed", value(1)}});
+        const auto insensitive = grouped(make<CTESubstitution>()->apply(input));
+        ASSERT_EQ(refs(insensitive->plan()).size(), 1U);
+        EXPECT_EQ(refs(insensitive->plan())[0]->cte_id(), insensitive->cte_defs()[0]->id());
+        const auto name_alias = cast<const SubqueryAlias>(insensitive->plan());
+        ASSERT_TRUE(name_alias);
+        EXPECT_EQ(name_alias->alias(), "MiXeD");
+        CTESubstitutionSettings exact;
+        exact.resolver = closure<CTESubstitutionSettings::Resolver>(std::tuple<>{},
+            [](PlanningOwnerAccess &, const std::tuple<> &, const std::string &left, const std::string &right) {
+                return left == right;
+            });
+        const auto sensitive = grouped(make<CTESubstitution>(exact)->apply(input));
+        EXPECT_TRUE(refs(sensitive->plan()).empty());
+        EXPECT_TRUE(cast<const UnresolvedRelation>(sensitive->plan()));
+        EXPECT_FALSE(input->analyzed());
+        const auto nested = with(table("inner"), {
+            {"mixed", value(1)}, {"inner", with(table("MIXED"), {{"MIXED", value(2)}})}});
+        CTESubstitutionSettings insensitive_conflict;
+        insensitive_conflict.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
+        try {
+            (void)make<CTESubstitution>(insensitive_conflict)->apply(nested);
+            FAIL() << "expected resolver-based nested CTE conflict";
+        } catch (const AnalysisException &error) {
+            EXPECT_EQ(error.condition, "AMBIGUOUS_ALIAS_IN_NESTED_CTE");
+            EXPECT_EQ(error.sql_state, "42KD0");
+        }
+        exact.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
+        const auto distinct_names = grouped(make<CTESubstitution>(exact)->apply(nested));
+        ASSERT_EQ(distinct_names->cte_defs().size(), 3U);
+        EXPECT_EQ(refs(distinct_names->cte_defs()[2])[0]->cte_id(), distinct_names->cte_defs()[1]->id());
+    });
+}
+
 TEST(CatalystCteSubstitution, ExpressionSubqueries) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) { expression_subqueries(); });

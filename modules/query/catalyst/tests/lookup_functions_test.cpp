@@ -259,6 +259,39 @@ TEST(CatalystLookupFunctions, ErrorsAndBatch) {
     heap.invoke([](PlanningOwnerAccess &) { errors_and_batch(); });
 }
 
+TEST(CatalystLookupFunctions, UnicodeInsensitiveLookupRefusesBeforeExternalProbeWithoutBindingFunction) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        Fixture fixture;
+        const std::string name = u8"ÜFunction";
+        fixture.add({"db1", name});
+        const auto input = project({{"db1", name}});
+        const auto insensitive = fixture.rule(false);
+        try {
+            (void)insensitive->apply(input);
+            FAIL() << "expected unsupported Unicode ROOT normalization to refuse";
+        } catch (const UnsupportedAnalysisPath &error) {
+            EXPECT_EQ(error.feature(), "LookupFunctions Unicode ROOT case mapping");
+        }
+        EXPECT_EQ(fixture.catalog->loads(), 0);
+        EXPECT_EQ(fixture.function->binds(), 0);
+        EXPECT_FALSE(input->analyzed());
+        const auto sensitive = fixture.rule(true);
+        EXPECT_EQ(sensitive->normalize_func_name({"Catalog", "db1", name}),
+            (std::vector<std::string>{"Catalog", "db1", name}));
+        EXPECT_EQ(sensitive->apply(input), input);
+        EXPECT_EQ(fixture.catalog->loads(), 1);
+        ASSERT_EQ(fixture.catalog->requests().size(), 1U);
+        EXPECT_EQ(fixture.catalog->requests()[0], (std::vector<std::string>{"db1", name}));
+        EXPECT_EQ(fixture.function->binds(), 0);
+        fixture.add({"db1", "ordinary"});
+        const auto ordinary = project({{"db1", "ordinary"}});
+        EXPECT_EQ(insensitive->apply(ordinary), ordinary);
+        EXPECT_EQ(fixture.catalog->loads(), 2);
+        EXPECT_EQ(fixture.function->binds(), 0);
+    });
+}
+
 int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
     lemo::test::initialize_googletest(argc, argv);

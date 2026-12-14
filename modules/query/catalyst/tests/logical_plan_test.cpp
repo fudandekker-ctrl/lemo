@@ -5187,6 +5187,31 @@ void cluster_by_description_contracts() {
     check(c::ClusterBySpec::normalize(access, c::PlanSchema{}, duplicates, {}) == duplicates, "source empty schema bypasses normalization and duplicate validation");
     rejects([&] { c::ClusterBySpec::from_property(access, "[[1]]"); }, "non-null string parts");
     rejects([&] { c::ClusterBySpec::from_property(access, "{}"); }, "arrays of string arrays");
+    rejects([&] { c::ClusterBySpec::normalize(access, schema, {}, insensitive); }, "missing clustering specification");
+    rejects([&] { c::ClusterBySpec::normalize(access, schema, spec, {}); }, "missing clustering name resolver");
+    const auto empty_path = c::ClusterBySpec::from_property(access, "[[]]");
+    rejects([&] { c::ClusterBySpec::normalize(access, schema, empty_path, insensitive); }, "clusterBy column path is empty");
+    for (const auto &path : {"[[\"missing\"]]", "[[\"TOP\",\"missing\"]]"}) {
+        const auto missing = c::ClusterBySpec::from_property(access, path);
+        try {
+            c::ClusterBySpec::normalize(access, schema, missing, insensitive);
+            throw std::runtime_error("missing clustering path accepted");
+        } catch (const c::AnalysisException &error) {
+            check(error.condition == "_LEGACY_ERROR_TEMP_3060" && error.parameters.count("i") == 1 &&
+                  error.parameters.count("schema") == 1, "missing clustering field retains path and schema diagnostics");
+        }
+    }
+    const auto scalar_path = c::ClusterBySpec::from_property(access, "[[\"TOP\",\"Inner\",\"child\"]]");
+    try {
+        c::ClusterBySpec::normalize(access, schema, scalar_path, insensitive);
+        throw std::runtime_error("clustering path descended through scalar");
+    } catch (const c::AnalysisException &error) {
+        check(error.condition == "_LEGACY_ERROR_TEMP_3061" &&
+              error.parameters.at("e").find("_LEGACY_ERROR_TEMP_3062") == 0 && error.parameters.count("schema") == 1,
+              "non-struct clustering descent preserves distinct diagnostic identity");
+    }
+    check(spec->to_json() == "[[\"Top\",\"Inner\"],[\"array\",\"item\"]]",
+          "failed clustering normalization leaves original ordered paths unchanged");
     const auto transform = c::ClusterBySpec::extract_cluster_by_transform(access, schema, spec, insensitive);
     const auto ignored = make<c::connector::ApplyTransform>("unknown", c::connector::Expression::Children{});
     const auto extracted = c::ClusterBySpec::extract_cluster_by_spec(access, {ignored, transform});

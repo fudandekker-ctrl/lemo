@@ -22,9 +22,24 @@ void contracts() {
         return util::CallSite{"actual caller", "actual caller stack"};
     });
     auto conf = std::make_shared<SQLConf>();
+    for (bool missing_context : {false,true}) {
+        bool refused=false;
+        try { (void)PlanningRequestContext::capture(missing_context ? nullptr : context,
+            missing_context ? conf : nullptr); }
+        catch (const std::invalid_argument &) { refused=true; }
+        check(refused && !util::ThreadContext::is_bound(),
+            "incomplete request dependencies must refuse without leaving a root binding");
+    }
     LogContext diagnostic;diagnostic.request_id="captured-request";
     CompilationDiagnosticScope diagnostic_scope(diagnostic);
     auto unbound = PlanningRequestContext::capture(context, conf);
+    check(unbound.matches_sql_conf(conf), "request matches its actual configuration owner");
+    const std::shared_ptr<const SQLConf> same_owner(conf,conf.get());
+    const std::shared_ptr<const SQLConf> foreign_owner(conf.get(),[](const SQLConf *) {});
+    check(unbound.matches_sql_conf(same_owner), "shared-owner configuration alias remains the actual owner");
+    check(!unbound.matches_sql_conf(foreign_owner), "same address with a foreign control block is not the captured owner");
+    check(!unbound.matches_sql_conf({}) && !unbound.matches_sql_conf(std::make_shared<SQLConf>()),
+        "missing or independent configuration cannot reuse the captured request identity");
     check(!util::ThreadContext::is_bound(), "temporary caller root is released");
     {
         auto active = unbound.activate();

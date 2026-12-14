@@ -16,6 +16,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "lemo/catalyst/catalog/function_properties.hpp"
+#include "lemo/catalyst/catalog/function_resources.hpp"
+#include "lemo/catalyst/catalog/user_defined_function.hpp"
+#include "lemo/catalyst/catalog/catalog_function.hpp"
+#include "lemo/catalyst/catalog/routine_type_renderer.hpp"
+#include "lemo/catalyst/expressions/expression_info.hpp"
+#include "lemo/catalyst/parser/parser_interface.hpp"
 #include "lemo/catalyst/analysis/sql_function_expression.hpp"
 #include "lemo/catalyst/analysis/sql_function_node.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
@@ -287,6 +294,321 @@ TEST(CatalystSqlFunctionWrappers, DescriptionDiagnosticsContracts) {
 
 TEST(CatalystSqlFunctionWrappers, ContextContracts) {
     context_contracts();
+}
+
+
+TEST(CatalystSqlFunctionWrappers, PropertyJsonPreservesStringBytesAndRejectsNonStringValues) {
+    const FunctionProperties properties{{"", ""}, {"quoted\"key", "line\nslash\\"},
+                                        {std::string("key\0tail", 8), std::string("value\0tail", 10)},
+                                        {"unicode", u8"函数"}};
+    EXPECT_EQ(function_properties_from_json(function_properties_json(properties)), properties);
+    EXPECT_TRUE(function_properties_from_json("{}").empty());
+    EXPECT_EQ(function_properties_from_json(R"({"key":"first","key":"last"})").at("key"), "last");
+    for (const auto &invalid : {"", "{", "[]", "null", "1", R"({"key":null})",
+                                R"({"key":true})", R"({"key":1})", R"({"key":[]})",
+                                R"({"key":{}})"}) {
+        EXPECT_THROW(function_properties_from_json(invalid), std::invalid_argument);
+    }
+}
+
+TEST(CatalystSqlFunctionWrappers, NameJsonPreservesComponentsAndRejectsWrongShapes) {
+    const std::vector<std::string> names{"", "a.b", "a`b", "quoted\"", std::string("n\0x", 3), u8"列"};
+    const std::vector<std::vector<std::string>> multipart{{}, names, {"db", "table"}, names};
+    EXPECT_EQ(function_names_from_json(function_names_json(names)), names);
+    EXPECT_EQ(function_multipart_names_from_json(function_multipart_names_json(multipart)), multipart);
+    EXPECT_TRUE(function_names_from_json("[]").empty());
+    EXPECT_TRUE(function_multipart_names_from_json("[]").empty());
+    for (const auto &invalid : {"", "[", "{}", "null", "1", "[null]", "[1]", "[[]]"}) {
+        EXPECT_THROW(function_names_from_json(invalid), std::invalid_argument);
+    }
+    for (const auto &invalid : {"", "[", "{}", "null", "[null]", "[1]", R"(["name"])",
+                                "[[null]]", "[[1]]", "[[[]]]"}) {
+        EXPECT_THROW(function_multipart_names_from_json(invalid), std::invalid_argument);
+    }
+}
+
+
+TEST(CatalystSqlFunctionWrappers, RoutineResourceChunksPreserveUtf16AcrossSurrogateBoundary) {
+    // Six JSON prefix units plus 3990 ASCII units put the high surrogate at 3996.
+    const FunctionProperties properties{{"v", std::string(3990, 'x') + u8"😀"}};
+    const auto chunks = UserDefinedFunction::properties_to_function_resources(properties, FunctionIdentifier("f"));
+    ASSERT_EQ(chunks.size(), 2U);
+    EXPECT_EQ(chunks[0].resource_type, FunctionResourceType::FILE);
+    EXPECT_EQ(chunks[1].resource_type, FunctionResourceType::FILE);
+    EXPECT_EQ(chunks[0].uri.substr(0, 3), u"000");
+    EXPECT_EQ(chunks[1].uri.substr(0, 3), u"001");
+    ASSERT_EQ(chunks[0].uri.size(), 4000U);
+    ASSERT_GT(chunks[1].uri.size(), 3U);
+    EXPECT_EQ(chunks[0].uri.back(), char16_t(0xd83d));
+    EXPECT_EQ(chunks[1].uri[3], char16_t(0xde00));
+    const auto joined = chunks[0].uri.substr(3) + chunks[1].uri.substr(3);
+    EXPECT_EQ(function_properties_from_json(function_resource_utf8(joined)), properties);
+    const auto empty = UserDefinedFunction::properties_to_function_resources({}, FunctionIdentifier("f"));
+    ASSERT_EQ(empty.size(), 1U);
+    EXPECT_EQ(empty[0].uri, u"000{}");
+}
+
+TEST(CatalystSqlFunctionWrappers, ResourceTypesAndUnicodeAdaptersPreserveExactMetadata) {
+    const std::string uri = std::string("a\0", 2) + u8"路径/😀";
+    for (const auto &entry : std::vector<std::pair<std::string, FunctionResourceType>>{
+             {"JaR", FunctionResourceType::JAR}, {"FILE", FunctionResourceType::FILE},
+             {"archive", FunctionResourceType::ARCHIVE}}) {
+        const auto type = function_resource_type_from_string(entry.first);
+        EXPECT_EQ(type, entry.second);
+        EXPECT_EQ(function_resource_type_from_string(function_resource_type_name(type)), type);
+        const auto resource = FunctionResource::from_utf8(type, uri);
+        EXPECT_EQ(resource.resource_type, type);
+        EXPECT_EQ(resource.uri_utf8(), uri);
+    }
+    EXPECT_THROW(function_resource_type_name(static_cast<FunctionResourceType>(99)), std::invalid_argument);
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        try {
+            function_resource_type_from_string(" jar ");
+            FAIL() << "resource types must not silently trim input";
+        } catch (const AnalysisException &error) {
+            EXPECT_EQ(error.condition, "_LEGACY_ERROR_TEMP_1079");
+            EXPECT_EQ(error.parameters.at("resourceType"), " jar ");
+        }
+    });
+}
+
+
+namespace {
+// Counts the call-scoped adapter contract; does not implement SQL parsing.
+class RoutineRestoreParser final : public ParserInterface {
+public:
+    std::vector<std::string> calls;
+    bool reject_validation = false;
+    bool allow_body_parse = false;
+    Expression::Ptr body_expression;
+    LogicalPlan::Ptr body_plan;
+    Expression::Ptr parse_expression(const std::string &text) override {
+        if (!allow_body_parse) throw std::logic_error("unexpected expression parse");
+        calls.push_back("expression:" + text);
+        return body_expression;
+    }
+    LogicalPlan::Ptr parse_plan(const std::string &text) override {
+        if (!allow_body_parse) throw std::logic_error("unexpected plan parse");
+        calls.push_back("plan:" + text);
+        return body_plan;
+    }
+    PlanSchema parse_routine_param(const std::string &text) override {
+        calls.push_back("params:" + text);
+        return PlanSchema{{StructField{"input", d::LogicalType::BIGINT, false, {}, {}}}};
+    }
+    PlanSchema parse_table_schema(const std::string &text) override {
+        calls.push_back("table:" + text);
+        return PlanSchema{{StructField{"output", d::LogicalType::VARCHAR, true, {}, {}}}};
+    }
+    AnnotatedType parse_data_type(const std::string &text) override {
+        calls.push_back("type:" + text);
+        return AnnotatedType(d::LogicalType::BIGINT);
+    }
+    void validate_routine_type(const AnnotatedType &type) override {
+        check(type.native_type == d::LogicalType::BIGINT, "validate exact adapter scalar type");
+        calls.push_back("validate:type");
+        if (reject_validation) throw std::domain_error("routine type rejected");
+    }
+    void validate_routine_schema(const PlanSchema &schema) override {
+        check(schema.fields.size() == 1, "validate exact adapter schema");
+        calls.push_back("validate:schema");
+        if (reject_validation) throw std::domain_error("routine schema rejected");
+    }
+};
+FunctionProperties restore_properties() {
+    return {{"sqlFunction.isTableFunc", "false"}, {"sqlFunction.returnType", "BIGINT"},
+            {"sqlFunction.expression", "input + 1"}, {"sqlFunction.inputParam", "input BIGINT"},
+            {"sqlFunction.deterministic", "TrUe"}, {"sqlFunction.containsSQL", "false"},
+            {"sqlFunction.owner", "stored-owner"}, {"sqlFunction.createTime", "1"},
+            {"sqlConfig.native.setting", "retained"}};
+}
+}
+
+TEST(CatalystSqlFunctionWrappers, CatalogRestoreSortsResourceChunksAndValidatesAdapterResults) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        auto props = restore_properties();
+        props["padding"] = std::string(4100, 'x');
+        const FunctionIdentifier name("f", "db", "cat");
+        auto resources = UserDefinedFunction::properties_to_function_resources(props, name);
+        ASSERT_EQ(resources.size(), 2U);
+        std::swap(resources[0], resources[1]);
+        resources.insert(resources.begin(), {FunctionResourceType::JAR, u"ignored non-FILE resource"});
+        RoutineRestoreParser parser;
+        const auto restored = SQLFunction::from_catalog_function(CatalogFunction(name, "sqlFunction.", resources), parser);
+        EXPECT_EQ(restored.name(), name);
+        EXPECT_EQ(restored.get_scalar_func_return_type().native_type, d::LogicalType::BIGINT);
+        ASSERT_TRUE(restored.input_param());
+        EXPECT_EQ(restored.input_param()->fields[0].name, "input");
+        EXPECT_EQ(restored.expr_text(), std::optional<std::string>("input + 1"));
+        EXPECT_EQ(restored.deterministic(), std::optional<bool>(true));
+        EXPECT_EQ(restored.contains_sql(), std::optional<bool>(false));
+        EXPECT_FALSE(restored.owner());
+        EXPECT_EQ(restored.properties().count("sqlFunction.owner"), 0U);
+        EXPECT_EQ(restored.properties().at("padding"), std::string(4100, 'x'));
+        EXPECT_EQ(restored.get_sql_configs().at("native.setting"), "retained");
+        const std::vector<std::string> calls{"type:BIGINT", "validate:type", "params:input BIGINT", "validate:schema"};
+        EXPECT_EQ(parser.calls, calls);
+    });
+}
+
+TEST(CatalystSqlFunctionWrappers, CatalogTableRoutineRestoreUsesSchemaValidationWithoutBodyParsing) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        auto props = restore_properties();
+        props["sqlFunction.isTableFunc"] = "TRUE";
+        props["sqlFunction.returnType"] = "output STRING";
+        props.erase("sqlFunction.expression");
+        props.erase("sqlFunction.inputParam");
+        props["sqlFunction.query"] = "select output from source";
+        RoutineRestoreParser parser;
+        const FunctionIdentifier name("table_f");
+        const CatalogFunction catalog(name, "sqlFunction.", UserDefinedFunction::properties_to_function_resources(props, name));
+        const auto restored = UserDefinedFunction::from_catalog_function(catalog, parser);
+        const auto sql = std::dynamic_pointer_cast<const SQLFunction>(restored);
+        ASSERT_TRUE(sql);
+        EXPECT_TRUE(sql->is_table_func());
+        EXPECT_FALSE(sql->input_param());
+        EXPECT_EQ(sql->get_table_func_return_cols().fields[0].name, "output");
+        EXPECT_EQ(sql->query_text(), std::optional<std::string>("select output from source"));
+        const std::vector<std::string> calls{"table:output STRING", "validate:schema"};
+        EXPECT_EQ(parser.calls, calls);
+    });
+}
+
+TEST(CatalystSqlFunctionWrappers, CorruptCatalogRoutineAndAdapterValidationKeepStructuredFailure) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        const FunctionIdentifier name("bad", "db");
+        const auto reject = [&](const std::vector<FunctionResource> &resources, bool reject_validation) {
+            RoutineRestoreParser parser;
+            parser.reject_validation = reject_validation;
+            try {
+                SQLFunction::from_catalog_function(CatalogFunction(name, "sqlFunction.", resources), parser);
+                FAIL() << "corrupt catalog function accepted";
+            } catch (const AnalysisException &error) {
+                EXPECT_EQ(error.condition, "CORRUPTED_CATALOG_FUNCTION");
+                EXPECT_TRUE(error.sql_state.empty());
+                EXPECT_EQ(error.parameters.at("identifier"), name.to_string());
+                EXPECT_EQ(error.parameters.at("className"), "sqlFunction.");
+            }
+        };
+        reject({{FunctionResourceType::FILE, u"00"}}, false);
+        reject({{FunctionResourceType::FILE, u"abc{}"}}, false);
+        reject({{FunctionResourceType::FILE, u"000[]"}}, false);
+        auto props = restore_properties();
+        props["sqlFunction.isTableFunc"] = "not_boolean";
+        reject(UserDefinedFunction::properties_to_function_resources(props, name), false);
+        props = restore_properties();
+        reject(UserDefinedFunction::properties_to_function_resources(props, name), true);
+        props.erase("sqlFunction.returnType");
+        reject(UserDefinedFunction::properties_to_function_resources(props, name), false);
+    });
+}
+
+
+TEST(CatalystSqlFunctionWrappers, RoutineResourceIndexLimitAcceptsLastChunkAndRejectsOverflow) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        // {"v":""} contributes eight UTF-16 units; payload is bounded to about 4 MB.
+        constexpr size_t payload_units = 3997U * 1000U - 8U;
+        FunctionProperties props{{"v", std::string(payload_units, 'x')}};
+        const FunctionIdentifier name("a`b");
+        {
+            const auto resources = UserDefinedFunction::properties_to_function_resources(props, name);
+            ASSERT_EQ(resources.size(), 1000U);
+            EXPECT_EQ(resources.front().uri.substr(0, 3), u"000");
+            EXPECT_EQ(resources.back().uri.substr(0, 3), u"999");
+            EXPECT_EQ(resources.back().uri.size(), 4000U);
+        }
+        props.at("v").push_back('x');
+        try {
+            UserDefinedFunction::properties_to_function_resources(props, name);
+            FAIL() << "four-digit resource index accepted";
+        } catch (const AnalysisException &error) {
+            EXPECT_EQ(error.condition, "USER_DEFINED_FUNCTIONS.ROUTINE_PROPERTY_TOO_LARGE");
+            EXPECT_TRUE(error.sql_state.empty());
+            EXPECT_EQ(error.parameters.at("name"), "`a``b`");
+        }
+    });
+}
+
+
+namespace {
+class RoutineMetadataRenderer final : public RoutineTypeRenderer {
+public:
+    std::string data_type_sql(const AnnotatedType &type) const override {
+        check(type.native_type == d::LogicalType::INTEGER, "render declared scalar type");
+        return "INTEGER";
+    }
+    std::string field_ddl(const StructField &field) const override { return field.name + " INTEGER"; }
+    std::string table_schema_ddl(const PlanSchema &schema) const override {
+        check(schema.fields.size() == 1 && schema.fields[0].name == "v", "render declared table schema");
+        return "v INTEGER";
+    }
+};
+}
+
+TEST(CatalystSqlFunctionWrappers, RoutineRendererFramesPropertiesAndKeepsExplicitOverlayPrecedence) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        RoutineMetadataRenderer renderer;
+        const auto function = descriptor({}, 123, {{"sqlFunction.comment", "overlay"}, {"custom", "retained"}});
+        const auto catalog = function->to_catalog_function(renderer);
+        ASSERT_EQ(catalog->resources.size(), 1U);
+        EXPECT_EQ(catalog->class_name, "sqlFunction.");
+        EXPECT_EQ(catalog->identifier, function->name());
+        const auto props = function_properties_from_json(function_resource_utf8(catalog->resources[0].uri.substr(3)));
+        EXPECT_EQ(props.at("sqlFunction.inputParam"), "x INTEGER");
+        EXPECT_EQ(props.at("sqlFunction.returnType"), "INTEGER");
+        EXPECT_EQ(props.at("sqlFunction.comment"), "overlay");
+        EXPECT_EQ(props.at("custom"), "retained");
+        EXPECT_EQ(props.count("sqlFunction.owner"), 0U);
+        const auto info = function->to_expression_info(renderer);
+        const auto metadata = function_properties_from_json(info->get_usage());
+        EXPECT_EQ(metadata.at("sqlFunction.owner"), "alice");
+        EXPECT_EQ(metadata.at("sqlFunction.createTime"), "123");
+        EXPECT_EQ(metadata.at("sqlFunction.comment"), "overlay");
+        EXPECT_EQ(info->get_source(), "sql_udf");
+        const auto table = table_descriptor()->to_catalog_function(renderer);
+        const auto table_props = function_properties_from_json(function_resource_utf8(table->resources[0].uri.substr(3)));
+        EXPECT_EQ(table_props.at("sqlFunction.returnType"), "v INTEGER");
+        EXPECT_EQ(table_props.at("sqlFunction.isTableFunc"), "true");
+    });
+}
+
+TEST(CatalystSqlFunctionWrappers, RoutineBodyAdapterNormalizesOnlyScalarSingleRowProjectionAndRejectsNulls) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &) {
+        RoutineRestoreParser parser;
+        parser.allow_body_parse = true;
+        const auto literal = integer(7);
+        const auto body = project(literal);
+        parser.body_plan = body;
+        const SQLFunction query(FunctionIdentifier("f"), std::nullopt, AnnotatedType(d::LogicalType::INTEGER),
+            std::nullopt, "select 7", std::nullopt, std::nullopt, std::nullopt, false, {}, std::nullopt, 0);
+        const auto normalized = query.get_expression_and_query(parser, false);
+        ASSERT_TRUE(normalized.first);
+        EXPECT_EQ(*normalized.first, CurrentAccess::get().cast<const Project>(body)->project_list()[0]);
+        EXPECT_FALSE(normalized.second);
+        const auto preserved = query.get_expression_and_query(parser, true);
+        EXPECT_FALSE(preserved.first);
+        ASSERT_TRUE(preserved.second);
+        EXPECT_EQ(*preserved.second, body);
+        parser.body_expression = make_node<ScalarSubquery>(body);
+        const auto extracted = descriptor()->get_expression_and_query(parser, false);
+        ASSERT_TRUE(extracted.first);
+        EXPECT_EQ(*extracted.first, CurrentAccess::get().cast<const Project>(body)->project_list()[0]);
+        parser.body_expression = literal;
+        const auto direct = descriptor()->get_expression_and_query(parser, false);
+        ASSERT_TRUE(direct.first);
+        EXPECT_EQ(*direct.first, literal);
+        parser.body_expression = {};
+        EXPECT_THROW(descriptor()->get_expression_and_query(parser, false), std::logic_error);
+        parser.body_plan = {};
+        EXPECT_THROW(query.get_expression_and_query(parser, false), std::logic_error);
+    });
 }
 
 int main(int argc, char **argv) {

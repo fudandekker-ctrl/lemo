@@ -518,6 +518,281 @@ TEST_F(StageOutputLifecycleContracts, RetirementFencesInputViewsAndReleaseDropsP
     EXPECT_THROW(outputs->require_active(), std::invalid_argument);
 }
 
+
+class StageInputLossContracts : public StageOutputLifecycleContracts {
+protected:
+    RemoteTask failed_consumer() const {
+        RemoteTask failed;
+        failed.spec.identity = {"dag-contract", 1, 0, 0};
+        // The failed worker's concrete inputs are the selected producer sources,
+        // in exactly the order of consumer task 0's two PlanInput entries.
+        failed.files = {output(0).sources.at(0), output(1).sources.at(0)};
+        return failed;
+    }
+    void publish_producers() {
+        outputs->register_selected(output(0));
+        outputs->register_selected(output(1));
+        outputs->commit(0);
+    }
+};
+
+TEST_F(StageInputLossContracts, ConcreteFailureReportsEachBoundProducerWithoutInvalidatingIt) {
+    publish_producers();
+    const auto failed = failed_consumer();
+    const auto snapshot = outputs->materialization_snapshot(0);
+    for (uint32_t index = 0; index < 2; ++index) {
+        const auto *owner = outputs->find(0, index);
+        const auto loss = outputs->input_lost(failed, index);
+        ASSERT_TRUE(loss.has_value());
+        EXPECT_EQ(loss->stage, 0u);
+        ASSERT_TRUE(loss->identity.has_value());
+        EXPECT_EQ(*loss->identity, output(index).local.identity);
+        EXPECT_EQ(outputs->find(0, index), owner);
+    }
+    EXPECT_TRUE(outputs->ready(0));
+    EXPECT_EQ(outputs->materialization_snapshot(0), snapshot);
+    EXPECT_TRUE(outputs->missing(0).empty());
+}
+
+TEST_F(StageInputLossContracts, ConcreteFailureIgnoresStaleKeyAndEndpointIndependently) {
+    publish_producers();
+    const auto original = failed_consumer();
+    for (bool change_key : {false, true}) {
+        auto failed = original;
+        if (change_key) failed.files[0].key += "-stale";
+        else ++failed.files[0].owner.port;
+        EXPECT_FALSE(outputs->input_lost(failed, 0).has_value());
+        ASSERT_TRUE(outputs->input_lost(original, 0).has_value());
+        EXPECT_TRUE(outputs->ready(0));
+    }
+}
+
+TEST_F(StageInputLossContracts, MissingProducerReportsLineageStageWithoutInventingAnAttempt) {
+    outputs->register_selected(output(1));
+    const auto failed = failed_consumer();
+    const auto loss = outputs->input_lost(failed, 0);
+    ASSERT_TRUE(loss.has_value());
+    EXPECT_EQ(loss->stage, 0u);
+    EXPECT_FALSE(loss->identity.has_value());
+    EXPECT_EQ(outputs->missing(0), (std::vector<uint32_t>{0}));
+    const auto sibling = outputs->input_lost(failed, 1);
+    ASSERT_TRUE(sibling.has_value());
+    ASSERT_TRUE(sibling->identity.has_value());
+    EXPECT_EQ(*sibling->identity, output(1).local.identity);
+}
+
+TEST_F(StageInputLossContracts, OldConcreteReceiptDoesNotInvalidateReplacementAttempt) {
+    publish_producers();
+    auto failed = failed_consumer();
+    ASSERT_TRUE(outputs->invalidate(output(0).local.identity));
+    const auto replacement = output(0, 1);
+    outputs->register_selected(replacement); outputs->commit(0);
+    const auto snapshot = outputs->materialization_snapshot(0);
+    EXPECT_FALSE(outputs->input_lost(failed, 0).has_value());
+    failed.files[0] = replacement.sources.at(0);
+    const auto loss = outputs->input_lost(failed, 0);
+    ASSERT_TRUE(loss.has_value());
+    ASSERT_TRUE(loss->identity.has_value());
+    EXPECT_EQ(*loss->identity, replacement.local.identity);
+    EXPECT_EQ(outputs->materialization_snapshot(0), snapshot);
+    EXPECT_TRUE(outputs->ready(0));
+}
+
+TEST_F(StageInputLossContracts, MalformedConcreteNotificationsRejectBeforeChangingSelections) {
+    publish_producers();
+    const auto original = failed_consumer();
+    const auto snapshot = outputs->materialization_snapshot(0);
+    auto foreign = original; foreign.spec.identity.query_id = "foreign-query";
+    EXPECT_THROW(outputs->input_lost(foreign, 0), std::runtime_error);
+    EXPECT_THROW(outputs->input_lost(original, 2), std::runtime_error);
+    auto absent = original; absent.spec.identity.task_id = 99;
+    EXPECT_THROW(outputs->input_lost(absent, 0), std::runtime_error);
+    EXPECT_THROW(outputs->input_lost(original, 0, ShuffleBlockIdentity{}), std::runtime_error);
+    // Producer task 0 reads external storage and has no recomputable parent.
+    auto external = original; external.spec.identity.stage_id = 0;
+    EXPECT_THROW(outputs->input_lost(external, 0), std::runtime_error);
+    ASSERT_TRUE(outputs->input_lost(original, 0).has_value());
+    EXPECT_EQ(outputs->materialization_snapshot(0), snapshot);
+    EXPECT_TRUE(outputs->missing(0).empty());
+}
+
+
+class SharedInputLossContracts : public StageInputLossContracts {
+protected:
+    void SetUp() override {
+        StageInputLossContracts::SetUp();
+        if (HasFatalFailure()) return;
+        for (auto &task : plan.stages.back().tasks) {
+            task.inputs.resize(1);
+            task.inputs.front().shuffle = SharedShuffleRead{0, 2, task.id + 1};
+            task.input_ports.front().inputs = {0};
+        }
+        validate_plan(plan);
+        dag.reset(); outputs.reset();
+        initial = make_plan_snapshot(plan, "dag-contract");
+        outputs = std::make_unique<StageOutputTracker>(initial, "dag-contract", initial->sha256(), root);
+    }
+    RemoteTask shared_failure() const {
+        auto failed = failed_consumer(); failed.files.resize(1);
+        RemoteShuffleRead read;
+        read.input = 0; read.tracker = {"127.0.0.1", 9002}; read.snapshot = "bound-output-snapshot";
+        read.stage = 0; read.port = 0; read.exchange = 1;
+        read.map_begin = 0; read.map_end = 2; read.bucket_begin = 0; read.bucket_end = 1;
+        failed.shuffle_reads = {read};
+        return failed;
+    }
+    ShuffleBlockIdentity block(uint32_t task = 0) const {
+        return {output(task).local.identity, output(task).worker.incarnation, 0, 0, "bound-output-snapshot"};
+    }
+};
+
+TEST_F(SharedInputLossContracts, SharedReadCanReportEitherMapWithoutChangingMaterialization) {
+    publish_producers();
+    const auto snapshot = outputs->materialization_snapshot(0);
+    const auto failed = shared_failure();
+    for (uint32_t task = 0; task < 2; ++task) {
+        const auto loss = outputs->input_lost(failed, 0, block(task));
+        ASSERT_TRUE(loss.has_value());
+        EXPECT_EQ(loss->stage, 0u);
+        ASSERT_TRUE(loss->identity.has_value());
+        EXPECT_EQ(*loss->identity, output(task).local.identity);
+    }
+    EXPECT_TRUE(outputs->ready(0));
+    EXPECT_EQ(outputs->materialization_snapshot(0), snapshot);
+}
+
+TEST_F(SharedInputLossContracts, SharedReadRequiresBlockIdentityWithinSnapshotAndBucketDomain) {
+    publish_producers();
+    const auto failed = shared_failure();
+    EXPECT_THROW(outputs->input_lost(failed, 0), std::runtime_error);
+    for (unsigned mode = 0; mode < 6; ++mode) {
+        SCOPED_TRACE(mode);
+        auto invalid = block();
+        if (mode == 0) invalid.snapshot += "-old";
+        if (mode == 1) invalid.producer.query_id = "foreign";
+        if (mode == 2) invalid.producer.stage_id = 1;
+        if (mode == 3) invalid.port = 1;
+        if (mode == 4) invalid.bucket = 1; // Exclusive upper bound.
+        if (mode == 5) invalid.producer.task_id = 99;
+        EXPECT_THROW(outputs->input_lost(failed, 0, invalid), std::runtime_error);
+        ASSERT_TRUE(outputs->input_lost(failed, 0, block()).has_value());
+        EXPECT_TRUE(outputs->ready(0));
+    }
+}
+
+TEST_F(SharedInputLossContracts, SharedMapBoundsAreHalfOpenAndIndependentOfBlockAttempt) {
+    publish_producers();
+    auto failed = shared_failure();
+    // Restrict the worker descriptor to the second map, as a split read does.
+    failed.shuffle_reads[0].map_begin = 1;
+    EXPECT_THROW(outputs->input_lost(failed, 0, block(0)), std::runtime_error);
+    ASSERT_TRUE(outputs->input_lost(failed, 0, block(1)).has_value());
+    failed.shuffle_reads[0].map_begin = 0;
+    failed.shuffle_reads[0].map_end = 1;
+    EXPECT_THROW(outputs->input_lost(failed, 0, block(1)), std::runtime_error);
+    ASSERT_TRUE(outputs->input_lost(failed, 0, block(0)).has_value());
+    EXPECT_TRUE(outputs->missing(0).empty());
+}
+
+TEST_F(SharedInputLossContracts, SharedReadIgnoresOldAttemptAndWorkerIncarnation) {
+    publish_producers();
+    const auto failed = shared_failure();
+    auto old_attempt = block(); ++old_attempt.producer.attempt_id;
+    auto old_worker = block(); old_worker.incarnation += "-old";
+    EXPECT_FALSE(outputs->input_lost(failed, 0, old_attempt).has_value());
+    EXPECT_FALSE(outputs->input_lost(failed, 0, old_worker).has_value());
+    const auto current = outputs->input_lost(failed, 0, block());
+    ASSERT_TRUE(current.has_value());
+    ASSERT_TRUE(current->identity.has_value());
+    EXPECT_EQ(*current->identity, output(0).local.identity);
+    EXPECT_TRUE(outputs->ready(0));
+}
+
+TEST_F(SharedInputLossContracts, AbsentSharedMapReportsStageOnlyAndKeepsSibling) {
+    outputs->register_selected(output(1));
+    const auto failed = shared_failure();
+    const auto loss = outputs->input_lost(failed, 0, block());
+    ASSERT_TRUE(loss.has_value());
+    EXPECT_EQ(loss->stage, 0u);
+    EXPECT_FALSE(loss->identity.has_value());
+    const auto sibling = outputs->input_lost(failed, 0, block(1));
+    ASSERT_TRUE(sibling.has_value());
+    ASSERT_TRUE(sibling->identity.has_value());
+    EXPECT_EQ(*sibling->identity, output(1).local.identity);
+    EXPECT_EQ(outputs->missing(0), (std::vector<uint32_t>{0}));
+}
+
+TEST_F(StageInputLossContracts, CacheLookupRejectsBadLineageAndReturnsNoCacheForProducerInput) {
+    const auto failed = failed_consumer();
+    EXPECT_FALSE(outputs->cached_input(failed, 0).has_value());
+    EXPECT_FALSE(outputs->cached_input(failed, 1).has_value());
+    auto foreign = failed; foreign.spec.identity.query_id = "foreign";
+    EXPECT_THROW(outputs->cached_input(foreign, 0), std::runtime_error);
+    EXPECT_THROW(outputs->cached_input(failed, 2), std::runtime_error);
+    auto absent = failed; absent.spec.identity.task_id = 99;
+    EXPECT_THROW(outputs->cached_input(absent, 0), std::runtime_error);
+    absent = failed; absent.files.push_back(failed.files[0]);
+    EXPECT_THROW(outputs->cached_input(absent, 2), std::runtime_error);
+    EXPECT_FALSE(outputs->cached_input(failed, 0).has_value());
+}
+
+TEST_F(StageInputLossContracts, CacheLookupPreservesFullGenerationAndPartitionIdentity) {
+    auto cached = plan;
+    auto &input = cached.stages.front().tasks.front().inputs.front();
+    input.uri.clear(); input.cache = CachedPartitionRef{UINT64_C(4294967297), 7};
+    const auto snapshot = make_plan_snapshot(cached, "dag-contract");
+    StageOutputTracker tracker(snapshot, "dag-contract", snapshot->sha256(), root / "cached");
+    auto failed = failed_consumer(); failed.spec.identity.stage_id = 0;
+    const auto ref = tracker.cached_input(failed, 0);
+    ASSERT_TRUE(ref.has_value());
+    EXPECT_EQ(ref->generation, UINT64_C(4294967297));
+    EXPECT_EQ(ref->partition, 7u);
+    failed.spec.identity.task_id = 1;
+    EXPECT_FALSE(tracker.cached_input(failed, 0).has_value());
+    EXPECT_EQ(tracker.missing(0), (std::vector<uint32_t>{0, 1}));
+}
+
+
+TEST_F(StageInputLossContracts, ProvenEmptyConcreteBucketDoesNotRequestProducerRepair) {
+    auto empty = output(0);
+    empty.local.outputs[0].rows = 0; empty.local.outputs[0].bytes = 0;
+    empty.sources[0].bytes = 0; empty.sha256[0] = fingerprint_bytes("").sha256;
+    auto spec = plan_task_spec(plan, plan.stages.front(), plan.stages.front().tasks.front(),
+        empty.local.identity, root / "producer");
+    spec.sparse_shuffle = true;
+    auto compact = OutputTracker::prepare_selected(spec, std::move(empty));
+    ASSERT_TRUE(compact.is_compact_empty(0, 0));
+    outputs->register_selected(std::move(compact));
+    outputs->register_selected(output(1)); outputs->commit(0);
+    auto failed = failed_consumer();
+    EXPECT_FALSE(outputs->input_lost(failed, 0).has_value());
+    const auto sibling = outputs->input_lost(failed, 1);
+    ASSERT_TRUE(sibling.has_value());
+    ASSERT_TRUE(sibling->identity.has_value());
+    EXPECT_EQ(*sibling->identity, output(1).local.identity);
+    EXPECT_TRUE(outputs->ready(0));
+}
+
+TEST_F(SharedInputLossContracts, ProvenEmptySharedBucketIsNotAnUnavailablePayload) {
+    auto empty = output(0);
+    empty.local.outputs[0].rows = 0; empty.local.outputs[0].bytes = 0;
+    empty.sources[0].bytes = 0; empty.sha256[0] = fingerprint_bytes("").sha256;
+    auto spec = plan_task_spec(plan, plan.stages.front(), plan.stages.front().tasks.front(),
+        empty.local.identity, root / "producer");
+    spec.sparse_shuffle = true;
+    auto compact = OutputTracker::prepare_selected(spec, std::move(empty));
+    ASSERT_TRUE(compact.is_compact_empty(0, 0));
+    outputs->register_selected(std::move(compact));
+    outputs->register_selected(output(1)); outputs->commit(0);
+    const auto failed = shared_failure();
+    EXPECT_FALSE(outputs->input_lost(failed, 0, block()).has_value());
+    const auto sibling = outputs->input_lost(failed, 0, block(1));
+    ASSERT_TRUE(sibling.has_value());
+    ASSERT_TRUE(sibling->identity.has_value());
+    EXPECT_EQ(*sibling->identity, output(1).local.identity);
+    EXPECT_TRUE(outputs->ready(0));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

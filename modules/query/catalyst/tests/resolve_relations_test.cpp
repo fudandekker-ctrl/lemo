@@ -17,7 +17,11 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_relations.hpp"
+#include "lemo/catalyst/analysis/relation_time_travel.hpp"
+#include "lemo/catalyst/analysis/time_travel_spec.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "planner_conf_fixture.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
 #include "lemo/catalyst/analysis/resolve_references.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
@@ -51,15 +55,23 @@ using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Session final : public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;
-    static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
+    struct GCArgs{BaseGCArgs base;std::tuple<std::vector<std::string>,cppgc::Member<const TemporaryViewRelation>> fields;};friend struct lemo::catalyst::NodeFactory<Session>;
+    static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{std::vector<std::string>{},nullptr}};}
 public:
-    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
-    void Trace(cppgc::Visitor *v)const override{SessionCatalog::Trace(v);}
+    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{SessionCatalog::Trace(v);fields_.Trace(v);}
     std::string get_current_database()const override{return "default";}
     void set_current_database(const std::string &)const override{}
     void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
-    std::optional<PlanningBorrow<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(const std::vector<std::string> &)const override{return {};}
+    std::optional<PlanningBorrow<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(
+            const std::vector<std::string> &parts) const override {
+        if (parts != fields_.get<0>() || !fields_.get<1>()) return {};
+        return CurrentAccess::get().local(fields_.get<1>());
+    }
+    void set_temp_view(std::vector<std::string> parts, PlanningBorrow<const TemporaryViewRelation> view) const {
+        fields_.get<0>() = std::move(parts);
+        fields_.get<1>() = CurrentAccess::get().member(view);
+    }
     std::optional<CatalogTable> lookup_persistent_view(const TableIdentifier &requested) const override {
         if (requested.table != "persistent_view" && requested.table != "different_view") return {};
         return CatalogTable(TableIdentifier("persistent_view", "ns", "spark_catalog"), CatalogTableType::VIEW,
@@ -70,6 +82,8 @@ public:
                 {"view.query.out.numCols", "1"}, {"view.query.out.col.0", "id"}}, {},
             "SELECT * FROM dependency", {}, {}, {}, false, true, {}, "SELECT * FROM dependency");
     }
+private:
+    mutable PlanningFields<std::vector<std::string>,cppgc::Member<const TemporaryViewRelation>> fields_;
 };
 class Data final : public Table {
     struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Data>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
@@ -81,8 +95,8 @@ public:
     std::set<TableCapability> capabilities()const override{return {TableCapability::BATCH_READ};}
 };
 class Tables final : public CatalogPlugin,public TableCatalog {
-    struct GCArgs{std::tuple<std::string,cppgc::Member<const Table>,int,bool,bool> fields;};friend struct lemo::catalyst::NodeFactory<Tables>;
-    static GCArgs prepare(PlanningOwnerAccess &access){auto data=NodeFactory<Data>::make(access);return {{std::string{},access.member(data),0,false,false}};}
+    struct GCArgs{std::tuple<std::string,cppgc::Member<const Table>,int,bool,bool,std::vector<std::string>,std::vector<int64_t>> fields;};friend struct lemo::catalyst::NodeFactory<Tables>;
+    static GCArgs prepare(PlanningOwnerAccess &access){auto data=NodeFactory<Data>::make(access);return {{std::string{},access.member(data),0,false,false,{}, {}}};}
 public:
     Tables(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{CatalogPlugin::Trace(v);TableCatalog::Trace(v);fields_.Trace(v);}
@@ -93,11 +107,21 @@ public:
         ++fields_.get<2>();if(fields_.get<3>())throw std::domain_error("catalog error");if(fields_.get<4>())throw NoSuchTableException(id);
         auto access=CurrentAccess::get();return access.local(fields_.get<1>());
     }
+    TablePtr load_table(const Identifier &id, const std::string &version) const override {
+        fields_.get<5>().push_back(version);
+        return load_table(id);
+    }
+    TablePtr load_table(const Identifier &id, int64_t timestamp) const override {
+        fields_.get<6>().push_back(timestamp);
+        return load_table(id);
+    }
+    const std::vector<std::string> &versions() const { return fields_.get<5>(); }
+    const std::vector<int64_t> &timestamps() const { return fields_.get<6>(); }
     TablePtr alter_table(const Identifier &,const std::vector<TableChange::Ptr> &) const override{throw std::logic_error("unused");}
     bool drop_table(const Identifier &)const override{throw std::logic_error("unused");}
     void rename_table(const Identifier &,const Identifier &)const override{throw std::logic_error("unused");}
     int loads()const{return fields_.get<2>();}void fail(bool value)const{fields_.get<3>()=value;}void missing(bool value)const{fields_.get<4>()=value;}
-private:mutable PlanningFields<std::string,cppgc::Member<const Table>,int,bool,bool> fields_;
+private:mutable PlanningFields<std::string,cppgc::Member<const Table>,int,bool,bool,std::vector<std::string>,std::vector<int64_t>> fields_;
 };
 class BatchFixture final : public RuleExecutor<LogicalPlan> {
     struct GCArgs{std::tuple<cppgc::Member<const Rule<LogicalPlan>>> fields;};friend struct lemo::catalyst::NodeFactory<BatchFixture>;
@@ -274,6 +298,317 @@ TEST(CatalystResolveRelations, RelationResolutionAndNativeCatalogLifecycle) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(CatalystResolveRelations, PersistentViewBodyFailureDoesNotCachePartialRelationOrRetainSQLConf) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &access) {
+        lemo::test::initialize_planner_conf();
+        AnalysisContext::with_new_analysis_context([&] {
+            const auto builtin = make_node<Tables>();
+            builtin->initialize("spark_catalog", {});
+            builtin->missing(true);
+            const auto manager = make_node<CatalogManager>(builtin, make_node<Session>());
+            const auto context = AnalysisContext::get();
+            const auto cache = context->values().relation_cache;
+            const auto conf = lemo::sql::internal::SQLConf::get();
+            const auto input = make_node<UnresolvedRelation>(
+                std::vector<std::string>{"spark_catalog", "ns", "persistent_view"});
+            RelationResolutionSettings failing;
+            failing.build_persistent_view_body = make_closure<RelationResolutionSettings::BuildPersistentViewBody>(
+                std::tuple<>{}, [](PlanningOwnerAccess &, const std::tuple<> &, const CatalogTable &) -> Plan {
+                    throw std::domain_error("persistent view body failed");
+                });
+            const auto failed = make_node<RelationResolution>(manager, exact_names(), LookupCatalogSettings{}, failing);
+            for (unsigned repeat = 0; repeat != 2; ++repeat) {
+                try {
+                    (void)failed->resolve_relation(input);
+                    FAIL() << "expected persistent view body failure";
+                } catch (const std::domain_error &error) {
+                    EXPECT_EQ(std::string(error.what()), "persistent view body failed");
+                }
+                EXPECT_EQ(cache->size(), 0U);
+                EXPECT_EQ(AnalysisContext::get(), context);
+                EXPECT_EQ(lemo::sql::internal::SQLConf::get(), conf);
+                EXPECT_FALSE(input->analyzed());
+            }
+            EXPECT_EQ(builtin->loads(), 2);
+            const auto body = make_node<LocalRelation>(LogicalPlan::Attributes{
+                make_node<AttributeReference>("id", duckdb::LogicalType::INTEGER, false)});
+            RelationResolutionSettings successful;
+            successful.build_persistent_view_body = make_closure<RelationResolutionSettings::BuildPersistentViewBody>(
+                std::tuple<Plan>{body}, [](PlanningOwnerAccess &, const std::tuple<Plan> &captured,
+                        const CatalogTable &) -> Plan { return std::get<0>(captured); });
+            const auto resolver = make_node<RelationResolution>(manager, exact_names(), LookupCatalogSettings{}, successful);
+            const auto loaded = resolver->resolve_relation(input);
+            ASSERT_TRUE(loaded);
+            const auto alias = access.cast<const SubqueryAlias>(*loaded);
+            ASSERT_TRUE(alias);
+            EXPECT_TRUE(access.cast<const View>(alias->child()));
+            EXPECT_EQ(cache->size(), 1U);
+            EXPECT_EQ(builtin->loads(), 3);
+            EXPECT_EQ(lemo::sql::internal::SQLConf::get(), conf);
+            const auto hit = resolver->resolve_relation(input);
+            EXPECT_TRUE(hit);
+            EXPECT_EQ(builtin->loads(), 3);
+            EXPECT_EQ(cache->size(), 1U);
+            const AnalysisContext::RelationCacheKey key{{"spark_catalog", "ns", "persistent_view"}, {}};
+            const auto cached = cache->at(key);
+            const auto write = input->require_write_privileges({TableWritePrivilege::INSERT});
+            try {
+                (void)resolver->resolve_relation(write);
+                FAIL() << "expected cached persistent view to reject writes";
+            } catch (const UnsupportedAnalysisPath &error) {
+                EXPECT_EQ(error.feature(), "persistent view only supports ordinary read relations");
+            }
+            EXPECT_EQ(builtin->loads(), 3);
+            EXPECT_EQ(cache->at(key), cached);
+            EXPECT_TRUE(write->options().contains_key(UnresolvedRelation::required_write_privileges));
+            try {
+                (void)resolver->resolve_relation(input, TimeTravelSpec{AsOfVersion{"view-version"}});
+                FAIL() << "expected persistent view to reject time travel";
+            } catch (const UnsupportedAnalysisPath &error) {
+                EXPECT_EQ(error.feature(), "persistent view only supports ordinary read relations");
+            }
+            EXPECT_EQ(builtin->loads(), 4);
+            EXPECT_EQ(builtin->versions(), (std::vector<std::string>{"view-version"}));
+            EXPECT_EQ(cache->size(), 1U);
+            EXPECT_EQ(cache->at(key), cached);
+            EXPECT_TRUE(resolver->resolve_relation(input));
+            EXPECT_EQ(builtin->loads(), 4);
+            EXPECT_EQ(lemo::sql::internal::SQLConf::get(), conf);
+            EXPECT_EQ(AnalysisContext::get(), context);
+        });
+    });
+}
+
+TEST(CatalystResolveRelations, ExplicitTimeTravelRoutesMetadataAndDefersUnreadyTimestampExpressions) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &access) {
+        lemo::test::initialize_planner_conf();
+        AnalysisContext::with_new_analysis_context([&] {
+            const auto tables = make_node<Tables>();
+            tables->initialize("spark_catalog", {});
+            const auto manager = make_node<CatalogManager>(tables, make_node<Session>());
+            const auto relations = make_node<RelationResolution>(manager, exact_names());
+            const auto rule = make_node<ResolveRelations>(relations);
+            const auto target = make_node<UnresolvedRelation>(
+                std::vector<std::string>{"spark_catalog", "ns", "history"});
+            const auto timestamp = make_node<Literal>(duckdb::Value::TIMESTAMP(duckdb::timestamp_t(17)));
+            const auto pending = make_node<UnresolvedAttribute>(std::vector<std::string>{"timestamp"});
+            const auto scalar = make_node<ScalarSubquery>(make_node<LocalRelation>(LogicalPlan::Attributes{
+                make_node<AttributeReference>("time", duckdb::LogicalType::TIMESTAMP)}));
+            for (const Expression::Ptr &expression : Expression::Children{pending, scalar}) {
+                const auto travel = make_node<RelationTimeTravel>(target,
+                    std::optional<Expression::Ptr>{expression}, std::optional<std::string>{"v1"});
+                EXPECT_EQ(rule->apply(travel), travel);
+            }
+            const auto no_spec = make_node<RelationTimeTravel>(target,
+                std::optional<Expression::Ptr>{}, std::optional<std::string>{});
+            EXPECT_EQ(rule->apply(no_spec), no_spec);
+            const auto no_evaluator = make_node<RelationTimeTravel>(target,
+                std::optional<Expression::Ptr>{timestamp}, std::optional<std::string>{});
+            EXPECT_EQ(rule->apply(no_evaluator), no_evaluator);
+            const auto resolved_target = make_node<LocalRelation>(LogicalPlan::Attributes{});
+            const auto unrelated = make_node<RelationTimeTravel>(resolved_target,
+                std::optional<Expression::Ptr>{}, std::optional<std::string>{"v1"});
+            EXPECT_EQ(rule->apply(unrelated), unrelated);
+            EXPECT_EQ(tables->loads(), 0);
+            Origin origin;
+            origin.line = 42;
+            const auto conflict = CurrentOrigin::with_origin(origin, [&] {
+                return make_node<RelationTimeTravel>(target, std::optional<Expression::Ptr>{timestamp},
+                    std::optional<std::string>{"v1"});
+            });
+            try {
+                (void)rule->apply(conflict);
+                FAIL() << "expected duplicate time-travel specifications to refuse";
+            } catch (const AnalysisException &error) {
+                EXPECT_EQ(error.condition, "INVALID_TIME_TRAVEL_SPEC");
+                EXPECT_EQ(error.sql_state, "42K0E");
+                EXPECT_EQ(error.origin.line, origin.line);
+            }
+            EXPECT_EQ(tables->loads(), 0);
+            const auto bridge = make_node<AnalyzerBridgeState>();
+            AnalysisContext::get()->set_single_pass_resolver_bridge_state(bridge);
+            for (const auto &version : std::vector<std::string>{"v1", ""}) {
+                const auto travel = make_node<RelationTimeTravel>(target,
+                    std::optional<Expression::Ptr>{}, std::optional<std::string>{version});
+                EXPECT_TRUE(access.cast<const SubqueryAlias>(rule->apply(travel)));
+            }
+            EXPECT_EQ(tables->versions(), (std::vector<std::string>{"v1", ""}));
+            EXPECT_EQ(tables->loads(), 2);
+            // This adapter observes rule dispatch only; it does not evaluate a timestamp value.
+            const auto evaluate = make_closure<ResolveRelations::EvaluateTimestamp>(std::tuple<Expression::Ptr>{timestamp},
+                [](PlanningOwnerAccess &, const std::tuple<Expression::Ptr> &captured, Expression::Ptr expression) {
+                    check(expression == std::get<0>(captured), "timestamp dispatch preserves the actual expression");
+                    return int64_t(-17);
+                });
+            const auto timed = make_node<ResolveRelations>(relations, ViewResolution::ResolveChild{},
+                ViewResolution::CheckChild{}, evaluate);
+            EXPECT_TRUE(access.cast<const SubqueryAlias>(timed->apply(no_evaluator)));
+            EXPECT_TRUE(access.cast<const SubqueryAlias>(timed->apply(no_evaluator)));
+            EXPECT_EQ(tables->timestamps(), (std::vector<int64_t>{-17}));
+            EXPECT_EQ(tables->loads(), 3);
+            EXPECT_TRUE(bridge->relations_with_resolved_metadata().empty());
+            EXPECT_FALSE(target->analyzed());
+        });
+    });
+}
+
+TEST(CatalystResolveRelations, TemporaryViewDDLRetainsMetadataAndEnforcesRequestedObjectKind) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &access) {
+        lemo::test::initialize_planner_conf();
+        AnalysisContext::with_new_analysis_context([&] {
+            const auto tables = make_node<Tables>();
+            tables->initialize("spark_catalog", {});
+            const auto session = make_node<Session>();
+            const auto manager = make_node<CatalogManager>(tables, session);
+            const auto relations = make_node<RelationResolution>(manager, exact_names());
+            const auto rule = make_node<ResolveRelations>(relations);
+            for (const auto &parts : std::vector<std::vector<std::string>>{
+                    {"temp_view"}, {"global_temp", "temp_view"}}) {
+                const std::optional<std::string> database = parts.size() == 2 ?
+                    std::optional<std::string>{"global_temp"} : std::nullopt;
+                const CatalogTable metadata(TableIdentifier("temp_view", database), CatalogTableType::VIEW,
+                    CatalogStorageFormat{}, PlanSchema{}, {}, {}, {}, "owner", 0, 0, "",
+                    {}, {}, {}, {}, {}, {}, false, true, {}, {});
+                const auto temporary = make_node<TemporaryViewRelation>(metadata);
+                session->set_temp_view(parts, temporary);
+                const auto expected = Identifier::of(
+                    std::vector<std::string>(parts.begin(), parts.end() - 1), parts.back());
+                for (const Plan &input : LogicalPlan::Children{
+                        make_node<UnresolvedView>(parts, "ALTER VIEW", true),
+                        make_node<UnresolvedTableOrView>(parts, "DESCRIBE", true)}) {
+                    const auto resolved = access.cast<const ResolvedTempView>(rule->apply(input));
+                    ASSERT_TRUE(resolved);
+                    EXPECT_TRUE(resolved->identifier()->equals(*expected));
+                    EXPECT_EQ(resolved->metadata(), metadata);
+                }
+                const std::string quoted = parts.size() == 2 ? "`global_temp`.`temp_view`" : "`temp_view`";
+                for (const auto &operation : std::vector<std::string>{"ALTER VIEW", "DESCRIBE"}) {
+                    const Plan input = operation == "ALTER VIEW" ?
+                        Plan(make_node<UnresolvedView>(parts, operation, false)) :
+                        Plan(make_node<UnresolvedTableOrView>(parts, operation, false));
+                    try {
+                        (void)rule->apply(input);
+                        FAIL() << "expected a permanent-view-only operation to reject a temporary view";
+                    } catch (const AnalysisException &error) {
+                        EXPECT_EQ(error.condition, "EXPECT_PERMANENT_VIEW_NOT_TEMP");
+                        EXPECT_EQ(error.sql_state, "42809");
+                        EXPECT_EQ(error.parameters.at("viewName"), quoted);
+                        EXPECT_EQ(error.parameters.at("operation"), operation);
+                    }
+                }
+                for (const bool suggest : {false, true}) {
+                    try {
+                        (void)rule->apply(make_node<UnresolvedTable>(parts, "ALTER TABLE", suggest));
+                        FAIL() << "expected table-only operation to reject a temporary view";
+                    } catch (const AnalysisException &error) {
+                        EXPECT_EQ(error.condition, suggest ? "EXPECT_TABLE_NOT_VIEW.USE_ALTER_VIEW" :
+                            "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE");
+                        EXPECT_EQ(error.sql_state, "42809");
+                        EXPECT_EQ(error.parameters.at("viewName"), quoted);
+                        EXPECT_EQ(error.parameters.at("operation"), "ALTER TABLE");
+                    }
+                }
+                EXPECT_EQ(tables->loads(), 0);
+                EXPECT_EQ(temporary->table_meta(), metadata);
+            }
+        });
+    });
+}
+
+TEST(CatalystResolveRelations, PreExistingUnresolvedViewRefusesBeforeCatalogLookupAndAllowsLaterTable) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([](PlanningOwnerAccess &access) {
+        lemo::test::initialize_planner_conf();
+        AnalysisContext::with_new_analysis_context([&] {
+            const auto tables = make_node<Tables>();
+            tables->initialize("spark_catalog", {});
+            const auto session = make_node<Session>();
+            const auto manager = make_node<CatalogManager>(tables, session);
+            const auto rule = make_node<ResolveRelations>(make_node<RelationResolution>(manager, exact_names()));
+            const auto context = AnalysisContext::get();
+            const auto metadata = session->lookup_persistent_view(TableIdentifier("persistent_view", "ns", "spark_catalog"));
+            ASSERT_TRUE(metadata);
+            const auto body = make_node<UnresolvedRelation>(std::vector<std::string>{"dependency"});
+            const auto view = make_node<View>(*metadata, false, body);
+            const auto alias = make_node<SubqueryAlias>("outer", view);
+            for (const Plan &input : LogicalPlan::Children{view, alias}) {
+                try {
+                    (void)rule->apply(input);
+                    FAIL() << "expected a pre-existing unresolved View to refuse";
+                } catch (const UnsupportedAnalysisPath &error) {
+                    EXPECT_EQ(error.feature(), "ResolveRelations pre-existing unresolved View input is not qualified");
+                }
+                EXPECT_EQ(tables->loads(), 0);
+                EXPECT_EQ(view->child(), body);
+                EXPECT_FALSE(view->resolved());
+                EXPECT_EQ(AnalysisContext::get(), context);
+                EXPECT_TRUE(context->values().relation_cache->empty());
+            }
+            const auto input = make_node<UnresolvedRelation>(std::vector<std::string>{"table"});
+            EXPECT_TRUE(access.cast<const SubqueryAlias>(rule->apply(input)));
+            EXPECT_EQ(tables->loads(), 1);
+            EXPECT_FALSE(input->analyzed());
+        });
+    });
+}
+
+TEST(CatalystResolveRelations, TimeTravelOptionsPreserveParserInputsAndFailureBoundaries) {
+    using namespace lemo::catalyst;
+    int calls = 0;
+    const auto parse = [&](const std::string &text, const std::string &zone) -> std::optional<int64_t> {
+        ++calls;
+        EXPECT_EQ(text, " raw timestamp ");
+        EXPECT_EQ(zone, "Asia/Kathmandu");
+        return -17;
+    };
+    EXPECT_FALSE(time_travel_spec_from_options(CaseInsensitiveStringMap{}, "time", "revision", "UTC", parse));
+    const auto version = time_travel_spec_from_options(
+        CaseInsensitiveStringMap({{"REVISION", ""}}), "time", "revision", "UTC", parse);
+    ASSERT_TRUE(version);
+    ASSERT_TRUE(std::holds_alternative<AsOfVersion>(*version));
+    EXPECT_EQ(std::get<AsOfVersion>(*version).version, "");
+    EXPECT_EQ(calls, 0);
+    const CaseInsensitiveStringMap timestamp({{"TiMe", " raw timestamp "}});
+    const auto parsed = time_travel_spec_from_options(timestamp, "time", "revision", "Asia/Kathmandu", parse);
+    ASSERT_TRUE(parsed);
+    ASSERT_TRUE(std::holds_alternative<AsOfTimestamp>(*parsed));
+    EXPECT_EQ(std::get<AsOfTimestamp>(*parsed).timestamp, -17);
+    EXPECT_EQ(calls, 1);
+    try {
+        (void)time_travel_spec_from_options(CaseInsensitiveStringMap({{"time", " raw timestamp "}, {"revision", "v"}}),
+            "time", "revision", "Asia/Kathmandu", parse);
+        FAIL() << "expected conflicting options to refuse before parsing";
+    } catch (const AnalysisException &error) {
+        EXPECT_EQ(error.condition, "INVALID_TIME_TRAVEL_SPEC");
+        EXPECT_EQ(error.sql_state, "42K0E");
+    }
+    EXPECT_EQ(calls, 1);
+    try {
+        (void)time_travel_spec_from_options(timestamp, "time", "revision", "UTC",
+            [](const std::string &, const std::string &) -> std::optional<int64_t> { return {}; });
+        FAIL() << "expected absent parsed timestamp to refuse";
+    } catch (const AnalysisException &error) {
+        EXPECT_EQ(error.condition, "INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.OPTION");
+        EXPECT_EQ(error.sql_state, "42K0E");
+        EXPECT_EQ(error.parameters.at("expr"), " raw timestamp ");
+    }
+    try {
+        (void)time_travel_spec_from_options(timestamp, "time", "revision", "UTC",
+            [](const std::string &, const std::string &) -> std::optional<int64_t> {
+                throw std::domain_error("native timestamp parse failed");
+            });
+        FAIL() << "expected parser failure to propagate";
+    } catch (const std::domain_error &error) {
+        EXPECT_EQ(std::string(error.what()), "native timestamp parse failed");
+    }
+    EXPECT_EQ(timestamp.get("time"), std::optional<std::string>(" raw timestamp "));
+    EXPECT_EQ(time_travel_spec_from_options(timestamp, "time", "revision", "Asia/Kathmandu", parse), parsed);
+    EXPECT_EQ(calls, 2);
 }
 
 int main(int argc, char **argv) {

@@ -1,3 +1,21 @@
+#include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/drop_table_exec.hpp"
+#include "lemo/execution/datasources/v2/replace_table_exec.hpp"
+#include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
+#include "lemo/catalyst/current_user_context.hpp"
+#include "lemo/execution/datasources/v2/refresh_table_exec.hpp"
+#include "lemo/execution/columnar/in_memory_relation.hpp"
+#include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
+#include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
+#include "lemo/execution/datasources/v2/rename_table_exec.hpp"
+#include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
+#include "lemo/execution/cache_manager.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "../../integration/src/native_disk_cache_runtime.hpp"
+#include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/catalog/supports_write.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/cli/metadata_view_command_host.hpp"
 #include "lemo/cli/native_read_planning.hpp"
@@ -687,6 +705,312 @@ void analyzer_extensions_lifetime(const Directory &directory) {
     check(live_extension_traces == initial, "Analyzer extension graph must be collectible after the Session root is released");
     host.close();
 }
+class CallbackCacheHost final : public e::CacheManagerHost {
+    struct GCArgs { cppgc::Member<const e::CacheManagerHost> delegate; };
+    friend struct c::NodeFactory<CallbackCacheHost>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::CacheManagerHost::Ptr delegate) { return {access.member(delegate)}; }
+public:
+    CallbackCacheHost(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CacheManagerHost(access), delegate_(args.delegate) {}
+    Borrow<c::EliminateResolvedHint> hint_extractor() const override {
+        return e::CurrentAccess::get().local(delegate_)->hint_extractor();
+    }
+    bool same_cache_result(LogicalPtr left, LogicalPtr right) const override {
+        auto access = e::CurrentAccess::get(); ++comparisons; last_right_ = access.member(right);
+        return access.local(delegate_)->same_cache_result(left, right);
+    }
+    bool is_matched_table_or_view(LogicalPtr candidate, const std::vector<std::string> &name,
+            const sql::internal::SQLConf &conf) const override {
+        ++name_comparisons; matched_name = name;
+        return e::CurrentAccess::get().local(delegate_)->is_matched_table_or_view(candidate, name, conf);
+    }
+    LogicalPtr last_right() const { return e::CurrentAccess::get().local(last_right_); }
+    void reset() const { comparisons = 0; last_right_ = nullptr; name_comparisons = 0; matched_name.clear(); }
+    void Trace(cppgc::Visitor *visitor) const override { CacheManagerHost::Trace(visitor); visitor->Trace(delegate_); visitor->Trace(last_right_); }
+    mutable int comparisons = 0, name_comparisons = 0;
+    mutable std::vector<std::string> matched_name;
+private:
+    cppgc::Member<const e::CacheManagerHost> delegate_;
+    mutable cppgc::Member<const c::LogicalPlan> last_right_;
+};
+class CallbackWriteTable final : public c::Table, public c::SupportsWrite {
+    struct GCArgs {}; friend struct c::NodeFactory<CallbackWriteTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    CallbackWriteTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
+    std::string name() const override { return "callback-target"; }
+    c::PlanSchema schema() const override { return {{{"key", d::LogicalType::BIGINT, true, {}, {}}}}; }
+    std::vector<c::Column::Ptr> columns() const override {
+        auto access = e::CurrentAccess::get();
+        return {c::Column::create(access, "key", c::AnnotatedType(d::LogicalType::BIGINT), true)};
+    }
+    std::set<c::TableCapability> capabilities() const override { return {c::TableCapability::BATCH_WRITE}; }
+    c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
+        throw std::logic_error("callback fixture must not build a writer");
+    }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsWrite::Trace(visitor); }
+};
+class CallbackMetadataWrite final : public c::connector::Write {
+    struct GCArgs {}; friend struct c::NodeFactory<CallbackMetadataWrite>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    CallbackMetadataWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Write(access) {}
+};
+class CallbackMetadataBatchWrite final : public c::connector::BatchWrite {
+    struct GCArgs {}; friend struct c::NodeFactory<CallbackMetadataBatchWrite>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    CallbackMetadataBatchWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : BatchWrite(access) {}
+    std::shared_ptr<lemo::connector::DataWriterFactory> create_batch_writer_factory(c::connector::PhysicalWriteInfo::Ptr) const override {
+        throw std::logic_error("callback fixture must not create writer factory");
+    }
+    void commit(lemo::connector::WriterCommitMessageArray::Ptr) const override { throw std::logic_error("callback fixture must not commit"); }
+    void abort(lemo::connector::WriterCommitMessageArray::Ptr) const override { throw std::logic_error("callback fixture must not abort"); }
+};
+class CallbackTableCatalog final : public c::CatalogPlugin, public c::TableCatalog {
+    struct GCArgs {}; friend struct c::NodeFactory<CallbackTableCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    CallbackTableCatalog(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : CatalogPlugin(access) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { throw std::logic_error("unused catalog initialization"); }
+    std::string name() const override { return "callback_catalog"; }
+    std::vector<std::shared_ptr<const c::Identifier>> list_tables(const std::vector<std::string> &) const override { throw std::logic_error("unused table listing"); }
+    TablePtr load_table(const c::Identifier &) const override { throw std::logic_error("unused table loading"); }
+    TablePtr alter_table(const c::Identifier &, const std::vector<c::TableChange::Ptr> &) const override { throw std::logic_error("unused table alteration"); }
+    bool drop_table(const c::Identifier &) const override { throw std::logic_error("unused table drop"); }
+    void rename_table(const c::Identifier &, const c::Identifier &) const override { throw std::logic_error("unused table rename"); }
+    void Trace(cppgc::Visitor *visitor) const override { CatalogPlugin::Trace(visitor); c::TableCatalog::Trace(visitor); }
+};
+void registered_cache_and_write_callback(const Directory &directory) {
+    Owner owner(directory.path/"registered-cache");
+    // Select the supported already-disabled path; the host must not fabricate a Session clone.
+    owner.conf->set_conf_string("spark.sql.sources.bucketing.autoBucketedScan.enabled", "false");
+    owner.conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "false");
+    auto access = e::CurrentAccess::get();
+    const auto host = make<CallbackCacheHost>(make_native_read_cache_host(access, owner.hints));
+    NativeReadSessionOptions options;
+    options.cache_host = host;
+    options.cache_runtime = make_native_disk_cache_runtime(access);
+    const auto session = NativeReadSession::create(access, owner.connection, owner.manager, owner.hints,
+        owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::SharedRegistry, options);
+    const auto active = session->activate_query();
+    const auto manager = session->cache_manager();
+    check(manager->is_empty(), "registered cache fixture has an isolated empty registry");
+    const auto range = make<c::Range>(0, 3, 1, std::optional<int32_t>{1});
+    manager->cache_query(session, range, std::optional<std::string>{"range-cache"}, storage::StorageLevel::disk_only());
+    const auto original = manager->lookup_cached_data(session, range);
+    check(original && manager->cached_data().size() == 1, "actual SharedRegistry cache registration publishes an entry");
+    manager->recache_by_plan(session, range);
+    const auto replacement = manager->lookup_cached_data(session, range);
+    check(replacement && replacement != original && replacement->plan()->same_result(*original->plan()),
+        "actual CacheManager recache rebuilds representation and preserves normalized key");
+    const auto table = make<CallbackWriteTable>();
+    const auto target = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{
+        make<c::AttributeReference>("key", d::LogicalType::BIGINT, true)});
+    const auto query = make<c::LocalRelation>(target->output());
+    const auto append = c::AppendData::by_position(target, query)->with_write_and_query(make<CallbackMetadataWrite>(), query);
+    const auto candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(append);
+    check(candidates.size() == 1, "prepared append has one physical candidate");
+    const auto physical = access.cast<const e::datasources::v2::AppendDataExec>(candidates[0]);
+    check(physical && physical->refresh_cache(), "strategy supplies its actual private refresh callback");
+    host->reset();
+    physical->refresh_cache()->apply();
+    check(host->comparisons == 1 && host->last_right() == target && manager->cached_data().size() == 1 &&
+        manager->cached_data()[0] == replacement, "actual callback matches retained target relation and leaves unrelated registered cache intact");
+    const auto batch = make<CallbackMetadataBatchWrite>();
+    const auto batch_command = make<e::datasources::v2::WriteToDataSourceV2>(target, batch, query,
+        std::vector<Borrow<c::connector::CustomMetric>>{});
+    const auto batch_candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(batch_command);
+    check(batch_candidates.size() == 1, "batch write has one physical candidate");
+    const auto batch_physical = access.cast<const e::datasources::v2::WriteToDataSourceV2Exec>(batch_candidates[0]);
+    check(batch_physical && batch_physical->batch_write() == batch, "batch write dispatch retains actual provider");
+    host->reset();
+    batch_physical->refresh_cache()->apply();
+    check(host->comparisons == 1 && host->last_right() == target && manager->cached_data()[0] == replacement,
+        "actual write invalidation callback matches exact retained relation and preserves unrelated cached entry");
+    const auto absent_relation = make<e::datasources::v2::WriteToDataSourceV2>(Borrow<c::DataSourceV2Relation>{}, batch, query,
+        std::vector<Borrow<c::connector::CustomMetric>>{});
+    const auto no_target = access.cast<const e::datasources::v2::WriteToDataSourceV2Exec>(
+        make<e::datasources::v2::DataSourceV2Strategy>()->apply(absent_relation).at(0));
+    host->reset();
+    no_target->refresh_cache()->apply();
+    check(host->comparisons == 0 && manager->cached_data()[0] == replacement, "optional absent relation skips invalidation matching");
+    const auto catalog = make<CallbackTableCatalog>();
+    const auto id = c::Identifier::of({"MiXed"}, "old");
+    const auto resolved = make<c::ResolvedTable>(catalog, id, table, target->output());
+    const auto rename_command = make<c::RenameTable>(resolved, std::vector<std::string>{"MiXed", "new"}, false);
+    const auto rename_candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(rename_command);
+    check(rename_candidates.size() == 1, "rename has one physical candidate");
+    const auto rename = access.cast<const e::datasources::v2::RenameTableExec>(rename_candidates[0]);
+    check(rename && rename->invalidate_cache(), "rename strategy supplies actual uncache callback");
+    host->reset();
+    const auto previous_level = rename->invalidate_cache()->apply();
+    const auto observed = access.cast<const c::DataSourceV2Relation>(host->last_right());
+    check(!previous_level && host->comparisons == 2 && observed && observed->table() == table &&
+        observed->catalog() == catalog && observed->identifier()->equals(*id) && manager->cached_data()[0] == replacement,
+        "uncached rename target is rebuilt from original catalog/id and returns absent storage level without disturbing other cache");
+    DuckDBExecutor writer((directory.path/"cache-source-writer").string());
+    const auto file = directory.path/"cache-source.parquet";
+    writer.query("COPY (SELECT i::BIGINT key FROM range(2) t(i)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+    const auto fixed = discover_parquet_table({file});
+    const auto splits = make<SplitCounter>();
+    const auto unqualified = access.cast<const c::DataSourceV2Relation>(fixed_relation("cache-source", fixed, splits));
+    check(bool(unqualified), "actual fixed read fixture produces a native table relation");
+    const auto cached_id = c::Identifier::of({"MiXed"}, "cached");
+    const auto cached_source = make<c::DataSourceV2Relation>(unqualified->table(), unqualified->output(), catalog, cached_id);
+    const auto cached_target = make<c::ResolvedTable>(catalog, cached_id, cached_source->table(), cached_source->output());
+    const auto cached_rename_command = make<c::RenameTable>(cached_target, std::vector<std::string>{"MiXed", "renamed"}, false);
+    const auto cached_rename = access.cast<const e::datasources::v2::RenameTableExec>(
+        make<e::datasources::v2::DataSourceV2Strategy>()->apply(cached_rename_command).at(0));
+    check(bool(cached_rename), "native cached table rename receives the actual private callback");
+    const auto level = storage::StorageLevel::disk_only();
+    manager->cache_query(session, cached_source, std::optional<std::string>{"source-cache"}, level);
+    const auto direct_entry = manager->lookup_cached_data(session, cached_source);
+    check(direct_entry && manager->cached_data().size() == 2, "native fixed source is registered beside unrelated Range cache");
+    const auto refresh_command = make<c::RefreshTable>(cached_target);
+    const auto refresh_candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(refresh_command);
+    check(refresh_candidates.size() == 1, "refresh table has one physical candidate");
+    const auto refresh_table = access.cast<const e::datasources::v2::RefreshTableExec>(refresh_candidates[0]);
+    check(refresh_table && refresh_table->refresh_cache(), "refresh table strategy retains actual RecacheResolvedTable callback");
+    refresh_table->refresh_cache()->apply();
+    const auto refreshed_entry = manager->lookup_cached_data(session, cached_source);
+    check(refreshed_entry && refreshed_entry != direct_entry && manager->cached_data().size() == 2 &&
+        refreshed_entry->cached_representation()->cache_builder()->storage_level()->equals(*level) &&
+        refreshed_entry->cached_representation()->cache_builder()->table_name() == std::optional<std::string>{"source-cache"},
+        "actual resolved-table recache replaces target representation and preserves storage level/name");
+    check(manager->lookup_cached_data(session, range) == replacement, "resolved-table recache leaves unrelated Range representation unchanged");
+    host->reset();
+    const auto cached_level = cached_rename->invalidate_cache()->apply();
+    check(cached_level && (*cached_level)->equals(*level) && manager->cached_data().size() == 1 &&
+        manager->cached_data()[0] == replacement, "rename callback returns actual cached storage level and removes only matched table entry");
+    const auto derived = make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(cached_source->output()[0], "derived_key")}, cached_source);
+    manager->cache_query(session, derived, std::optional<std::string>{"derived-cache"}, level);
+    check(manager->cached_data().size() == 2 && manager->lookup_cached_data(session, derived),
+        "native derived plan is registered independently of its uncached source");
+    host->reset();
+    const auto derived_level = cached_rename->invalidate_cache()->apply();
+    check(!derived_level && manager->cached_data().size() == 1 && manager->cached_data()[0] == replacement,
+        "rename cascade removes dependent cached plan without inventing a direct source storage level");
+    const auto renamed_id = c::Identifier::of({"MiXed"}, "renamed");
+    const auto renamed_relation = c::DataSourceV2Relation::create(access, cached_source->table(), catalog, renamed_id);
+    check(cached_rename->cache_table() && cached_level, "rename retains recache callback and actual previous level");
+    cached_rename->cache_table()->apply(session, renamed_relation, std::optional<std::string>{"renamed-cache"}, *cached_level);
+    const auto renamed_entry = manager->lookup_cached_data(session, renamed_relation);
+    check(renamed_entry && manager->cached_data().size() == 2 &&
+        renamed_entry->cached_representation()->cache_builder()->storage_level()->equals(*level) &&
+        renamed_entry->cached_representation()->cache_builder()->table_name() == std::optional<std::string>{"renamed-cache"} &&
+        manager->lookup_cached_data(session, range) == replacement,
+        "actual CacheRenamedTable registers supplied relation, name and level while retaining unrelated cache");
+    const auto drop_name = make<c::ResolvedIdentifier>(catalog, renamed_id);
+    const auto drop_command = make<c::DropTable>(drop_name, true, false);
+    const auto drop_candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(drop_command);
+    check(drop_candidates.size() == 1, "drop table strategy has one physical candidate");
+    const auto drop = access.cast<const e::datasources::v2::DropTableExec>(drop_candidates[0]);
+    check(drop && drop->invalidate_cache(), "drop table strategy provides actual captured-name invalidation callback");
+    host->reset();
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        try { drop->invalidate_cache()->apply(); throw std::runtime_error("expected native table/view matcher refusal"); }
+        catch (const e::UnsupportedQueryExecutionPath &error) {
+            check(std::string(error.what()).find("CacheManager requires its actual table/view metadata matcher") != std::string::npos,
+                "actual native host refuses unavailable name-based table/view matching");
+        }
+        check(host->name_comparisons == attempt && host->matched_name == std::vector<std::string>{"callback_catalog", "MiXed", "renamed"} &&
+            manager->cached_data().size() == 2 && manager->cached_data()[0] == renamed_entry,
+            "drop callback forwards captured multipart name and failed matcher leaves cache registry unchanged");
+    }
+    c::CurrentUserContext::Scope actor(std::string("ut_cache"));
+    const auto spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>{"parquet"},
+        c::TableSpec::Properties{}, std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{},
+        c::SerdeInfo::Ptr{}, false);
+    const auto replace_command = make<c::ReplaceTable>(drop_name, c::V2CreateTablePlan::Columns{},
+        c::V2CreateTablePlan::Transforms{}, c::TableSpecification{spec}, false);
+    const auto replace_candidates = make<e::datasources::v2::DataSourceV2Strategy>()->apply(replace_command);
+    check(replace_candidates.size() == 1, "replace table strategy has one physical candidate");
+    const auto replace = access.cast<const e::datasources::v2::ReplaceTableExec>(replace_candidates[0]);
+    check(replace && replace->invalidate_cache(), "replace table strategy provides actual invalidation callback");
+    replace->invalidate_cache()->apply(catalog, renamed_relation->table(), renamed_id);
+    check(manager->cached_data().size() == 1 && manager->cached_data()[0] == replacement,
+        "actual replaced-table callback reconstructs supplied native source key and removes matched registered cache");
+    manager->cache_query(session, derived, std::optional<std::string>{"write-dependent"}, level);
+    const auto invalidate_command = make<e::datasources::v2::WriteToDataSourceV2>(cached_source, batch, query,
+        std::vector<Borrow<c::connector::CustomMetric>>{});
+    const auto invalidate = access.cast<const e::datasources::v2::WriteToDataSourceV2Exec>(
+        make<e::datasources::v2::DataSourceV2Strategy>()->apply(invalidate_command).at(0));
+    check(invalidate && manager->cached_data().size() == 2, "write-dependent native cache exists before invalidation");
+    invalidate->refresh_cache()->apply();
+    check(manager->cached_data().size() == 1 && manager->cached_data()[0] == replacement,
+        "actual write invalidation callback cascades through dependent native cache and retains unrelated entry");
+    check(splits->value == 0 && owner.trace->compilations == 0,
+        "source cache registration, recache and cascade prepare metadata without splitting files or compiling Tasks");
+    manager->clear_cache();
+    check(manager->is_empty() && owner.trace->compilations == 0, "cache metadata registration/rebuild/callback never compiles a Task or fills cache payloads");
+}
+
+void use_strategy_with_actual_manager(const Directory &directory) {
+    Owner owner(directory.path/"use-strategy");
+    const auto session = owner.session();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto plugin = make<Plugin>();
+    const auto unresolved = make<c::UnresolvedNamespace>(std::vector<std::string>{"pending"});
+    check(!e::QueryExecutionSession::active_session(), "USE fixture starts without active Session");
+    check(strategy->apply(make<c::SetCatalogAndNamespace>(unresolved)).empty(),
+        "unresolved USE target declines without requiring a Session");
+    {
+        const auto active = session->activate_query();
+        for (const auto &parts : std::vector<std::vector<std::string>>{{}, {"MiXed", "a.b"}}) {
+            const auto target = make<c::ResolvedNamespace>(plugin, parts, c::ResolvedNamespace::Properties{});
+            const auto logical = make<c::SetCatalogAndNamespace>(target);
+            const auto candidates = strategy->apply(logical);
+            check(candidates.size() == 1, "resolved USE target has one physical candidate");
+            const auto physical = e::CurrentAccess::get().cast<const e::datasources::v2::SetCatalogAndNamespaceExec>(candidates[0]);
+            check(physical && physical->session() == session && physical->catalog_manager() == owner.manager &&
+                physical->catalog_manager() == session->analyzer()->catalog_manager() &&
+                physical->catalog_name() == std::optional<std::string>{"spark_catalog"},
+                "USE dispatch takes CatalogManager from the actual active Session Analyzer");
+            check(physical->namespace_parts().has_value() == !parts.empty() &&
+                (parts.empty() || *physical->namespace_parts() == parts),
+                "empty USE namespace becomes absent optional; nonempty raw multipart name is preserved");
+        }
+        check(owner.catalog->namespace_calls == 0, "USE planning does not query default database or execute namespace setters");
+    }
+    check(!e::QueryExecutionSession::active_session(), "USE planning scope restores inactive Session binding");
+    const auto resolved = make<c::ResolvedNamespace>(plugin, std::vector<std::string>{}, c::ResolvedNamespace::Properties{});
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::SetCatalogAndNamespace>(resolved)); });
+}
+
+void analyze_tables_strategy_with_actual_manager(const Directory &directory) {
+    Owner owner(directory.path/"analyze-tables-strategy");
+    const auto session = owner.session();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto unresolved = make<c::UnresolvedNamespace>(std::vector<std::string>{"pending"});
+    check(strategy->apply(make<c::AnalyzeTables>(unresolved, false)).empty(),
+        "unresolved ANALYZE TABLES declines before requiring an active Session");
+    const auto active = session->activate_query();
+    const auto plugin = make<Plugin>();
+    const auto target = make<c::ResolvedNamespace>(plugin, std::vector<std::string>{"MiXed"},
+        c::ResolvedNamespace::Properties{});
+    for (const bool no_scan : {false, true}) {
+        const auto candidates = strategy->apply(make<c::AnalyzeTables>(target, no_scan));
+        check(candidates.size() == 1, "built-in session catalog yields one ANALYZE TABLES candidate");
+        const auto physical = e::CurrentAccess::get().cast<const e::command::ExecutedCommandExec>(candidates[0]);
+        check(physical && physical->session() == session, "ANALYZE TABLES preserves active Session");
+        const auto command = e::CurrentAccess::get().cast<const e::command::AnalyzeTablesCommand>(physical->cmd());
+        check(command && command->database_name() == std::optional<std::string>{"MiXed"} &&
+            command->no_scan() == no_scan, "ANALYZE TABLES preserves database spelling and NOSCAN flag");
+    }
+    for (const auto &parts : std::vector<std::vector<std::string>>{{}, {"a", "b"}}) {
+        const auto invalid = make<c::ResolvedNamespace>(plugin, parts, c::ResolvedNamespace::Properties{});
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::AnalyzeTables>(invalid, false)); });
+    }
+    check(session->analyzer()->catalog_manager() == owner.manager,
+        "ANALYZE TABLES gate reads the actual Session Analyzer manager");
+    owner.manager->settings()->set_v2_session_catalog_implementation("custom");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::AnalyzeTables>(target, true)); });
+    owner.manager->settings()->set_v2_session_catalog_implementation("builtin");
+    check(owner.catalog->namespace_calls == 0,
+        "ANALYZE TABLES dispatch does not read default database or execute the legacy command");
+}
+
 void adaptive_session_dependencies(const Directory &directory) {
     Owner owner(directory.path/"adaptive-session");
     auto session = owner.session();
@@ -958,7 +1282,7 @@ static int run_contract() {
         e::PlanningHeapHost host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-            analyzer_session_extensions(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); cbo_physical_preparation(directory); scopes_and_owners(directory);
+            analyzer_session_extensions(directory); registered_cache_and_write_callback(directory); use_strategy_with_actual_manager(directory); analyze_tables_strategy_with_actual_manager(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); cbo_physical_preparation(directory); scopes_and_owners(directory);
         });
         analyzer_extensions_lifetime(directory); session_and_connection_lifetime(directory);
         directory.success = true;
