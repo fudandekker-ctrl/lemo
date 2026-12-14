@@ -93,6 +93,12 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝/零行写入白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+### 本机测试资源采样
+
+显式添加 `--sample-test-resources`，在每个所选执行层记录 runner 子进程树的 CPU 时间、RSS 和进程数。依赖准备与构建不计入；共享夹具的启动、case 执行和清理均计入。原始样本写入报告目录的 `resources-<layer>.jsonl`，汇总位于 `report.json` 的 `execution_phases[].resources`。一次选择多个入口时只报告整层进程树，不能将层峰值归给某个入口；需要单项归因时单独选择该入口。
+
+采样通过本机 `ps` 每次观测后等待约 100 毫秒，包含观测开销；RSS 求和可能重复计算共享页，并非唯一物理内存。CPU 是已观察进程累计值，短命进程、退出前未采到的尾部和脱离父链的进程可能遗漏，因此不是精确总 CPU。采样错误写入汇总，不替代测试结果；无样本或有错误时不能认定资源测量完整。此开关不改变槽位、线程、内存预算或超时，不提供硬隔离，也不自动用于远端或 nightly。
+
 <a id="local-ut-defaults"></a>
 ### 本机 UT 执行约定
 
