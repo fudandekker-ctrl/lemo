@@ -1911,7 +1911,13 @@ void coordinator_registered_capabilities(const fs::path &root, unsigned scenario
         catch (const WorkerCapabilityError &error) {
             std::cerr << "registered capability scenario=" << scenario << " checks=" << checks << ": " << error.what() << std::endl; return 2; }
     });
-    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    struct Release {
+        AsyncGate &gate; NetworkCoordinator &coordinator; std::future<int> &execution;
+        ~Release() {
+            gate.open();
+            if (execution.valid()) try { coordinator.request_cancel(); } catch (...) {}
+        }
+    } release{gate,coordinator,execution};
     const auto wait = [&](const auto &predicate) {
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while (!predicate()) {
@@ -2326,7 +2332,6 @@ void taskset_offers(const fs::path &root) {
     // hold the younger DAG handoff while accepting the older TaskSets. FIFO must follow
     // priority/Stage, not context insertion, Task submission order, or Task ID.
     AsyncGate gate;
-    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
     std::mutex mutex;
     std::set<std::string> reservations;
     std::vector<TaskIdentity> dispatched;
@@ -2367,10 +2372,12 @@ void taskset_offers(const fs::path &root) {
         callbacks.event = [](const auto &) {};
         return owner.create_query(id,{},fifo.scheduling(ticket,ledger),lemo::test::with_dispatch(callbacks),std::move(backend));
     };
-    auto younger = create("younger",second);
+    std::shared_ptr<TaskSchedulerQuery> younger, older;
+    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    younger = create("younger",second);
     auto younger_access = std::make_optional(younger->access_dag()); younger->initialize();
     younger->submit_tasks({0,1},{simulated_task("younger",0,0)});
-    auto older = create("older",first);
+    older = create("older",first);
     auto older_lock = older->lock_state(); older->initialize();
     older->submit_tasks({9,1},{simulated_task("older",9,0)});
     older->submit_tasks({2,1},{simulated_task("older",2,7),simulated_task("older",2,1),simulated_task("older",2,99)});

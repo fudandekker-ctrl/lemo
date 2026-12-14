@@ -14239,8 +14239,170 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/registry_test.cpp": "7746c1b484c3f874b657ef99765a249eca90388764af0a6dd5031cf2cba8948e"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_registry/read_drain_observers",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:35",
+            "conclusion": "draining不确认、代际不匹配不确认、journal ACK异常重试；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/asynchronous_registry_closes",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:81",
+            "conclusion": "真实异步CloseQuery最多8个；新回复不被旧请求阻塞；11 observer与容量收敛；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/registry_close_stop",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:144",
+            "conclusion": "析构取消8个inflight、不启动排队且不确认取消；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/member_channel_ownership",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:173",
+            "conclusion": "cache churn下成员持有channel；丢失/析构/注册失败释放；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/stale_resource_inventory",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:216",
+            "conclusion": "旧snapshot和reverse inventory不回退revision/容量/ready/占用；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/inventory_capabilities",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:263",
+            "conclusion": "protobuf省略能力保持0；协议不兼容注册/heartbeat拒绝；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/result_capability_snapshot",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:359",
+            "conclusion": "snapshot与fallback backend传播lease能力，换代重置且旧注册失效；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/reported_membership",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:392",
+            "conclusion": "丢ACK不换lease，控制面停机本地fence后恢复，drain不被报告绕过；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/cleanup_isolation",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:452",
+            "conclusion": "阻塞CloseQuery不阻塞心跳；未知关闭保留reservation；积压清除与过期fence；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/worker_status_outbox",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:497",
+            "conclusion": "running/terminal覆盖、旧ACK不删除新通知，丢ACK重试不重执行；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/resource_persistence_failure",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:569",
+            "conclusion": "真实rename失败不发布未持久化revision，成功重试保留lease和reservation；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/concurrent_registration",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:632",
+            "conclusion": "initial/existing两分支旧inventory延迟完成不覆盖新incarnation及其reservation；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/completed_capacity",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:710",
+            "conclusion": "terminal sequence防止旧activity复活、未知完成不释放、legacy保守与换代隔离；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/registration_cleanup",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:780",
+            "conclusion": "真实任务与result lease，权限故障阻止ready；恢复删除后同query重试；旧ready不绕过admission；静态断言核对，未运行",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_registry/main_membership_resources",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:887",
+            "conclusion": "真实Worker注册/重复ACK、容量并集去重、过期旧结果拒绝、重启稳定ID、新incarnation及在线resize；rejects通用异常未证明具体错误性质",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          }
+        ],
+        "remaining": [
+          "Not built or executed. Generic rejects catches any std::exception without checking rejection category.",
+          "Real Worker and transport coexist with controlled Inventory/CloseQuery peers."
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14264,8 +14426,30 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/registry_test.cpp": "7746c1b484c3f874b657ef99765a249eca90388764af0a6dd5031cf2cba8948e"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_registry_maintenance_capacity/global_background_budget",
+            "location": "modules/query/runtime/master/tests/registry_test.cpp:679",
+            "conclusion": "受控inventory两Worker共10slots；10%只准一个维护reservation且幂等；foreground不受维护预算阻塞；release恢复、drain后5slots向下取整0、20%准入。直接registry/hooks组合，未走Worker transport。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          }
+        ],
+        "remaining": [
+          "Not built or executed. This branch invokes maintenance_capacity only.",
+          "Controlled inventory_reader verifies registry scheduling budget, not Worker transport or online resize execution."
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14301,8 +14485,66 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/application/src/cluster.cpp": "5f5202cf25ec820be8a14b1265e752025ccbdcd4dfa508b3b7ab4f2372f145d2",
+          "modules/application/src/internal_execution.cpp": "d27045a45bd0986784dc39fdc61db4c125bb7335cab3188b214f586b44e840f4",
+          "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
+          "modules/application/src/metadata_cli.cpp": "46c63a3c7bed628eb0ee53fabc3867c2cb5b8cf53e6f48864c4d0f5eb134bc4a",
+          "modules/application/src/open_table_execution.cpp": "e556192b1809940308eba4532b69ad52b939321d250a122d73864a17e0edffb3",
+          "modules/query/runtime/master/tests/service_fixture.cpp": "8749829b356321168351ef8244b2216f4f2330c3915975a6e35436d8de8b2639",
+          "scripts/test_cluster_service.py": "a960a434bf34478328d396bfebc0c29bea46220f48d43be98cc2c8bef58842c1"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_service/late_join_and_resolver",
+            "location": "scripts/test_cluster_service.py:103-145",
+            "conclusion": "无Worker提交后入网完成；两个gated resolver期间fast完成",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_service/capacity_and_dispatch",
+            "location": "scripts/test_cluster_service.py:146-216",
+            "conclusion": "drain/resume、全局reservation上限、精确attempt顺序与身份、queue取消后恢复",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_service/worker_loss_retry",
+            "location": "scripts/test_cluster_service.py:217-265",
+            "conclusion": "双query四reservation时kill Worker；lost身份不再selected、attempt1重试、release历史及文件回收",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_service/restart_cancel_result",
+            "location": "scripts/test_cluster_service.py:266-324",
+            "conclusion": "稳定ID新incarnation/registration，drain隔离、cancel accepted至terminal、结果固定bag[(1,2),(1,2)]、release不删除source",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          }
+        ],
+        "remaining": [
+          "Not built or executed. Local multi-process topology does not prove physical multi-host behavior.",
+          "Some service-path, duplicate-output and released-handle rejections check exit status only. Finally stops children; fixture root retains diagnostics."
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14338,8 +14580,56 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/application/src/cluster.cpp": "5f5202cf25ec820be8a14b1265e752025ccbdcd4dfa508b3b7ab4f2372f145d2",
+          "modules/application/src/internal_execution.cpp": "d27045a45bd0986784dc39fdc61db4c125bb7335cab3188b214f586b44e840f4",
+          "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
+          "modules/application/src/metadata_cli.cpp": "46c63a3c7bed628eb0ee53fabc3867c2cb5b8cf53e6f48864c4d0f5eb134bc4a",
+          "modules/application/src/open_table_execution.cpp": "e556192b1809940308eba4532b69ad52b939321d250a122d73864a17e0edffb3",
+          "modules/query/plan/tests/aggregate_contract_fixture.cpp": "72a65c4dca181d9e2bae0207b9626983256e8dd021dfb1fe305f5da91f3ff08a",
+          "scripts/test_cluster_service.py": "a960a434bf34478328d396bfebc0c29bea46220f48d43be98cc2c8bef58842c1"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_service_cli/spark_cancel_and_reads",
+            "location": "scripts/test_cluster_service.py:342-404",
+            "conclusion": "正式spark-sql入口在Worker未加入时SIGINT；cancel/release历史，常量/空结果/限定名固定expected",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_service_cli/sql_semantics_matrix",
+            "location": "scripts/test_cluster_service.py:405-568",
+            "conclusion": "DuckDB独立oracle核对有序wide SUM/NULL、inner/outer/复合/非等值join、DISTINCT、多列COUNT、MIN/MAX/AVG与HAVING；错误检查文本及非零退出",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          },
+          {
+            "id": "cluster_service_cli/native_plan_handoff",
+            "location": "scripts/test_cluster_service.py:569-649",
+            "conclusion": "ReadContext元数据、Describe/Explain 0A000、混合/历史native payload INVALID_ARGUMENT；并发手工计划结果完整bag与公开类型，SIGTERM正常退出",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          }
+        ],
+        "remaining": [
+          "Not built or executed. Shared Python helpers reviewed once; CLI branch prepares its own Master and Workers.",
+          "DuckDB supplies SQL oracle. Concurrent handwritten native plans do not prove SQL planning. Finally stops children and preserves diagnostics."
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14375,8 +14665,36 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/application/src/cluster.cpp": "5f5202cf25ec820be8a14b1265e752025ccbdcd4dfa508b3b7ab4f2372f145d2",
+          "modules/application/src/internal_execution.cpp": "d27045a45bd0986784dc39fdc61db4c125bb7335cab3188b214f586b44e840f4",
+          "modules/application/src/main.cpp": "e5c9c6e3459a66a68a9968bce1924d02b84d7532a3724e41849c871a7322e50e",
+          "modules/application/src/metadata_cli.cpp": "46c63a3c7bed628eb0ee53fabc3867c2cb5b8cf53e6f48864c4d0f5eb134bc4a",
+          "modules/application/src/open_table_execution.cpp": "e556192b1809940308eba4532b69ad52b939321d250a122d73864a17e0edffb3",
+          "modules/query/plan/tests/aggregate_contract_fixture.cpp": "72a65c4dca181d9e2bae0207b9626983256e8dd021dfb1fe305f5da91f3ff08a",
+          "scripts/test_cluster_service.py": "a960a434bf34478328d396bfebc0c29bea46220f48d43be98cc2c8bef58842c1"
+        },
+        "scenarios": [
+          {
+            "id": "cluster_service_master_identity/two_master_boots",
+            "location": "scripts/test_cluster_service.py:656-703",
+            "conclusion": "同workspace同plan两次启动真实Master+2Worker；旧handle INVALID_ARGUMENT unknown query；request/master_session/execution query ID不相交；各次SIGTERM后stop Worker",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_cluster"
+            }
+          }
+        ],
+        "remaining": [
+          "Not built or executed. Two graceful boots do not prove crash recovery.",
+          "Old handle checks INVALID_ARGUMENT and unknown-query text. Finally stops owned children; root preserves both boot diagnostics."
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14400,8 +14718,59 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/explicit_release_test.cpp": "88d24d055e446421981bfd09953f6499d83e30833ed980446ce4383f84da5827"
+        },
+        "scenarios": [
+          {
+            "id": "explicit_release/isolation_and_admission",
+            "location": "162-207",
+            "conclusion": "两个FIFO保持释放未回复；cancel独立成功，队列满校验RESOURCE_EXHAUSTED及消息，排队deadline保持sentinel；63个queued调用仅等待而未逐一校验结果，不能推断全部成功",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "explicit_release/failure_retry",
+            "location": "208-225",
+            "conclusion": "symlink失败校验INVALID_ARGUMENT和sentinel，恢复后unknown且目录不存在；Restore析构保护失败路径",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "explicit_release/inflight_timeout",
+            "location": "226-238",
+            "conclusion": "deadline后目录保留；取消独立query可达；开gate后unknown",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "explicit_release/shutdown_drain",
+            "location": "239-255",
+            "conclusion": "shutdown拒绝新work为UNAVAILABLE；接受work完成released后shutdown就绪",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          }
+        ],
+        "remaining": [
+          "未运行（用户禁止）；不声明运行通过或全产品机制穷尽"
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14425,8 +14794,39 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "scripts/test_iceberg_partition_overwrite_hdfs.py": "e1df43ca5ea6338541eb119a8bf02b9c92cdf8b581c78ae1ef4767bfbd63f1f3"
+        },
+        "scenarios": [
+          {
+            "id": "iceberg_partition_overwrite_hdfs_real/single_and_multi_overwrite",
+            "location": "scripts/test_iceberg_partition_overwrite_hdfs.py:218-386",
+            "conclusion": "读取至multi clear/noop：精确sorted行、旧pin、冲突ALREADY_EXISTS、非法target INVALID_ARGUMENT、ready log hash及restart/reply-loss历史receipt、候选GC",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "iceberg_partition_overwrite_hdfs_real/expiry_purge_identity",
+            "location": "scripts/test_iceberg_partition_overwrite_hdfs.py:385-577",
+            "conclusion": "expiry旧pin精确两行且不删；旧inode删除丢回复重启，replacement同字节新inode保护；legacy同长度改内容拒删，恢复SHA原内容后done。purge waiting_readers后重建同名表不同table_id，rename/delete竞争只删除旧alias，保护replacement和新表完整行。ExitStack关闭metadata与owned HDFS，finally保留result.json；sorted比较无顺序承诺，未覆盖NULL行。注册storage/main.cmake:433-435 timeout300 serial；wire:339-350确认非法双envelope Validation。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          }
+        ],
+        "remaining": [
+          "未运行（用户禁止）；不声明运行通过或全产品机制穷尽"
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14449,8 +14849,39 @@
       },
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/catalog/metastore/tests/iceberg_store_test.cpp": "8b22bec54430a37b48ff78f173ae6f108295d66b180f68d5d7265637d86daa87"
+        },
+        "scenarios": [
+          {
+            "id": "iceberg_store/gc_attempt_recovery",
+            "location": "modules/catalog/metastore/tests/iceberg_store_test.cpp:430-683",
+            "conclusion": "已读后半pin terminal fence、crash worker、receipt、GC分页32+1与cursor reopen、attempt winner/loser上传inode及rewrite probe；多数失败仅Result非成功未核对错误分类",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "iceberg_store/schema_view_cas_read",
+            "location": "modules/catalog/metastore/tests/iceberg_store_test.cpp:1-435",
+            "conclusion": "已补读schema失败全事务回滚并重试；view/table名碰撞、CAS身份、完整JSON roundtrip、history/current保护；真实SqlCatalog create/property commit，query_only拒绝pin；receipt trigger失败保持head，CAS两线程sum=1且receipt异或，overwrite错误明确kCommitFailed，read begin/end trigger失败保留其他pin。非SQL结果无NULL行；只测metadata IO不声称scan。多数!Result只验证失败，未钉错误kind；注册service/CMakeLists:45-51。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          }
+        ],
+        "remaining": [
+          "未运行（用户禁止）；不声明运行通过或全产品机制穷尽"
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14476,8 +14907,40 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/storage/files/tests/hdfs_upload_inode_fixture.cpp": "d3a5fc1a87e74cfa90c668d94d79ccf0201fd07bd3b73e07254f9e34953b6ddb",
+          "scripts/test_iceberg_upload_inode_hdfs.py": "544c4aedb72ec5bb837417afcd8e918922013e82a03c274b0bea65e4a6cdf8b8"
+        },
+        "scenarios": [
+          {
+            "id": "iceberg_upload_inode_hdfs_real/default_interrupted_recovery",
+            "location": "scripts/test_iceberg_upload_inode_hdfs.py:258-314",
+            "conclusion": "未关闭inode不得DELETE；closed后丢DELETE reply跨重启done；replacement字节等payload且原/新inode均保留、无DELETE、table version不动",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "iceberg_upload_inode_hdfs_real/lease_modes",
+            "location": "scripts/test_iceberg_upload_inode_hdfs.py:158-257",
+            "conclusion": "环境条件分支覆盖主动/被动lease、replacement、namespace probe及crash probe；本入口默认不代表分支执行。C++ writer完整核对：ready/file_id后等w，append 128KiB x，等c才close；Python SIGKILL保持open为真实输入。注册storage/main.cmake:439-441 timeout300 serial；store pending_uploads:1381筛discarded/aborted且未done，并按tries,rowid排序",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          }
+        ],
+        "remaining": [
+          "未运行（用户禁止）；不声明运行通过或全产品机制穷尽"
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14501,8 +14964,46 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/catalog/transaction/tests/internal_test.cpp": "9d9e87dc67e537593b32169d8be79f041c00bfb4f7425673f493bedcfc0a2dfe"
+        },
+        "scenarios": [
+          {
+            "id": "internal_transaction/preseal_abandonment",
+            "location": "modules/catalog/transaction/tests/internal_test.cpp:38-192",
+            "conclusion": "读完整preseal四组合和abandonment：源清理失败不改变head、abort/reclaim幂等；unknown commit NetworkError不标abandon；committed receipt保护owned data",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "internal_transaction/main_workflow",
+            "location": "modules/catalog/transaction/tests/internal_test.cpp:196-534",
+            "conclusion": "已补读整个main及internal_v1_rejection.hpp：并发2append精确roots/groups/data集合与hash；pending/applied/abort三rebase恢复，513 tasks分512+1；wrong rows/schema/required NULL拒绝；decimal完整双文件四行结果现已补强，见resolved_findings。retired v1在decode/plan/prepare/seal/commit/status/abort/reclaim明确invalid_argument及消息、原bytes和durable state不变；flat v2 sealed兼容统计6。main一般rejects仍任意std::exception，错误性质多数不被断言；成功删除root，失败保留路径。注册catalog/main.cmake:25-30 timeout60。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          }
+        ],
+        "remaining": [
+          "未运行（用户禁止）；不声明运行通过或全产品机制穷尽"
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source.",
+        "resolved_findings": [
+          {
+            "id": "typed_full_result",
+            "location": "modules/catalog/transaction/tests/internal_test.cpp:430-458",
+            "conclusion": "独立复核diff：遍历两个selected文件、两列VARCHAR投影逐cell先查validity再取string，收集全部行排序，独立四行expected各含两份精确DECIMAL/DATE与NULL对。固定类型值不含分隔符或NULL文本，无编码歧义；bag比较不引入无ORDER BY顺序承诺。schema仍独立比对types；静态修复闭环，未运行。"
+          }
+        ]
       }
     },
     {
@@ -14528,8 +15029,40 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/integration/tests/manifest_cancellation_test.cpp": "c57f178366910003b0d18dee5acccfed318ef7fe2cb5942625809bd1f376e96b",
+          "scripts/test_manifest_cancellation.py": "419a4fbeddc17bc3755b9378cd609bc31392a4b60b1c846d926a27ea535eeb68"
+        },
+        "scenarios": [
+          {
+            "id": "manifest_cancellation/local_boundaries",
+            "location": "98-128",
+            "conclusion": "四取消phase校验Cancelled与IO次数，正常plan精确文件/schema/snapshot/rows；不执行数据行故NULL值不适用",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          },
+          {
+            "id": "manifest_cancellation/remote_stages",
+            "location": "130-198; scripts/test_manifest_cancellation.py:74-150",
+            "conclusion": "四WebHDFS gate校验调用退出前保留journal/read pin；独立空scan schema/metadata；finish后零journal无pin；正常scan精确URI/schema/snapshot/bytes。Python检查未读后续manifest且finally释放HTTP gate；无真实HDFS能力声明",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_storage"
+            }
+          }
+        ],
+        "remaining": [
+          "未运行（用户禁止）；不声明运行通过或全产品机制穷尽"
+        ],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14572,8 +15105,66 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_batch_finalization/admission-prefix",
+            "location": "modules/query/runtime/master/tests/batch_finalization_probe.cpp:admission",
+            "conclusion": "100/1000 workers与1/16/64/256批量、零/部分/255成功授予：独立核对visited=grants+1、历史/active仅成功项，未访尾部原deadline和pending不变；生产advance按visited退款且仅admitting裁剪finish_work。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_batch_finalization/normal-finalization",
+            "location": "modules/query/runtime/master/tests/batch_finalization_probe.cpp:normal_queue_counterexample",
+            "conclusion": "正常事件队列已出队尾项必须完整finish_work恢复retry唤醒；取消early exit仍按全出队量收费与收尾，与生产take_work/finish_work一致。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_batch_finalization/wake-and-fairness",
+            "location": "modules/query/runtime/master/tests/batch_finalization_probe.cpp:no_progress_wakeup",
+            "conclusion": "兼容worker全部sender credits占满时8轮无自唤醒；释放4 credits恢复独立唤醒；预算1及256、64/1024 tasks、100/1000 workers矩阵，并验证先阻塞TaskSet只用1步后续获得15步。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_batch_finalization/failure-and-benchmark",
+            "location": "modules/query/runtime/master/tests/batch_finalization_probe.cpp:admission_failure",
+            "conclusion": "attempt上限按精确错误文本验证且无history/grant；finish_work基准固定共同anchor并比较所有索引状态，不把耗时作为正确性expected。Fixture拥有query/manager/credits，无后台线程；生产resource_offers只成功reserve耗尽预算时自唤醒。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14616,8 +15207,116 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_busy_admission/credit",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:credit",
+            "conclusion": "Admission dependency Busy retains binding and retries without new Attempt.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/deadline",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:deadline",
+            "conclusion": "600ms reserve deferral and later Busy preserve original admission deadline.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/move,single",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:move,single",
+            "conclusion": "Definite Busy releases exact old reservation, rebinds same immutable Attempt0; single worker accepts third call.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/all",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:all",
+            "conclusion": "400ms all-Busy bound checks capacity error and both worker calls.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/unknown",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:unknown",
+            "conclusion": "Unknown submit retains old occupancy and creates Attempt1 with second preparation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/late",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:late",
+            "conclusion": "Old sender failed notice cannot complete newly bound sender.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/cancel",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:cancel",
+            "conclusion": "Cancellation after rejected reservation release prevents second send or selection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/ready_budget_pressure",
+            "location": "modules/query/runtime/master/tests/busy_admission_contracts.cpp:ready_budget_pressure",
+            "conclusion": "Full prepared quota retains original send charge/reservation until peer quota releases.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_busy_admission/busy_admission_rpc",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:busy_admission_rpc",
+            "conclusion": "Two actual RPC servers; Busy then success, unchanged identity/reg-b, two releases and empty ledger.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14660,8 +15359,172 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_control/locality",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:locality",
+            "conclusion": "Reducer byte aggregation includes exactly20 percent and excludes1000-domain; mapper immutable old/new snapshots and incarnation preference; checked ShuffleMetadata View.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/optional_preparation_contract",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:optional_preparation_contract",
+            "conclusion": "Absent/early/disabled/bounded deadline and invalid -1/1001ms inputs.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/scheduling_cycle",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:scheduling_cycle",
+            "conclusion": "1024 tasks/256 workers reuse same offer storage per control snapshot, FIFO ledger prevents oversubscription, exactly1024 admissions/selections/releases.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/offer_batch_contract,offer_batch_equivalence,offer_batch_mock",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:offer_batch_contract,offer_batch_equivalence,offer_batch_mock",
+            "conclusion": "Load rotation and rejection, protocol eligibility and exception restoration, readiness balance grace, frozen independent reference4000 deterministic steps,100/1000-worker1024 placements; counters independent of timings. Checked scheduling.cpp normalized ratio, eligibility RAII and custom placement validation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/capability_snapshot_query",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:capability_snapshot_query",
+            "conclusion": "Unknown/Task25 reject Task26, compatible26 accepted, dead/draining excluded.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/taskset_offers",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:taskset_offers",
+            "conclusion": "Three Stage2 older tasks precede older Stage9 and younger despite reverse registration/submission; pending completion mailbox cannot reorder; five sends and empty reservations. Failure gate guard declaration order repaired by parent and diff reviewed.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/query_dag_progress",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:query_dag_progress",
+            "conclusion": "Queries share state authority; DAG access defers older dispatch without blocking younger; Registry sole slot reconciles then older completes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/pending_offer_bound",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:pending_offer_bound",
+            "conclusion": "2000 pending partitions yield only one rejected placement per round, no Attempt allocation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/detached_readiness,completed_readiness",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:detached_readiness,completed_readiness",
+            "conclusion": "Zero capacity prepared entry advertises pending; detach idempotently clears and refuses new work, successful completion clears; infrastructure exhaustion retains original structured failure.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/global_progress:submit-result,prepare-status,cancel-submit,cancel-prepare,cancel-validation",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:global_progress:submit-result,prepare-status,cancel-submit,cancel-prepare,cancel-validation",
+            "conclusion": "Two independently gated queries do not block third, all state event callbacks on one control thread; cancellation never selects delayed output and possible remote occupancy waits explicit close. Gates opened before query destruction.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/fifo",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:fifo",
+            "conclusion": "Priority monotonic, full/unavailable cannot reserve, closed query cannot retry, wrapping already wrapped resources rejects; all reservations released. Checked fifo_queue authority wrapping.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/backend_close",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:backend_close",
+            "conclusion": "Historical unavailable incarnation targeted, true/false/NetworkError remain distinct, no hidden resource reconciliation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/parallel_query_close:normal,cancelled,observer-failure",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:parallel_query_close:normal,cancelled,observer-failure",
+            "conclusion": "Detached handle survives owner, four bounded parallel close calls refill despite oldest blocked, each target observed once; false/unknown and original observer exception preserved after all ten drained.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control/isolated-cleanup-review",
+            "location": "/tmp/lemo-next20-review-snapshot/modules/query/runtime/master/tests/control_test.cpp:1914,2375",
+            "conclusion": "Independent complete tracked-source snapshot reviewed for both cleanup changes; snapshot and worktree SHA256 both1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda. Guard lifetime and referenced coordinator/future/query order valid; no build or runtime verification.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [
+          {
+            "location": "control_test.cpp:taskset_offers Release",
+            "status": "fixed_by_parent_diff_reviewed",
+            "conclusion": "Old guard ran after query drain, delaying failure until10s gate deadline; guard now destroys before owned query pointers."
+          }
+        ],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14704,8 +15567,152 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_control_callbacks/async_completion_notification",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:async_completion_notification",
+            "conclusion": "Both successful42 and failing future ready before completion notice.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/callback_scheduler",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:callback_scheduler",
+            "conclusion": "12 pending replies exceed eight sender threads without thread exhaustion, select_fenced bypasses blocking fence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/dispatch_fence_contract",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dispatch_fence_contract",
+            "conclusion": "Two concurrent leases, repeated cancellation waits all, closed fence rejects, exceptions release leases; checked BasicDispatchFence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/dispatch_retry:false,true",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dispatch_retry:false,true",
+            "conclusion": "Same identity retried exactly twice on lost reply; cancellation drains first unknown send without retry/selection/occupancy release.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/asynchronous_worker_client",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:asynchronous_worker_client",
+            "conclusion": "Real RPC accepted/Busy/invalid ack/cancel-status/closed fence; unknown followed by Busy or denied lease retains outcome2; checked SubmitCall unknown flag.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/registered_capability_submission",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:registered_capability_submission",
+            "conclusion": "Registered snapshot avoids per-task inventory; mismatch/capability rejection precedes acquire; replacement registration/incarnation fence; unregistered backend restores probing.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/coordinator_dispatch",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:coordinator_dispatch",
+            "conclusion": "Real Coordinator two gated sends, independent peer, repeated cancel drains then confirmed close clears ledger; failure guard cancels outstanding execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/coordinator_registered_capabilities:0,1,2,3,4",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:coordinator_registered_capabilities:0,1,2,3,4",
+            "conclusion": "Two-worker normal/cancel, unsupported result0, one-worker normal, unsupported result1. No inventory, max2 submit, unsupported zero send, ledger empty. Found missing failure cancellation; parent fixed valid future guard and diff rechecked.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/callback_concurrency",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:callback_concurrency",
+            "conclusion": "Eight materializations/results; preparation2/read2/confirm1, peers progress behind each gate; missing callbacks rejected; all gates release on unwind.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/cancel_result_read",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:cancel_result_read",
+            "conclusion": "Cancellation while two pure reads blocked prevents confirmation/selection and unknown occupancy release.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/failed_result_read",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:failed_result_read",
+            "conclusion": "Read exception maps InvalidResult with no confirmation or infrastructure retry.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_callbacks/isolated-cleanup-review",
+            "location": "/tmp/lemo-next20-review-snapshot/modules/query/runtime/master/tests/control_test.cpp:1914,2375",
+            "conclusion": "Independent complete tracked-source snapshot reviewed for both cleanup changes; snapshot and worktree SHA256 both1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda. Guard lifetime and referenced coordinator/future/query order valid; no build or runtime verification.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [
+          {
+            "location": "control_test.cpp:coordinator_registered_capabilities Release",
+            "status": "fixed_by_parent_diff_reviewed",
+            "conclusion": "Opening gate alone leaves fake running execution unbounded on assertion failure; valid execution now cancelled before future joins."
+          }
+        ],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14748,8 +15755,186 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_control_recovery/optional_preparation",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:optional_preparation",
+            "conclusion": "Stage10 delay allows Stage20 progress; fixed bounded deadline prevents sliding deferral.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/successful_round_resets_failures",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:successful_round_resets_failures",
+            "conclusion": "Three successful rounds reset task failures while Attempt identity advances1/3/5.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/stage_retry_budgets",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:stage_retry_budgets",
+            "conclusion": "Zero/overflow budgets reject; independent task/consecutive/total limits, success clears consecutive only; checked DAGScheduler consumer budget before parent repair.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/fetch_loss_case:legacy,pushed,cancel",
+            "location": "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp:fetch_loss_case",
+            "conclusion": "Two missing maps merge one terminal plus one fact within200ms window; foreign/stale notices ignored, map submits4 over2 rounds; cancellation before repair and close clear Registry.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/dag_scheduling:None,Preselected",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dag_scheduling:None,Preselected",
+            "conclusion": "Independent branches and dependency publication, preselected producer skipped, immutable install failure retains original exception and fences future operations.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/dag_scheduling:SingleLoss,StaleConsumer,ConcurrentConsumers",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dag_scheduling:SingleLoss,StaleConsumer,ConcurrentConsumers",
+            "conclusion": "Repair preserves healthy branch, consumer retries and invalidation counts distinguish stale/shared loss.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/dag_scheduling:Cancel",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dag_scheduling:Cancel",
+            "conclusion": "Invalidation callback cancellation prevents recompute or Attempt>0.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/dag_scheduling:WorkerLoss,WorkerLossNoDemand",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dag_scheduling:WorkerLoss,WorkerLossNoDemand",
+            "conclusion": "Single worker-loss event; already successful downstream avoids unnecessary producer repair.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/dag_scheduling:SharedOutputLoss,SharedSingleOutputLoss",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dag_scheduling:SharedOutputLoss,SharedSingleOutputLoss",
+            "conclusion": "Lost shared producer invalidates completed descendants, both consumers get fresh generation; checked output_lost descendant retirement.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/dag_final_repair_and_abort",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:dag_final_repair_and_abort",
+            "conclusion": "Final output fresh Attempt, stale loss ignored, commit idempotent, empty Stage single completion, abort ignores late events.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/delayed_stage_validation:confirm,read",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:delayed_stage_validation:confirm,read",
+            "conclusion": "Retired read/confirmation cannot select; replacement round only Attempt1 results, gates released on unwind.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/membership_loss_classification",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:membership_loss_classification",
+            "conclusion": "Drain preserves outputs; replacement session expires old; pinned node retained, failed remap atomic,100 generations compact.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/membership_reclamation",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:membership_reclamation",
+            "conclusion": "Unused generations no cleanup targets; inflight validation pins old node until drain and historical r100 cleanup remains.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/selected_worker_loss",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:selected_worker_loss",
+            "conclusion": "Two selected outputs of unfinished TaskSet retried with full request Attempt1, healthy third remains0, loss once.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/retirement_admission_contract:0,1,2,3",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:retirement_admission_contract:0,1,2,3",
+            "conclusion": "Unsent validation/definite non-admission release without cancel; accepted/unknown retirement without proof remains abandoned occupancy.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_recovery/retired_rounds:fetch,executor,unbounded-fetch,unbounded-executor",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:retired_rounds:fetch,executor,unbounded-fetch,unbounded-executor",
+            "conclusion": "Fetch failure not task budget, executor task retry, late retired success excluded, monotonic rounds, malformed InvalidResult not retried, cancellation blocks admission.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14792,8 +15977,126 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_control_status/detached_status_progress",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:detached_status_progress",
+            "conclusion": "Detached gated I/O drains without blocking query lock or sibling status progress; all futures joined after gate release.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/pushed_task_status:validation",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:pushed_task_status:validation",
+            "conclusion": "64/65 update batch, zero sequence, invalid states/query text and protobuf identity roundtrip.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/pushed_task_status:identity",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:pushed_task_status:identity",
+            "conclusion": "Stale registration, future Attempt, unknown query and running notices do not read/select/release; duplicate terminal is exactly once.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/pushed_task_status:retirement",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:pushed_task_status:retirement",
+            "conclusion": "Fetch failure cancels peer; running does not release, terminal confirmation releases without selecting retired late success.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/pushed_task_status:replacement-errors",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:pushed_task_status:replacement-errors",
+            "conclusion": "Old sender cannot complete replacement Attempt; structured execution code2 preserved in event/history; cancelled classification preserved; contradictory full status raises precise error without release.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/pushed_task_status:backpressure",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:pushed_task_status:backpressure",
+            "conclusion": "4096 distinct inbox keys produce WorkerBusy, detached mailbox rejects notices; checked post/consume and query-index routing.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/sparse_task_events",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:sparse_task_events",
+            "conclusion": "512 running tasks idle without polling, one notice reads one task, flood selects exactly512, per-turn steps<=256.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/event_deadlines:runtime,admission",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:event_deadlines:runtime,admission",
+            "conclusion": "40ms runtime notice absence maps ExecutorLost, capacity absence raises exact admission failure; no status reads or release unknown occupancy.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/event_deadlines:runtime-disabled,admission-disabled",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:event_deadlines:runtime-disabled,admission-disabled",
+            "conclusion": "Zero deadlines survive120ms without spin; running task completes by notice, zero capacity never submits.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_control_status/indexed_status_queries",
+            "location": "modules/query/runtime/master/tests/control_test.cpp:indexed_status_queries",
+            "conclusion": "Duplicate query IDs rejected and mixed batch routes only matching live query; absent identity ignored.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14836,8 +16139,76 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_dispatch_pipeline/dispatch_budget_contract",
+            "location": "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp:dispatch_budget_contract",
+            "conclusion": "Checked count/byte global/query/worker boundaries, last shared owner release, exact fit and overflow diagnostic blockers against DispatchBudget header.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_dispatch_pipeline/placement_wait_diagnostics",
+            "location": "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp:placement_wait_diagnostics",
+            "conclusion": "Full capacity, old protocol, authoritative reserve rejection remain distinct and diagnostics do not reserve; 16-row truncation.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_dispatch_pipeline/dispatch_pipeline_contract",
+            "location": "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp:dispatch_pipeline_contract",
+            "conclusion": "10000 logical workers, 256 tasks, 32 sends, 48 prepared cap; unprepared gated task reserves no slot, peer progresses, 257 sends and no ledger leak; busy diagnostic never waits query lock.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_dispatch_pipeline/cancelled_pipeline_preparation",
+            "location": "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp:cancelled_pipeline_preparation",
+            "conclusion": "Abandon drains blocked producer then forbids reservation/send/selection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_dispatch_pipeline/target_binding_reservation_contract:0,1,2",
+            "location": "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp:target_binding_reservation_contract:0,1,2",
+            "conclusion": "Registry sole slot retained during validation; success, exact capability rejection and cancellation each release only via appropriate confirmation; peer progresses and final reserved/occupied zero.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14880,8 +16251,56 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_dispatch_timing/timing-test-body",
+            "location": "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp:run_timing",
+            "conclusion": "测试体已读：baseline两种worker数各三轮，binding/reply延迟及控制锁暂停分路；各task校验prepare→reserve→bind→encode→reply→running→status→read→confirm→selected时间次序，完成后detach再读取结果字段；Release在query析构前释放held replies。已核对task_set_manager.cpp准备、发送、结果读取确认与selected记录顺序，以及main.cmake:2101注册；正常流程对应，失败时Release先于query析构释放held replies。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_dispatch_timing/channel-cache-test-body",
+            "location": "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp:channel_cache_mock",
+            "conclusion": "测试体已读：100/1000 peers与capacity128的保留/不保留对照，三轮交替顺序；Restore恢复原容量，shared owners持有peer直到变体结束；只统计channel对象重建，不代表实际RPC性能。已核对rpc_pool.cpp:143/203/219：idle LRU容量限制、retained peer提升owned列表，锁内查找和每slot创建序列化符合对照。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_dispatch_timing/scope-and-isolation",
+            "location": "modules/query/runtime/master/tests/control_scenario_groups.hpp:dispatch-timing; modules/query/tests/registration/main.cmake:2101",
+            "conclusion": "组入口只调用dispatch_timing_contract，临时root按进程隔离；channel cache容量由RAII恢复，peer owners在各变体退出释放。场景校验控制层状态和对象复用，SQL/RPC替换为fixture，不可据此声称跨网络或真实worker性能。未执行。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -14924,8 +16343,46 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不覆盖调度正确性全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/query/runtime/master/tests/batch_finalization_probe.cpp": "a880b24b47a3748546df10cb97c90d15d020f17faf726685c9ee9e0988d76b70",
+          "modules/query/runtime/master/tests/busy_admission_contracts.cpp": "c1aeca8cf5b6992924cc78dc6ed47a6aea7a060ca1f108c8580068afd80e3a70",
+          "modules/query/runtime/master/tests/control_test.cpp": "1e565dd2476d8945991bdea51b13b62acc66d2c3e9f1d5ffbfe320972e0ebdda",
+          "modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp": "a853dfcd155bd5f8dc72c517c5e7406b6606fd27b6b6e7589dc985155ed5041a",
+          "modules/query/runtime/master/tests/dispatch_timing_contracts.cpp": "5f01b3805a94610c803e2dcbbad4d6d0f4e47ab8b7432aac834b9936c5f236a0",
+          "modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp": "faef17bfd3735fcc142fb944c43ad4e9ecc60dc1412d8e3271ea6400bbfad356",
+          "modules/query/runtime/master/tests/offer_alignment_contracts.cpp": "85c93929ef990cd06028dc1a589db1d945dd075f964448ea6d7a56cd4c6d76eb",
+          "modules/query/runtime/master/tests/result_prepublication_contracts.cpp": "251dc8b244113904b9b1e1243dcbb5e079dcb4f18292a48a71af88bf4a992ba4",
+          "modules/query/runtime/master/tests/result_progress_probe.cpp": "b5b5b7d7b0600d5c0a1529fc7ba935cb07b2b73a0b443068afc5d06152733351",
+          "modules/query/runtime/master/tests/scheduler_event_contracts.cpp": "cd6c837dcb34a5738c95a87d5de5b26ce22ab1fde41784a5ff7f5eb8955624f0"
+        },
+        "scenarios": [
+          {
+            "id": "master_offer_alignment/identity-alignment",
+            "location": "modules/query/runtime/master/tests/offer_alignment_contracts.cpp:measure_alignment",
+            "conclusion": "1024/8192 workers ×1/8/32 queries，奇数query反序并故意stale registration，跨epoch旋转registration；断言首尾6候选的availability与occupied符合完整身份匹配；生产resource_offers按SharedResourceOffers key映射并max本地occupied。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          },
+          {
+            "id": "master_offer_alignment/sampling-and-cleanup",
+            "location": "modules/query/runtime/master/tests/offer_alignment_contracts.cpp:measure_alignment",
+            "conclusion": "同一epoch每query只进placement一次，6轮独立samples；place_offers始终拒绝，不做RPC/reserve性能结论。30秒deadline后poll暴露捕获异常；正常detach全部contexts，失败由query/owner析构收尾；mutex与共享状态声明早于owner，生命周期覆盖callbacks。注册main.cmake:2089符合分组。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed",
+              "reviewer": "/root/next20_master"
+            }
+          }
+        ],
+        "remaining": [],
+        "static_findings": [],
+        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source."
       }
     },
     {
@@ -24924,10 +26381,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 222,
+    "pending": 202,
     "partial": 0,
-    "static_reviewed": 141,
+    "static_reviewed": 161,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 853
+    "distinct_reviewed_scenarios": 966
   }
 }

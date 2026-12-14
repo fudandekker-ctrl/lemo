@@ -428,20 +428,31 @@ int main() {
         check(typed_scan.table.files.size() == 2 && typed_scan.table.statistics->rows == 4,
               "multiple selected terminal Tasks lost");
         DuckDBExecutor reader((root / "typed-read-spill").string());
-        bool precise = false, nullable = false;
-        reader.query("SELECT CAST(d AS VARCHAR) FROM read_parquet(" + sql_string(typed_scan.table.files[0].string()) + ")",
-            [&](duckdb_data_chunk chunk) {
-                const auto v = duckdb_data_chunk_get_vector(chunk, 0);
-                const auto validity = duckdb_vector_get_validity(v);
-                auto values = static_cast<duckdb_string_t *>(duckdb_vector_get_data(v));
-                for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
-                    if (validity && !duckdb_validity_row_is_valid(validity, row)) { nullable = true; continue; }
-                    precise |= std::string(duckdb_string_t_data(&values[row]), duckdb_string_t_length(values[row])) ==
-                               "12345678901234567890123456789012.123456";
-                }
-                return true;
-            });
-        check(precise && nullable, "DECIMAL precision/NULL changed in persisted Parquet");
+        std::vector<std::string> typed_rows;
+        for (const auto &file : typed_scan.table.files) {
+            reader.query("SELECT CAST(d AS VARCHAR),CAST(event_date AS VARCHAR) FROM read_parquet(" + sql_string(file.string()) + ")",
+                [&](duckdb_data_chunk chunk) {
+                    for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+                        std::string encoded;
+                        for (idx_t col = 0; col < 2; ++col) {
+                            const auto vector = duckdb_data_chunk_get_vector(chunk, col);
+                            const auto validity = duckdb_vector_get_validity(vector);
+                            if (validity && !duckdb_validity_row_is_valid(validity, row)) encoded += "NULL|";
+                            else {
+                                auto values = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector));
+                                encoded += std::string(duckdb_string_t_data(&values[row]), duckdb_string_t_length(values[row])) + "|";
+                            }
+                        }
+                        typed_rows.push_back(std::move(encoded));
+                    }
+                    return true;
+                });
+        }
+        std::sort(typed_rows.begin(), typed_rows.end());
+        const std::vector<std::string> expected_typed_rows{
+            "12345678901234567890123456789012.123456|2026-10-23|",
+            "12345678901234567890123456789012.123456|2026-10-23|", "NULL|NULL|", "NULL|NULL|"};
+        check(typed_rows == expected_typed_rows, "all selected files preserve complete DECIMAL/DATE/NULL duplicate multiset");
         check(InternalTableFormat{}.plan(t2, LocalFileIO{}).table.schema == types, "DECIMAL/DATE schema lost");
         auto text = encode_internal_snapshot(decode_internal_snapshot(LocalFileIO{}.read_metadata(t2.metadata_uri)));
         for (const auto &bad : {text + "trailing", std::string("LEMO_INTERNAL_TABLE 2\n"),
