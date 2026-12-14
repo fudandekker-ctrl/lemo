@@ -517,12 +517,58 @@
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "revisit_condition": "只有出现可核对的原生语义/catalog/owner复位合同或新共享夹具来源变更时才重开；不重复已有静态核查。",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "664aa61a3edda92c661cbf89f03f32e8527d149a",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/array_item_test.cpp": "6e359f67f24e446efbdc7028217462c64620fa686620ce71d74b3142fed6094c"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_array_item/descriptors",
+            "location": "modules/engine/duckdb/tests/array_item_test.cpp::descriptors",
+            "conclusion": "Integral/nonintegral types, traits, identity, source origin and strict policy rewrite.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/array_item_test.cpp": "6e359f67f24e446efbdc7028217462c64620fa686620ce71d74b3142fed6094c"
+              }
+            }
+          },
+          {
+            "id": "catalyst_array_item/arrays",
+            "location": "modules/engine/duckdb/tests/array_item_test.cpp::arrays",
+            "conclusion": "LIST/ARRAY zero-based NULL/OOB/huge indices versus independent SQL; selected duplicate rows and nested lambda capture layout.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/array_item_test.cpp": "6e359f67f24e446efbdc7028217462c64620fa686620ce71d74b3142fed6094c"
+              }
+            }
+          },
+          {
+            "id": "catalyst_array_item/evaluation-boundaries",
+            "location": "modules/engine/duckdb/tests/array_item_test.cpp::evaluation-boundaries",
+            "conclusion": "NULL short-circuit, exact17 volatile evaluations, per-row cast gate, invalid cast/overflow/layout causes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/array_item_test.cpp": "6e359f67f24e446efbdc7028217462c64620fa686620ce71d74b3142fed6094c"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete. Native executor integration uses test-only volatile instrumentation where stated; no build or test execution evidence."
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "包含不同dialect/IEEE/collation的对照或producer销毁后fresh engine恢复；独立原生计算/绑定实例是被测合同，保留原隔离。 未发现可从该入口外提的重复服务部署或固定外部数据准备。",
       "evidence": [
@@ -539,13 +585,103 @@
         "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "933ee8468a2f2908f8ac280754aa052a35fab7dee7f3be0cf6664f3b54df4db1"
+        "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "5dd69e83f1010cf91bbffc71f776bda12cfbb64d2d1003321fe5d8f66df79cf2"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "664aa61a3edda92c661cbf89f03f32e8527d149a",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "5dd69e83f1010cf91bbffc71f776bda12cfbb64d2d1003321fe5d8f66df79cf2"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_array_transform/lexical-captures",
+            "location": "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp::lexical-captures",
+            "conclusion": "Actual RuleExecutor resolves variable shadowing, hidden/repeated/root captures and zero-based INTEGER index.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "5dd69e83f1010cf91bbffc71f776bda12cfbb64d2d1003321fe5d8f66df79cf2"
+              }
+            }
+          },
+          {
+            "id": "catalyst_array_transform/nested-restoration",
+            "location": "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp::nested-restoration",
+            "conclusion": "Nested expression independent engine restore and producer destruction; consuming dialect behavior.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "5dd69e83f1010cf91bbffc71f776bda12cfbb64d2d1003321fe5d8f66df79cf2"
+              }
+            }
+          },
+          {
+            "id": "catalyst_array_transform/rejection-fences",
+            "location": "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp::rejection-fences",
+            "conclusion": "Exact invalid_argument causes for dialect mismatch, dangling/foreign variable and wrong parameter type; compiler reuse.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "5dd69e83f1010cf91bbffc71f776bda12cfbb64d2d1003321fe5d8f66df79cf2"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-ARRAY-TRANSFORM-REJECTION-FENCES",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Exact invalid_argument causes for dialect mismatch, dangling/foreign variable and wrong parameter type; compiler reuse.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_array_transform/types-null",
+            "location": "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp::types-null",
+            "conclusion": "NULL/empty/nested/fixed ARRAY/string UTF8 and NULL element expectations.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "5dd69e83f1010cf91bbffc71f776bda12cfbb64d2d1003321fe5d8f66df79cf2"
+              }
+            }
+          },
+          {
+            "id": "catalyst_array_transform/selected-large-index",
+            "location": "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp::selected-large-index",
+            "conclusion": "Selected empty/NULL/duplicate vectors with complete independent 0..4999 index validation across vector batches.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/catalyst_array_transform_test.cpp": "5dd69e83f1010cf91bbffc71f776bda12cfbb64d2d1003321fe5d8f66df79cf2"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-ARRAY-TRANSFORM-SELECTED-LARGE-INDEX",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Selected empty/NULL/duplicate vectors with complete independent 0..4999 index validation across vector batches.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "Full selected static entry complete. Native executor integration uses test-only volatile instrumentation where stated; no build or test execution evidence."
       }
     },
     {
@@ -13866,17 +14002,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_array_item and subsequent pending entries by actual selected cases.",
+      "Continue catalyst_assert_not_null and subsequent pending entries by actual selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 338,
+    "pending": 336,
     "partial": 0,
-    "static_reviewed": 25,
+    "static_reviewed": 27,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 154
+    "distinct_reviewed_scenarios": 162
   }
 }

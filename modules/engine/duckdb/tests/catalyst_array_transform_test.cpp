@@ -19,7 +19,7 @@ using Access=lemo::execution::PlanningOwnerAccess;
 using lemo::test::planning_node;
 using lemo::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected lambda compilation rejection"); }
+template<class F> void rejects(F f,const std::string &reason) { try { f(); } catch (const std::invalid_argument &error) { if(std::string(error.what())==reason)return; throw; } throw std::runtime_error("expected lambda compilation rejection: "+reason); }
 auto variable(const char *name) { return planning_node<UnresolvedNamedLambdaVariable>(std::vector<std::string>{name}); }
 auto lambda(Expression::Ptr body, const std::vector<const char *> &names) {
     LambdaFunction::Arguments args;
@@ -121,14 +121,14 @@ void run() {
     auto description = resolve(planning_node<ArrayTransform>(values, lambda(variable("i"), {"x", "i"})), attrs);
     auto spark_index = spark_compiler.compile(description);
     equal(execute(recovered, *spark_index, input)[0], expected_indexes, "source index remains zero based under SPARK native dialect");
-    rejects([&] { lemo::restore_native_expression(recovered, snapshot); });
+    rejects([&] { lemo::restore_native_expression(recovered, snapshot); },"native semantic expression dialect mismatch");
     auto dangling = planning_node<NamedLambdaVariable>("dangling", d::LogicalType::INTEGER, true);
-    rejects([&] { compiler.compile(dangling); });
+    rejects([&] { compiler.compile(dangling); },"lambda variable outside lexical scope");
     auto foreign_id = dangling->expr_id(); foreign_id.process_id[0] ^= 1;
     auto foreign = planning_node<NamedLambdaVariable>("dangling", d::LogicalType::INTEGER, true, foreign_id);
-    rejects([&] { compiler.compile(planning_node<ArrayTransform>(values, planning_node<LambdaFunction>(foreign, LambdaFunction::Arguments{dangling}))); });
+    rejects([&] { compiler.compile(planning_node<ArrayTransform>(values, planning_node<LambdaFunction>(foreign, LambdaFunction::Arguments{dangling}))); },"lambda variable outside lexical scope");
     auto incorrect = planning_node<NamedLambdaVariable>("wrong", d::LogicalType::BIGINT, true);
-    rejects([&] { compiler.compile(planning_node<ArrayTransform>(values, planning_node<LambdaFunction>(incorrect, LambdaFunction::Arguments{incorrect}))); });
+    rejects([&] { compiler.compile(planning_node<ArrayTransform>(values, planning_node<LambdaFunction>(incorrect, LambdaFunction::Arguments{incorrect}))); },"lambda parameter type differs from native input layout");
     auto fixed = planning_node<Literal>(d::Value::ARRAY(d::LogicalType::INTEGER, {d::Value(4), d::Value(d::LogicalType::INTEGER), d::Value(6)}));
     auto fixed_plan = compile(planning_node<ArrayTransform>(fixed, lambda(variable("x"), {"x"})));
     equal(execute(connection, *fixed_plan, input)[0], list({d::Value(4), d::Value(d::LogicalType::INTEGER), d::Value(6)}), "fixed ARRAY becomes native LIST without losing NULL elements");
@@ -147,6 +147,9 @@ void run() {
     check(selected_indexes[3].IsNull(), "selected NULL list");
     const auto &children = d::ListValue::GetChildren(selected_indexes[1]);
     check(children.size() == 5000 && children.front().GetValue<int32_t>() == 0 && children.back().GetValue<int32_t>() == 4999, "index crosses engine vector batches");
+    for(size_t i=0;i<children.size();++i)
+        check(!children[i].IsNull() && children[i].GetValue<int32_t>()==static_cast<int32_t>(i),
+              "index transform changed an interior element across vector batches");
     equal(selected_indexes[1], selected_indexes[2], "duplicate selection retains independent list results");
     // Scope state is per compile: rejected siblings cannot leak captures.
     equal(execute(connection, *compiler.compile(description), input)[1], selected_indexes[1], "compiler remains reusable after lexical failure");
