@@ -10513,7 +10513,7 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -10521,8 +10521,99 @@
       "admission_sha256": null,
       "review_scope": "环境准备与生命周期；不声明运行验收",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "partial",
+        "method": "static_only_no_build_or_tests",
+        "baseline": "1d562e892d4c919d5c7e3982f81d0c4b6571540e",
+        "source_sha256": {
+          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+        },
+        "scenarios": [
+          {
+            "id": "worker_input_budget/cancellation-events",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::cancellation-events",
+            "conclusion": "组合取消源、早通知、撤销订阅、callback drain及空闲staging取消与配额复用。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+            }
+          },
+          {
+            "id": "worker_input_budget/staging-diagnostics",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::staging-diagnostics",
+            "conclusion": "立即准入无等待日志；阻塞/取消/成功日志含预算及Attempt上下文，退出取消guard。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+            }
+          },
+          {
+            "id": "worker_input_budget/multi-fetch-default",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::multi-fetch-default",
+            "conclusion": "2/4/8请求×文件/内存；真实服务并行lane、完整payload、取消/回调异常与quota回收；不计成本分支。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+            }
+          },
+          {
+            "id": "worker_input_budget/memory-store",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::memory-store",
+            "conclusion": "内存配额、随机读取、越界拒绝具体原因、注册与reader独立所有权释放。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-MEMORY-STORE-REJECTION",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "内存配额、随机读取、越界拒绝具体原因、注册与reader独立所有权释放。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "worker_input_budget/task-staging-window",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::task-staging-window",
+            "conclusion": "完整驻留/窗口fallback、磁盘不足原因、并发原子准入、取消及配额复用。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+            }
+          },
+          {
+            "id": "worker_input_budget/local-artifact-integrity",
+            "location": "modules/cluster/worker/tests/input_budget_test.cpp::local-artifact-integrity",
+            "conclusion": "本地segment/多segment、hardlink、mtime恢复/内容篡改/取消校验及reader释放；两处拒绝收紧原因。",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a"
+            },
+            "findings": [
+              {
+                "id": "IT-INPUT-LOCAL-ARTIFACT-INTEGRITY-REJECTION",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "本地segment/多segment、hardlink、mtime恢复/内容篡改/取消校验及reader释放；两处拒绝收紧原因。",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          }
+        ],
+        "remaining": "默认选择的ArtifactLifecycle、AdmissionFairness以及BudgetAdmissionStagingAndCleanup中prefetch开始至结尾仍待核查；不把共用cpp其他专属入口计入覆盖。"
       }
     },
     {
@@ -10651,7 +10742,7 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -10663,7 +10754,7 @@
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
           "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "7426b7aff1af3317ccb5a877ada5aae50020961a288b9e41ff12d489d884faf0",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
           "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
@@ -10682,7 +10773,8 @@
             }
           }
         ],
-        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。"
+        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。",
+        "source_change_note": "本批仅修改默认BudgetAdmissionStagingAndCleanup内异常断言；专属过滤入口与已审场景不变。"
       }
     },
     {
@@ -11159,7 +11251,7 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -11171,7 +11263,7 @@
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
           "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "7426b7aff1af3317ccb5a877ada5aae50020961a288b9e41ff12d489d884faf0",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
           "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
@@ -11272,7 +11364,8 @@
             ]
           }
         ],
-        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。"
+        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。",
+        "source_change_note": "本批仅修改默认BudgetAdmissionStagingAndCleanup内异常断言；专属过滤入口与已审场景不变。"
       }
     },
     {
@@ -11460,7 +11553,7 @@
       ],
       "source_sha256": {
         "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-        "modules/cluster/worker/tests/input_budget_test.cpp": "e809e9ed2516fd177417f4ae21c562f1672b1bbd64a89bf857d7f1c260b443ea",
+        "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
         "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
         "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "57f10e8601009f80dd06d9c6dc2fed184994d31d1518aea9b2af7a7623002870",
         "modules/cluster/worker/tests/task_runtime_contracts.cpp": "d13b4123a876ad10f8563a7abb3c84828acc3fca1b4a944d4e29f778dd9d6d95"
@@ -11472,7 +11565,7 @@
         "baseline": "283e8a7d01bb7e9d2d72c70f564c38feb928cc56",
         "source_sha256": {
           "modules/cluster/worker/tests/artifact_lifecycle_contracts.cpp": "bb86628a4440e331f1e3a3aeb0d0ea82dcc0f7d343ed362626b47b4b982ffecc",
-          "modules/cluster/worker/tests/input_budget_test.cpp": "7426b7aff1af3317ccb5a877ada5aae50020961a288b9e41ff12d489d884faf0",
+          "modules/cluster/worker/tests/input_budget_test.cpp": "65b8f33e8b67155211f8ccf9ec1883420c4de42eb32756cae22a6292b54e220a",
           "modules/cluster/worker/tests/multi_fetch_contracts.cpp": "62148daed28e3ac43888e958d01219728fb33d51d705dca3ff8e8dcc95af0162",
           "modules/cluster/worker/tests/resource_configuration_contracts.cpp": "0057c5d3405d476ac1ca10d4ad600ada4c56b851a3e858fd7fef008b6626f715",
           "modules/cluster/worker/tests/task_runtime_contracts.cpp": "b2fed7246d621c3cf1acf89ae6c138046f42f0eb7e34aa4dd1b0d6be3e0a128a"
@@ -11557,7 +11650,8 @@
             }
           }
         ],
-        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。"
+        "remaining": "静态范围已覆盖本入口完整过滤选择及SetUp/TearDown；未编译、未运行。BusyArtifacts为受控服务，结论限生产Reader交接与重试；不外推真实Worker Busy策略或成本收益。共享文件中其他入口不计入覆盖。",
+        "source_change_note": "本批仅修改默认BudgetAdmissionStagingAndCleanup内异常断言；专属过滤入口与已审场景不变。"
       }
     },
     {
@@ -12692,10 +12786,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 347,
-    "partial": 0,
+    "pending": 346,
+    "partial": 1,
     "static_reviewed": 16,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 77
+    "distinct_reviewed_scenarios": 83
   }
 }

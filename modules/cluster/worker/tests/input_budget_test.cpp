@@ -195,7 +195,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
             const auto path=inputs->location(0);auto fs=shuffle_input_file_system(store);
             auto handle=fs->OpenFile(path,duckdb::FileFlags::FILE_FLAGS_READ);
             char tail[3];handle->Read(tail,3,3);require(std::string(tail,3)=="def","memory random read changed bytes");
-            bool rejected=false;try {handle->Read(tail,3,5);}catch(const std::exception &){rejected=true;}
+            bool rejected=false;try {handle->Read(tail,3,5);}catch(const std::runtime_error &error){rejected=std::string(error.what())=="Shuffle input read outside selected block";}
             require(rejected,"memory read crossed block boundary");
             block.reset();inputs.reset();require(!fs->FileExists(path) && store->used()==6,"routing or readers lost memory ownership");
             handle.reset();require(store->used()==0 && bool(store->allocate(8)),"last reader did not return memory quota");
@@ -301,7 +301,7 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
             {std::ofstream changed(file);changed<<"xxBADyy";}
             fs::last_write_time(file,modified);
             bool forged_rejected=false;
-            try {server.acquire_local_artifact("forged",3);}catch(const std::exception &){forged_rejected=true;}
+            try {server.acquire_local_artifact("forged",3);}catch(const std::runtime_error &error){forged_rejected=std::string(error.what())=="network protocol: immutable local artifact changed after publication";}
             require(forged_rejected,"restored mtime bypassed checksum validation");
             require(server.erase_artifacts("forged"),"failed restored-mtime read leaked its reader");
 
@@ -359,8 +359,9 @@ TEST_F(WorkerInputBudget, BudgetAdmissionStagingAndCleanup) {
             require(server.erase_artifacts("borrow-cancelled"),"cancelled Shuffle borrow leaked its reader");
             server.publish_segments({{"changed",file,2,3,{},std::string(64,'a')}});
             {std::ofstream changed(file);changed<<"xxBADyy";}
-            bool rejected=false;try {server.acquire_local_artifact("changed",3);}catch(const std::exception &){rejected=true;}
+            bool rejected=false;try {server.acquire_local_artifact("changed",3);}catch(const std::runtime_error &error){rejected=std::string(error.what())=="network protocol: immutable local artifact changed after publication";}
             require(rejected,"modified local artifact reused its old checksum receipt");
+            require(server.erase_artifacts("changed"),"modified artifact rejection leaked its reader");
         }
 
         {
