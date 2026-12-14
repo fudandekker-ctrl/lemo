@@ -363,11 +363,17 @@ def googletest_cases(path):
                       else 'failed' if failures else 'skipped'
                       if case.find('skipped') is not None or case.get('result') == 'skipped'
                       else 'passed')
-            results.append({
+            result = {
                 'name': case.attrib['classname'] + '.' + case.attrib['name'],
                 'status': status,
                 'detail': '\n'.join(failure.text or failure.get('message', '') for failure in failures),
-            })
+            }
+            if case.get('time') is not None:
+                try:
+                    result['seconds'] = float(case.get('time'))
+                except ValueError:
+                    pass
+            results.append(result)
         return results
     except (ET.ParseError, KeyError):
         return []

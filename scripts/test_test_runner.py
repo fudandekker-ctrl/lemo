@@ -1945,9 +1945,76 @@ class Contracts(unittest.TestCase):
             html = render(report, output)
             self.assertIn('EliminateLimits.Combinations · 失败', html)
             self.assertIn('expected bound &lt; 10', html)
-            self.assertIn('<td>UT</td><td>2</td><td>1</td><td>3</td><td>1</td><td>1</td><td>0</td><td>1</td>', html)
+            self.assertIn('<td rowspan="4">UT</td><td>成功</td><td>0</td><td>1</td>', html)
+            self.assertIn('<td>失败</td><td>1</td><td>1</td>', html)
+            self.assertIn('<td>未执行</td><td>1</td><td>1</td>', html)
             path.write_text('<truncated')
             self.assertEqual(runner.googletest_cases(path), [])
+
+    def test_report_shows_entry_times_and_failure_table_before_layer_details(self):
+        from html_test_report import render
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            xml = output / 'cases.xml'
+            xml.write_text('<testsuites><testsuite>'
+                '<testcase classname="Suite" name="broken" time="1.234">'
+                '<failure message="bad &lt;value&gt;"/></testcase>'
+                '<testcase classname="Suite" name="missing" time="invalid"/>'
+                '<testcase classname="Suite" name="zero" time="0"/>'
+                '</testsuite></testsuites>')
+            cases = runner.googletest_cases(xml)
+            self.assertEqual(cases[0]['seconds'], 1.234)
+            self.assertNotIn('seconds', cases[1])
+            self.assertEqual(cases[2]['seconds'], 0)
+            report = {'status': 'test-failure', 'suite': 'it', 'commands': [],
+                'selection': {'main': ['broken', 'pending', 'entry_only']},
+                'layers': dict.fromkeys(['broken', 'pending', 'entry_only'], 'it'),
+                'results': [{'namespace': 'main', 'name': 'broken', 'status': 'failed',
+                    'seconds': 5.5, 'case_results': cases, 'case_log': str(xml)},
+                    {'namespace': 'main', 'name': 'entry_only', 'status': 'failed', 'seconds': 2.5}]}
+            html = render(report, output)
+            self.assertNotIn('已采集用例', html)
+            self.assertNotIn('未采集用例的入口', html)
+            self.assertNotIn('无用例明细的入口', html)
+            self.assertIn('8.000 秒（2/3 入口有记录）', html)
+            self.assertIn('执行耗时 5.500 秒', html)
+            self.assertIn('Suite.missing · 通过 · —', html)
+            self.assertIn('Suite.zero · 通过 · 0.000 秒', html)
+            failure_table = html.split('<h2>失败用例</h2>')[1].split('<section>')[0]
+            self.assertIn('<td>Suite.broken</td><td>1.234 秒</td>', failure_table)
+            self.assertIn('bad &lt;value&gt;', failure_table)
+            self.assertIn('href="cases.xml"', failure_table)
+            self.assertIn('entry_only', failure_table)
+            self.assertIn('pending（未执行，缺少用例明细）', failure_table)
+            self.assertIn('未列出的用例', failure_table)
+            summary_table = html.split('<h2>结果汇总</h2>')[1].split('</table>')[0]
+            self.assertIn('<td>失败</td><td>2</td><td>1</td>', summary_table)
+            self.assertIn('<td>跳过</td><td>0</td><td>0</td>', summary_table)
+            self.assertIn('<td>未执行</td><td>1</td><td>0</td>', summary_table)
+            self.assertEqual(summary_table.count('<tr>'), 5)
+            self.assertNotIn('<td>Suite.missing</td>', failure_table)
+            self.assertLess(html.index('<h2>失败用例</h2>'), html.index('<section>'))
+            self.assertLess(html.index('<h2>结果汇总</h2>'), html.index('<h2>失败用例</h2>'))
+            self.assertLess(html.index('未列出的用例'), html.index('<h2>所有明细</h2>'))
+            report['results'] = []
+            html = render(report, output)
+            self.assertIn('没有已记录的失败用例', html)
+            self.assertIn('<td rowspan="4">—</td>', html)
+
+    def test_failure_table_collapses_long_errors_without_losing_full_diagnostics(self):
+        from html_test_report import render
+        with tempfile.TemporaryDirectory() as tmp:
+            detail = 'first <failure>\n' + 'diagnostic ' * 40 + 'LAST_LINE'
+            report = {'status': 'test-failure', 'suite': 'it', 'commands': [],
+                'selection': {'main': ['broken']}, 'layers': {'broken': 'it'},
+                'results': [{'namespace': 'main', 'name': 'broken', 'status': 'failed',
+                    'case_results': [{'name': 'Suite.broken', 'status': 'failed', 'detail': detail}]}]}
+            html = render(report, Path(tmp))
+            table = html.split('<h2>失败用例</h2>')[1].split('</table>')[0]
+            self.assertIn('first &lt;failure&gt;', table)
+            self.assertIn('…</div><details><summary>展开错误详情</summary>', table)
+            self.assertIn('LAST_LINE</pre></details>', table)
+            self.assertNotIn('<details open', table)
 
 
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ctest') and shutil.which('ninja'), 'CMake/CTest/Ninja required')
