@@ -93,6 +93,19 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝/零行写入白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+<a id="local-ut-defaults"></a>
+### 本机 UT 执行约定
+
+当前开发机（macOS、10 个逻辑 CPU、16 GiB 内存）的日常 UT 默认显式使用测试并发 2、构建并发 2：
+
+```sh
+python3 scripts/run_tests.py --suite ut --jobs 2 --build-jobs 2
+```
+
+精确选择 UT 时沿用这两个并发参数。用户显式指定时可以覆盖；其他机器、远端和 nightly 不继承本机约定。此约定不修改 runner 无参数时按资源计算的默认策略，也不提供 CPU／内存硬限额；资源紧张时应降低并发。
+
+该组合已完成一次全量 UT 验证。并发 4 的完整运行曾使 `catalyst_query_ingress` 达到原有 30 秒上限，并发 2 时该项用时 23.21 秒；这些观察仅支持本机的保守执行选择，不证明最优并发或稳定性能收益。不调整测试超时、数据规模、资源权重或故障强度来适配此约定。
+
 <a id="aqe-it-shared-fixture"></a>
 ### IT 共享夹具
 

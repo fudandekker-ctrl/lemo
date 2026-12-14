@@ -36,6 +36,8 @@ nightly、单轮对照及 trace 的远端资源模式按专项的[共享与独�
 
 ## 执行、失败和交付
 
+本机执行 UT 时，先查 runner guide 的[本机 UT 执行约定](../../docs/testing/runner.md#local-ut-defaults)，按适用机器采用其中的默认参数；具体数值只在该文档维护，不将本机约定用于其他机器、远端或 nightly。
+
 启动前说明行为、场景与已有证据，按行为选择集合（`--list` 为可选预览），再按 owner 执行所属阶段，内部完成必要检查。日常 C++/PG 构建使用 `prepare_dev.py`；不自行拼装 bootstrap/CMake/CTest/pip。仅文档改动按 [lemo-documentation](../lemo-documentation/SKILL.md#检查与交付)执行文档 runner 检查及内容、链接和 diff 核对。
 
 保留资源预算、串行限制、超时、数据量和故障条件。等待已启动任务终态并及时同步状态。区分准备/来源校验失败、测试夹具失败和产品断言失败；来源预检未通过不能报告产品失败或产品通过。按新增变化与未解决问题决定复验，不靠缩小负载或放宽断言换取通过。
