@@ -206,6 +206,8 @@ lemo_label_tests(ut
   spark_plan_subqueries
   spark_plan_dynamic_pruning_filters
   spark_projected_properties
+  native_region_clone_trace
+  native_rdd_layout_reuse
   spark_aggregate_exec
   spark_agg_utils
   spark_validate_requirements
@@ -1097,6 +1099,8 @@ lemo_label_tests(plan
   spark_plan_subqueries
   spark_plan_dynamic_pruning_filters
   spark_projected_properties
+  native_region_clone_trace
+  native_rdd_layout_reuse
   spark_aggregate_exec
   spark_agg_utils
   spark_native_aggregate

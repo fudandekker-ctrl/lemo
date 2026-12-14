@@ -1,3 +1,4 @@
+#include "lemo/spark_task/native_rdd_layout_reuse.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
@@ -1535,6 +1536,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto state=access.borrow(construction);
                 auto rdd=[&] {
                     StartupTrace timing("master", "spark_read.to_rdd");
+                    NativeRDDLayoutReuseScope layout_reuse;
                     if (const auto controller=state->controller()) {
                         auto active=state->session()->activate_query();
                         const auto candidate=controller->provisional_result_plan();

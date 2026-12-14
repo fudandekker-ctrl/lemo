@@ -35,6 +35,8 @@
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <numeric>
 #include <climits>
+#include <array>
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
@@ -52,15 +54,68 @@ execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec> nati
 // Native RDD snapshots clone ordinary PP nodes, but an observation retains the
 // actual source node that owns its registered accumulator. A deep TreeNode
 // clone would silently create a second lazy collector under a Project/Join.
-execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr node) {
-    if (execution::CurrentAccess::get().cast<const execution::CollectMetricsExec>(node)) return node;
-    if (execution::CurrentAccess::get().cast<const execution::adaptive::AQEShuffleReadExec>(node) ||
-        execution::CurrentAccess::get().cast<const execution::adaptive::QueryStageExec>(node)) return node;
+namespace {
+struct RegionCloneTrace {
+    uint64_t copied = 0, retained = 0;
+    std::array<int32_t, 256> source_ids{};
+    size_t recorded = 0;
+    bool truncated = false;
+    void visit(const execution::SparkPlan &node) {
+        if (recorded < source_ids.size()) source_ids[recorded++] = node.id();
+        else truncated = true;
+    }
+};
+template<bool Trace>
+execution::SparkPlan::Ptr clone_native_region_impl(execution::SparkPlan::Ptr node, RegionCloneTrace *trace) {
+    if constexpr (Trace) trace->visit(*node);
+    const bool retained = bool(execution::CurrentAccess::get().cast<const execution::CollectMetricsExec>(node)) ||
+        bool(execution::CurrentAccess::get().cast<const execution::adaptive::AQEShuffleReadExec>(node)) ||
+        bool(execution::CurrentAccess::get().cast<const execution::adaptive::QueryStageExec>(node));
+    if (retained) {
+        if constexpr (Trace) ++trace->retained;
+        return node;
+    }
     if (const auto generated = execution::CurrentAccess::get().cast<const execution::GenerateExec>(node);
-            generated && generated->native_output_rows_metric()) return node;
+            generated && generated->native_output_rows_metric()) {
+        if constexpr (Trace) ++trace->retained;
+        return node;
+    }
     execution::SparkPlan::Children children;
-    for (auto child : node->children()) children.push_back(clone_native_region(child));
-    return node->make_copy(std::move(children));
+    for (auto child : node->children()) children.push_back(clone_native_region_impl<Trace>(child, trace));
+    auto result = node->make_copy(std::move(children));
+    if constexpr (Trace) ++trace->copied;
+    return result;
+}
+} // namespace
+execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr node) {
+    if (!lemo_query_trace_enabled()) return clone_native_region_impl<false>(std::move(node), nullptr);
+    RegionCloneTrace trace;
+    const auto begin = std::chrono::steady_clock::now();
+    const auto unix_begin = std::chrono::system_clock::now();
+    const auto emit = [&](bool completed) noexcept {
+        const auto end = std::chrono::steady_clock::now();
+        log_planning_decision("native_region", "native_region_clone", [&](LogRecord &record) {
+            std::string source_ids;
+            for (size_t i = 0; i < trace.recorded; ++i) {
+                if (i) source_ids += ',';
+                source_ids += std::to_string(trace.source_ids[i]);
+            }
+            if (trace.recorded) record.field("root_plan_id", uint64_t(trace.source_ids[0]));
+            record.field("copy_calls", trace.copied).field("retained_boundaries", trace.retained)
+                .field("source_plan_ids", source_ids).field("ids_truncated", uint64_t(trace.truncated))
+                .field("completed", uint64_t(completed))
+                .field("begin_unix_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(unix_begin.time_since_epoch()).count()))
+                .field("duration_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count()));
+        });
+    };
+    try {
+        auto result = clone_native_region_impl<true>(std::move(node), &trace);
+        emit(true);
+        return result;
+    } catch (...) {
+        emit(false);
+        throw;
+    }
 }
 namespace {
 bool same_attributes(const execution::SparkPlan::Attributes &, const execution::SparkPlan::Attributes &);
