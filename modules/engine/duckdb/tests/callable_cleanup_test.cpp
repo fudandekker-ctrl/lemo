@@ -20,7 +20,7 @@ namespace d=duckdb;
 using lemo::test::planning_node;
 using lemo::test::planning_cast;
 void check(bool b,const char*s){if(!b)throw std::runtime_error(s);}
-template<class F>void rejects(F f){try{f();}catch(const std::exception&){return;}throw std::runtime_error("expected callable contract rejection");}
+template<class F>void rejects(F f,const std::string &reason){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(reason)!=std::string::npos)return;throw;}throw std::runtime_error("expected callable contract rejection: "+reason);}
 void run(){
     NativeCallablePtr func;
     {d::DuckDB original(nullptr);d::Connection c(original);func=lemo::bind_native_callable(c,"main","abs",AnnotatedType(d::LogicalType::INTEGER));}
@@ -33,7 +33,7 @@ void run(){
     check(output.GetValue(0).GetValue<int>()==7&&output.GetValue(1).IsNull()&&output.GetValue(2).GetValue<int>()==9,"native callable survives original engine destruction and executes in a new instance");
     auto another=lemo::bind_native_callable(connection,"main","abs",AnnotatedType(d::LogicalType::INTEGER));
     check(!func->equals(*another)&&func->identity()!=another->identity()&&func->equals(*func),"separate callable definitions retain distinct call-site identity");
-    rejects([&]{lemo::bind_native_callable(connection,"main","__missing_callable",AnnotatedType(d::LogicalType::INTEGER));});
+    rejects([&]{lemo::bind_native_callable(connection,"main","__missing_callable",AnnotatedType(d::LogicalType::INTEGER));},"__missing_callable");
     auto a=planning_node<AttributeReference>("a",d::LogicalType::INTEGER);
     auto b=planning_node<AttributeReference>("b",d::LogicalType::INTEGER);
     auto leaf=planning_node<LocalRelation>(LogicalPlan::Attributes{a,b});
@@ -49,7 +49,7 @@ void run(){
     check(!append->fast_equals(*other),"same native function name is not callable identity");
     auto rewritten=planning_cast<const AppendColumns>(append->map_expressions([&](const Expression::Ptr&e)->Expression::Ptr{return e==outer?inner:e;}));
     check(rewritten->func()==func&&rewritten->argument_schema().fields==append->argument_schema().fields&&rewritten->deserializer()==inner,"expression rewrite preserves opaque callable, class and schema");
-    rejects([&]{append->map_expressions([](const Expression::Ptr&){return planning_node<Literal>(d::Value(1));});});
+    rejects([&]{append->map_expressions([](const Expression::Ptr&){return planning_node<Literal>(d::Value(1));});},"AppendColumns serializer requires NamedExpression");
     check(append->tree_pattern_bits().contains_pattern(TreePattern::APPEND_COLUMNS)&&append->deterministic(),"actual AppendColumns type and native deterministic metadata");
     auto volatile_func=lemo::bind_native_callable(connection,"main","setseed",AnnotatedType(d::LogicalType::DOUBLE));
     auto volatile_append=planning_node<AppendColumns>(volatile_func,d::LogicalType::DOUBLE,leaf->schema(),outer,AppendColumns::Serializer{},leaf);

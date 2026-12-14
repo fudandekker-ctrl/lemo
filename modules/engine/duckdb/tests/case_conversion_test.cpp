@@ -241,7 +241,14 @@ void definition_boundaries(Fixture &f){
         Fixture producer;frozen=bound_case(producer,true,a);
     }
     Fixture consumer;auto fresh=bound_case(consumer,true,a);check(frozen->fast_equals(*fresh),"private case definitions have stable structural identity across instances");
-    check(execute_branch(consumer,project(frozen,leaf),leaf,Rows{{d::Value("Straße")},{d::Value(d::LogicalType::VARCHAR)}})==execute_branch(consumer,project(fresh,leaf),leaf,Rows{{d::Value("Straße")},{d::Value(d::LogicalType::VARCHAR)}}),"frozen native case definition executes after producer destruction");
+    auto restored_reference=consumer.connection.Query("SELECT upper(v) FROM (VALUES ('Straße'::VARCHAR),(NULL::VARCHAR)) t(v)");
+    restored_reference->Complete();if(restored_reference->HasError())restored_reference->ThrowError();
+    std::vector<std::string> expected;
+    for(size_t i=0;i<restored_reference->RowCount();++i)expected.push_back(restored_reference->Collection().GetValue(0,i).ToString());
+    const Rows restore_rows{{d::Value("Straße")},{d::Value(d::LogicalType::VARCHAR)}};
+    check(execute_branch(consumer,project(frozen,leaf),leaf,restore_rows)==expected &&
+          execute_branch(consumer,project(fresh,leaf),leaf,restore_rows)==expected,
+          "frozen native case definition differs from independent SQL after producer destruction");
     // Only this isolated user catalog is changed; the intrinsic binder remains system-qualified.
     consumer.connection.context->RunFunctionInTransaction([&]{
         auto replacement=d::LowerFun::GetFunction();replacement.SetName("upper");d::CreateScalarFunctionInfo info(std::move(replacement));info.SetSchema(d::Identifier("main"));info.internal=false;

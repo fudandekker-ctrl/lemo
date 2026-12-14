@@ -1275,7 +1275,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "already_shared",
       "reason": "main/run内已将所需原生绑定、规划和计算矩阵放在一个受管工作流；未发现重复的外部服务部署或相同固定文件准备，保留原局部engine/owner合同，不跨异构算子程序重组计算环境。",
       "evidence": [
@@ -1292,17 +1292,98 @@
         "modules/engine/duckdb/tests/callable_cleanup_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "3d921405071fb17eaa6b401f004299dbff1b2f89fba48de8f0621830bf777b29"
+        "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "11615910097ad30098d4b80e42b05bc9ab933411390034572797f70ed414cb3b"
       },
       "admission_sha256": null,
       "review_scope": "环境准备、资源作用域与main/GoogleTest选择；非所有SQL断言正确性审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "01965bae000e97df24a6cd929126a28433033f00",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "11615910097ad30098d4b80e42b05bc9ab933411390034572797f70ed414cb3b"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_callable_cleanup/callable-lifetime",
+            "location": "modules/engine/duckdb/tests/callable_cleanup_test.cpp::callable-lifetime",
+            "conclusion": "Original engine destroyed, restored abs complete fixed values/NULL, distinct callsite identity and specific missing-function rejection.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "11615910097ad30098d4b80e42b05bc9ab933411390034572797f70ed414cb3b"
+              }
+            }
+          },
+          {
+            "id": "catalyst_callable_cleanup/append-contracts",
+            "location": "modules/engine/duckdb/tests/callable_cleanup_test.cpp::append-contracts",
+            "conclusion": "Opaque callable identity, schema/output/reference/volatility and serializer rewrite rejection reason.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "11615910097ad30098d4b80e42b05bc9ab933411390034572797f70ed414cb3b"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CATALYST_CALLABLE_CLEANUP-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Opaque callable identity, schema/output/reference/volatility and serializer rewrite rejection reason.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_callable_cleanup/cleanup-protected",
+            "location": "modules/engine/duckdb/tests/callable_cleanup_test.cpp::cleanup-protected",
+            "conclusion": "AppendColumns/ObjectProducer/ObjectConsumer preserve local encoder fields while cleaning children.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "11615910097ad30098d4b80e42b05bc9ab933411390034572797f70ed414cb3b"
+              }
+            }
+          },
+          {
+            "id": "catalyst_callable_cleanup/cleanup-relational",
+            "location": "modules/engine/duckdb/tests/callable_cleanup_test.cpp::cleanup-relational",
+            "conclusion": "Project/Aggregate/Window/Metrics/Unpivot/Filter/MultiAlias source-specific alias handling and metadata.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "11615910097ad30098d4b80e42b05bc9ab933411390034572797f70ed414cb3b"
+              }
+            }
+          },
+          {
+            "id": "catalyst_callable_cleanup/runtime-struct",
+            "location": "modules/engine/duckdb/tests/callable_cleanup_test.cpp::runtime-struct",
+            "conclusion": "CreateNamedStruct field metadata/schema retained, analyzed subtree skipped and duplicate logical names native tuple invariant.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/callable_cleanup_test.cpp": "11615910097ad30098d4b80e42b05bc9ab933411390034572797f70ed414cb3b"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; native inputs are local fixtures. Unicode scalar matrix inspected, not executed. No build/tests or distributed evidence."
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "independent",
       "reason": "包含自定义cast/function/catalog变更及原生描述恢复检查；实例中的注册状态属于被测语义环境，保留独立，避免污染其他入口。 未发现可从该入口外提的重复服务部署或固定外部数据准备。",
       "evidence": [
@@ -1320,13 +1401,107 @@
         "modules/engine/duckdb/tests/case_conversion_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/case_conversion_test.cpp": "59651fa335d03e2d9373059a5fa96991d386a8d670c76cef176f37a3bf66eec3"
+        "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
       },
       "admission_sha256": null,
       "review_scope": "已对照main/默认GoogleTest集合与状态/生命周期相关函数；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "01965bae000e97df24a6cd929126a28433033f00",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_case_conversion/unicode-probe",
+            "location": "modules/engine/duckdb/tests/case_conversion_test.cpp::unicode-probe",
+            "conclusion": "Controlled full Task nested/single native case paths distinguish cross-case non-equivalence and same-case idempotence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
+              }
+            }
+          },
+          {
+            "id": "catalyst_case_conversion/all-unicode-probe",
+            "location": "modules/engine/duckdb/tests/case_conversion_test.cpp::all-unicode-probe",
+            "conclusion": "Every valid scalar codepoint, surrogate slots mapped to space; same-case counterexample query must be empty. Inspected only, not run.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
+              }
+            }
+          },
+          {
+            "id": "catalyst_case_conversion/source-shapes",
+            "location": "modules/engine/duckdb/tests/case_conversion_test.cpp::source-shapes",
+            "conclusion": "Same-case and proven ASCII/NULL cross-case rewrite shape, Unicode conservatism, origin/signature and missing qualification errors.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
+              }
+            }
+          },
+          {
+            "id": "catalyst_case_conversion/native-rewrites",
+            "location": "modules/engine/duckdb/tests/case_conversion_test.cpp::native-rewrites",
+            "conclusion": "Unicode/collation/NULL/duplicates/empty complete Tasks compare original/optimized and actual rewrite occurrence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
+              }
+            }
+          },
+          {
+            "id": "catalyst_case_conversion/definition-boundaries",
+            "location": "modules/engine/duckdb/tests/case_conversion_test.cpp::definition-boundaries",
+            "conclusion": "Lookalike rejection, producer destruction with independent SQL expected for frozen/fresh, intrinsic binder unaffected by user shadow and dialect refusal.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-CATALYST_CASE_CONVERSION-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Lookalike rejection, producer destruction with independent SQL expected for frozen/fresh, intrinsic binder unaffected by user shadow and dialect refusal.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_case_conversion/native-literals",
+            "location": "modules/engine/duckdb/tests/case_conversion_test.cpp::native-literals",
+            "conclusion": "Four source branches over ASCII/Unicode/NULL with shape proof and original/optimized Task results.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/case_conversion_test.cpp": "f27231f1b42864b4dfff319d5db063f533b1005a30a17a31fee62df4b1804afd"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete; native inputs are local fixtures. Unicode scalar matrix inspected, not executed. No build/tests or distributed evidence."
       }
     },
     {
@@ -14483,17 +14658,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_callable_cleanup and subsequent pending entries by actual selected cases.",
+      "Continue catalyst_cast and subsequent pending entries by actual selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 330,
+    "pending": 328,
     "partial": 0,
-    "static_reviewed": 33,
+    "static_reviewed": 35,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 191
+    "distinct_reviewed_scenarios": 202
   }
 }
