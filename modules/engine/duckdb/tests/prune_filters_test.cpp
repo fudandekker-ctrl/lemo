@@ -173,29 +173,55 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
     result->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return result;
 }
 
-std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
+Rows execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
-    std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
+    check(result->GetTypes().size()==logical->output().size(),"native filter output arity");
+    for(size_t column=0;column<result->GetTypes().size();++column)
+        check(result->GetTypes()[column].EqualsIncludingCollation(logical->output()[column]->data_type()),"native filter output type");
+    Rows values;
+    for(size_t i=0;i<result->RowCount();++i){std::vector<d::Value> row;for(size_t column=0;column<result->GetTypes().size();++column)row.push_back(result->Collection().GetValue(column,i));values.push_back(std::move(row));}
+    return values;
 }
 
+bool same_rows(const Rows &actual,const Rows &expected) {
+    if(actual.size()!=expected.size())return false;
+    std::vector<bool> matched(expected.size(),false);
+    for(const auto &row:actual) {
+        bool found=false;
+        for(size_t i=0;i<expected.size();++i) {
+            if(matched[i]||row.size()!=expected[i].size())continue;
+            bool equal=true;
+            for(size_t column=0;column<row.size();++column)
+                if(!row[column].type().EqualsIncludingCollation(expected[i][column].type())||!d::Value::NotDistinctFrom(row[column],expected[i][column])){equal=false;break;}
+            if(equal){matched[i]=true;found=true;break;}
+        }
+        if(!found)return false;
+    }
+    return true;
+}
 void native_execution(Fixture &f) {
     const Rows rows{{1,2,3},{11,4,5},{d::Value(d::LogicalType::INTEGER),4,6},{11,4,5},{25,4,6}};
     auto inner=filter(f.gt(f.a),f.left);auto redundant=filter(all({f.gt(f.a),f.gt(f.a,15)}),inner);
     auto optimized=planning_node<c::PruneFilters>()->apply(redundant);
-    auto before=execute_branch(f,redundant,f.left,rows),after=execute_branch(f,optimized,f.left,rows);
-    check(before==after&&after==std::vector<std::string>{"25"},"native whole-Task partial pruning preserves NULL/duplicate semantics");
+    const Rows partial_expected{{25,4,6}};
+    check(same_rows(execute_branch(f,redundant,f.left,rows),partial_expected)&&same_rows(execute_branch(f,optimized,f.left,rows),partial_expected),
+        "native partial pruning matches all fixed columns and rejects NULL/nonqualifying rows");
     auto full=filter(f.gt(f.a),inner);auto full_optimized=planning_node<c::PruneFilters>()->apply(full);
-    check(execute_branch(f,full,f.left,rows)==execute_branch(f,full_optimized,f.left,rows),"native full pruning preserves duplicate qualifying rows");
-    for(const auto &literal:{c::Literal::true_literal(),c::Literal::false_literal()}) {
+    const Rows full_expected{{11,4,5},{11,4,5},{25,4,6}};
+    check(same_rows(execute_branch(f,full,f.left,rows),full_expected)&&same_rows(execute_branch(f,full_optimized,f.left,rows),full_expected),
+        "native full pruning matches fixed complete rows including duplicate multiplicity");
+    for(bool keep:{false,true}) {
+        auto literal=keep?c::Literal::true_literal():c::Literal::false_literal();
         auto original=filter(literal,f.left);auto result=planning_node<c::PruneFilters>()->apply(original);
         const bool empty=dynamic_cast<const c::LocalRelation *>((&*result))&&result!=f.left;
-        auto expected=execute_branch(f,original,f.left,rows);auto actual=execute_branch(f,result,empty?result:f.left,empty?Rows{}:rows);
-        check(actual==expected,"constant Filter pruning agrees with native before/after execution");
+        const Rows expected=keep?rows:Rows{};
+        check(same_rows(execute_branch(f,original,f.left,rows),expected)&&same_rows(execute_branch(f,result,empty?result:f.left,empty?Rows{}:rows),expected),
+            "constant Filter pruning independently preserves every input column/NULL/duplicate or returns no rows");
     }
 }
 } // namespace
