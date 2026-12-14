@@ -217,6 +217,9 @@ class SharedSelection(unittest.TestCase):
             ('resident-decimal-bindings', 'wrong_precision_restore'),
             ('resident-decimal-bindings', 'wrong_scale_restore'),
             ('resident-decimal-bindings', 'unconstrained_numeric_restore'),
+            ('blob', 'foreign_mapping_rejection_and_restore'),
+            ('timestamp', 'foreign_precision_rejection_and_restore'),
+            ('uuid', 'foreign_mapping_rejection_and_restore'),
             ('resident-lifecycle', 'schema_create_missing_owner'),
             ('resident-lifecycle', 'schema_create_explicit_owner'),
             ('resident-lifecycle', 'schema_alter_missing_owner'),
@@ -1012,7 +1015,9 @@ class ResidentSpecializedSelection(unittest.TestCase):
         first=shared.shared_command([*base, '--subcase', 'time_invalid_literal'])[0]
         for case in ('time_foreign_precision_rejection_and_restore', 'timestamptz_foreign_precision_rejection_and_restore'):
             self.assertEqual(shared.shared_command([*base, '--subcase', case])[0], first)
-        self.assertIsNone(shared.shared_command([*base[:-1], 'timestamp', '--subcase', 'foreign_precision_rejection_and_restore']))
+        self.assertIsNotNone(shared.shared_command([*base[:-1], 'timestamp', '--subcase', 'foreign_precision_rejection_and_restore']))
+        self.assertIsNone(shared.shared_command([*base[:-1], 'timestamp', '--subcase', 'text_binary_parameter_roundtrip']))
+        self.assertIsNone(shared.shared_command([*base[:-1], 'blob', '--subcase', 'binary_roundtrip_size_bound_and_recovery']))
 
     def test_same_oid_numeric_precision_changes_the_resident_baseline(self):
         from resident_fixture_state import snapshot

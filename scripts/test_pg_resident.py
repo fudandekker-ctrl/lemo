@@ -2206,7 +2206,7 @@ print(json.dumps(result))
                 query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
                 run_timestamp_types(subcase=args.subcase, client=client, db=oracle, failed=failed, inspected_native_plan=inspected_native_plan, literal=literal, peer_endpoint=peer_endpoint, query=query, root=case_root, timestamp_file=timestamp_file, timestamp_values=timestamp_values, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
-                run_shared_resident_cases(run_read_case)
+                run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
             else:
                 run_read_case(root, db)
             return
@@ -2216,7 +2216,7 @@ print(json.dumps(result))
                 query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
                 run_blob_types(subcase=args.subcase, blob_file=blob_file, blob_values=blob_values, client=client, db=oracle, failed=failed, inspected_native_plan=inspected_native_plan, literal=literal, peer_endpoint=peer_endpoint, query=query, root=case_root, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
-                run_shared_resident_cases(run_read_case)
+                run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
             else:
                 run_read_case(root, db)
             return
@@ -2226,7 +2226,7 @@ print(json.dumps(result))
                 query('SET search_path=business,pg_catalog,public; SET lemo.query_partitions=3')
                 run_uuid_types(subcase=args.subcase, client=client, db=oracle, failed=failed, inspected_native_plan=inspected_native_plan, literal=literal, peer_endpoint=peer_endpoint, query=query, root=case_root, uuid_file=uuid_file, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
-                run_shared_resident_cases(run_read_case)
+                run_shared_resident_cases(run_read_case, check_state=shared_pg_state)
             else:
                 run_read_case(root, db)
             return
