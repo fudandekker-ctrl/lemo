@@ -77,7 +77,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
             const auto expected="SELECT d::TIMESTAMP,ts::DATE FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"temporal CAST chunk/NULL/negative epoch mismatch");
             executor.query("COPY (SELECT DATE '500000-01-01' d,NULL::TIMESTAMP ts) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            bool rejected=false;try{executor.query(plan);}catch(const std::exception &){rejected=true;}
+            bool rejected=false;
+            try{executor.query(plan);}
+            catch(const DuckDBQueryError &error) {
+                const std::string message=error.what();
+                rejected=error.phase()==DuckDBQueryPhase::Fetch && error.type()==DUCKDB_ERROR_CONVERSION &&
+                    message.find("500000-01-01")!=std::string::npos &&
+                    message.find("can't be cast to the destination type TIMESTAMP")!=std::string::npos;
+            }
             require(rejected,"out-of-range DATE converted to TIMESTAMP");
         }
         {
