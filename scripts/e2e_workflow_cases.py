@@ -46,9 +46,11 @@ def iceberg_admission_pool():
 
 
 @pytest.fixture(scope='session')
-def shared_e2e_pool():
+def shared_e2e_pool(request):
     from e2e_shared_environment import SharedEnvironmentPool
-    pool = SharedEnvironmentPool()
+    commands = [item.callspec.params['e2e_command'] for item in request.session.items
+                if hasattr(item, 'callspec') and 'e2e_command' in item.callspec.params]
+    pool = SharedEnvironmentPool(selected_commands=commands)
     try:
         yield pool
     finally:
@@ -94,7 +96,7 @@ def test_workflow(e2e_command, shared_e2e_pool, iceberg_admission_pool, record_p
     old_alarm = signal.signal(signal.SIGALRM, handle_case_signal)
     old_term = signal.signal(signal.SIGTERM, handle_case_signal)
     try:
-        signal.setitimer(signal.ITIMER_REAL, timeout)
+        signal.setitimer(signal.ITIMER_REAL, shared_e2e_pool.wait_budget(e2e_command, timeout))
         run_case()
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)

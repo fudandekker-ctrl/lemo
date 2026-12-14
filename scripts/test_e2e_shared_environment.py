@@ -250,6 +250,31 @@ class SharedSelection(unittest.TestCase):
             environment.close.assert_called_once()
             self.assertEqual(pool.environments, {})
 
+    def test_join_batch_contains_only_the_selected_contiguous_cases(self):
+        base=[sys.executable, str(ROOT/'scripts/test_pg_iceberg.py'), '/bin/lemo', '/deps',
+              '/module', '/metadata', '--master-scan', '/extensions']
+        def command(case):return [*base, '--case', case]
+        first=command('join_pruning_explicit_range')
+        second=command('join_pruning_implicit_range')
+        independent=command('independent_dynamic_pruning')
+        later=command('join_pruning_left_join_on')
+        for selected, expected in (([first], [first[-1]]),
+                ([first, second, independent, later], [first[-1], second[-1]])):
+            with self.subTest(expected=expected), patch.object(shared, 'SharedEnvironment') as factory:
+                environment=factory.return_value
+                environment.closed=False
+                environment.run.return_value={'seconds_by_phase': {}}
+                pool=shared.SharedEnvironmentPool(selected_commands=selected)
+                self.assertEqual(pool.wait_budget(first, 180), 180 * len(expected))
+                pool.run_if_supported(first)
+                self.assertEqual(pool.wait_budget(first, 180), 180)
+                startup=factory.call_args.args[0]
+                self.assertEqual(startup[-2], '--shared-join-cases')
+                self.assertEqual(json.loads(startup[-1]), expected)
+                if len(expected)>1:
+                    pool.run_if_supported(second)
+                    self.assertEqual(factory.call_count, 1)
+
     def test_join_pruning_shares_only_reviewed_local_cases(self):
         from iceberg_shared_cases import SHARED_JOIN_PRUNING_CASES
         base=[sys.executable, str(ROOT/'scripts/test_pg_iceberg.py'), '/bin/lemo', '/deps',
@@ -347,7 +372,7 @@ class SharedSelection(unittest.TestCase):
         def run(*args, **kwargs):
             events.append('startup_and_case')
             return {'seconds_by_phase': {'case_execution': 1}}
-        pool = SimpleNamespace(run_if_supported=run,
+        pool = SimpleNamespace(run_if_supported=run, wait_budget=lambda command, seconds: seconds,
                                finish_case=lambda next_case: events.append(('close_or_keep', next_case)))
         with patch.dict(os.environ, LEMO_E2E_CASE_TIMEOUT='9'), \
              patch.object(workflows.signal, 'signal'), \
@@ -396,6 +421,16 @@ class SharedProcess(unittest.TestCase):
         environment = patch.dict(os.environ, LEMO_PYTEST_REPORT_DIR=str(self.root), LEMO_E2E_CASE_TIMEOUT='10')
         environment.start()
         self.addCleanup(environment.stop)
+
+    def test_join_adapter_aggregates_startup_wait_but_restores_per_request_budget(self):
+        cmd=[sys.executable, str(ROOT/'scripts/test_pg_iceberg.py'), '--shared-family', 'join',
+             '--shared-join-cases', json.dumps(['first', 'second'])]
+        with patch.object(shared.SharedFixtureEnvironment, '__init__', return_value=None) as initialize:
+            environment=shared.SharedEnvironment(cmd)
+        self.assertEqual(initialize.call_args.kwargs['case_seconds'], 20)
+        self.assertIn('LEMO_E2E_JOIN_STARTED', initialize.call_args.kwargs['env'])
+        self.assertEqual(environment.wait_seconds, 10)
+        self.assertEqual(environment.case_seconds, 10)
 
     def test_adapter_preserves_family_modes_and_report_configuration(self):
         cases = [('test_pg_resident.py', [], '--shared-native-cases'),
@@ -818,6 +853,62 @@ class SeededIcebergState(unittest.TestCase):
         bad['ice_deleted_rows'][0] = ('local', 'noop', '1')
         with self.assertRaises(AssertionError):
             validate_catalog_transition(before, bad, allow_noop=True)
+
+    def test_batch_case_budget_is_cumulative_and_independent_between_cases(self):
+        import iceberg_read_environment as fixture
+        budget=fixture.CaseTimeBudget(5)
+        with patch.object(fixture.signal, 'signal'), \
+             patch.object(fixture.signal, 'getitimer', return_value=(0, 0)), \
+             patch.object(fixture.signal, 'setitimer') as timer, \
+             patch.object(fixture.time, 'monotonic', side_effect=[0, 4, 4, 4, 6, 6, 6, 10, 10]):
+            budget.run('selected_case', lambda: None)
+            with self.assertRaisesRegex(TimeoutError, 'selected_case exceeded'):
+                budget.run('selected_case', lambda: None)
+            budget.run('other_case', lambda: None)
+        armed=[call.args[1] for call in timer.call_args_list if call.args[1]]
+        self.assertEqual(armed, [5, 1, 5])
+        self.assertEqual(budget.spent, {'selected_case': 6, 'other_case': 4})
+        with self.assertRaisesRegex(TimeoutError, 'exhausted'):
+            budget.run('selected_case', lambda: self.fail('Expired case executed'))
+
+    def test_batch_case_budget_interrupts_blocked_execution_and_restores_handler(self):
+        import iceberg_read_environment as fixture
+        budget=fixture.CaseTimeBudget(5)
+        with patch.object(fixture.signal, 'signal', return_value='original') as handler, \
+             patch.object(fixture.signal, 'getitimer', return_value=(0, 0)), \
+             patch.object(fixture.signal, 'setitimer') as timer:
+            def stalled():handler.call_args_list[0].args[1](None, None)
+            with self.assertRaisesRegex(TimeoutError, 'selected_case exceeded'):
+                budget.run('selected_case', stalled)
+        self.assertEqual(handler.call_args_list[-1].args[1], 'original')
+        self.assertEqual(timer.call_args_list[-1].args[1], 0)
+
+    def test_batched_modes_keep_separate_fenced_results_and_abort_on_failure(self):
+        import iceberg_read_environment as fixture
+        for failure in ('on', 'off'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root=Path(temporary)
+                clients=[]
+                def factory():
+                    peer=Mock();clients.append(peer);return peer
+                def execute(case, peer, directory):
+                    if directory.name==failure:raise RuntimeError('mode failed')
+                def prepare_modes(run):run('selected_case', evidence_group='on')
+                def serve(root, run, allowed):run('selected_case')
+                with patch.object(fixture, 'serve_shared_cases', side_effect=serve) as server, \
+                     patch.object(fixture, 'pg_objects', return_value=[]), \
+                     patch.object(fixture, 'catalog_state', side_effect=lambda store: self.baseline()), \
+                     patch.object(fixture, 'object_digests', return_value={}):
+                    with self.assertRaisesRegex(RuntimeError, 'mode failed'):
+                        fixture.shared_read_cases(root, root, factory, Mock(), execute, Mock(), Mock(),
+                            Mock(), {'selected_case'}, before_cases=prepare_modes, case_group='off')
+                failed=json.loads((root/f'shared-cases/selected_case/{failure}/timing.json').read_text())
+                self.assertEqual(failed['status'], 'failed')
+                if failure=='on':server.assert_not_called()
+                else:
+                    enabled=json.loads((root/'shared-cases/selected_case/on/timing.json').read_text())
+                    self.assertEqual(enabled['status'], 'passed')
+                self.assertTrue(all(peer.close.call_count==1 for peer in clients))
 
     def test_case_failure_closes_the_current_connection_and_records_failure(self):
         import iceberg_read_environment as fixture

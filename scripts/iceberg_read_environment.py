@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import signal
 import time
 
 from e2e_shared_environment import serve_shared_cases
@@ -119,7 +120,41 @@ def close_connection(peer):
         peer.socket.close()
 
 
-def shared_read_cases(root, store, new_client, prepare, execute, drain, health, object_path, allowed_cases):
+class CaseTimeBudget:
+    """Charge both batch phases to the original budget for each named case."""
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self.spent = {}
+
+    def run(self, case, action):
+        if not self.seconds:
+            return action()
+        remaining = self.seconds - self.spent.get(case, 0)
+        if remaining <= 0:
+            raise TimeoutError(f'Case {case} exhausted its {self.seconds:g}s budget')
+        def expired(signum, frame):
+            raise TimeoutError(f'Case {case} exceeded its {self.seconds:g}s budget')
+        started = time.monotonic()
+        previous_handler = signal.signal(signal.SIGALRM, expired)
+        previous_timer = signal.getitimer(signal.ITIMER_REAL)
+        interval = min(remaining, previous_timer[0]) if previous_timer[0] else remaining
+        signal.setitimer(signal.ITIMER_REAL, interval)
+        try:
+            result = action()
+            if time.monotonic() - started > remaining:
+                expired(None, None)
+            return result
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            elapsed = time.monotonic() - started
+            self.spent[case] = self.spent.get(case, 0) + elapsed
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_timer[0]:
+                signal.setitimer(signal.ITIMER_REAL, max(.001, previous_timer[0] - elapsed), previous_timer[1])
+
+
+def shared_read_cases(root, store, new_client, prepare, execute, drain, health, object_path, allowed_cases,
+                      *, before_cases=None, case_group=None, case_budget=None):
     """The existing process owner closes the whole fixture on any case/fence failure."""
     peer = new_client()
     try:
@@ -137,9 +172,11 @@ def shared_read_cases(root, store, new_client, prepare, execute, drain, health, 
     finally:
         close_connection(peer)
 
-    def run_case(case):
+    def run_case(case, evidence_group=None):
         nonlocal state
         case_root = Path(root) / 'shared-cases' / case
+        if evidence_group is not None:
+            case_root = case_root / evidence_group
         case_root.mkdir(parents=True, exist_ok=False)
         phases = {}
         phase, began = 'case_preparation', time.monotonic()
@@ -184,4 +221,16 @@ def shared_read_cases(root, store, new_client, prepare, execute, drain, health, 
                 mark('finished')
                 (case_root / 'timing.json').write_text(json.dumps({'case': case,
                     'status': 'passed' if passed else 'failed', 'seconds_by_phase': phases}, indent=2) + '\n')
-    serve_shared_cases(root, run_case, allowed_cases)
+    def run_budgeted(case, evidence_group=None):
+        action = lambda: run_case(case, evidence_group)
+        if case_budget is None:
+            return action()
+        try:
+            return case_budget.run(case, action)
+        finally:
+            (Path(root)/'case-budgets.json').write_text(json.dumps({
+                'limit_seconds': case_budget.seconds, 'spent_seconds': case_budget.spent,
+            }, indent=2) + '\n')
+    if before_cases is not None:
+        before_cases(run_budgeted)
+    serve_shared_cases(root, lambda case: run_budgeted(case, case_group), allowed_cases)

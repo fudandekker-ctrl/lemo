@@ -166,15 +166,46 @@ class SharedEnvironment(SharedFixtureEnvironment):
                 mode = '--shared-read-cases'
         directory = Path(os.environ.get('LEMO_PYTEST_REPORT_DIR',
             Path(__file__).resolve().parents[1] / 'runs'))
+        seconds = float(os.environ.get('LEMO_E2E_CASE_TIMEOUT', '0'))
+        count = 1
+        env = None
+        if '--shared-join-cases' in command:
+            count = len(json.loads(command[list(command).index('--shared-join-cases') + 1]))
+            env = dict(os.environ, LEMO_E2E_JOIN_STARTED=str(time.monotonic()))
         super().__init__(command, mode=mode, directory=directory,
-            case_seconds=float(os.environ.get('LEMO_E2E_CASE_TIMEOUT', '0')),
-            directory_prefix='e2e-shared-')
+            case_seconds=seconds * count, directory_prefix='e2e-shared-',
+            **({'env': env} if env is not None else {}))
+        self.case_seconds = seconds
+        self.wait_seconds = seconds or None
+
 
 
 class SharedEnvironmentPool:
-    def __init__(self):
+    def __init__(self, selected_commands=None):
+        self.selected_commands = selected_commands
         self.environments = {}
         self.broken = False
+
+    def join_case_plan(self, command):
+        selected = shared_command(command)
+        if selected is None or selected[0][-2:] != ('--shared-family', 'join'):
+            return None
+        identity, _ = selected
+        candidates = self.selected_commands if self.selected_commands is not None else [command]
+        position = next(i for i, candidate in enumerate(candidates) if list(candidate) == list(command))
+        cases = []
+        for candidate in candidates[position:]:
+            item = shared_command(candidate)
+            if item is None or item[0] != identity:
+                break
+            cases.append(item[1])
+        return cases
+
+    def wait_budget(self, command, seconds):
+        cases = self.join_case_plan(command)
+        selected = shared_command(command) if cases else None
+        existing = self.environments.get(selected[0]) if selected else None
+        return seconds * len(cases) if cases and (existing is None or existing.closed) else seconds
 
     def run_if_supported(self, command, properties=None):
         if self.broken:
@@ -192,7 +223,11 @@ class SharedEnvironmentPool:
             raise RuntimeError('Discarded shared fixture has not confirmed cleanup')
         if environment is None or environment.closed:
             try:
-                environment = SharedEnvironment(identity)
+                startup = identity
+                cases = self.join_case_plan(command)
+                if cases is not None:
+                    startup = (*identity, '--shared-join-cases', json.dumps(cases))
+                environment = SharedEnvironment(startup)
             except BaseException:
                 self.broken = True
                 raise

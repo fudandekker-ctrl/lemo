@@ -340,6 +340,19 @@ def main():
         from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
         if shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
             raise ValueError('Unknown shared Iceberg read group')
+    join_cases = None
+    if '--shared-join-cases' in sys.argv:
+        index = sys.argv.index('--shared-join-cases')
+        join_cases = json.loads(sys.argv[index + 1])
+        del sys.argv[index:index + 2]
+    if shared_reads and shared_family == 'join':
+        from iceberg_shared_cases import SHARED_JOIN_PRUNING_CASES
+        if (not isinstance(join_cases, list) or not join_cases
+                or any(not isinstance(case, str) or case not in SHARED_JOIN_PRUNING_CASES for case in join_cases)
+                or len(set(join_cases)) != len(join_cases)):
+            raise ValueError('Shared join pruning requires the exact selected case list')
+    elif join_cases is not None:
+        raise ValueError('Join case list requires the shared join fixture')
     master_scan = None
     if '--master-scan' in sys.argv:
         i = sys.argv.index('--master-scan')
@@ -562,7 +575,7 @@ def main():
 
     def run_shared_reads():
         nonlocal client, master, workers
-        from iceberg_read_environment import shared_read_cases, close_connection
+        from iceberg_read_environment import shared_read_cases, close_connection, CaseTimeBudget
         from iceberg_shared_cases import SHARED_ICEBERG_READ_GROUPS
         from iceberg_read_cases import prepare_typed_pruning, check_cow_case, check_basic_read_case, check_read_fault_case
         from metadata_master_scan_cases import (exercise_partition_key_operations, seed_partition_cases,
@@ -570,6 +583,8 @@ def main():
         from metadata_partition_sql_cases import exercise_multi_partition
         from test_worker_resources import rpc as fixture_rpc
         allowed = frozenset(case for case, group in SHARED_ICEBERG_READ_GROUPS.items() if group == shared_family)
+        if shared_family == 'join':
+            allowed = frozenset(join_cases)
         representative = min(allowed)
         local_head = None
         retired_join_processes = set()
@@ -708,22 +723,19 @@ def main():
                 check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
                                       store=store, faults=faults, expected=bag)
             elif shared_family == 'join':
-                modes = (join_enabled, not join_enabled)
-                for index, enabled in enumerate(modes):
-                    if index:
-                        restart_join_mode(enabled)
-                    mode_peer = new_ddl_client()
-                    client = mode_peer
-                    try:
-                        join_partition_cases(root, join_log, query, reads_drained,
-                            join_heads['events'], enabled=enabled, case=case)
-                    finally:
-                        close_connection(mode_peer)
-                        client = peer
-                (case_root / 'join-pruning-modes.json').write_text(json.dumps({
-                    'modes': list(modes), 'metadata': join_heads,
-                    'restart_count': join_restarts, 'fresh_session_per_mode': True,
+                join_partition_cases(root, join_log, query, reads_drained,
+                    join_heads['events'], enabled=join_enabled, case=case)
+                (case_root / 'join-pruning-mode.json').write_text(json.dumps({
+                    'enabled': join_enabled, 'metadata': join_heads, 'restart_count': join_restarts,
+                    'backend_pid': peer.key[0],
                 }, indent=2) + '\n')
+                if not join_enabled:
+                    enabled_receipt = json.loads((case_root.parent/'on/join-pruning-mode.json').read_text())
+                    assert enabled_receipt['enabled'] is True and enabled_receipt['metadata'] == join_heads
+                    (case_root.parent/'join-pruning-modes.json').write_text(json.dumps({
+                        'modes': [True, False], 'metadata': join_heads, 'restart_count': join_restarts,
+                        'fresh_session_per_mode': True,
+                    }, indent=2) + '\n')
             elif shared_family == 'legacy-read':
                 from metadata_master_scan_cases import check_legacy_master_read
                 check_legacy_master_read(query, faults)
@@ -747,7 +759,19 @@ def main():
         try:
             close_connection(initial)
             timings.switch('shared_environment')
-            shared_read_cases(root, store, new_ddl_client, prepare, execute, drained, health, object_path, allowed)
+            budget = CaseTimeBudget(float(os.environ.get('LEMO_E2E_CASE_TIMEOUT', '0')))
+            def prepare_join_modes(run_case):
+                budget.spent[join_cases[0]] = time.monotonic() - float(os.environ.pop('LEMO_E2E_JOIN_STARTED'))
+                for case in join_cases:
+                    try:
+                        run_case(case, evidence_group='on')
+                    except BaseException as error:
+                        raise RuntimeError(f'Join pruning enabled phase failed for {case}') from error
+                budget.run(join_cases[0], lambda: restart_join_mode(False))
+            shared_read_cases(root, store, new_ddl_client, prepare, execute, drained, health, object_path, allowed,
+                before_cases=prepare_join_modes if shared_family == 'join' else None,
+                case_group='off' if shared_family == 'join' else None,
+                case_budget=budget if shared_family == 'join' else None)
         finally:
             # The shared host owns all case connections, including failed cases.
             client = None
