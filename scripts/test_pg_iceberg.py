@@ -557,12 +557,17 @@ def main():
         client = new_ddl_client()
         return client
 
+    def shared_admission_runner(check):
+        from iceberg_ddl_admission_fixture import serve_admission
+        serve_admission(int(os.environ["LEMO_DDL_ADMISSION_FD"]), check)
+
     def schema_case(enable_sql, *, case=None):
         nonlocal service
         from metadata_schema_cases import exercise as exercise_schema
         service = exercise_schema(binary, metadata, endpoint, store, root, schema, child_env, service,
                                   start, run, object_path, query, client, frontend, reads_drained,
-                                  new_ddl_client, faults, restart_ddl_frontend, enable_sql, case=case)
+                                  new_ddl_client, faults, restart_ddl_frontend, enable_sql, case=case,
+                                  admission_runner=shared_admission_runner if os.environ.get("LEMO_DDL_ADMISSION_FD") else None)
 
     try:
         if tpcds_nightly:
@@ -2231,6 +2236,54 @@ def main():
                                          dict(child_env, LEMO_WORKER_SLOTS='1', LEMO_STORAGE_HDFS_USER='worker-reader'))
                 assert reported == worker_endpoint, (reported, worker_endpoint)
                 workers[index]=worker
+            if os.environ.get('LEMO_DDL_ADMISSION_FD'):
+                from iceberg_ddl_admission_cases import shared_case_group
+                from iceberg_ddl_admission_fixture import serve_admission
+                group = shared_case_group(ddl_case)
+                if group == 'add':
+                    schema_case(True, case=ddl_case)
+                elif group == 'create':
+                    from metadata_create_sql_cases import exercise as exercise_create
+                    query('CREATE SCHEMA created')
+                    original_user = query('SELECT current_user')
+                    original_search_path = query('SHOW search_path')
+                    def check_create(selected):
+                        exercise_create(binary, endpoint, store, root, schema, run, query, client,
+                                        new_ddl_client, faults, restart_ddl_frontend, restart_metadata,
+                                        restart_master, reads_drained, case=selected, schema_ready=True)
+                        if selected == 'create_reject_inherits':
+                            query('DROP TABLE created.lifecycle')
+                        if selected == 'create_concurrent_same_name':
+                            query('DROP TABLE created.competing')
+                        if selected in ('create_without_schema_privilege', 'create_status_without_privilege',
+                                        'create_recover_without_privilege', 'create_initialize_without_privilege'):
+                            query('DROP ROLE ddl_owner')
+                        assert query('SELECT current_user') == original_user
+                        assert query('SHOW search_path') == original_search_path
+                        assert query("SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname='ddl_owner'") == [['0']]
+                        reads_drained()
+                        with sqlite3.connect(store / 'catalog.db') as db:
+                            assert db.execute("SELECT name FROM ice_tables WHERE ns IN ('sql_created','sql_created_peer')").fetchall() == []
+                        assert query("SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='created'") == [['0']]
+                    serve_admission(int(os.environ['LEMO_DDL_ADMISSION_FD']), check_create)
+                elif group == 'drop':
+                    from metadata_drop_sql_cases import exercise as exercise_drop
+                    prepared = {}
+                    def check_drop(selected):
+                        exercise_drop(binary, endpoint, store, root, schema, run, object_path, query,
+                                      client, frontend, reads_drained, new_ddl_client, faults,
+                                      restart_ddl_frontend, fixture, case=selected, prepared=prepared)
+                        if selected == 'drop_reject_not_owner':
+                            query('DROP OWNED BY drop_denied')
+                            query('DROP ROLE drop_denied')
+                        reads_drained()
+                        assert query('EXECUTE drop_plan') == [['3']]
+                        with sqlite3.connect(store / 'catalog.db') as db:
+                            assert db.execute("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'").fetchall() == [prepared['table']]
+                    serve_admission(int(os.environ['LEMO_DDL_ADMISSION_FD']), check_drop)
+                else:
+                    raise AssertionError(('unsupported shared DDL case', ddl_case))
+                return
             if ddl_case in (None, 'optional_column_schema_change'):
                 query('ALTER TABLE business.orders ADD COLUMN empty_note text')
                 assert query('SELECT COUNT(*),COUNT(empty_note) FROM business.orders') == [['0', '0']]

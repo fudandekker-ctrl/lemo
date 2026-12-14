@@ -33,7 +33,23 @@ def stop_workflow(process):
             pass
 
 
-def test_workflow(e2e_command):
+@pytest.fixture(scope="session")
+def iceberg_admission_pool():
+    from iceberg_ddl_admission_fixture import AdmissionPool
+    pool = AdmissionPool()
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+def test_workflow(e2e_command, iceberg_admission_pool):
+    from iceberg_ddl_admission_fixture import shared_admission_command
+    if shared_admission_command(e2e_command):
+        timeout = float(os.environ.get("LEMO_E2E_CASE_TIMEOUT", "0"))
+        iceberg_admission_pool.run(e2e_command, timeout or None)
+        return
+    iceberg_admission_pool.close()
     tail = deque(maxlen=20)
     timeout = float(os.environ.get('LEMO_E2E_CASE_TIMEOUT', '0'))
     if not timeout:

@@ -121,7 +121,7 @@ def check_create_rejections(case, query, client, failed, table, catalog_rows):
 
 
 def exercise(binary, endpoint, store, root, schema, run, query, client, new_client, faults,
-             restart_pg, restart_metadata, restart_master, reads_drained, *, case=None, recovery_only=False):
+             restart_pg, restart_metadata, restart_master, reads_drained, *, case=None, recovery_only=False, schema_ready=False):
     def catalog_rows(sql, args=()):
         with sqlite3.connect(store / 'catalog.db') as db:
             return db.execute(sql, args).fetchall()
@@ -147,7 +147,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     def table(name):
         return catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
 
-    query('CREATE SCHEMA created')
+    if not schema_ready:
+        query('CREATE SCHEMA created')
     if not recovery_only:
         if case in (None, 'create_search_path_isolation'):
             query('CREATE SCHEMA created_peer')

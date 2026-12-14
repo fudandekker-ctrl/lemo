@@ -23,6 +23,83 @@ import check_module_boundaries as boundaries
 from bootstrap_iceberg import extract_source
 
 
+class SharedDdlAdmissionContracts(unittest.TestCase):
+    def test_shared_host_reuses_process_and_propagates_failure(self):
+        from iceberg_ddl_admission_fixture import AdmissionPool
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / 'host.py'
+            host.write_text(r"""import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from iceberg_ddl_admission_fixture import serve_admission
+Path(sys.argv[2]).open('a').write(str(os.getpid()) + '\n')
+def check(case):
+    if case.endswith('default'):
+        raise AssertionError('injected rejection failure')
+serve_admission(int(os.environ['LEMO_DDL_ADMISSION_FD']), check)
+""")
+            starts = root / 'starts'
+            command = [sys.executable, str(host), str(Path(__file__).parent), str(starts), '--case']
+            pool = AdmissionPool()
+            with patch.dict(runner.os.environ, {'LEMO_PYTEST_REPORT_DIR': str(root)}):
+                try:
+                    pool.run([*command, 'add_column_reject_duplicate_lowercase'], 10)
+                    pool.run([*command, 'add_column_reject_duplicate_uppercase'], 10)
+                    self.assertEqual(len(starts.read_text().splitlines()), 1)
+                    with self.assertRaisesRegex(AssertionError, 'injected rejection failure'):
+                        pool.run([*command, 'add_column_reject_default'], 10)
+                    self.assertIsNone(pool.host)
+                    pool.run([*command, 'add_column_reject_duplicate_quoted'], 10)
+                    self.assertEqual(len(starts.read_text().splitlines()), 2)
+                    pool.run([*command, 'create_reject_mixed_case_column'], 10)
+                    self.assertEqual(len(starts.read_text().splitlines()), 3)
+                finally:
+                    pool.close()
+
+    def test_shared_host_exit_stops_surviving_children(self):
+        import os
+        import time
+        from iceberg_ddl_admission_fixture import AdmissionPool
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pidfile = root / 'child-pid'
+            program = ("import os,subprocess,sys; from pathlib import Path; "
+                       "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); "
+                       "Path(sys.argv[1]).write_text(str(p.pid)); os._exit(1)")
+            pool = AdmissionPool()
+            with patch.dict(runner.os.environ, {'LEMO_PYTEST_REPORT_DIR': str(root)}):
+                with self.assertRaisesRegex(AssertionError, 'host exited'):
+                    pool.run([sys.executable, '-c', program, str(pidfile), '--case',
+                              'add_column_reject_default'], 10)
+            child = int(pidfile.read_text())
+            try:
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        os.kill(child, 0)
+                    except ProcessLookupError:
+                        break
+                    self.assertLess(time.monotonic(), deadline, 'host left its child alive')
+                    time.sleep(0.02)
+            finally:
+                try:
+                    os.kill(child, 9)
+                except ProcessLookupError:
+                    pass
+
+    def test_shared_host_timeout_discards_environment(self):
+        from iceberg_ddl_admission_fixture import AdmissionPool
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pool = AdmissionPool()
+            with patch.dict(runner.os.environ, {'LEMO_PYTEST_REPORT_DIR': str(root)}):
+                with self.assertRaises(TimeoutError):
+                    pool.run([sys.executable, '-c', 'import time; time.sleep(30)', '--case',
+                              'add_column_reject_default'], 0.1)
+            self.assertIsNone(pool.host)
+
+
 class Contracts(unittest.TestCase):
     def test_nightly_build_parallelism_defaults_are_independent_of_local_defaults(self):
         with patch.dict(runner.os.environ, {'LEMO_TPCDS_REMOTE_CONFIG': ''}):
