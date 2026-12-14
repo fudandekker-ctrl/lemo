@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include <spawn.h>
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -212,7 +213,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         auto thread_context = util::ThreadContext::bind_root();
 
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     // Slice/ownership contracts need a diagnostic origin, not repeated symbolization.
     const auto origin = "LocalTable kind=" + std::to_string(static_cast<int>(negative))

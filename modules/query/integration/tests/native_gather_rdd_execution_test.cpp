@@ -1,3 +1,4 @@
+#include "../../../../tests/support/semantic_call_site.hpp"
 #include "lemo/master/disk_cache_generation.hpp"
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "lemo/master/native_job.hpp"
@@ -160,7 +161,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     auto access=e::CurrentAccess::get();
     const uint32_t buckets=hash?16:round_robin?4:1;
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -438,9 +439,9 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     const bool broadcast_build_left=options_join.build_left || options_join.right_outer;
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    // Semantic matrices use explicit origins; retain stack capture for other entries.
+    // Selected matrices retain their descriptive origins over the semantic default.
     if (named_origin || (options_join.full_outer && options_join.nested))
         context->set_call_site(util::CallSite{
             named_origin ? "compile_join inner sort merge" : "compile_join nested full outer", __FILE__});
@@ -1017,7 +1018,7 @@ Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third
     auto access=e::CurrentAccess::get();
     if(unknown) { check(bool(b.statistics),"unknown CBO fixture lacks actual footer statistics");b.statistics->rows_known=false; }
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -1188,7 +1189,7 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
     const auto [aggregate, different_key, empty, grouped_final, cleanup_off, left_outer] = scenario;
     auto access = e::CurrentAccess::get();
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context = NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     // This helper is used only by the inner SMJ composition/replay matrix.
     context->set_call_site(util::CallSite{"compile_computed_merge fixture", __FILE__});
@@ -1842,7 +1843,7 @@ Built compile_sort(const TableDefinition &fixed,bool global,bool projected,bool 
     }
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -1947,7 +1948,7 @@ Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_ca
     }
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+    auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
