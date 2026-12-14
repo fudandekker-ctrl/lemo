@@ -308,8 +308,6 @@ def main():
             command += ['--queries-dir', os.environ['LEMO_TPCDS_QUERIES']]
         for rule in filter(None, os.environ.get('LEMO_TPCDS_NATIVE_OPTIMIZER_RULES', '').split(',')):
             command += ['--native-optimizer-rule', rule]
-        if os.environ.get('LEMO_TPCDS_CPU_SAMPLE') == '1':
-            command += ['--cpu-sample']
         if os.environ.get('LEMO_TPCDS_TELEMETRY') == '1':
             command += ['--telemetry']
         diagnostic_timeout = os.environ.get('LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS')

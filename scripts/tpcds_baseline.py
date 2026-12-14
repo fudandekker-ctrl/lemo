@@ -164,14 +164,11 @@ def main():
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
     parser.add_argument('--native-optimizer-rule', action='append', default=[], help='Coordinator rule NAME=on|off; retained in report')
-    parser.add_argument('--cpu-sample', action='store_true', help='macOS-only Master sample during each query; diagnostic timing, not baseline')
     parser.add_argument('--telemetry', action='store_true', help='enable RPC boundary tracing in process logs and retain Worker transport counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, default=DEFAULT_TIMEOUT_SECONDS * 1000,
                         help='test task and admission timeouts in milliseconds')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
-    if args.cpu_sample and (sys.platform != 'darwin' or not Path('/usr/bin/sample').is_file()):
-        parser.error('--cpu-sample requires the macOS system sample tool')
     assert duckdb.__version__ == '2.0.0', 'pinned DuckDB required'
     assert args.scale > 0 and args.timeout > 0
     assert 0 < args.frontend_rpc_timeout_ms <= 3600000
@@ -207,13 +204,11 @@ def main():
     report['statement_timeout_seconds'] = args.timeout
     extended_timeout = (args.timeout > DEFAULT_TIMEOUT_SECONDS
                         or args.coordinator_timeout_ms > DEFAULT_TIMEOUT_SECONDS * 1000)
-    report['run_purpose'] = ('cpu_sample_diagnostic' if args.cpu_sample else
-                             'extended_timeout_diagnostic' if extended_timeout else 'compatibility_observation')
+    report['run_purpose'] = 'extended_timeout_diagnostic' if extended_timeout else 'compatibility_observation'
     report['baseline_statement_timeout_seconds'] = DEFAULT_TIMEOUT_SECONDS
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
     report['telemetry'] = args.telemetry
-    report['cpu_sample'] = args.cpu_sample
     report['native_optimizer_rules'] = args.native_optimizer_rule
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
@@ -320,13 +315,6 @@ def main():
             if not errors:
                 if args.telemetry:
                     row['worker_before'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
-                sampler = None
-                if args.cpu_sample:
-                    sample_log = (output / f'q{number:02}-sample.log').open('w'); logs.append(sample_log)
-                    sampler = subprocess.Popen(['/usr/bin/sample', str(children[0].pid), '1', '1',
-                        '-file', str(output / f'q{number:02}-sample.txt')], stdout=sample_log, stderr=sample_log)
-                    children.append(sampler)
-                    time.sleep(.1)  # Attach before the measured SQL; no query work is included here.
                 request_begin = time.monotonic()
                 request_epoch_ns = time.time_ns()
                 actual, errors, description, _ = client.query(sql)
@@ -336,9 +324,6 @@ def main():
                     row['request_end_unix_ns'] = request_epoch_ns + round(row['request_seconds'] * 1e9)
                 if args.telemetry:
                     row['worker_after'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
-                if sampler is not None:
-                    row['cpu_sample_status'] = sampler.wait(timeout=30)
-                    row['cpu_sample_scope'] = 'one second including query and idle; active stacks only for CPU attribution'
                 row['execution'] = 'failed' if errors else 'succeeded'; row['errors'] = errors
                 if not errors:
                     try:
