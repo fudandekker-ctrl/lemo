@@ -206,23 +206,38 @@ std::vector<std::string> execute(Fixture &f,const LP &plan) {
     for(d::idx_t i=0;i<result->RowCount();++i) {std::string row;for(size_t j=0;j<result->GetTypes().size();++j) row+=result->Collection().GetValue(j,i).ToString()+"|";rows.push_back(row);}
     std::sort(rows.begin(),rows.end());return rows;
 }
+std::vector<std::string> oracle_rows(Fixture &f,const std::string &sql) {
+    auto result=f.connection->Query(sql);result->Complete();if(result->HasError())result->ThrowError();
+    std::vector<std::string> rows;
+    for(d::idx_t i=0;i<result->RowCount();++i){std::string row;
+        for(d::idx_t j=0;j<result->ColumnCount();++j)row+=result->Collection().GetValue(j,i).ToString()+"|";
+        rows.push_back(std::move(row));}
+    std::sort(rows.begin(),rows.end());return rows;
+}
 void combinations() {
     Fixture f;auto rule=make<c::LimitPushDownThroughWindow>(100);
     for(auto kind:{c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank}) for(bool descending:{false,true}) for(int n:{0,1,2,4}) {
         auto window=f.window(kind,{},false,descending);auto input=c::Limit::apply(number(n),window);
-        check(execute(f,input)==execute(f,rule->apply(input)),"complete native Window/Sort/Limit composition preserves NULL/duplicate ranking rows");
+        const std::string function=kind==c::RankingWindowKind::RowNumber?"row_number":kind==c::RankingWindowKind::Rank?"rank":"dense_rank";
+        const auto expected=oracle_rows(f,"SELECT a,"+function+"() OVER (ORDER BY a "+(descending?"DESC":"ASC")+
+            " NULLS LAST) AS r FROM ("+f.source+") src LIMIT "+std::to_string(n));
+        check(execute(f,input)==expected && execute(f,rule->apply(input))==expected,
+            "original and pushed native Window/Sort/Limit match independent SQL NULL/duplicate ranking rows");
     }
     auto one=f.window(),two=f.window(c::RankingWindowKind::DenseRank);auto expressions=one->window_expressions();
     const auto second_expressions=two->window_expressions();expressions.insert(expressions.end(),second_expressions.begin(),second_expressions.end());
     auto multi=make<c::Window>(expressions,c::Expression::Children{},one->order_spec(),f.leaf);
-    auto multi_limit=c::Limit::apply(number(2),multi);check(execute(f,multi_limit)==execute(f,rule->apply(multi_limit)),"native multi-function window keeps both output identities and values");
+    const auto multi_expected=oracle_rows(f,"SELECT a,row_number() OVER (ORDER BY a ASC NULLS LAST),dense_rank() OVER (ORDER BY a ASC NULLS LAST) FROM ("+f.source+") src LIMIT 2");
+    auto multi_limit=c::Limit::apply(number(2),multi);check(execute(f,multi_limit)==multi_expected && execute(f,rule->apply(multi_limit))==multi_expected,"native multi-function window matches independent SQL complete output");
     auto window=f.window(c::RankingWindowKind::Rank);auto project=make<c::Project>(c::Project::ProjectList{window->output().back()},window);
-    auto projected=c::Limit::apply(number(2),project);check(execute(f,projected)==execute(f,rule->apply(projected)),"native Project branch retains projected values");
+    const auto projected_expected=oracle_rows(f,"SELECT rank() OVER (ORDER BY a ASC NULLS LAST) FROM ("+f.source+") src LIMIT 2");
+    auto projected=c::Limit::apply(number(2),project);check(execute(f,projected)==projected_expected && execute(f,rule->apply(projected))==projected_expected,"native Project branch matches independent SQL projected values");
     auto nested=f.window(c::RankingWindowKind::DenseRank,f.window(c::RankingWindowKind::RowNumber),false,true);
-    auto nested_limit=c::Limit::apply(number(2),nested);check(execute(f,nested_limit)==execute(f,rule->apply(nested_limit)),"different-order nested windows retain lower window full input");
+    const auto nested_expected=oracle_rows(f,"SELECT a,r1,dense_rank() OVER (ORDER BY a DESC NULLS LAST) FROM (SELECT a,row_number() OVER (ORDER BY a ASC NULLS LAST) AS r1 FROM ("+f.source+") src) inner_window LIMIT 2");
+    auto nested_limit=c::Limit::apply(number(2),nested);check(execute(f,nested_limit)==nested_expected && execute(f,rule->apply(nested_limit))==nested_expected,"different-order nested windows match independent SQL using full lower input");
     c::OptimizerSettings testing;testing.rule_executor.testing=true;
     auto source=c::Limit::apply(number(2),f.window());auto optimized=make<SourceBatch>(f.lease,f.a,100,testing)->execute(source);
-    check(execute(f,source)==execute(f,optimized),"original six-rule fixed point with testing integrity checks");
+    check(execute(f,source)==std::vector<std::string>{"1|1|","1|2|"} && execute(f,optimized)==std::vector<std::string>{"1|1|","1|2|"},"original six-rule fixed point matches fixed RowNumber prefix with testing integrity checks");
     int32_t threshold=100;auto captured=make<SourceBatch>(f.lease,f.a,threshold,testing);threshold=1;
     auto configured=c::Limit::apply(number(2),f.window());
     check(captured->execute(configured)->exists([](const LP &p){return dynamic_cast<const c::Sort *>(&*p)!=nullptr;}),"query threshold is captured rather than read from later mutable state");

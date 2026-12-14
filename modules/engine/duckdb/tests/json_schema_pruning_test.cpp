@@ -96,6 +96,13 @@ struct Fixture {
         return planning_cast<const c::JsonToStructs>(lemo::bind_native_format_expression(connection,
             planning_node<c::JsonToStructs>(c::AnnotatedType(type), c::FormatOptions{}, text)));
     }
+    void check_disabled(const c::LogicalPlan::Ptr &plan, const char *message) {
+        using Conf = lemo::sql::internal::SQLConf;
+        const auto caller = Conf::get();
+        const auto disabled = caller->copy({{"spark.sql.optimizer.enableJsonExpressionOptimization", "false"}});
+        Conf::with_existing_conf(disabled, [&] { check(rule->apply(plan)->fast_equals(*plan), message); });
+        check(Conf::get() == caller, "temporary JSON optimization configuration restores the caller scope");
+    }
     void compare(Expr expression, const std::vector<std::string> &documents, const std::string &oracle_expression) {
         const auto before = project(expression, input);
         const auto after = rule->apply(before);
@@ -110,10 +117,7 @@ struct Fixture {
         auto optimized = execute(connection, output(after), input->output(), sql);
         auto oracle = connection.Query("SELECT " + oracle_expression + " FROM (" + sql + ") t"); oracle->Complete();
         same_rows(*original, *oracle); same_rows(*optimized, *oracle);
-        const auto conf = lemo::sql::internal::SQLConf::get();
-        conf->set_conf_string("spark.sql.optimizer.enableJsonExpressionOptimization", "false");
-        check(rule->apply(before)->fast_equals(*before), "JSON expression optimization switch must preserve the original parser");
-        conf->set_conf_string("spark.sql.optimizer.enableJsonExpressionOptimization", "true");
+        check_disabled(before, "JSON expression optimization switch must preserve the original parser");
     }
 };
 void scalar_and_struct(Fixture &f) {
@@ -242,10 +246,7 @@ void compare_round_trip(Fixture &f, const d::LogicalType &type, const std::strin
     auto oracle = f.connection.Query(sql); oracle->Complete();
     same_rows(*original, *oracle); same_rows(*optimized, *oracle);
     check(planning_node<c::OptimizeCsvJsonExprs>()->apply(before)->fast_equals(*before), "round trip without a backend must stay intact");
-    const auto conf = lemo::sql::internal::SQLConf::get();
-    conf->set_conf_string("spark.sql.optimizer.enableJsonExpressionOptimization", "false");
-    check(f.rule->apply(before)->fast_equals(*before), "disabling JSON optimization must retain the native round trip");
-    conf->set_conf_string("spark.sql.optimizer.enableJsonExpressionOptimization", "true");
+    f.check_disabled(before, "disabling JSON optimization must retain the native round trip");
 }
 void round_trips(Fixture &f) {
     // Fixed writer CreateJSONValue/STRUCT/LIST and reader TransformNumerical/
