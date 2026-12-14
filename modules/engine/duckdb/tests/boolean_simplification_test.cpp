@@ -179,7 +179,21 @@ void native_negations(Fixture &f){
             if(dynamic_cast<const c::GreaterThanOrEqual *>((&*bound)))check(dynamic_cast<const c::LessThan *>((&*inverse)),"GreaterThanOrEqual inverse type");
             if(dynamic_cast<const c::LessThan *>((&*bound)))check(dynamic_cast<const c::GreaterThanOrEqual *>((&*inverse)),"LessThan inverse type");
             if(dynamic_cast<const c::LessThanOrEqual *>((&*bound)))check(dynamic_cast<const c::GreaterThan *>((&*inverse)),"LessThanOrEqual inverse type");
-            check(execute_branch(f,original,leaf,rows)==execute_branch(f,optimized,leaf,rows),"native NOT ordering comparison differs for NULL/NaN");
+            const char *op=dynamic_cast<const c::GreaterThan *>((&*bound))?">":
+                dynamic_cast<const c::GreaterThanOrEqual *>((&*bound))?">=":
+                dynamic_cast<const c::LessThan *>((&*bound))?"<":"<=";
+            std::string input="(VALUES ";
+            for(size_t i=0;i<rows.size();++i) {
+                if(i)input+=",";
+                input+="(CAST("+rows[i][0].ToSQLString()+" AS "+type.ToString()+"))";
+            }
+            input+=") t(x)";
+            auto reference=f.connection.Query("SELECT NOT(x "+std::string(op)+" 0) FROM "+input);
+            reference->Complete();if(reference->HasError())reference->ThrowError();
+            std::vector<std::string> expected;
+            for(size_t i=0;i<reference->RowCount();++i)expected.push_back(reference->Collection().GetValue(0,i).ToString());
+            check(execute_branch(f,original,leaf,rows)==expected && execute_branch(f,optimized,leaf,rows)==expected,
+                  "native NOT ordering comparison differs from independent SQL for NULL/NaN");
         }
         auto unbound=project(N(comparisons.front()),leaf);check(rule->apply(unbound)==unbound,"unbound ordering comparison does not receive invented native facts");
     }
