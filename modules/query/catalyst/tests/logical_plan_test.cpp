@@ -2499,16 +2499,26 @@ void configuration_and_json_description_contracts() {
     const auto verbose = make<command::SetCommand>(KV{{"-v", std::nullopt}});
     const auto assign = make<command::SetCommand>(KV{{"-v", std::string{}}});
     const auto invalid_reducers = make<command::SetCommand>(KV{{"mapred.reduce.tasks", std::string{"not an integer"}}});
-    check(!all->kv() && all->output().size() == 2 && all->output()[0]->name() == "key" && all->output()[1]->name() == "value" &&
-        verbose->output().size() == 4 && verbose->output()[2]->name() == "meaning" && verbose->output()[3]->name() == "Since version" &&
-        assign->output().size() == 2 && assign->kv()->second->empty() && invalid_reducers->output().size() == 2,
-        "SET constructor selects verbose schema only for -v/None and leaves value validation to run");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(all), c::LogicalPlan::Ptr(verbose), c::LogicalPlan::Ptr(assign)}) {
+    check(!all->kv() && assign->kv()->second->empty() &&
+        invalid_reducers->kv()->second == "not an integer",
+        "SET retains absent and present-empty declarations and defers value validation to run");
+    for (const Ptr &plan : {Ptr(all), Ptr(verbose), Ptr(assign), Ptr(invalid_reducers)}) {
+        const auto output = plan->output();
         const auto clone = plan->clone();
-        check(plan->output() == plan->output() && plan->output()[0]->expr_id() != clone->output()[0]->expr_id() &&
-            plan->expressions().empty() && plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
-            "SET body-val output is stable per instance, fresh on copy and excluded from Product identity/expressions");
-        for (const auto &attr : plan->output()) check(attr->data_type() == d::LogicalType::VARCHAR && !attr->nullable(), "SET output strings are NOT NULL");
+        const auto copied_output = clone->output();
+        const std::vector<std::string> expected_names = plan == verbose
+            ? std::vector<std::string>{"key", "value", "meaning", "Since version"}
+            : std::vector<std::string>{"key", "value"};
+        check(output.size() == expected_names.size() && copied_output.size() == expected_names.size() &&
+            same_attrs(plan->output(), output) && plan->expressions().empty() &&
+            plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
+            "SET body output is stable per instance, complete on copy and excluded from Product identity/expressions");
+        for (size_t i = 0; i < expected_names.size(); ++i) {
+            for (const auto &attr : {output[i], copied_output[i]})
+                check(attr->name() == expected_names[i] && attr->data_type() == d::LogicalType::VARCHAR &&
+                    !attr->nullable() && attr->metadata().empty(), "SET complete output matches its fixed source schema");
+            check(output[i]->expr_id() != copied_output[i]->expr_id(), "SET copy freshens every body output attribute");
+        }
         rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled configuration consumer");
     }
     check(command::SetCommand::variable_name("hivevar:a\nb") == "a\nb" &&
@@ -2548,7 +2558,9 @@ void cte_description_contracts() {
     const auto fresh_ref = cast<const c::CTERelationRef>(ref->new_instance());
     const auto fresh_loop = cast<const c::UnionLoopRef>(loop->new_instance());
     check(fresh_ref->output()[0]->expr_id() == fresh_ref->output()[1]->expr_id() &&
-        fresh_loop->output()[0]->expr_id() != fresh_loop->output()[1]->expr_id(), "CTE reference preserves repeated ids whereas loop reference freshens individual slots");
+        fresh_loop->output()[0]->expr_id() != fresh_loop->output()[1]->expr_id() &&
+        fresh_ref->output()[0]->expr_id() != attr->expr_id() &&
+        fresh_loop->output()[0]->expr_id() != attr->expr_id() && fresh_loop->output()[1]->expr_id() != attr->expr_id(), "CTE reference preserves repeated ids whereas loop reference freshens individual slots");
     const auto original = c::CTERelationDef::OriginalPlanWithPredicates{ref, Exprs{make<c::Literal>(d::Value::BOOLEAN(true))}};
     const auto definition = make<c::CTERelationDef>(child, 7, std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{original}, true);
     check(definition->id() == 7 && definition->under_subquery() && !definition->materialized() && definition->output() == child->output() &&
@@ -2600,7 +2612,7 @@ void legacy_table_metadata_contracts() {
     const auto like = make<command::CreateTableLikeCommand>(target, source, storage, std::optional<std::string>{""}, properties, true);
     storage.properties.clear(); target.table = "changed"; properties.clear();
     check(like->target_table() == expected_target && like->source_table() == expected_source && like->file_format() == expected_storage &&
-        like->provider().has_value() && like->provider()->empty() && like->properties().size() == 1 && like->if_not_exists(),
+        like->provider().has_value() && like->provider()->empty() && like->properties() == command::CreateTableLikeCommand::Properties({{"", ""}}) && like->if_not_exists(),
         "CREATE LIKE owns every identifier/storage/property field and preserves present-empty provider");
     const auto defaults = make<command::CreateTableLikeCommand>(expected_target, expected_source, expected_storage, std::optional<std::string>{}, false);
     check(defaults->properties().empty() && !defaults->provider() && !defaults->if_not_exists(),
@@ -2795,11 +2807,14 @@ void column_identity_description_contracts() {
     const auto changes = ready_drop->changes();
     const auto first = cast<const c::TableChange::DeleteColumn>(changes[0]);
     const auto second = cast<const c::TableChange::DeleteColumn>(changes[1]);
-    const auto renamed = cast<const c::TableChange::RenameColumn>(ready_rename->changes()[0]);
+    const auto rename_changes = ready_rename->changes();
+    check(rename_changes.size() == 1, "rename emits exactly one TableChange");
+    const auto renamed = cast<const c::TableChange::RenameColumn>(rename_changes[0]);
     check(changes.size() == 2 && first && second && first->field_names()->length() == 2 &&
         first->field_names()->apply(0) == std::optional<std::string>{"a.b"} && first->field_names()->apply(1) == std::optional<std::string>{"c"} &&
         first->if_exists()->boolean_value() && first->if_exists() == second->if_exists() &&
-        first->field_names() != second->field_names() && renamed && renamed->new_name() == "x.y" &&
+        first->field_names() != second->field_names() && renamed && renamed->new_name() == "x.y" && renamed->field_names()->length() == 2 &&
+        renamed->field_names()->apply(0) == std::optional<std::string>{"a.b"} &&
         renamed->field_names()->apply(1) == std::optional<std::string>{"c"}, "changes preserve ordered paths, fresh arrays, cached boxed Boolean and verbatim rename target");
     first->field_names()->update(0, std::optional<std::string>{"mutated"});
     check(second->field_names()->apply(0) == std::optional<std::string>{"a.b"} && ready_drop->columns_to_drop()[0]->name()[0] == "a.b",
@@ -3087,7 +3102,7 @@ void column_definition_metadata_contracts() {
         "ColumnDefinition preserves eight-field defaults and optional default expression as its only child");
     const auto v1 = column->to_v1_column();
     check(v1.name == "a" && v1.data_type == d::LogicalType::INTEGER && !v1.nullable && v1.metadata.get<std::string>("comment").empty() &&
-        v1.metadata.get<std::string>("CURRENT_DEFAULT") == "1 + 0" && v1.metadata.get<std::string>("EXISTS_DEFAULT") == literal->sql(),
+        v1.metadata.get<std::string>("CURRENT_DEFAULT") == "1 + 0" && v1.metadata.get<std::string>("EXISTS_DEFAULT") == "1",
         "V1 column metadata keeps original default SQL and uses native literal SQL for existence default without evaluating an expression");
     const auto v2 = column->to_v2_column("CREATE TABLE");
     check(v2->name() == "a" && !v2->nullable() && v2->comment().has_value() && !v2->metadata_in_json() &&
@@ -3162,12 +3177,13 @@ void v2_table_specification_contracts() {
     const auto serde = make<c::SerdeInfo>();
     const auto spec = make<c::UnresolvedTableSpec>(properties, std::optional<std::string>{""}, options, std::optional<std::string>{""},
         std::optional<std::string>{}, std::optional<std::string>{"UTF8_BINARY"}, serde, true);
+    const auto expected_properties = properties;
     properties.clear();
     const auto display = spec->simple_string();
-    check(spec->properties().size() == 3 && spec->provider().has_value() && spec->provider()->empty() && spec->location().has_value() &&
+    check(spec->properties() == expected_properties && spec->provider().has_value() && spec->provider()->empty() && spec->location().has_value() &&
         !spec->comment() && spec->collation() == "UTF8_BINARY" && spec->serde() == serde && spec->external() && spec->nullable() && spec->resolved() &&
         spec->option_expression() == options && display.find("must disappear") == std::string::npos && display.find("value contains ToKeN") == std::string::npos &&
-        display.find("*********(redacted)") != std::string::npos && display.find("kept") != std::string::npos && spec->properties().at("PASSWORD") == "must disappear",
+        display.find("*********(redacted)") != std::string::npos && display.find("kept") != std::string::npos,
         "UnresolvedTableSpec owns all literal fields and redacts both matching keys and values only in display");
     try { spec->data_type(); throw std::runtime_error("unresolved table spec exposed a computational type"); }
     catch (const c::AnalysisException &error) { check(error.condition == "_LEGACY_ERROR_TEMP_3113", "unresolved specification retains source no-dataType condition"); }
