@@ -1602,7 +1602,7 @@
       }
     },
     {
-      "review_state": "reviewed",
+      "review_state": "needs_recheck",
       "decision": "already_shared",
       "reason": "所选main/run路径已经一次创建本地DuckDB/Connection并覆盖该入口的完整类型/规则/行值矩阵；没有逐场景部署服务或重复生成固定文件的环境准备。保留原独立owner frame和局部计算，不跨不同原生算子程序重组engine。",
       "evidence": [
@@ -1618,13 +1618,129 @@
         "modules/engine/duckdb/tests/collapse_project_test.cpp"
       ],
       "source_sha256": {
-        "modules/engine/duckdb/tests/collapse_project_test.cpp": "6e1d6aff66be742325a0a0d8e7361a5c2c9cfc8eeb8122d1ad81959f8bf73d99"
+        "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
       },
       "admission_sha256": null,
       "review_scope": "已核对所选入口资源创建位置及main调用；非SQL语义全量审计",
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "7601e07e92e8d1a92255caba6e0fb248be62c893",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+        },
+        "method": "static_only_no_build_or_tests",
+        "scenarios": [
+          {
+            "id": "catalyst_collapse_project/python-cost",
+            "location": "modules/engine/duckdb/tests/collapse_project_test.cpp::python-cost",
+            "conclusion": "PythonUDF descriptor-only argument cheapness and scoped SQLConf override; no Python execution.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+              }
+            }
+          },
+          {
+            "id": "catalyst_collapse_project/cost-determinism",
+            "location": "modules/engine/duckdb/tests/collapse_project_test.cpp::cost-determinism",
+            "conclusion": "Exact duplicate reference accounting, alwaysInline and nondeterminism gates, optional rule disabled and idempotence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+              }
+            }
+          },
+          {
+            "id": "catalyst_collapse_project/throwing-producers",
+            "location": "modules/engine/duckdb/tests/collapse_project_test.cpp::throwing-producers",
+            "conclusion": "Bad native cast cannot move under IF/CASE or duplicate even forced inline; actual eager error and all-row skipped-error witness.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-COLLAPSE-THROWING-PRODUCERS-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Bad native cast cannot move under IF/CASE or duplicate even forced inline; actual eager error and all-row skipped-error witness.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_collapse_project/metadata-aggregate-wrappers",
+            "location": "modules/engine/duckdb/tests/collapse_project_test.cpp::metadata-aggregate-wrappers",
+            "conclusion": "Alias output metadata, aggregate groups/hints, correlated subquery fence and four allowed wrapper renaming shapes.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+              }
+            }
+          },
+          {
+            "id": "catalyst_collapse_project/collection-costs",
+            "location": "modules/engine/duckdb/tests/collapse_project_test.cpp::collection-costs",
+            "conclusion": "Real struct simplification cost qualification, repeated costly fields and direct collection access sharing.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+              }
+            }
+          },
+          {
+            "id": "catalyst_collapse_project/native-projection-values",
+            "location": "modules/engine/duckdb/tests/collapse_project_test.cpp::native-projection-values",
+            "conclusion": "Original two-step and collapsed projections each compared to independent fixed three-row values for all two columns.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+              }
+            },
+            "findings": [
+              {
+                "id": "IT-COLLAPSE-NATIVE-PROJECTION-VALUES-ASSERTIONS",
+                "kind": "assertion_gap",
+                "state": "implemented_static_reviewed",
+                "fix": "Original two-step and collapsed projections each compared to independent fixed three-row values for all two columns.",
+                "validation": "not_run_by_user_instruction"
+              }
+            ]
+          },
+          {
+            "id": "catalyst_collapse_project/retained-services",
+            "location": "modules/engine/duckdb/tests/collapse_project_test.cpp::retained-services",
+            "conclusion": "Managed executor root preserves qualified native service bindings after frame release/GC.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "completed_no_actionable_findings",
+              "reviewer": "/root/review_three_it",
+              "source_sha256": {
+                "modules/engine/duckdb/tests/collapse_project_test.cpp": "629ee12d4565688c9b93c30996af74ccc9dc869a398d5b3ec3915acd3991b874"
+              }
+            }
+          }
+        ],
+        "remaining": "Full selected static entry complete. PythonUDF/Volatile are structural fixtures; actual native projections are local. No build/tests."
       }
     },
     {
@@ -14726,17 +14842,17 @@
     },
     "maintenance": "每批先对照源码注册增删、命令及source_sha256；审查过的源码变化时标needs_recheck并保留原结论基线。scenarios按稳定id去重，不能把内部场景数当入口数。",
     "next": [
-      "Continue catalyst_collapse_project and subsequent pending entries by actual selected cases.",
+      "Continue catalyst_collection_creators and subsequent pending entries by actual selected cases.",
       "保持逐入口/内部场景双计数，发现确认断言问题集中修复并独立静态复审"
     ],
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 327,
+    "pending": 326,
     "partial": 0,
-    "static_reviewed": 36,
+    "static_reviewed": 37,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 206
+    "distinct_reviewed_scenarios": 213
   }
 }
