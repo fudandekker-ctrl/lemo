@@ -33,8 +33,65 @@
       "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
       "admission_sha256": null,
       "correctness_review": {
-        "state": "pending",
-        "scenarios": []
+        "state": "static_reviewed",
+        "baseline": "f1315d291b152ff0622676b6d35341ebceb9e4a8",
+        "method": "static_only_no_build_or_tests",
+        "source_sha256": {
+          "modules/engine/duckdb/tests/aggregation_normalize_keys_test.cpp": "bfcd03c144d188dfd37ede07527dd891b1d393b26d27996c1f6e5e6ed0f3c724"
+        },
+        "scenarios": [
+          {
+            "id": "aggregation_normalize_keys/ordinary-two-phase",
+            "location": "modules/engine/duckdb/tests/aggregation_normalize_keys_test.cpp::ordinary-two-phase",
+            "conclusion": "FLOAT/DOUBLE: native strategy modes/identity, canonical IEEE bits, independent explicit normalized SQL bag, empty groups and cross-engine serde.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "aggregation_normalize_keys/distinct-planning-boundary",
+            "location": "modules/engine/duckdb/tests/aggregation_normalize_keys_test.cpp::distinct-planning-boundary",
+            "conclusion": "FLOAT/DOUBLE global/grouped mix: four phase identity and bound native aggregate definitions; rejects Task compilation without planner-prepared domain evidence.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "aggregation_normalize_keys/global-empty",
+            "location": "modules/engine/duckdb/tests/aggregation_normalize_keys_test.cpp::global-empty",
+            "conclusion": "No normalization key, two phases, exact independent COUNT/SUM empty default bag.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "aggregation_normalize_keys/normalizer-contracts",
+            "location": "modules/engine/duckdb/tests/aggregation_normalize_keys_test.cpp::normalizer-contracts",
+            "conclusion": "Missing backend/null key/wrong type/unbound native normalizer rejection; idempotence and nonfloating identity.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          },
+          {
+            "id": "aggregation_normalize_keys/normalizer-lifetime",
+            "location": "modules/engine/duckdb/tests/aggregation_normalize_keys_test.cpp::normalizer-lifetime",
+            "conclusion": "Managed strategy root retains native connection after producer composition release and releases after root reset/GC.",
+            "review": {
+              "method": "static_only_no_build_or_tests",
+              "independent_review": "not_required_no_behavior_change",
+              "reviewer": "/root"
+            }
+          }
+        ],
+        "remaining": "Static scope complete; no runtime proof. DISTINCT four-phase execution deliberately unsupported without production input-domain certificate; fixture asserts rejection."
       }
     },
     {
@@ -13530,10 +13587,10 @@
   },
   "correctness_progress": {
     "total_entries": 363,
-    "pending": 343,
+    "pending": 342,
     "partial": 0,
-    "static_reviewed": 20,
+    "static_reviewed": 21,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 130
+    "distinct_reviewed_scenarios": 135
   }
 }
