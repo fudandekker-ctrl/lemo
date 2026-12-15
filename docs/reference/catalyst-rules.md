@@ -2302,7 +2302,7 @@ BaseGroupingSets始终resolved=false、foldable=false、nullable=true，dataType
 
 rollup_exprs按完整tuple前缀到空组的次序选择，cube_exprs按源递归的include/exclude次序选择完整tuple；这些是计划元信息枚举，没有数据行计算。空Cube/Rollup产生一个空分组，空GroupingSets产生零个分组，两者不能混同。容器/Int32索引溢出明确拒绝，不吞资源错误或改为单Task。
 
-GroupingSets保留flatGroupingSets与userGivenGroupByExprs两份字段、indexes及children映射。默认children为user ++ flat，保留用户列顺序；legacy配置为flat ++ user，按源TreeNode.scala:360–403的product字段次序复制，并保留结构未变的旧child handle。C++没有Scala Product反射，在具体节点按字段分割实现同一映射；配置由调用方显式注入、不可变保存，默认false与SQLConf.scala:4826–4833一致，不新增全局配置权威。该快照flag参与C++结构身份以保持复制/传输可复现；生产会话配置接线仍待完成。
+GroupingSets保留flatGroupingSets与userGivenGroupByExprs两份字段、indexes及children映射。children固定为user ++ flat，保留用户列顺序；复制时按user字段长度分割children，保持indexes、结构身份与tag。旧flat ++ user路线及其配置字段、JSON选项已移除。
 
 GroupingAnalytics.unapply只有存在直接BaseGroupingSets且所有集合children/普通表达式resolved时返回结果；组合各descriptor的selected分组并按源左右次序做笛卡尔积，最终group keys语义去重。GroupingSets零个selected组继续产生零个展开选项，但仍保留user keys；[真实Expand消费者](#resolve-grouping-analytics)已有，仍受规则未迁移分支限制。
 
@@ -2312,13 +2312,12 @@ GroupingAnalytics.unapply只有存在直接BaseGroupingSets且所有集合childr
 
 实际核读ResolveGroupingAnalyticsSuite:43–67的rollup/cube选择、69–156的空组/用户keys/语义去重和展开预期；这些后半段案例的展开消费者与验证范围见[分组展开规则](#resolve-grouping-analytics)；未运行JVM。还核对源legacyWithNewChildren和默认SQLConf，不以类名相同代替行为依据。
 
-[合同测试](../../modules/query/catalyst/tests/grouping_test.cpp)验证索引/tuple边界/选择次序/空集合差异、semantic去重、unresolved/Unevaluable保护、配置两种children布局及复制/hash/tag、元信息笛卡尔积和空selected、真实Substitution→ResolveOrdinal→GroupingAnalytics交接、普通算术不改写、INTEGER重复分析及越界。没有数据库行计算或GroupingSets SQL运行；沿已有Substitution/Ordinal测试一起验证消费者改动。
+[合同测试](../../modules/query/catalyst/tests/grouping_test.cpp)验证索引/tuple边界/选择次序/空集合差异、semantic去重、unresolved/Unevaluable保护、用户键优先children布局及复制/hash/tag、元信息笛卡尔积和空selected、真实Substitution→ResolveOrdinal→GroupingAnalytics交接、普通算术不改写、INTEGER重复分析及越界。没有数据库行计算或GroupingSets SQL运行；沿已有Substitution/Ordinal测试一起验证消费者改动。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | Grouping/GroupingID/VirtualColumn / expressions | [永久标记与gid引用](#grouping-markers)已有，供后续分组规则消费；不在placeholder内计算行值 |
 | ResolveGroupingAnalytics→Expand / analysis、plans | [规则主体](#resolve-grouping-analytics)已有；GROUPING位运算与默认Analyzer组装仍待完成，HAVING子查询须显式组装[ResolveSubquery](#resolve-subquery)，不声明完整SQL域开放 |
-| legacy配置权威 / 会话、analysis | 节点显式快照两种配置已有，生产SQLConf/PG会话注入未接；绑定到既有配置权威后验证view/恢复的一致性，不新增第二份全局状态 |
 | 组合/规模及诊断 / expressions测试 | 更多alias、重复位置、溢出/资源故障和ALL组合未全覆盖；[编译器主入口拒绝断言](#grouping-markers)已有；不外推其他入口，更多组合仍待补证。按模块里程碑补证，不将通用保护的静态依据写成全部编译入口已验证，不任意截断分组集合 |
 | 完整默认Analyzer与DuckDB Task / analysis、DuckDB | 分组描述始终拒绝执行，Resolution/CheckAnalysis和Task原生Expand/聚合接线仍待闭合；不得从元信息测试宣称SQL支持或性能收益 |
 
@@ -2328,11 +2327,11 @@ GroupingAnalytics.unapply只有存在直接BaseGroupingSets且所有集合childr
 
 [Grouping/GroupingID](../../modules/query/catalyst/include/lemo/catalyst/expressions/grouping.hpp)及[实现](../../modules/query/catalyst/src/expressions/grouping.cpp)、[VirtualColumn](../../modules/query/catalyst/include/lemo/catalyst/expressions/virtual_column.hpp)对应固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的grouping.scala中两个完整分析标记与namedExpressions.scala:482–486。Grouping保留真实Unary child，GroupingID保留groupByExprs作为children，均不可求值、不可fold、nullable=false、带GROUPING_ANALYTICS pattern；标记自身按children决定resolved，不将它们误做始终unresolved的BaseGroupingSets。
 
-两者references按源只指向共享UnresolvedAttribute(spark_grouping_id)，不把函数参数当作普通数据列引用；以once cache保留惰性初始化合同。VirtualColumn另保留Hive旧名grouping__id。Grouping的native输出类型沿固定 DuckDB 2.0.0 SelectBinder 为 BIGINT（保留 Spark 节点描述，计算类型不复制其 TINYINT）；GroupingID默认BIGINT，显式legacy integer配置为INTEGER（SQLConf.scala:4818–4824，默认false）。配置作为不可变节点快照并参与C++结构身份、复制和JSON，不新增全局配置权威，实际生产会话注入仍待完成。尚未改写的标记不包含C++ evaluator或state。
+两者references按源只指向共享UnresolvedAttribute(spark_grouping_id)，不把函数参数当作普通数据列引用；以once cache保留惰性初始化合同。VirtualColumn另保留Hive旧名grouping__id。Grouping的native输出类型沿固定 DuckDB 2.0.0 SelectBinder 为 BIGINT（保留 Spark 节点描述，计算类型不复制其 TINYINT）；GroupingID固定为BIGINT，旧integer配置及其节点字段已移除，复制和JSON不再携带旧选项。尚未改写的标记不包含C++ evaluator或state。
 
 [Expand分组工厂](catalyst-logical-plan.md#grouping-expand-factory)已消费同一gid类型快照构造源计划描述，[ResolveGroupingAnalytics规则主体](#resolve-grouping-analytics)已有；GROUPING位操作仍未移植；HAVING子查询已可接入[ResolveSubquery](#resolve-subquery)，未配置时明确拒绝。不能据标记resolved或工厂LP闭合宣称GROUPING SQL已经支持。
 
-实际核读上述节点/配置、完整Expand companion basicLogicalOperators.scala:1239–1329、ResolveGroupingAnalyticsSuite:69–156的预期Expand树及grouping_set.sql:54–62重复集合和grouping_id案例；未运行JVM或SQL。[合同测试](../../modules/query/catalyst/tests/grouping_expand_test.cpp)验证标记引用、类型/配置/复制、真实CatalystExpressionCompiler主入口拒绝未改写Grouping/GroupingID和BaseGroupingSets，以及Expand工厂投影/NULL/gid/重复集合pos/输出身份和32/64位边界；没有分组行计算验证。
+实际核读上述节点/配置、完整Expand companion basicLogicalOperators.scala:1239–1329、ResolveGroupingAnalyticsSuite:69–156的预期Expand树及grouping_set.sql:54–62重复集合和grouping_id案例；未运行JVM或SQL。[合同测试](../../modules/query/catalyst/tests/grouping_expand_test.cpp)验证标记引用、固定BIGINT类型/复制、真实CatalystExpressionCompiler主入口拒绝未改写Grouping/GroupingID和BaseGroupingSets，以及Expand工厂投影/NULL/gid/重复集合pos/输出身份和33/64键BIGINT掩码边界；没有分组行计算验证。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
@@ -2349,9 +2348,9 @@ apply先处理UnresolvedHaving+分组Aggregate，再检查childrenResolved。普
 
 普通HAVING复用ColumnResolutionHelper与ResolveAggregateFunctions；先移除grouping descriptors以解析条件，未resolved条件返回UnresolvedHaving等待后续fixed point。条件resolved后提取额外聚合，构建新Aggregate，以旧新输出ExprId映射恢复条件，必要时Project隐藏额外输出。Filter/Sort中的已resolved GroupingID先替换为虚拟未解析gid，后续ResolveReferences/ResolveAggregateFunctions负责补列及恢复输出；不假设一次apply已完成整条分析。Sort key变动清除不再适用的native ordering证明，保持方向、NULL顺序、same-order字段、global及hint。
 
-SQLConf integerGroupingIdEnabled在规则构造时显式注入不可变bool快照，默认false；gid使用同一类型事实交Expand。生产会话注入仍待接线，无新增全局配置。key上限为32/64；错误工厂对应QueryCompilationErrors.scala:132–151、493–504及error-conditions.json，保留condition/SQLSTATE/参数名；Scala表达式诊断/Seq的toString用C++ simple_string/List形式呈现，不宣称显示文本逐字节相同。
+旧integerGroupingId与追加用户键位序选项已移除；GroupingID与分组Expand掩码固定使用BIGINT，用户键位于分组集键之前。规则不再接收旧类型bool，key上限为64；错误工厂对应QueryCompilationErrors.scala:132–151、493–504及error-conditions.json，保留condition/SQLSTATE/参数名；Scala表达式诊断/Seq的toString用C++ simple_string/List形式呈现，不宣称显示文本逐字节相同。
 
-[本批合同测试](../../modules/query/catalyst/tests/resolve_grouping_analytics_test.cpp)覆盖cube/rollup/empty/duplicate计划、NULL属性、fresh输出与原聚合参数隔离、GroupingID匹配错误、真实引用/聚合规则补列恢复、Sort proof清理、普通HAVING/额外输出隐藏/未resolved等待、legacy类型/超宽错误及明确拒绝。聚合fixture仅提供元信息，state接口抛错；没有执行聚合或PG SQL，不外推Task行执行与完整默认Analyzer。
+[本批合同测试](../../modules/query/catalyst/tests/resolve_grouping_analytics_test.cpp)覆盖cube/rollup/empty/duplicate计划、NULL属性、fresh输出与原聚合参数隔离、GroupingID匹配错误、真实引用/聚合规则补列恢复、Sort proof清理、普通HAVING/额外输出隐藏/未resolved等待、固定BIGINT类型/64键接受与65键超宽错误及明确拒绝。聚合fixture仅提供元信息，state接口抛错；没有执行聚合或PG SQL，不外推Task行执行与完整默认Analyzer。
 
 ### 待办与明确拒绝
 

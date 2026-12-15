@@ -207,7 +207,7 @@ void outer_collection_and_having() {
     check(rejected,"mixed outer/local aggregate rejects");
     auto host=Host::create(f);
     auto aggs=make_node<ResolveAggregateFunctions>(nullptr,false);
-    auto grouping=make_node<ResolveGroupingAnalytics>(f.manager,f.settings,aggs,false,host->subqueries());
+    auto grouping=make_node<ResolveGroupingAnalytics>(f.manager,f.settings,aggs,host->subqueries());
     auto plan=make_node<Aggregate>(Expression::Children{make_node<Cube>(BaseGroupingSets::Groups{{f.a}})},Aggregate::AggregateList{f.a},f.outer);
     auto scalar=make_node<ScalarSubquery>(f.pending());
     auto having=make_node<UnresolvedHaving>(make_node<IsNotNull>(scalar),plan);

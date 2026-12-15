@@ -209,12 +209,14 @@ void having_and_limits() {
     check(wait && !wait->having_condition()->resolved(),"HAVING unresolved remains available for fixed point");
     auto subquery=make_node<ScalarSubquery>(make_node<Project>(Project::ProjectList{f.a},f.data));
     unsupported([&]{f.rule->apply(make_node<UnresolvedHaving>(subquery,p));},"ResolveSubquery");
-    auto legacy=make_node<ResolveGroupingAnalytics>(f.manager,f.settings,f.aggs,true);
-    auto integer=CurrentAccess::get().cast<const Aggregate>(legacy->apply(f.plan(f.cube(),{f.a})));
-    check(!integer->grouping_expressions().empty() && integer->grouping_expressions().back()->data_type()==duckdb::LogicalType::INTEGER,"legacy gid type snapshot");
-    Expression::Children keys; for(int i=0;i<33;++i)keys.push_back(make_node<Literal>(duckdb::Value::INTEGER(i)));
+    auto expanded_gid=CurrentAccess::get().cast<const Aggregate>(f.rule->apply(f.plan(f.cube(),{f.a})));
+    check(!expanded_gid->grouping_expressions().empty() && expanded_gid->grouping_expressions().back()->data_type()==duckdb::LogicalType::BIGINT,"gid has fixed BIGINT type");
+    Expression::Children keys; for(int i=0;i<64;++i)keys.push_back(make_node<Literal>(duckdb::Value::INTEGER(i)));
+    auto widest=make_node<GroupingSets>(BaseGroupingSets::Groups{},keys);
+    f.rule->apply(f.plan(widest,{alias(keys[0],"k")}));
+    keys.push_back(make_node<Literal>(duckdb::Value::INTEGER(64)));
     auto too_wide=make_node<GroupingSets>(BaseGroupingSets::Groups{},keys);
-    error([&]{legacy->apply(f.plan(too_wide,{f.a}));},"GROUPING_SIZE_LIMIT_EXCEEDED","54000");
+    error([&]{f.rule->apply(f.plan(too_wide,{alias(keys[0],"k")}));},"GROUPING_SIZE_LIMIT_EXCEEDED","54000");
     auto analyzed=f.plan(f.cube(),{f.a}); analyzed->set_analyzed(); check(f.rule->apply(analyzed)==analyzed,"analyzed skipped");
 }
 }

@@ -169,7 +169,6 @@ public:
     int32_t coalesce_buckets_in_join_max_bucket_ratio() const;
     int32_t default_num_shuffle_partitions() const;
     bool tvf_allow_multiple_table_arguments() const;
-    bool allow_star_with_single_table_identifier_in_count() const;
     std::string hive_case_sensitive_inference_mode() const;
     bool view_schema_binding_enabled() const;
     bool view_schema_compensation() const;

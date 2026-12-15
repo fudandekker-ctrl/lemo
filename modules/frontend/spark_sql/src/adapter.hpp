@@ -176,9 +176,6 @@ struct Select {
     std::vector<std::vector<Projection>> grouping_sets;
     bool group_by_ordinal = true;
     bool group_by_aliases = true;
-    bool integer_grouping_id = false;
-    bool legacy_statistical_aggregate = false;
-    bool allow_qualified_count_star = false;
     std::map<std::string, WindowSpecification> windows;
     std::vector<Order> order;
     std::optional<uint64_t> limit;
@@ -207,11 +204,6 @@ struct SessionOptions {
     std::optional<bool> order_by_ordinal;
     std::optional<bool> group_by_ordinal;
     std::optional<bool> group_by_aliases;
-    std::optional<bool> integer_grouping_id;
-    std::optional<bool> legacy_statistical_aggregate;
-    std::optional<bool> allow_parameterless_count;
-    std::optional<bool> allow_qualified_count_star;
-    std::optional<bool> append_user_group_by_for_grouping_id;
     std::optional<bool> chunk_base64_string;
     std::optional<bool> concat_binary_as_string;
     std::optional<bool> timestamp_ntz;

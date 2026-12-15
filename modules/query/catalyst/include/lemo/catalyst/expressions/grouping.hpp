@@ -95,21 +95,20 @@ class GroupingSets final : public BaseGroupingSets {
 public:
 private:
     using Fields = PlanningFields<Indexes, std::vector<cppgc::Member<const Expression>>, std::vector<cppgc::Member<const Expression>>,
-        bool, std::vector<cppgc::Member<const Expression>>>;
+        std::vector<cppgc::Member<const Expression>>>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };
     struct Prepared { GCArgs args; };
     friend struct NodeFactory<GroupingSets>;
-    static Prepared prepare(PlanningOwnerAccess &, Indexes, Children, Children = {}, bool = false);
-    static Prepared prepare(PlanningOwnerAccess &access, const Groups &groups, Children user = {}, bool legacy = false) {
-        return prepare(access, compute_grouping_set_indexes(groups), flatten(groups), std::move(user), legacy);
+    static Prepared prepare(PlanningOwnerAccess &, Indexes, Children, Children = {});
+    static Prepared prepare(PlanningOwnerAccess &access, const Groups &groups, Children user = {}) {
+        return prepare(access, compute_grouping_set_indexes(groups), flatten(groups), std::move(user));
     }
 public:
     GroupingSets(PlanningOwnerAccess &access, GCArgs &&args) noexcept : BaseGroupingSets(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
-    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<4>()); }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<3>()); }
     const Indexes &grouping_set_indexes() const { return fields_.get<0>(); }
     PlanningChildrenView<const Expression> flat_grouping_sets() const { return member_view(fields_.get<1>()); }
     PlanningChildrenView<const Expression> user_given_group_by_exprs() const { return member_view(fields_.get<2>()); }
-    bool legacy_appended_user_group_by() const { return fields_.get<3>(); }
     Groups grouping_sets() const override { auto flat = flat_grouping_sets(); return select_groups(grouping_set_indexes(), Children(flat.begin(), flat.end())); }
     void Trace(cppgc::Visitor *v) const override { BaseGroupingSets::Trace(v); fields_.Trace(v); }
     Groups selected_group_by_exprs() const override { return grouping_sets(); }
@@ -160,21 +159,20 @@ private:
 class GroupingID final : public UnevaluableExpression<Expression> {
 public:
 private:
-    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, bool, std::optional<AttributeSetStored>>;
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, std::optional<AttributeSetStored>>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };
     struct Prepared { GCArgs args; };
     friend struct NodeFactory<GroupingID>;
-    static Prepared prepare(PlanningOwnerAccess &, Children, bool = false);
+    static Prepared prepare(PlanningOwnerAccess &, Children);
 public:
     GroupingID(PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnevaluableExpression(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
     PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
     PlanningChildrenView<const Expression> group_by_exprs() const { return children(); }
-    bool legacy_integer_grouping_id() const { return fields_.get<1>(); }
     void Trace(cppgc::Visitor *v) const override { UnevaluableExpression::Trace(v); fields_.Trace(v); }
-    static duckdb::LogicalType grouping_id_type(bool legacy_integer_grouping_id = false) {
-        return legacy_integer_grouping_id ? duckdb::LogicalType::INTEGER : duckdb::LogicalType::BIGINT;
+    static duckdb::LogicalType grouping_id_type() {
+        return duckdb::LogicalType::BIGINT;
     }
-    duckdb::LogicalType data_type() const override { return grouping_id_type(legacy_integer_grouping_id()); }
+    duckdb::LogicalType data_type() const override { return grouping_id_type(); }
     AttributeSet references() const override;
     bool nullable() const override { return false; }
     std::string node_name() const override { return "GroupingID"; }
@@ -183,9 +181,9 @@ public:
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
-    bool same_parameters(const Expression &e) const override { return legacy_integer_grouping_id() == static_cast<const GroupingID &>(e).legacy_integer_grouping_id(); }
-    size_t parameter_hash() const override { return size_t(legacy_integer_grouping_id()); }
-    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<GroupingID>::make(access, std::move(children), legacy_integer_grouping_id()); }
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<GroupingID>::make(access, std::move(children)); }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::GROUPING_ANALYTICS}; }
 private:
     mutable Fields fields_;

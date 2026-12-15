@@ -120,7 +120,7 @@ Expression::Ptr ResolveReferences::expand_star_expression(const Expression::Ptr 
                 allowed_count_star = (unresolved && !unresolved->target()) || access.cast<const ResolvedStar>(argument);
             }
             const bool count_star = count && !function->is_distinct() && allowed_count_star;
-            if (!count_star && !conf()->allow_star_with_single_table_identifier_in_count() &&
+            if (!count_star &&
                     function->name_parts() == std::vector<std::string>{"count"} && function->arguments().size() == 1) {
                 if (const auto star = access.cast<const UnresolvedStar>(function->arguments()[0]);
                         star && star->is_qualified_by_table(*child, column_resolution_settings().name_comparator)) {

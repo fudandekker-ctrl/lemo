@@ -110,7 +110,6 @@ public:
     const Entry<int32_t> coalesce_buckets_in_join_max_bucket_ratio;
     const Entry<int32_t> default_num_shuffle_partitions;
     const Entry<bool> tvf_allow_multiple_table_arguments_enabled;
-    const Entry<bool> allow_star_with_single_table_identifier_in_count;
     const Entry<std::string> hive_case_sensitive_inference_mode;
     const Entry<bool> view_schema_binding_enabled;
     const Entry<bool> view_schema_compensation;

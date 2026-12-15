@@ -346,12 +346,6 @@ constexpr SessionSetting session_settings[] = {
     {"spark.sql.ansi.doubleQuotedIdentifiers", &SessionOptions::double_quoted_identifiers, false},
     {"spark.sql.groupByAliases", &SessionOptions::group_by_aliases, true},
     {"spark.sql.groupByOrdinal", &SessionOptions::group_by_ordinal, true},
-    {"spark.sql.legacy.groupingIdWithAppendedUserGroupBy",
-     &SessionOptions::append_user_group_by_for_grouping_id, false},
-    {"spark.sql.legacy.integerGroupingId", &SessionOptions::integer_grouping_id, false},
-    {"spark.sql.legacy.statisticalAggregate", &SessionOptions::legacy_statistical_aggregate, false},
-    {"spark.sql.legacy.allowParameterlessCount", &SessionOptions::allow_parameterless_count, false},
-    {"spark.sql.legacy.allowStarWithSingleTableIdentifierInCount", &SessionOptions::allow_qualified_count_star, false},
     {"spark.sql.orderByOrdinal", &SessionOptions::order_by_ordinal, true},
     {"spark.sql.chunkBase64String.enabled", &SessionOptions::chunk_base64_string, true},
     {"spark.sql.function.concatBinaryAsString", &SessionOptions::concat_binary_as_string, false},
@@ -1155,11 +1149,9 @@ private:
         }
         sql_ = start;
         std::vector<std::vector<std::vector<Projection>>> factors;
-        std::vector<Projection> appended_keys;
         bool analytical = false;
         statement.group_by_ordinal = options_.group_by_ordinal.value_or(true);
         statement.group_by_aliases = options_.group_by_aliases.value_or(true);
-        statement.integer_grouping_id = options_.integer_grouping_id.value_or(false);
         do {
             auto alternatives = grouping_factor();
             if (!alternatives.empty()) {
@@ -1189,8 +1181,7 @@ private:
         if (!analytical && ahead("GROUPING")) {
             auto sets = grouping_factor();
             if (!sets.empty()) {
-                auto &user_keys = options_.append_user_group_by_for_grouping_id.value_or(false)
-                    ? appended_keys : statement.grouping_keys;
+                auto &user_keys = statement.grouping_keys;
                 for (auto &factor : factors) {
                     user_keys.push_back(std::move(factor.front().front()));
                 }
@@ -1217,13 +1208,10 @@ private:
             }
             statement.grouping_sets = std::move(product);
         }
-        statement.grouping_keys.insert(statement.grouping_keys.end(), appended_keys.begin(), appended_keys.end());
     }
 
     void select_list(Select &statement) {
         if (!keyword("SELECT")) fail("expected SELECT");
-        statement.legacy_statistical_aggregate = options_.legacy_statistical_aggregate.value_or(false);
-        statement.allow_qualified_count_star = options_.allow_qualified_count_star.value_or(false);
         statement.distinct = keyword("DISTINCT");
         if (!statement.distinct) {
             const auto start = sql_;
@@ -2959,18 +2947,7 @@ private:
                 result.aggregate = Aggregate::CountIf;
             } else if (allow_aggregate && keyword("COUNT") && take('(')) {
                 if (take(')')) {
-                    if (!options_.allow_parameterless_count.value_or(false)) {
-                        fail("42605: [WRONG_NUM_ARGS.WITH_SUGGESTION] COUNT requires at least one argument. "
-                            "To allow COUNT(), set spark.sql.legacy.allowParameterlessCount=true.");
-                    }
-                    // Spark's default NullPropagation rewrites an empty COUNT
-                    // argument list to zero. COUNT(NULL) retains the group and
-                    // also produces zero for an empty input or window frame.
-                    result.name = "count()";
-                    result.aggregate = Aggregate::Count;
-                    auto &argument = result.arguments.emplace_back();
-                    argument.name = "NULL";
-                    argument.untyped_null = true;
+                    fail("42605: [WRONG_NUM_ARGS.WITH_SUGGESTION] COUNT requires at least one argument.");
                 } else {
                     result.distinct = keyword("DISTINCT");
                     do {
@@ -6417,7 +6394,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             if (std::find(set.begin(), set.end(), index) == set.end()) set.push_back(index);
         }
     }
-    const size_t grouping_id_bits = statement.integer_grouping_id ? 32 : 64;
+    constexpr size_t grouping_id_bits = 64;
     if (!block.grouping_sets.empty() && block.groups.size() > grouping_id_bits) {
         throw std::invalid_argument("grouping sets support up to " + std::to_string(grouping_id_bits) + " keys");
     }
@@ -6487,7 +6464,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 // PG's two-argument CORR intentionally retains DuckDB's NaN policy.
                 aggregate.arguments.push_back(std::make_shared<const BoundExpression>(BoundExpression{
                     ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false,
-                    0, 0, {}, {}, !statement.legacy_statistical_aggregate, {}}));
+                    0, 0, {}, {}, true, {}}));
             }
         } else {
             for (const auto &argument : projection.arguments) {
@@ -6512,12 +6489,12 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 }
                 if (kind == Aggregate::Count && argument.star_qualifier) {
                     const auto &qualifier = *argument.star_qualifier;
-                    if (!statement.allow_qualified_count_star && projection.arguments.size() == 1 &&
+                    if (projection.arguments.size() == 1 &&
                             !qualifier.empty() && argument.star_exclusions.empty() &&
                             std::any_of(block.inputs.begin(), block.inputs.end(),
                                 [&](const auto &input) { return input.alias == qualifier; })) {
                         throw std::invalid_argument("[_LEGACY_ERROR_TEMP_1021] COUNT(" + qualifier +
-                            ".*) requires spark.sql.legacy.allowStarWithSingleTableIdentifierInCount=true");
+                            ".*) is not allowed; use COUNT(*) or explicit column arguments");
                     }
                     for (auto &field : expand_star(argument)) aggregate.arguments.push_back(std::move(field.expression));
                     continue;
@@ -6541,11 +6518,6 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 std::end(named_aggregates),
                 [&](const auto &candidate) { return candidate.kind == kind; });
             aggregate.function = function->native_name;
-            if (statement.legacy_statistical_aggregate &&
-                (kind == Aggregate::StddevSample || kind == Aggregate::VarianceSample ||
-                 kind == Aggregate::Skewness || kind == Aggregate::Kurtosis)) {
-                aggregate.function += "_nan";
-            }
             const auto &input = aggregate.arguments.front();
             aggregate.type = input->type;
             if (sum) {
@@ -6671,7 +6643,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
         if (block.grouping_sets.empty()) {
             throw std::invalid_argument("GROUPING and GROUPING_ID require grouping sets");
         }
-        const DataType id_type{statement.integer_grouping_id ? TypeKind::Integer : TypeKind::BigInt};
+        const DataType id_type{TypeKind::BigInt};
         std::vector<Expression> keys;
         for (const auto &reference : indicator.keys) {
             auto key = group_projection(reference, row_operand);

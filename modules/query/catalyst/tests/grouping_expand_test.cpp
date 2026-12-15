@@ -39,20 +39,19 @@ void symbols_and_rejection() {
     auto a=attribute("a"), b=attribute("b");
     auto grouping=make<Grouping>(a);
     auto gid=make<GroupingID>(Expression::Children{a});
-    auto integer_gid=make<GroupingID>(Expression::Children{a}, true);
     const auto symbol=VirtualColumn::grouping_id_attribute();
     check(std::string(VirtualColumn::grouping_id_name)=="spark_grouping_id" && std::string(VirtualColumn::hive_grouping_id_name)=="grouping__id" &&
         !symbol->resolved() && symbol==VirtualColumn::grouping_id_attribute(), "shared unresolved virtual symbol has fixed source names");
-    for (const Expression::Ptr &e : Expression::Children{grouping,gid,integer_gid}) {
+    for (const Expression::Ptr &e : Expression::Children{grouping,gid}) {
         const auto refs=e->references();
         check(e->resolved() && !e->foldable() && !e->nullable() && refs.size()==1 && refs.iterator()[0]->fast_equals(*symbol) &&
             e->tree_pattern_bits().contains_pattern(TreePattern::GROUPING_ANALYTICS), "grouping marker uses only virtual gid references, never ordinary argument references");
     }
     check(grouping->data_type()==duckdb::LogicalType::BIGINT && gid->data_type()==duckdb::LogicalType::BIGINT &&
-        integer_gid->data_type()==duckdb::LogicalType::INTEGER && gid->pretty_name()=="grouping_id", "native grouping result type snapshots");
-    const auto changed=cast<const GroupingID>(integer_gid->with_new_children({b}));
-    check(changed->legacy_integer_grouping_id() && changed->children()[0]==b && !gid->fast_equals(*integer_gid) &&
-        gid->clone()->fast_equals(*gid) && gid->clone()->hash_code()==gid->hash_code(), "grouping_id type config and arguments survive copy/hash");
+        gid->pretty_name()=="grouping_id", "native grouping result type snapshots");
+    const auto changed=cast<const GroupingID>(gid->with_new_children({b}));
+    check(changed->data_type()==duckdb::LogicalType::BIGINT && changed->children()[0]==b && !gid->fast_equals(*changed) &&
+        gid->clone()->fast_equals(*gid) && gid->clone()->hash_code()==gid->hash_code(), "grouping_id BIGINT type and arguments survive copy/hash");
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
     lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{a}));
     for (const Expression::Ptr &e : Expression::Children{grouping,gid,make<Cube>(BaseGroupingSets::Groups{{a}})})
@@ -112,29 +111,31 @@ Expression::Ptr projection_tail(const PlanningBorrow<const Expand> &expand) {
     return values.back();
 }
 void widths() {
-    for(size_t width : {size_t(32),size_t(64)}) {
+    for(size_t width : {size_t(33),size_t(64)}) {
         LogicalPlan::Attributes input,attrs; std::vector<PlanningBorrow<const Alias>> aliases;
         for(size_t i=0;i<width;++i) {
             auto a=attribute("a"+std::to_string(i)); input.push_back(a);
             auto alias=make<Alias>(a,a->name()); aliases.push_back(alias); attrs.push_back(alias->to_attribute()->with_nullability(true));
         }
         auto child=make<LocalRelation>(input);
-        auto gid=attribute(VirtualColumn::grouping_id_name,GroupingID::grouping_id_type(width==32));
+        auto gid=attribute(VirtualColumn::grouping_id_name,GroupingID::grouping_id_type());
         auto expand=Expand::from_grouping_sets({LogicalPlan::Attributes{}},aliases,attrs,gid,child);
         auto mask=literal(projection_tail(expand));
-        check(mask->data_type()==gid->data_type() && (width==32 ? mask->value().GetValue<int32_t>()==-1 : mask->value().GetValue<int64_t>()==-1),
-            "32/64 bit all-absent mask is signed -1 without undefined C++ shifts");
+        check(mask->data_type()==gid->data_type() && (width==64 ? mask->value().GetValue<int64_t>()==-1 : mask->value().GetValue<int64_t>()==((int64_t(1)<<33)-1)),
+            "33/64 key masks retain BIGINT type without undefined C++ shifts");
         auto first=Expand::from_grouping_sets({LogicalPlan::Attributes{attrs.front()}},aliases,attrs,gid,child);
         auto last=Expand::from_grouping_sets({LogicalPlan::Attributes{attrs.back()}},aliases,attrs,gid,child);
-        const int64_t first_expected=width==32 ? std::numeric_limits<int32_t>::max() : std::numeric_limits<int64_t>::max();
+        const int64_t first_expected=width==64 ? std::numeric_limits<int64_t>::max() : ((int64_t(1)<<32)-1);
         check(literal(projection_tail(first))->value().GetValue<int64_t>()==first_expected &&
-            literal(projection_tail(last))->value().GetValue<int64_t>()==-2,
-            "first and last grouping keys clear highest and lowest bits at both native widths");
+            literal(projection_tail(last))->value().GetValue<int64_t>()==(width==64 ? -2 : ((int64_t(1)<<33)-2)),
+            "first and last grouping keys clear highest and lowest bits in the BIGINT mask");
     }
     LogicalPlan::Attributes input,attrs; std::vector<PlanningBorrow<const Alias>> aliases;
-    for(size_t i=0;i<33;++i) { auto a=attribute("k"+std::to_string(i)); input.push_back(a); auto alias=make<Alias>(a,a->name()); aliases.push_back(alias); attrs.push_back(alias->to_attribute()); }
-    auto child=make<LocalRelation>(input); auto gid=attribute(VirtualColumn::grouping_id_name,duckdb::LogicalType::INTEGER);
+    for(size_t i=0;i<65;++i) { auto a=attribute("k"+std::to_string(i)); input.push_back(a); auto alias=make<Alias>(a,a->name()); aliases.push_back(alias); attrs.push_back(alias->to_attribute()); }
+    auto child=make<LocalRelation>(input); auto gid=attribute(VirtualColumn::grouping_id_name,duckdb::LogicalType::BIGINT);
     rejects<std::logic_error>([&] { Expand::from_grouping_sets({{}},aliases,attrs,gid,child); });
+    auto old_gid=attribute(VirtualColumn::grouping_id_name,duckdb::LogicalType::INTEGER);
+    rejects<std::invalid_argument>([&] { Expand::from_grouping_sets({},aliases,attrs,old_gid,child); });
     check(Expand::from_grouping_sets({},aliases,attrs,gid,child)->projections().empty(), "source width assertion occurs only when constructing a mask");
 }
 } // namespace

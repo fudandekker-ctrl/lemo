@@ -137,9 +137,9 @@ std::string Cube::arg_string(int32_t n) const { return arguments(grouping_set_in
 std::string Rollup::arg_string(int32_t n) const { return arguments(grouping_set_indexes(), this->children(), n); }
 Expression::JsonFields Cube::json_fields() const { return {{"groupingSetIndexes", index_json(grouping_set_indexes())}, {"children", expression_json(this->children())}}; }
 Expression::JsonFields Rollup::json_fields() const { return {{"groupingSetIndexes", index_json(grouping_set_indexes())}, {"children", expression_json(this->children())}}; }
-GroupingSets::Prepared GroupingSets::prepare(PlanningOwnerAccess &access, Indexes indexes, Children flat, Children user, bool legacy) {
+GroupingSets::Prepared GroupingSets::prepare(PlanningOwnerAccess &access, Indexes indexes, Children flat, Children user) {
     auto origin = capture_origin();
-    auto children = legacy ? concatenate(flat, user) : concatenate(user, flat);
+    auto children = concatenate(user, flat);
     validate(flat, indexes);
     for (const auto &expression : user) if (!expression) throw std::invalid_argument("null user grouping expression");
     auto store = [&](const Children &values) {
@@ -148,9 +148,9 @@ GroupingSets::Prepared GroupingSets::prepare(PlanningOwnerAccess &access, Indexe
         for (const auto &value : values) result.push_back(access.member(value));
         return result;
     };
-    return {{std::move(origin), Fields(std::make_tuple(std::move(indexes), store(flat), store(user), legacy, store(children)))}};
+    return {{std::move(origin), Fields(std::make_tuple(std::move(indexes), store(flat), store(user), store(children)))}};
 }
-GroupingID::Prepared GroupingID::prepare(PlanningOwnerAccess &access, Children children, bool legacy) {
+GroupingID::Prepared GroupingID::prepare(PlanningOwnerAccess &access, Children children) {
     auto origin = capture_origin();
     std::vector<cppgc::Member<const Expression>> stored;
     stored.reserve(children.size());
@@ -158,29 +158,22 @@ GroupingID::Prepared GroupingID::prepare(PlanningOwnerAccess &access, Children c
         if (!child) throw std::invalid_argument("null grouping_id argument");
         stored.push_back(access.member(child));
     }
-    return {{std::move(origin), Fields(std::make_tuple(std::move(stored), legacy, std::optional<AttributeSetStored>{}))}};
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored), std::optional<AttributeSetStored>{}))}};
 }
 Expression::Ptr GroupingSets::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get();
-    if (legacy_appended_user_group_by()) {
-        // Source legacyWithNewChildren walks product fields flat then user,
-        // retaining each structurally unchanged original child.
-        for (size_t i = 0; i < children.size(); ++i) if (children[i]->fast_equals(*this->children()[i])) children[i] = this->children()[i];
-        return NodeFactory<GroupingSets>::make(access, grouping_set_indexes(), Children(children.begin(), children.begin() + flat_grouping_sets().size()),
-            Children(children.begin() + flat_grouping_sets().size(), children.end()), legacy_appended_user_group_by());
-    }
     return NodeFactory<GroupingSets>::make(access, grouping_set_indexes(), Children(children.begin() + user_given_group_by_exprs().size(), children.end()),
-        Children(children.begin(), children.begin() + user_given_group_by_exprs().size()), legacy_appended_user_group_by());
+        Children(children.begin(), children.begin() + user_given_group_by_exprs().size()));
 }
 bool GroupingSets::same_parameters(const Expression &e) const {
     const auto &other = static_cast<const GroupingSets &>(e);
-    return grouping_set_indexes() == other.grouping_set_indexes() && flat_grouping_sets().size() == other.flat_grouping_sets().size() && user_given_group_by_exprs().size() == other.user_given_group_by_exprs().size() && legacy_appended_user_group_by() == other.legacy_appended_user_group_by();
+    return grouping_set_indexes() == other.grouping_set_indexes() && flat_grouping_sets().size() == other.flat_grouping_sets().size() && user_given_group_by_exprs().size() == other.user_given_group_by_exprs().size();
 }
-size_t GroupingSets::parameter_hash() const { return index_hash(grouping_set_indexes()) ^ (flat_grouping_sets().size() << 1) ^ (user_given_group_by_exprs().size() << 3) ^ size_t(legacy_appended_user_group_by()); }
-std::string GroupingSets::arg_string(int32_t n) const { return arguments(grouping_set_indexes(), this->children(), n) + (legacy_appended_user_group_by() ? ", legacyAppended=true" : ""); }
+size_t GroupingSets::parameter_hash() const { return index_hash(grouping_set_indexes()) ^ (flat_grouping_sets().size() << 1) ^ (user_given_group_by_exprs().size() << 3); }
+std::string GroupingSets::arg_string(int32_t n) const { return arguments(grouping_set_indexes(), this->children(), n); }
 Expression::JsonFields GroupingSets::json_fields() const {
     return {{"groupingSetIndexes", index_json(grouping_set_indexes())}, {"flatGroupingSets", expression_json(flat_grouping_sets())},
-        {"userGivenGroupByExprs", expression_json(user_given_group_by_exprs())}, {"legacyAppendedUserGroupBy", legacy_appended_user_group_by() ? "true" : "false"}};
+        {"userGivenGroupByExprs", expression_json(user_given_group_by_exprs())}};
 }
 AttributeSet Grouping::references() const {
     auto access = execution::CurrentAccess::get();
@@ -189,8 +182,8 @@ AttributeSet Grouping::references() const {
 }
 AttributeSet GroupingID::references() const {
     auto access = execution::CurrentAccess::get();
-    std::call_once(references_once_, [&] { fields_.get<2>().emplace(FieldCodec<AttributeSet>::store(access, AttributeSet(VirtualColumn::grouping_id_attribute()))); });
-    return FieldRead<AttributeSetStored>::read(access, *fields_.get<2>());
+    std::call_once(references_once_, [&] { fields_.get<1>().emplace(FieldCodec<AttributeSet>::store(access, AttributeSet(VirtualColumn::grouping_id_attribute()))); });
+    return FieldRead<AttributeSetStored>::read(access, *fields_.get<1>());
 }
 std::string GroupingID::arg_string(int32_t max_fields) const {
     std::string text;
@@ -198,7 +191,7 @@ std::string GroupingID::arg_string(int32_t max_fields) const {
     return text;
 }
 GroupingID::JsonFields GroupingID::json_fields() const {
-    return {{"groupByExprs", expression_json(this->children())}, {"legacyIntegerGroupingId", legacy_integer_grouping_id() ? "true" : "false"}};
+    return {{"groupByExprs", expression_json(this->children())}};
 }
 std::optional<GroupingAnalytics::Result> GroupingAnalytics::unapply(const Expression::Children &expressions) {
     if (std::none_of(expressions.begin(), expressions.end(), [](const auto &e) { return bool(execution::CurrentAccess::get().cast<const BaseGroupingSets>(e)); })) return {};

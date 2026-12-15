@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from spark_sql_session_cases import check_cli_failure, check_cli_success
+
 
 def sum_numeric_types(binary, settings, db):
     numeric_sum = subprocess.run(
@@ -115,24 +117,20 @@ def dispersion_and_small_groups(binary, settings, db):
     ], (moments.stdout, moments.stderr)
 
 
-def legacy_variance(binary, settings, db):
+def sample_statistic_boundaries(binary, settings, db):
     null = r'\N'
-    legacy_moments = subprocess.run(
+    sample_moments = subprocess.run(
         [str(binary), 'frontend', 'spark-sql', '-e',
-         "SET spark.sql.legacy.statisticalAggregate; "
-         "SET spark.sql.legacy.statisticalAggregate=true; "
          "SELECT STD(amount), VARIANCE(amount), STDDEV_POP(amount), VAR_POP(amount) "
          "FROM slice_source WHERE user_id = 2; "
          "SELECT STDDEV_SAMP(amount), VAR_SAMP(amount) FROM slice_source WHERE user_id = 999; "
          "SELECT STDDEV(amount) OVER (), VAR_SAMP(amount) OVER () "
          "FROM slice_source WHERE user_id = 2 AND amount IS NOT NULL; "
-         "RESET spark.sql.legacy.statisticalAggregate; "
          "SELECT STD(amount), VARIANCE(amount) FROM slice_source WHERE user_id = 2"],
         env=settings, capture_output=True, text=True, timeout=30)
-    assert legacy_moments.returncode == 0 and legacy_moments.stdout.splitlines() == [
-        'spark.sql.legacy.statisticalAggregate\tfalse', 'spark.sql.legacy.statisticalAggregate\ttrue',
-        'NaN\tNaN\t0.0\t0.0', f'{null}\t{null}', 'NaN\tNaN', f'{null}\t{null}',
-    ], (legacy_moments.stdout, legacy_moments.stderr)
+    assert sample_moments.returncode == 0 and sample_moments.stdout.splitlines() == [
+        f'{null}\t{null}\t0.0\t0.0', f'{null}\t{null}', f'{null}\t{null}', f'{null}\t{null}',
+    ], (sample_moments.stdout, sample_moments.stderr)
 
 
 def paired_moments(binary, settings, db):
@@ -147,7 +145,6 @@ def paired_moments(binary, settings, db):
          "FROM VALUES ('1',1), ('1',1), ('3',3), ('9',NULL), (NULL,9) AS t(x,y); "
          "SELECT user_id, CORR(amount, amount), COVAR_SAMP(amount, amount), COVAR_POP(amount, amount) "
          "FROM slice_source WHERE user_id IN (2,3) GROUP BY user_id ORDER BY user_id; "
-         "SET spark.sql.legacy.statisticalAggregate=true; "
          "SELECT CORR(amount, amount), COVAR_SAMP(amount, amount) FROM slice_source WHERE user_id = 2; "
          "SELECT CORR(amount, amount), COVAR_SAMP(amount, amount) FROM slice_source WHERE user_id = 999; "
          "SELECT CORR(amount, amount) OVER (), COVAR_SAMP(amount, amount) OVER () "
@@ -155,7 +152,7 @@ def paired_moments(binary, settings, db):
         env=settings, capture_output=True, text=True, timeout=30)
     assert paired.returncode == 0 and paired.stdout.splitlines() == [
         '1.0	2.0	1.0', '1.0\t1.0', '0.0', f'2	{null}	{null}	0.0', f'3	{null}	{null}	{null}',
-        'spark.sql.legacy.statisticalAggregate	true', 'NaN	NaN', f'{null}	{null}', 'NaN	NaN',
+        f'{null}\t{null}', f'{null}\t{null}', f'{null}\t{null}',
     ], (paired.stdout, paired.stderr)
 
 
@@ -167,10 +164,8 @@ def skewness_and_kurtosis(binary, settings, db):
          "SELECT SKEWNESS(amount), KURTOSIS(amount) FROM slice_source WHERE user_id = 1; "
          "SELECT SKEWNESS(x), KURTOSIS(x) FROM VALUES ('4'), ('4'), (NULL) AS t(x); "
          "SELECT KURTOSIS(amount) OVER () FROM slice_source WHERE user_id = 1 ORDER BY amount; "
-         "SET spark.sql.legacy.statisticalAggregate=true; "
          "SELECT SKEWNESS(x), KURTOSIS(x) FROM VALUES (4), (4), (NULL) AS t(x); "
          "SELECT SKEWNESS(amount), KURTOSIS(amount) FROM slice_source WHERE user_id = 999; "
-         "RESET spark.sql.legacy.statisticalAggregate; "
          "DESCRIBE QUERY SELECT SKEWNESS(amount), KURTOSIS(amount) FROM slice_source"],
         env=settings, capture_output=True, text=True, timeout=30)
     assert higher_moments.returncode == 0, (higher_moments.stdout, higher_moments.stderr)
@@ -180,7 +175,7 @@ def skewness_and_kurtosis(binary, settings, db):
         higher_moments.stdout, higher_moments.stderr)
     assert higher_boundaries == [
         '0.0\t-2.0', f'{null}\t{null}', '-2.0', '-2.0',
-        'spark.sql.legacy.statisticalAggregate\ttrue', 'NaN\tNaN', f'{null}\t{null}',
+        f'{null}\t{null}', f'{null}\t{null}',
         f'skewness(amount)\tdouble\t{null}', f'kurtosis(amount)\tdouble\t{null}',
     ], (higher_moments.stdout, higher_moments.stderr)
 
@@ -294,37 +289,36 @@ def disabled_group_by_ordinal(binary, settings, db):
         sql, spark.stdout, spark.stderr)
 
 
-def legacy_appended_grouping_id(binary, settings, db):
-    key = "spark.sql.legacy.groupingIdWithAppendedUserGroupBy"
+def grouping_id_user_key_order(binary, settings, db):
     query = ("SELECT GROUPING_ID() AS g, COUNT(*) AS n FROM slice_source "
              "GROUP BY user_id, amount GROUPING SETS ((amount), ())")
-    sql = f"SET {key}=true; {query}; RESET {key}; SET {key}; {query}"
-    spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                           capture_output=True, text=True, timeout=30)
-    legacy_rows = sorted(f"{gid}\t{count}" for gid, count in db.execute(
+    expected = sorted(f"{2 if gid == 1 else 3}\t{count}" for gid, count in db.execute(
         "SELECT GROUPING_ID(amount, user_id), COUNT(*) FROM slice_source "
-        "GROUP BY GROUPING SETS ((amount), (user_id), ())").fetchall() if gid != 2)
-    default_rows = sorted(f"{2 if gid == '1' else 3}\t{count}"
-                          for gid, count in (row.split('\t') for row in legacy_rows))
-    lines = spark.stdout.splitlines()
-    assert spark.returncode == 0 and lines[:1] == [f"{key}\ttrue"], (sql, spark.stdout, spark.stderr)
-    assert sorted(lines[1:1 + len(legacy_rows)]) == legacy_rows, (sql, lines, legacy_rows)
-    assert lines[1 + len(legacy_rows)] == f"{key}\tfalse", (sql, lines)
-    assert sorted(lines[2 + len(legacy_rows):]) == default_rows, (sql, lines, default_rows)
+        "GROUP BY GROUPING SETS ((amount), ())").fetchall())
+    result = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', query], env=settings,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and sorted(result.stdout.splitlines()) == expected, (
+        query, expected, result.stdout, result.stderr)
 
 
-def legacy_integer_grouping_id(binary, settings, db):
-    key = "spark.sql.legacy.integerGroupingId"
+def grouping_id_bigint_schema(binary, settings, db):
     query = ("SELECT GROUPING_ID() AS g, GROUPING(user_id) AS omitted "
              "FROM slice_source GROUP BY GROUPING SETS ((user_id), ())")
-    describe = f"DESCRIBE QUERY {query}"
-    sql = f"{describe}; SET {key}=true; {describe}; RESET {key}; {describe}"
-    spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                           capture_output=True, text=True, timeout=30)
-    default_schema = [r"g" + "\tbigint\t" + r"\N", "omitted\ttinyint\t" + r"\N"]
-    legacy_schema = ["g\tint\t" + r"\N", default_schema[1]]
-    assert spark.returncode == 0 and spark.stdout.splitlines() == [
-        *default_schema, f"{key}\ttrue", *legacy_schema, *default_schema], (sql, spark.stdout, spark.stderr)
+    result = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', f"DESCRIBE QUERY {query}"],
+                            env=settings, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and result.stdout.splitlines() == [
+        "g\tbigint\t" + r"\N", "omitted\ttinyint\t" + r"\N"], (result.stdout, result.stderr)
+
+
+def retired_aggregate_settings(binary, settings, db):
+    for suffix in ("integerGroupingId", "groupingIdWithAppendedUserGroupBy", "statisticalAggregate",
+                   "allowParameterlessCount", "allowStarWithSingleTableIdentifierInCount"):
+        key = f"spark.sql.legacy.{suffix}"
+        for statement in (f"SET {key}", f"SET {key}=true", f"SET {key}=false", f"RESET {key}"):
+            check_cli_failure(binary, settings, statement, [], "unsupported Spark SQL session setting")
+    check_cli_failure(binary, settings, "SELECT COUNT() FROM slice_source", [], "COUNT requires at least one argument")
+    check_cli_failure(binary, settings, "SELECT COUNT(t.*) FROM slice_source t", [], "is not allowed")
+    check_cli_success(binary, settings, "SELECT COUNT(*), COUNT(user_id) FROM slice_source", ["10\t9"])
 
 
 def aliases_and_source_column_precedence(binary, settings, db):
@@ -777,27 +771,15 @@ def grouping_id_key_order(binary, settings, db):
 
 
 def grouping_id_64_key_limit(binary, settings, db):
-    key = "spark.sql.legacy.integerGroupingId"
-    (limit, legacy) = ((64, False))
-    keys = ", ".join(f"user_id + {i}" for i in range(limit + 1))
+    keys = ", ".join(f"user_id + {i}" for i in range(65))
     query = f"SELECT COUNT(*) FROM slice_source GROUP BY {keys} GROUPING SETS ((user_id + 0), ())"
-    sql = f"SET {key}=true; {query}" if legacy else query
-    spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                           capture_output=True, text=True, timeout=30)
-    assert spark.returncode != 0 and f"grouping sets support up to {limit} keys" in spark.stderr, (
-        sql, spark.stdout, spark.stderr)
+    check_cli_failure(binary, settings, query, [], "grouping sets support up to 64 keys")
 
 
-def grouping_id_32_key_limit(binary, settings, db):
-    key = "spark.sql.legacy.integerGroupingId"
-    (limit, legacy) = ((32, True))
-    keys = ", ".join(f"user_id + {i}" for i in range(limit + 1))
-    query = f"SELECT COUNT(*) FROM slice_source GROUP BY {keys} GROUPING SETS ((user_id + 0), ())"
-    sql = f"SET {key}=true; {query}" if legacy else query
-    spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                           capture_output=True, text=True, timeout=30)
-    assert spark.returncode != 0 and f"grouping sets support up to {limit} keys" in spark.stderr, (
-        sql, spark.stdout, spark.stderr)
+def grouping_id_more_than_32_keys(binary, settings, db):
+    keys = ", ".join(f"user_id + {i}" for i in range(33))
+    query = f"SELECT COUNT(*) FROM slice_source GROUP BY {keys} GROUPING SETS (())"
+    check_cli_success(binary, settings, query, ["10"])
 
 
 def disabled_alias(binary, settings, db):
@@ -924,7 +906,7 @@ GROUPING_ENTRY_CASES = {
     ),
     'spark_sql_statistical_aggregates': (
         dispersion_and_small_groups,
-        legacy_variance,
+        sample_statistic_boundaries,
         paired_moments,
         skewness_and_kurtosis,
         regression_aggregates,
@@ -934,8 +916,9 @@ GROUPING_ENTRY_CASES = {
         hidden_group_sort,
         rejects_invalid_sort_key,
         disabled_group_by_ordinal,
-        legacy_appended_grouping_id,
-        legacy_integer_grouping_id,
+        grouping_id_user_key_order,
+        grouping_id_bigint_schema,
+        retired_aggregate_settings,
         aliases_and_source_column_precedence,
         constant_alias_in_group_key,
         constant_alias_in_grouping_sets,
@@ -973,7 +956,7 @@ GROUPING_ENTRY_CASES = {
         grouping_missing_key,
         grouping_id_key_order,
         grouping_id_64_key_limit,
-        grouping_id_32_key_limit,
+        grouping_id_more_than_32_keys,
         disabled_alias,
         disabled_rollup_alias,
         disabled_computed_alias,

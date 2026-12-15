@@ -341,7 +341,7 @@ c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &
         if (!sets) return {};
         const auto raw = sets->grouping_sets();
         if (const auto explicit_sets = c::CurrentAccess::get().cast<const c::GroupingSets>(grouping)) {
-            require(explicit_sets->user_given_group_by_exprs().empty() && !explicit_sets->legacy_appended_user_group_by(),
+            require(explicit_sets->user_given_group_by_exprs().empty(),
                 "native grouping sets excludes appended user grouping expressions");
             require(raw.size() == 2 && raw[0].size() == 1 && raw[1].empty(),
                 "native grouping sets requires exactly ((key), ())");

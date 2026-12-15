@@ -28,7 +28,10 @@ public:
 TEST(SQLConf, RetiredSemanticSettingsAreNotRegistered) {
     SQLConf conf;
     for (const auto *key : {"spark.sql.legacy.ctePrecedencePolicy", "spark.sql.legacy.inlineCTEInCommands", "spark.sql.legacy.nullInEmptyListBehavior",
-                            "spark.sql.legacy.setopsPrecedence.enabled"}) {
+                            "spark.sql.legacy.setopsPrecedence.enabled",
+                            "spark.sql.legacy.integerGroupingId", "spark.sql.legacy.groupingIdWithAppendedUserGroupBy",
+                            "spark.sql.legacy.statisticalAggregate", "spark.sql.legacy.allowParameterlessCount",
+                            "spark.sql.legacy.allowStarWithSingleTableIdentifierInCount"}) {
         EXPECT_FALSE(SQLConf::get_config_entry(key));
         EXPECT_THROW(conf.get_conf_string(key), std::out_of_range);
     }

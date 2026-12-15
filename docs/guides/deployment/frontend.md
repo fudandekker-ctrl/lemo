@@ -271,21 +271,23 @@ DATE 的全局 RANGE 窗口可使用 `INTERVAL n DAY` 天数偏移，TIMESTAMP_N
 支持按列或标量表达式执行 `GROUPING SETS`、`ROLLUP` 和 `CUBE`，可与普通分组键混用，也可在 GROUPING SETS 内嵌套分组项。被分组集省略的键输出 NULL，重复分组集会保留。SELECT 和 HAVING 支持 `GROUPING(key)` 及最多 31 个键的 `GROUPING_ID()`。显式列出的 GROUPING_ID 参数须与分组键顺序一致。
 普通 `GROUP BY` 可使用标量表达式作为分组键，SELECT 和 HAVING 可以引用该表达式或在其结果上继续计算。
 分组表达式先解析输入列。默认允许引用 SELECT 别名，例如 `GROUP BY user_id % k`；设置 `spark.sql.groupByAliases=false` 可关闭别名查找。
-也可用 `GROUP BY keys WITH ROLLUP` 或 `GROUP BY keys WITH CUBE`。默认将普通分组键和分组集中的 INT 字面量解析为从 1 起算的 SELECT 序号，关闭 `spark.sql.groupByOrdinal` 后按常量分组。`GROUPING_ID` 默认返回 BIGINT，设置 `spark.sql.legacy.integerGroupingId=true` 后返回 INT，且分组分析拒绝超过 32 个键的查询。默认模式拒绝超过 64 个键的分组分析查询。
-Hive 兼容语法 `GROUP BY keys GROUPING SETS (...)` 默认按前置键列表确定 `GROUPING_ID` 位序。设置 `spark.sql.legacy.groupingIdWithAppendedUserGroupBy=true` 后，分组集中的键排在前置列表中的键之前。某个键未出现在任何分组集时，该键在所有结果行中为 NULL。
+也可用 `GROUP BY keys WITH ROLLUP` 或 `GROUP BY keys WITH CUBE`。默认将普通分组键和分组集中的 INT 字面量解析为从 1 起算的 SELECT 序号，关闭 `spark.sql.groupByOrdinal` 后按常量分组。`GROUPING_ID` 固定返回 BIGINT，分组分析拒绝超过 64 个键的查询。
+Hive 兼容语法 `GROUP BY keys GROUPING SETS (...)` 按前置键列表确定 `GROUPING_ID` 位序。某个键未出现在任何分组集时，该键在所有结果行中为 NULL。
+旧分组配置 `spark.sql.legacy.integerGroupingId` 与 `spark.sql.legacy.groupingIdWithAppendedUserGroupBy` 已移除，SET 和 RESET 不再接受这些键。
 聚合包括`COUNT(*)`、`COUNT(column, ...)`、`COUNT(DISTINCT column, ...)` 以及 `MIN(column)`、`MAX(column)`、有符号整数列的
 `SUM(column)` 和 `AVG(column)`。聚合参数也可使用当前支持的字面量，单参数聚合可加 DISTINCT。已支持的普通聚合可使用 `FILTER (WHERE predicate)`，仅将条件为 TRUE 的行送入该聚合。整数 AVG 返回 DOUBLE。多列 COUNT 仅计入所有参数都非 NULL 的行，DISTINCT 按列值组合去重。整数 SUM 返回 Lemo 的 DECIMAL(38,0)。`ORDER BY` 接受
 输出列名、别名或从 1 起算的 SELECT 列位置及 ASC/DESC、NULLS FIRST/LAST，默认升序 NULL 在前、
 降序 NULL 在后。排序引用 SUM 别名时使用公开的 DECIMAL 值。
+`COUNT()` 不接受空参数；单个表限定星号 `COUNT(t.*)` 被拒绝，可使用 `COUNT(*)` 或显式列参数。旧许可配置 `spark.sql.legacy.allowParameterlessCount` 和 `spark.sql.legacy.allowStarWithSingleTableIdentifierInCount` 已移除。
 `COUNT_IF(predicate)` 返回满足布尔条件的行数，结果为 BIGINT。FALSE、NULL 和空输入不增加计数。可用于 GROUP BY、聚合 FILTER 和已接入的窗口规格。
 `BOOL_AND` 与 `EVERY` 判断非 NULL 输入是否全为 TRUE，`BOOL_OR`、`ANY` 与 `SOME` 判断其中是否有 TRUE。输入全为 NULL 或为空时返回 NULL，也可用于聚合 FILTER 和已接入的窗口规格。
 
 `STD`、`STDDEV` 和 `STDDEV_SAMP` 计算样本标准差，`VARIANCE` 和 `VAR_SAMP` 计算样本方差。`STDDEV_POP` 和 `VAR_POP` 计算总体标准差与方差。结果类型为 `DOUBLE`。只有一个非 NULL 输入时，样本函数返回 NULL，总体函数返回零。空输入或全 NULL 输入返回 NULL。
-设置 `spark.sql.legacy.statisticalAggregate=true` 后，样本函数在只有一个非 NULL 输入时返回 `NaN`，用 `RESET spark.sql.legacy.statisticalAggregate` 恢复默认行为。
+旧统计配置 `spark.sql.legacy.statisticalAggregate` 已移除，不再切换为旧 NaN 行为。
 
-`CORR`、`COVAR_SAMP` 和 `COVAR_POP` 返回 `DOUBLE`，跳过任一参数为 NULL 的输入行。只有一对有效输入时，相关系数和样本协方差默认返回 NULL，旧版配置下返回 NaN，总体协方差返回零。多对输入中任一列零方差时，当前 CORR 沿用原生聚合结果，Spark 4.0.1 默认 ANSI 模式的除零错误仍待接入。需要在分布式 DISTINCT 展开中计算可能失败的转换时，当前仍可能拒绝查询。
+`CORR`、`COVAR_SAMP` 和 `COVAR_POP` 返回 `DOUBLE`，跳过任一参数为 NULL 的输入行。只有一对有效输入时，相关系数和样本协方差返回 NULL，总体协方差返回零。多对输入中任一列零方差时，当前 CORR 沿用原生聚合结果，Spark 4.0.1 默认 ANSI 模式的除零错误仍待接入。需要在分布式 DISTINCT 展开中计算可能失败的转换时，当前仍可能拒绝查询。
 
-`SKEWNESS` 与 `KURTOSIS` 分别计算总体偏度和超额峰度，返回 `DOUBLE`。空输入或全 NULL 输入返回 NULL，非空零方差输入默认返回 NULL，旧版统计配置下返回 NaN。
+`SKEWNESS` 与 `KURTOSIS` 分别计算总体偏度和超额峰度，返回 `DOUBLE`。空输入或全 NULL 输入返回 NULL，非空零方差输入返回 NULL。
 
 `REGR_COUNT`、`REGR_AVGX`、`REGR_AVGY`、`REGR_SLOPE`、`REGR_INTERCEPT`、`REGR_R2`、`REGR_SXX`、`REGR_SYY` 和 `REGR_SXY` 按 `(y, x)` 顺序接收因变量和自变量，跳过不完整的输入对。`REGR_COUNT` 返回 `BIGINT`，其余返回 `DOUBLE`。
 

@@ -953,11 +953,11 @@ Expand 两项上界以 BigInt 将孩子上界乘投影数量，超出有符号 L
 
 `Expand::from_grouping_sets`及[实现](../../modules/query/catalyst/src/plans/logical/grouping_expand.cpp)对应固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的basicLogicalOperators.scala:1239–1329完整Expand companion；原三参数构造器和LP类合同保持。输入为selected属性集合、groupByAliases、expanded groupByAttrs、gid和child。工厂按源添加下层Project(child.output ++ aliases)，再构造Expand projections/output，不改变Stage/Task边界，不执行逐行展开。
 
-每个projection先保留child.output，随后对未选择的groupByAttrs生成原生类型NULL Literal，对选中属性保留原描述；最后放gid Literal。位图按结构Attribute→索引映射计算，缺席列位为1、最左key对应高位；内部仅构造计划常量，所有行数据/聚合计算仍归DuckDB。C++使用无符号移位和位模式拷贝保留JVM Long/Int掩码（含32/64位全1转为-1），避免signed shift溢出。gid原生INTEGER/BIGINT作为不可变类型事实，替代companion内读取全局SQLConf，必须与[GroupingID快照](catalyst-rules.md#grouping-markers)一致；无selected sets时保留空projection数组，不提前运行源buildBitmask守卫。
+每个projection先保留child.output，随后对未选择的groupByAttrs生成原生类型NULL Literal，对选中属性保留原描述；最后放gid Literal。位图按结构Attribute→索引映射计算，缺席列位为1、最左key对应高位；内部仅构造计划常量，所有行数据/聚合计算仍归DuckDB。C++使用无符号移位和位模式拷贝保留JVM Long掩码（含64位全1转为-1），避免signed shift溢出。gid固定使用原生BIGINT，拒绝旧INTEGER类型，必须与[GroupingID类型](catalyst-rules.md#grouping-markers)一致；无selected sets时保留空projection数组，不提前运行源buildBitmask守卫。
 
 重复集合判定使用各集合的ExprId set，忽略列次序与内部重复；有重复时所有projection额外增加INTEGER位置Literal，并在output追加非NULL `_gen_grouping_pos`，防止相同gid把不同集合错误合并。选择属性是否存在以及attrMap索引则仍用源结构相等，不混用ExprId集合。Expand输出保留child.output及gid身份，groupByAttrs逐个newInstance；输入Project使用原Alias身份，与新的输出ID分离。属性未在map中时直接拒绝内部不一致，不生成兜底行或缩减集合。
 
-[本批测试](../../modules/query/catalyst/tests/grouping_expand_test.cpp)验证projections的0/1/2/3掩码、有类型NULL、引用闭合/shape、Alias输入与fresh输出、空集合差异、排列不同但等价的重复集合及空重复集合、32/64位最高/最低位与全1、非法selected属性拒绝。实际核读ResolveGroupingAnalyticsSuite:69–156和grouping_set.sql:54–62；元信息与native编译拒绝测试不表示Expand行计算或完整SQL已执行。后续ResolveGroupingAnalytics需按源构造nullable expanded attrs、替换聚合/Grouping函数并恢复HAVING；本工厂不代替这些规则。
+[本批测试](../../modules/query/catalyst/tests/grouping_expand_test.cpp)验证projections的0/1/2/3掩码、有类型NULL、引用闭合/shape、Alias输入与fresh输出、空集合差异、排列不同但等价的重复集合及空重复集合、33/64键最高/最低位与缺席掩码、非法selected属性拒绝。实际核读ResolveGroupingAnalyticsSuite:69–156和grouping_set.sql:54–62；元信息与native编译拒绝测试不表示Expand行计算或完整SQL已执行。后续ResolveGroupingAnalytics需按源构造nullable expanded attrs、替换聚合/Grouping函数并恢复HAVING；本工厂不代替这些规则。
 
 ## Window 关系节点
 

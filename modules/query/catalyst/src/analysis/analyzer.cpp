@@ -352,7 +352,7 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLateralColumnAliasReference>::make(access, s.columns.lateral_column_alias_implicit_enabled); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveExpressionsWithNamePlaceholders>::make(access); }()};
     if (s.up_cast) rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUpCast>::make(access, s.up_cast); }());
-    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGroupingAnalytics>::make(access, manager, s.columns, aggregates, false, subqueries); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGroupingAnalytics>::make(access, manager, s.columns, aggregates, subqueries); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnpivot>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveOrdinalInOrderByAndGroupBy>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ExtractGenerator>::make(access, conf()->max_to_string_fields()); }());

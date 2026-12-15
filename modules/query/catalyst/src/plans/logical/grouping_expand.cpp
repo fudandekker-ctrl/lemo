@@ -28,12 +28,8 @@ using IdSet = std::unordered_set<ExprId, ExprIdHash>;
 struct IdSetHash {
     size_t operator()(const IdSet &ids) const { size_t hash = ids.size(); for (const auto &id : ids) hash += id.hash_code(); return hash; }
 };
-Expression::Ptr bitmask_literal(uint64_t mask, const duckdb::LogicalType &type) {
+Expression::Ptr bitmask_literal(uint64_t mask) {
     auto access=CurrentAccess::get();
-    if (type.id() == duckdb::LogicalTypeId::INTEGER) {
-        uint32_t bits = static_cast<uint32_t>(mask); int32_t value; std::memcpy(&value, &bits, sizeof(value));
-        return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(value));
-    }
     int64_t value; std::memcpy(&value, &mask, sizeof(value));
     return NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(value));
 }
@@ -44,14 +40,14 @@ PlanningBorrow<const Expand> Expand::from_grouping_sets(const std::vector<Attrib
     auto access=CurrentAccess::get();
     if (!gid || !child) throw std::invalid_argument("null grouping Expand input");
     const auto type = gid->data_type();
-    if (type.id() != duckdb::LogicalTypeId::INTEGER && type.id() != duckdb::LogicalTypeId::BIGINT)
-        throw std::invalid_argument("grouping id must have native INTEGER or BIGINT type");
+    if (type != duckdb::LogicalType::BIGINT)
+        throw std::invalid_argument("grouping id must have native BIGINT type");
     std::unordered_map<Expression::Ptr, int64_t, ExpressionHash, StructuralExpressionEquals> attribute_indexes;
     for (size_t i = 0; i < group_by_attrs.size(); ++i) {
         if (!group_by_attrs[i]) throw std::invalid_argument("null grouping attribute");
         attribute_indexes.insert_or_assign(group_by_attrs[i], static_cast<int64_t>(i));
     }
-    const size_t width = type.id() == duckdb::LogicalTypeId::INTEGER ? 32 : 64;
+    constexpr size_t width = 64;
     std::unordered_set<IdSet, IdSetHash> seen;
     bool duplicates = false;
     for (const auto &set : grouping_sets_attrs) {
@@ -79,7 +75,7 @@ PlanningBorrow<const Expand> Expand::from_grouping_sets(const std::vector<Attrib
             const auto shift = static_cast<uint64_t>(static_cast<int64_t>(count) - 1 - index) & 63;
             mask &= ~(uint64_t(1) << shift);
         }
-        projection.push_back(bitmask_literal(mask, type));
+        projection.push_back(bitmask_literal(mask));
         if (duplicates) {
             if (i > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::length_error("grouping set position exceeds Spark Int range");
             projection.push_back(NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(static_cast<int32_t>(i))));

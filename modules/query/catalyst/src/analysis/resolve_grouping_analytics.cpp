@@ -30,12 +30,12 @@
 namespace lemo::catalyst {
 ResolveGroupingAnalytics::GCArgs ResolveGroupingAnalytics::prepare(PlanningOwnerAccess &access,
     PlanningBorrow<const CatalogManager> catalog, ColumnResolutionSettings settings,
-    PlanningBorrow<const ResolveAggregateFunctions> aggregate_functions, bool legacy_integer_grouping_id,
+    PlanningBorrow<const ResolveAggregateFunctions> aggregate_functions,
     PlanningBorrow<const ResolveSubquery> subqueries) {
     auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveGroupingAnalytics");
     auto base = prepare_base(access, std::move(catalog), std::move(settings));
     if (!aggregate_functions) throw std::invalid_argument("missing ResolveAggregateFunctions");
-    return {std::move(name), std::move(base), {access.member(aggregate_functions), legacy_integer_grouping_id, access.member(subqueries)}};
+    return {std::move(name), std::move(base), {access.member(aggregate_functions), access.member(subqueries)}};
 }
 bool ResolveGroupingAnalytics::has_grouping_function(const Expression::Ptr &expression) {
     return expression->exists([](const Expression::Ptr &e) {
@@ -128,15 +128,15 @@ Aggregate::AggregateList ResolveGroupingAnalytics::construct_aggregate_exprs(con
 }
 PlanningBorrow<const Aggregate> ResolveGroupingAnalytics::construct_aggregate(const GroupingAnalytics::Result &groups,
     const Aggregate::AggregateList &aggregations, const Ptr &child) const {
-    return expand_grouping_aggregate(groups, aggregations, child, integer_grouping_id());
+    return expand_grouping_aggregate(groups, aggregations, child);
 }
 PlanningBorrow<const Aggregate> ResolveGroupingAnalytics::expand_grouping_aggregate(const GroupingAnalytics::Result &groups,
-    const Aggregate::AggregateList &aggregations, const Ptr &child, bool legacy_integer_grouping_id) {
-    const size_t limit = legacy_integer_grouping_id ? 32 : 64;
+    const Aggregate::AggregateList &aggregations, const Ptr &child) {
+    constexpr size_t limit = 64;
     if (groups.group_by_exprs.size() > limit) throw QueryCompilationErrors::grouping_size_too_large_error(limit);
     const auto aliases = construct_group_by_alias(groups.group_by_exprs);
     auto gid = [&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, VirtualColumn::grouping_id_name,
-        GroupingID::grouping_id_type(legacy_integer_grouping_id), false); }();
+        GroupingID::grouping_id_type(), false); }();
     const auto expand = construct_expand(groups.selected_group_by_exprs, child, aliases, gid);
     const auto output = expand->output();
     Exprs attrs(output.begin() + child->output().size(), output.end());

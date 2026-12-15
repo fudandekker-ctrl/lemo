@@ -63,22 +63,18 @@ void sets_and_order() {
     check(!GroupingAnalytics::unapply({pending}) && !GroupingAnalytics::unapply({a,b}), "extractor waits for grouping children and requires a grouping descriptor");
     rejects<std::out_of_range>([&] { planning_node<Cube>(BaseGroupingSets::Indexes{{1}}, Children{a}); });
 }
-void copying_and_legacy() {
+void copying_and_user_key_order() {
     auto a = attr("a"), b = attr("b"), c = attr("c"), d = attr("d");
-    for (bool legacy : {false,true}) {
-        auto sets = planning_node<GroupingSets>(Groups{{a,b},{}}, Children{c}, legacy);
-        check(snapshot(sets->children()) == (legacy ? Children{a,b,c} : Children{c,a,b}), "captured legacy option chooses flat/user children order");
-        check(sets->group_by_exprs() == (legacy ? Children{a,b,c} : Children{c,a,b}), "group-key order follows effective children layout");
-        const TreeNodeTag<int> tag{"grouping_fixture"}; sets->set_tag_value(tag, 7);
-        Children replacements = legacy ? Children{a->clone(), d, c->clone()} : Children{d,a,b};
-        auto rewritten = planning_cast<const GroupingSets>(sets->with_new_children(replacements));
-        check(rewritten && rewritten->grouping_set_indexes() == sets->grouping_set_indexes() && rewritten->legacy_appended_user_group_by() == legacy &&
-            rewritten->get_tag_value(tag) == 7, "copy retains indexes, captured setting and tree tags");
-        if (legacy) check(snapshot(rewritten->flat_grouping_sets()) == Children{a,d} && snapshot(rewritten->user_given_group_by_exprs()) == Children{c}, "legacy product field order and unchanged original child identity");
-        else check(snapshot(rewritten->flat_grouping_sets()) == Children{a,b} && snapshot(rewritten->user_given_group_by_exprs()) == Children{d}, "default child split starts with user group expressions");
-        auto cloned = sets->clone();
-        check(cloned->fast_equals(*sets) && cloned->hash_code() == sets->hash_code(), "structural clone/hash preserves all grouping fields");
-    }
+    auto sets = planning_node<GroupingSets>(Groups{{a,b},{}}, Children{c});
+    check(snapshot(sets->children()) == Children{c,a,b}, "user grouping keys precede flat grouping sets");
+    check(sets->group_by_exprs() == Children{c,a,b}, "group-key order follows user-first children layout");
+    const TreeNodeTag<int> tag{"grouping_fixture"}; sets->set_tag_value(tag, 7);
+    auto rewritten = planning_cast<const GroupingSets>(sets->with_new_children(Children{d,a,b}));
+    check(rewritten && rewritten->grouping_set_indexes() == sets->grouping_set_indexes() &&
+        rewritten->get_tag_value(tag) == 7, "copy retains indexes and tree tags");
+    check(snapshot(rewritten->flat_grouping_sets()) == Children{a,b} && snapshot(rewritten->user_given_group_by_exprs()) == Children{d}, "child split starts with user group expressions");
+    auto cloned = sets->clone();
+    check(cloned->fast_equals(*sets) && cloned->hash_code() == sets->hash_code(), "structural clone/hash preserves all grouping fields");
     auto cube = planning_node<Cube>(BaseGroupingSets::Indexes{{0},{1}}, Children{a,b});
     auto alternate = planning_node<Cube>(BaseGroupingSets::Indexes{{1},{0}}, Children{a,b});
     check(!cube->fast_equals(*alternate), "group indexes are non-child structural parameters");
@@ -131,9 +127,9 @@ TEST(CatalystGrouping, SetsAndOrder) {
     host.close();
 }
 
-TEST(CatalystGrouping, CopyingAndLegacy) {
+TEST(CatalystGrouping, CopyingAndUserKeyOrder) {
     lemo::execution::PlanningHeapHost host;
-    host.invoke([](PlanningOwnerAccess &) { copying_and_legacy(); });
+    host.invoke([](PlanningOwnerAccess &) { copying_and_user_key_order(); });
     host.close();
 }
 

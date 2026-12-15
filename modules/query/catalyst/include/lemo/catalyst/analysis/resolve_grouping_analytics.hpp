@@ -25,10 +25,10 @@ namespace lemo::catalyst {
 class ResolveGroupingAnalytics final : public Rule<LogicalPlan>, private ColumnResolutionHelper {
 public:
 private:
-    struct GCArgs { std::string name; GCBase base; std::tuple<cppgc::Member<const ResolveAggregateFunctions>, bool, cppgc::Member<const ResolveSubquery>> fields; };
+    struct GCArgs { std::string name; GCBase base; std::tuple<cppgc::Member<const ResolveAggregateFunctions>, cppgc::Member<const ResolveSubquery>> fields; };
     friend struct NodeFactory<ResolveGroupingAnalytics>;
     static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, ColumnResolutionSettings,
-        PlanningBorrow<const ResolveAggregateFunctions>, bool legacy_integer_grouping_id = false,
+        PlanningBorrow<const ResolveAggregateFunctions>,
         PlanningBorrow<const ResolveSubquery> = {});
 public:
     ResolveGroupingAnalytics(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -41,7 +41,7 @@ public:
     static Expression::Ptr replace_grouping_func(const Expression::Ptr &,
         const Expression::Children &, const Expression::Ptr &);
     static PlanningBorrow<const Aggregate> expand_grouping_aggregate(const GroupingAnalytics::Result &,
-        const Aggregate::AggregateList &, const Ptr &, bool legacy_integer_grouping_id = false);
+        const Aggregate::AggregateList &, const Ptr &);
 private:
     using Exprs = Expression::Children;
     using Aliases = std::vector<PlanningBorrow<const Alias>>;
@@ -56,8 +56,7 @@ private:
     Ptr try_resolve_having_condition(const PlanningBorrow<const UnresolvedHaving> &,
         const PlanningBorrow<const Aggregate> &, const GroupingAnalytics::Result &) const;
     PlanningBorrow<const ResolveAggregateFunctions> aggregate_functions() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
-    bool integer_grouping_id() const { return fields_.get<1>(); }
-    PlanningBorrow<const ResolveSubquery> subqueries() const { auto access = CurrentAccess::get(); return access.local(fields_.get<2>()); }
-    PlanningFields<cppgc::Member<const ResolveAggregateFunctions>, bool, cppgc::Member<const ResolveSubquery>> fields_;
+    PlanningBorrow<const ResolveSubquery> subqueries() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    PlanningFields<cppgc::Member<const ResolveAggregateFunctions>, cppgc::Member<const ResolveSubquery>> fields_;
 };
 } // namespace lemo::catalyst
