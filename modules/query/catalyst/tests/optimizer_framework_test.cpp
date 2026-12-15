@@ -450,6 +450,8 @@ public:
     BatchProbe(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
     void add_extension(PlanningBorrow<const Rule<LogicalPlan>> rule)const{auto access=CurrentAccess::get();fields_.get<0>().push_back(access.member(rule));}
+    using Optimizer::push_extra_predicate_through_join_batch;
+    using Optimizer::rewrite_subquery_batch;
     using Optimizer::finish_analysis_batch;
     using Optimizer::operator_optimization_rule_set;
     using Optimizer::operator_optimization_batches;
@@ -2167,6 +2169,165 @@ void transpose_operator_options(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void null_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &options : std::vector<NullPropagation::Options>{{true, {}}, {false, {}}, {true, true}, {false, false}}) {
+        std::weak_ptr<duckdb::Connection> retained_connection;
+        std::weak_ptr<duckdb::Connection> unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer.NullPropagation";
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get();
+            unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(unrelated)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            args.cast = CastSupport::CastFactory::make(access, Captures{qualify_native(connection)},
+                [](PlanningOwnerAccess &owner, const Captures &stored, Expression::Ptr child, duckdb::LogicalType type) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_cast(
+                        NodeFactory<Cast>::make(owner, child, type));
+                });
+            args.null_propagation.is_count = decltype(args.null_propagation.is_count)::make(access, std::tuple<>{},
+                [](PlanningOwnerAccess &, const std::tuple<> &, const AggregateFunction &function) {
+                    return lemo::native_count_role(function) == lemo::NativeCountRole::Arguments;
+                });
+            args.null_propagation.count = decltype(args.null_propagation.count)::make(access, Captures{qualify_native(connection)},
+                [](PlanningOwnerAccess &, const Captures &stored, Expression::Ptr child) -> PlanningBorrow<const AggregateFunction> {
+                    return lemo::bind_native_count(*std::get<0>(stored).get().get(), child);
+                });
+            args.null_propagation_options = options;
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            args.null_propagation_options = {!options.ansi_enabled, !options.legacy()};
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] {
+                OptimizerAssemblyTrace trace;
+                return probe->operator_optimization_rule_set();
+            };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto rules = build();
+            const auto included = operator_service_record;
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            const auto excluded = build();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls,
+                "enabling NULL propagation consumer adds no full-service expansion");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "NULL propagation rule honors actual construction-time exclusion");
+            return *selected;
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "NULL propagation retains only its native cast/Count dependencies");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root);
+            auto connection = retained_connection.lock();
+            const auto rewritten = [&](const Expression::Ptr &expression) {
+                auto result = cast<const Project>(rule->apply(project(expression)));
+                return cast<const Alias>(result->project_list()[0])->child();
+            };
+            lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+            auto null = make<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
+            auto count_null = lemo::bind_native_count(*connection, null)->to_aggregate_expression(true);
+            auto zero = cast<const Cast>(rewritten(count_null));
+            check(zero && zero->binding_matches_input() && compiler.evaluate_constant(zero) == duckdb::Value::BIGINT(0),
+                "actual NULL rule uses retained native Cast for distinct Count(NULL) after GC");
+            auto original = lemo::bind_native_count(*connection, literal(7))->to_aggregate_expression();
+            auto updated = cast<const AggregateExpression>(rewritten(original));
+            check(updated && updated->mode() == original->mode() && updated->result_id() == original->result_id() &&
+                updated->filter() == original->filter() && !updated->is_distinct() &&
+                lemo::native_count_role(*updated->aggregate_function()) == lemo::NativeCountRole::Arguments &&
+                updated->aggregate_function()->children()[0]->fast_equals(*literal(1)),
+                "actual NULL rule rebinds Count(1) with unchanged aggregate metadata");
+            auto in = compiler.bind_in(make<In>(null, Expression::Children{}, options.legacy()));
+            auto empty = cast<const Literal>(rewritten(in));
+            check(empty && (options.legacy() ? empty->value().IsNull() : empty->value() == duckdb::Value::BOOLEAN(false)),
+                "ANSI default and explicit Legacy override snapshots control NULL IN empty after caller mutation");
+            auto mismatch = compiler.bind_in(make<In>(null, Expression::Children{}, !options.legacy()));
+            bool rejected = false;
+            try { rewritten(mismatch); }
+            catch (const std::invalid_argument &error) { rejected = std::string(error.what()) == "IN and NullPropagation query configuration differ"; }
+            check(rejected, "NULL propagation preserves mismatched configuration rejection");
+        });
+        root.reset();
+        heap.collect();
+        check(retained_connection.expired(), "last NULL propagation rule root releases native dependencies");
+    }
+}
+
+void shared_batch_service_options(lemo::execution::PlanningHeapHost &heap) {
+    auto root = heap.export_root([&](PlanningOwnerAccess &) {
+        OptimizerServices::Arguments args;
+        args.predicate_comparisons.multi_commutative_op_threshold = 2;
+        args.column_pruning.projection.candidate_limit = 17;
+        OptimizerSettings settings;
+        settings.services = make<OptimizerServices>(args);
+        args.predicate_comparisons.multi_commutative_op_threshold = 99;
+        args.column_pruning.projection.candidate_limit = 99;
+        auto probe = make<BatchProbe>(settings);
+        OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+        auto extra = [&] { OptimizerAssemblyTrace trace; return probe->push_extra_predicate_through_join_batch(); }();
+        check(operator_service_record.completed && operator_service_record.services.calls == 0 &&
+            operator_service_record.values_expression.calls == 0,
+            "extra predicate batch has no full-service expansion");
+        auto rewrite = [&] { OptimizerAssemblyTrace trace; return probe->rewrite_subquery_batch(); }();
+        check(operator_service_record.completed && operator_service_record.services.calls == 2 &&
+            operator_service_record.values_expression.calls == 2,
+            "rewrite batch retains wide reads only for predicate subqueries and alias policy");
+        check(extra.rules.size() == 2 && rewrite.rules.size() == 7 &&
+            extra.rules[0]->rule_name().find("PushExtraPredicateThroughJoin") != std::string::npos &&
+            rewrite.rules[1]->rule_name().find("PushPredicateThroughJoin") != std::string::npos &&
+            rewrite.rules[3]->rule_name().find("ColumnPruning") != std::string::npos,
+            "shared dependency migration retains source batch order");
+        return custom({{"shared batch consumers", Optimizer::once,
+            {extra.rules[0], extra.rules[1], rewrite.rules[1], rewrite.rules[3]}}});
+    });
+    heap.collect();
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        auto optimizer = access.borrow(root);
+        auto rules = optimizer->batches()[0].rules;
+        auto a = make<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+        auto b = make<AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
+        auto c = make<AttributeReference>("c", duckdb::LogicalType::BOOLEAN);
+        auto left = make<LocalRelation>(LogicalPlan::Attributes{a, b});
+        auto right = make<LocalRelation>(LogicalPlan::Attributes{c});
+        auto join = make<Join>(left, right, make<Inner>(), std::nullopt, JoinHint{});
+        check(rules[0]->apply(join) == join, "extra join predicate consumer retains legal no-condition path after GC");
+        for (size_t index : {1u, 2u}) {
+            auto result = cast<const Join>(rules[index]->apply(make<Filter>(make<And>(a, b), join)));
+            auto below = result ? cast<const Filter>(result->left()) : PlanningBorrow<const Filter>{};
+            check(below && below->child() == left && result->right() == right &&
+                cast<const MultiCommutativeOp>(below->condition()->canonicalized()),
+                "both actual batch predicate rules keep captured threshold after GC");
+        }
+        auto key = make<AttributeReference>("key", duckdb::LogicalType::INTEGER);
+        auto unused = make<AttributeReference>("unused", duckdb::LogicalType::INTEGER);
+        auto leaf = make<LocalRelation>(LogicalPlan::Attributes{key, unused});
+        auto sort = make<Sort>(SortOrder::Ordering{make<SortOrder>(key, SortDirection::ascending())}, false, leaf);
+        auto result = cast<const Project>(rules[3]->apply(make<Project>(Project::ProjectList{key}, sort)));
+        auto new_sort = result ? cast<const Sort>(result->child()) : PlanningBorrow<const Sort>{};
+        auto pruned = new_sort ? cast<const Project>(new_sort->child()) : PlanningBorrow<const Project>{};
+        check(pruned && pruned->project_list().size() == 1 && pruned->project_list()[0] == key &&
+            pruned->projection_options().candidate_limit == 17,
+            "rewrite subquery ColumnPruning uses captured nondefault options after GC");
+    });
+    root.reset();
+    heap.collect();
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -2192,7 +2353,11 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 24) {
+        if (scenario == 26) {
+            shared_batch_service_options(heap);
+        } else if (scenario == 25) {
+            null_operator_dependencies(heap);
+        } else if (scenario == 24) {
             transpose_operator_options(heap);
         } else if (scenario == 23) {
             conditional_operator_ownership(heap);
@@ -2401,4 +2566,12 @@ TEST(CatalystOptimizerFramework, OperatorConditionalEqualityOwnershipAndFailure)
 
 TEST(CatalystOptimizerFramework, OperatorWindowTransposeOptionsSurviveGC) {
     EXPECT_EQ(run_contract(24), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorNullDependenciesAndConfigurationSurviveGC) {
+    EXPECT_EQ(run_contract(25), 0);
+}
+
+TEST(CatalystOptimizerFramework, SharedBatchConsumersUseScopedOptions) {
+    EXPECT_EQ(run_contract(26), 0);
 }

@@ -142,7 +142,7 @@ SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
         catalyst::NodeFactory<catalyst::InjectRuntimeFilter>::make(access,
             session ? session->runtime_filter_backend() : catalyst::RuntimeFilterBackend::Ptr{},
             services().statistics, services().normalize_floating_numbers.default_literal,
-            services().column_pruning, service_context()->constant_evaluator())}};
+            service_context()->column_pruning(), service_context()->constant_evaluator())}};
 }
 SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
     auto access = catalyst::CurrentAccess::get();
@@ -176,7 +176,7 @@ SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
         catalyst::NodeFactory<python::ExtractPythonUDFs>::make(access,
             session ? session->python_udf_type_support() : PlanningBorrow<const python::PythonUDFTypeSupport>{}),
         catalyst::NodeFactory<python::ExtractPythonUDTFs>::make(access),
-        catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, services().column_pruning),
+        catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, service_context()->column_pruning()),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, service_context()->limit_push_down()),
         catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, service_context()->predicate_comparisons()),
         catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),

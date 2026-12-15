@@ -2,6 +2,7 @@
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -108,11 +109,14 @@ void clone_and_live_consumer() {
     check(forked->execute(project) == one,
         "clearing exclusions restores real experimental rule execution on the same SparkOptimizer");
 }
+thread_local c::OptimizerAssemblyTrace::Record shared_batch_trace;
+void record_shared_batch(const c::OptimizerAssemblyTrace::Record &record) noexcept { shared_batch_trace = record; }
 void original_pushdown_and_guards() {
     auto methods = make<s::ExperimentalMethods>();
     c::OptimizerServices::Arguments args;
     args.collapse_project.always_inline=true;
     args.limit_push_down.projection={7,true};
+    args.column_pruning.projection = {17, true};
     c::OptimizerSettings settings; settings.services = make<c::OptimizerServices>(std::move(args));
     auto pushdown = make<Host>(methods, settings, Host::Selection::Pushdown);
     auto one = make<c::OneRowRelation>();
@@ -165,14 +169,30 @@ void original_pushdown_and_guards() {
     assert_names(full->optimize_metadata_only_query_batch().rules, {ep+"OptimizeMetadataOnlyQuery"});
     assert_names(full->partition_pruning_batch().rules, {ep+"dynamicpruning.PartitionPruning",
         ep+"dynamicpruning.RowLevelOperationRuntimeGroupFiltering"});
-    const auto runtime = full->inject_runtime_filter_batch();
+    c::OptimizerAssemblyTrace::Scope observer(record_shared_batch);
+    const auto runtime = [&] { c::OptimizerAssemblyTrace trace; return full->inject_runtime_filter_batch(); }();
+    check(shared_batch_trace.completed && shared_batch_trace.services.calls == 2 && shared_batch_trace.values_expression.calls == 2,
+        "runtime filter retains full reads only for statistics and default-literal binder");
+    check(runtime.rules[0]->apply(one) == one, "runtime filter retains legal noncandidate path without active backend");
     assert_names(runtime.rules, {cp+"InjectRuntimeFilter"});
     check(runtime.strategy.kind == Host::Strategy::Kind::FixedPoint && runtime.strategy.max_iterations == 1,
         "runtime filtering retains FixedPoint(1), not Once");
     assert_names(full->merge_scalar_subqueries_batch().rules, {cp+"MergeScalarSubqueries",cp+"RewriteDistinctAggregates"});
     assert_names(full->cleanup_partition_pruning_filters_batch().rules, {ep+"dynamicpruning.CleanupDynamicPruningFilters",
         cp+"BooleanSimplification",cp+"PruneFilters"});
-    const auto python_batch=full->extract_python_udfs_batch();
+    const auto python_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_python_udfs_batch(); }();
+    check(shared_batch_trace.completed && shared_batch_trace.services.calls == 1 && shared_batch_trace.values_expression.calls == 1,
+        "Python extraction retains full read only for Cartesian-product policy");
+    auto unused_column = make<c::AttributeReference>("unused", duckdb::LogicalType::INTEGER);
+    auto kept_column = make<c::AttributeReference>("kept", duckdb::LogicalType::INTEGER);
+    auto wide_leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{kept_column, unused_column});
+    auto wide_sort = make<c::Sort>(c::SortOrder::Ordering{make<c::SortOrder>(kept_column, c::SortDirection::ascending())}, false, wide_leaf);
+    auto trimmed = cast<const c::Project>(python_batch.rules[6]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
+    auto trimmed_sort = trimmed ? cast<const c::Sort>(trimmed->child()) : e::PlanningBorrow<const c::Sort>{};
+    auto trim = trimmed_sort ? cast<const c::Project>(trimmed_sort->child()) : e::PlanningBorrow<const c::Project>{};
+    check(trim && trim->project_list().size() == 1 && trim->project_list()[0] == kept_column &&
+        trim->projection_options().candidate_limit == 17 && !trim->projection_options().empty_to_null_ordering_compatible,
+        "actual Python extraction ColumnPruning keeps nondefault configuration and ordering override");
     assert_names(python_batch.rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
         ep+"python.ExtractPythonUDFFromAggregate",ep+"python.ExtractGroupingPythonUDFFromAggregate",
         ep+"python.ExtractPythonUDFs",ep+"python.ExtractPythonUDTFs",cp+"ColumnPruning",cp+"LimitPushDown",

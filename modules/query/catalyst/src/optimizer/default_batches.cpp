@@ -201,7 +201,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("OptimizeRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRepartition>::make(access); }(); });
     append("EliminateWindowPartitions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateWindowPartitions>::make(access); }(); });
     append("TransposeWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<TransposeWindow>::make(access, service_context()->alias_projection()); }(); });
-    append("NullPropagation", [&] { auto access = CurrentAccess::get(); return NodeFactory<NullPropagation>::make(access, services().cast, services().null_propagation, services().null_propagation_options); });
+    append("NullPropagation", [&] { auto access = CurrentAccess::get(); return NodeFactory<NullPropagation>::make(access, service_context()->cast_factory(), service_context()->null_propagation_bindings(), service_context()->null_propagation_options()); });
     append("RewriteNonCorrelatedExists", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteNonCorrelatedExists>::make(access); }(); });
     append("NullDownPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<NullDownPropagation>::make(access); }(); });
     append("ConstantPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantPropagation>::make(access); }(); });
@@ -279,7 +279,7 @@ Optimizer::Batch Optimizer::infer_filters_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<InferFiltersFromConstraints>::make(access, native.infer_filters); }()}};
 }
 Optimizer::Batch Optimizer::push_extra_predicate_through_join_batch() const {
-    const auto options = services().predicate_comparisons;
+    const auto options = service_context()->predicate_comparisons();
     return {"Push extra predicate through join", optimizer_fixed_point(), {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<PushExtraPredicateThroughJoin>::make(access, options); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownPredicates>::make(access, options); }()}};
 }
@@ -309,9 +309,9 @@ Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
 Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
     return {"RewriteSubquery", once, {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RewritePredicateSubquery>::make(access, services().predicate_subqueries); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<PushPredicateThroughJoin>::make(access, services().predicate_comparisons); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<PushPredicateThroughJoin>::make(access, service_context()->predicate_comparisons()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDown>::make(access, service_context()->limit_push_down()); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ColumnPruning>::make(access, services().column_pruning); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ColumnPruning>::make(access, service_context()->column_pruning()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseProject>::make(access, service_context()->collapse_project()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, services().exclude_subquery_refs_from_remove_redundant_aliases); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }()}};

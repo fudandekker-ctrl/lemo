@@ -265,6 +265,14 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S58>::read(access, fields_.get<58>());
     }
+    NullPropagation::Bindings null_propagation_bindings() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S6>::read(access, fields_.get<6>());
+    }
+    NullPropagation::Options null_propagation_options() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S7>::read(access, fields_.get<7>());
+    }
     CastSupport::CastFactory cast_factory() const {
         auto access = CurrentAccess::get();
         return FieldRead<S23>::read(access, fields_.get<23>());
