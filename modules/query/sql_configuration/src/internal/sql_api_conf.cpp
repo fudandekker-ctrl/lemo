@@ -52,7 +52,6 @@ SqlApiConf::Ptr DefaultSqlApiConf::get() {
 bool DefaultSqlApiConf::ansi_enabled() const { return false; }
 bool DefaultSqlApiConf::case_sensitive_analysis() const { return false; }
 int32_t DefaultSqlApiConf::max_to_string_fields() const { return 50; }
-bool DefaultSqlApiConf::set_ops_precedence_enforced() const { return false; }
 bool DefaultSqlApiConf::exponent_literal_as_decimal_enabled() const { return false; }
 bool DefaultSqlApiConf::enforce_reserved_keywords() const { return false; }
 bool DefaultSqlApiConf::double_quoted_identifiers() const { return false; }

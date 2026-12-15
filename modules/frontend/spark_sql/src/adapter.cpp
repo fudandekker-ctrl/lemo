@@ -352,7 +352,6 @@ constexpr SessionSetting session_settings[] = {
     {"spark.sql.legacy.statisticalAggregate", &SessionOptions::legacy_statistical_aggregate, false},
     {"spark.sql.legacy.allowParameterlessCount", &SessionOptions::allow_parameterless_count, false},
     {"spark.sql.legacy.allowStarWithSingleTableIdentifierInCount", &SessionOptions::allow_qualified_count_star, false},
-    {"spark.sql.legacy.setopsPrecedence.enabled", &SessionOptions::legacy_set_precedence, false},
     {"spark.sql.orderByOrdinal", &SessionOptions::order_by_ordinal, true},
     {"spark.sql.chunkBase64String.enabled", &SessionOptions::chunk_base64_string, true},
     {"spark.sql.legacy.lpadRpadAlwaysReturnString", &SessionOptions::legacy_pad_binary_as_string, false},
@@ -1031,23 +1030,17 @@ private:
     }
 
     uint32_t query_body(unsigned depth, uint32_t first = 0) {
-        const bool legacy = options_.legacy_set_precedence.value_or(false);
-        const auto factor = [&] {
-            return legacy ? primary(depth) : intersect(depth);
-        };
-        auto left = first ? (legacy ? first : intersect(depth, first)) : factor();
+        auto left = intersect(depth, first);
         for (;;) {
             NativeQueryKind kind;
             if (keyword("UNION")) {
                 kind = set_quantifier(NativeQueryKind::UnionAll, NativeQueryKind::UnionDistinct);
             } else if (keyword("EXCEPT") || keyword("MINUS")) {
                 kind = set_quantifier(NativeQueryKind::ExceptAll, NativeQueryKind::ExceptDistinct);
-            } else if (legacy && keyword("INTERSECT")) {
-                kind = set_quantifier(NativeQueryKind::IntersectAll, NativeQueryKind::IntersectDistinct);
             } else {
                 break;
             }
-            left = append({kind, left, factor(), {}});
+            left = append({kind, left, intersect(depth), {}});
         }
         Select terminal;
         parse_terminal(terminal);

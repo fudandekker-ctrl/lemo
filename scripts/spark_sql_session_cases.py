@@ -1064,10 +1064,22 @@ def set_operation_precedence(binary, root, settings):
     key = "spark.sql.legacy.setopsPrecedence.enabled"
     first = "SELECT user_id AS k FROM slice_source WHERE user_id = 1"
     second = "SELECT user_id FROM slice_source WHERE user_id = 2"
-    set_query = f"{first} UNION {second} INTERSECT {second} ORDER BY 1"
-    sql, expected = (f"SET {key}; {set_query}; SET {key}=true; {set_query}; RESET {key}; {set_query}",
-                 [key + "\tfalse", "1", "2", key + "\ttrue", "2", "1", "2"])
-    check_cli_success(binary, settings, sql, expected)
+    queries = [
+        (f"FROM slice_source SELECT user_id AS k WHERE user_id = 1 INTERSECT {second} UNION {first} ORDER BY 1", ["1"]),
+        (f"{first} UNION {second} INTERSECT {second} ORDER BY 1", ["1", "2"]),
+        (f"({first} UNION {second}) INTERSECT {second} ORDER BY 1", ["2"]),
+        (f"{first} EXCEPT {first} INTERSECT {second} ORDER BY 1", ["1"]),
+        (f"({first} EXCEPT {first}) INTERSECT {second} ORDER BY 1", []),
+        (f"{first} MINUS {first} INTERSECT {second} ORDER BY 1", ["1"]),
+        (f"{first} EXCEPT {first} UNION {second} ORDER BY 1", ["2"]),
+        (f"{first} UNION {second} EXCEPT {first} ORDER BY 1", ["2"]),
+        (f"{first} UNION ALL {first} INTERSECT ALL {first} ORDER BY 1 LIMIT 1 OFFSET 2", ["1"]),
+        (f"({first} UNION ALL {first}) INTERSECT ALL {first} ORDER BY 1 LIMIT 1 OFFSET 2", []),
+    ]
+    for sql, expected in queries:
+        check_cli_success(binary, settings, sql, expected)
+    for statement in (f"SET {key}", f"SET {key}=true", f"SET {key}=false", f"RESET {key}"):
+        check_cli_failure(binary, settings, statement, [], 'unsupported Spark SQL session setting')
 
 
 def order_by_ordinal_config(binary, root, settings):

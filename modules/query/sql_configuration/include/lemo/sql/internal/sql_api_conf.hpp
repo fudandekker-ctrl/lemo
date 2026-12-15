@@ -40,7 +40,6 @@ public:
     virtual bool ansi_enabled() const = 0;
     virtual bool case_sensitive_analysis() const = 0;
     virtual int32_t max_to_string_fields() const = 0;
-    virtual bool set_ops_precedence_enforced() const = 0;
     virtual bool exponent_literal_as_decimal_enabled() const = 0;
     virtual bool enforce_reserved_keywords() const = 0;
     virtual bool double_quoted_identifiers() const = 0;
@@ -61,7 +60,6 @@ public:
     bool ansi_enabled() const override;
     bool case_sensitive_analysis() const override;
     int32_t max_to_string_fields() const override;
-    bool set_ops_precedence_enforced() const override;
     bool exponent_literal_as_decimal_enabled() const override;
     bool enforce_reserved_keywords() const override;
     bool double_quoted_identifiers() const override;

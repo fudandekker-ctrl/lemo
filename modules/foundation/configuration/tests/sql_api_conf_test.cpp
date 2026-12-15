@@ -45,7 +45,7 @@ void independent_default() {
     auto before = (*SqlApiConfHelper::get_conf_getter())();
     check(dynamic_cast<const DefaultSqlApiConf *>(before.get()) && !before->ansi_enabled() &&
         before->max_to_string_fields() == 50, "helper independent default is not SQLConf fallback");
-    check(!before->case_sensitive_analysis() && !before->set_ops_precedence_enforced() &&
+    check(!before->case_sensitive_analysis() &&
         !before->exponent_literal_as_decimal_enabled() && !before->enforce_reserved_keywords() &&
         !before->double_quoted_identifiers() && !before->allow_negative_scale_of_decimal_enabled() &&
         !before->char_varchar_as_string() && !before->preserve_char_varchar_type_info() &&
@@ -188,7 +188,6 @@ void values_and_bridge() {
     using BoolGetter = bool (SqlApiConf::*)() const;
     const std::vector<std::pair<std::shared_ptr<c::ConfigEntry<bool>>, BoolGetter>> flags{
         {fields.case_sensitive_analysis, &SqlApiConf::case_sensitive_analysis},
-        {fields.set_ops_precedence_enforced, &SqlApiConf::set_ops_precedence_enforced},
         {fields.exponent_literal_as_decimal_enabled, &SqlApiConf::exponent_literal_as_decimal_enabled},
         {fields.allow_negative_scale_of_decimal_enabled, &SqlApiConf::allow_negative_scale_of_decimal_enabled},
         {fields.char_varchar_as_string, &SqlApiConf::char_varchar_as_string},

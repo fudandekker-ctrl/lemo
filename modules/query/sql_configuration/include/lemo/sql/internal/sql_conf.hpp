@@ -229,7 +229,6 @@ public:
     bool whole_stage_use_id_in_class_name() const;
     int32_t whole_stage_max_num_fields() const;
     int32_t broadcast_cleaned_source_threshold() const;
-    bool set_ops_precedence_enforced() const override;
     bool exponent_literal_as_decimal_enabled() const override;
     bool enforce_reserved_keywords() const override;
     bool double_quoted_identifiers() const override;

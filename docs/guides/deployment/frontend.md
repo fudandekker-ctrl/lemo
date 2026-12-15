@@ -133,7 +133,7 @@ ORDER BY total DESC, user_id LIMIT 10'
 `TABLESAMPLE (n ROWS)` 在读取输入关系时应用行数限制，先于外层筛选、连接和聚合。n 须为可折叠、非 NULL、非负的 INT，`REPEATABLE (seed)` 对按行截取无影响。百分比和桶采样尚未接入。
 支持 SELECT、SELECT DISTINCT、VALUES 和 `TABLE source`，可使用行注释、嵌套块注释及分号分隔的多条语句。
 `IDENTIFIER(...)` 可在已接入的表名、列引用和无修饰函数名位置解析字符串字面量及由 `||` 或 `CONCAT` 拼接的常量名称。动态表名沿用来源和目标授权，动态函数名沿用对应函数的参数校验。
-同一次 `-e` 调用支持 SET 和 RESET。当前可设置 `spark.sql.groupByAliases`、`spark.sql.orderByOrdinal`、`spark.sql.groupByOrdinal`、`spark.sql.legacy.setopsPrecedence.enabled` 和 `spark.sql.binaryOutputStyle`，对后续语句即时生效。
+同一次 `-e` 调用支持 SET 和 RESET。当前可设置 `spark.sql.groupByAliases`、`spark.sql.orderByOrdinal`、`spark.sql.groupByOrdinal` 和 `spark.sql.binaryOutputStyle`，对后续语句即时生效。
 单独执行 `SET` 时，按键名列出当前会话显式设置的配置。`RESET key` 清除指定项的显式设置，`RESET` 清除全部显式设置。已接入的键与值可用反引号包围。
 `spark.sql.ansi.doubleQuotedIdentifiers=true` 将普通双引号记号解释为标识符，单引号和带 `r` 前缀的字符串仍可用。默认值为 false。
 `spark.sql.timestampType` 默认为 `TIMESTAMP_LTZ`，也可设为 `TIMESTAMP_NTZ`。它控制 `TIMESTAMP '…'` 字面量与 `CAST(… AS TIMESTAMP)` 的类型。`TIMESTAMP(expr)` 是固定返回 LTZ 的转换函数，沿用已接入的 CAST 输入类型和 UTC 语义。
@@ -151,7 +151,7 @@ ORDER BY total DESC, user_id LIMIT 10'
 的 DISTINCT 语义，以及 UNION ALL、INTERSECT ALL 和 EXCEPT ALL。
 INTERSECT ALL 和 EXCEPT ALL 支持对输出列执行全局排序，沿用原生 Range Shuffle 的键类型与输入限制。
 集合运算按列位置匹配分支，支持同类型列、有符号整数列拓宽，以及精度可保留的整数与 DECIMAL 合并。括号可限定分支，
-INTERSECT 默认优先于 UNION 和 EXCEPT。投影可用带反引号的列名、`*`、有符号整数字面量或布尔字面量。整数后缀 `Y`、`S` 和 `L` 指定 TINYINT、SMALLINT 和 BIGINT。
+INTERSECT 优先于 UNION、EXCEPT 和 MINUS；后三者同级并按左结合解析。旧优先级配置 `spark.sql.legacy.setopsPrecedence.enabled` 已移除，SQLConf 不再注册，CLI 的 SET 和 RESET 不再接受该键。投影可用带反引号的列名、`*`、有符号整数字面量或布尔字面量。整数后缀 `Y`、`S` 和 `L` 指定 TINYINT、SMALLINT 和 BIGINT。
 `/` 支持整数、浮点数和数值字符串，按 DOUBLE 执行并返回 DOUBLE。字符串与整数成对时先转为 BIGINT，有浮点或字符串操作数时也可混用 DECIMAL。除数为零且两侧非 NULL 时报告错误。精确 DECIMAL 除法尚未接入。
 CAST 支持有符号整数之间、整数到 DECIMAL、DECIMAL 间的精度和小数位转换（减少小数位时使用 HALF_UP）及 `CAST(NULL AS type)`。DECIMAL 转 FLOAT 时按原始十进制值舍入。DECIMAL 字面量支持小数点、BD 后缀和带 BD 后缀的指数形式，最大精度为 38。
 已支持的 CAST 转换也可用 `expr::type` 表达；连续转换从左向右应用，优先于二元算术。

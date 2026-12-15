@@ -151,7 +151,6 @@ public:
     const Entry<bool> ansi_enabled;
     const Entry<bool> enforce_reserved_keywords;
     const Entry<bool> double_quoted_identifiers;
-    const Entry<bool> set_ops_precedence_enforced;
     const Entry<bool> exponent_literal_as_decimal_enabled;
     const Entry<bool> allow_negative_scale_of_decimal_enabled;
     const Entry<bool> legacy_allow_untyped_scala_udfs;

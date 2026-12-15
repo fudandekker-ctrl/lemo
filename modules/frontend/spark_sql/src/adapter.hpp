@@ -212,7 +212,6 @@ struct SessionOptions {
     std::optional<bool> allow_parameterless_count;
     std::optional<bool> allow_qualified_count_star;
     std::optional<bool> append_user_group_by_for_grouping_id;
-    std::optional<bool> legacy_set_precedence;
     std::optional<bool> chunk_base64_string;
     std::optional<bool> legacy_pad_binary_as_string;
     std::optional<bool> concat_binary_as_string;

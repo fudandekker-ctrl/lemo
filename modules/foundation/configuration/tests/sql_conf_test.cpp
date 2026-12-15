@@ -27,7 +27,8 @@ public:
 };
 TEST(SQLConf, RetiredSemanticSettingsAreNotRegistered) {
     SQLConf conf;
-    for (const auto *key : {"spark.sql.legacy.ctePrecedencePolicy", "spark.sql.legacy.inlineCTEInCommands", "spark.sql.legacy.nullInEmptyListBehavior"}) {
+    for (const auto *key : {"spark.sql.legacy.ctePrecedencePolicy", "spark.sql.legacy.inlineCTEInCommands", "spark.sql.legacy.nullInEmptyListBehavior",
+                            "spark.sql.legacy.setopsPrecedence.enabled"}) {
         EXPECT_FALSE(SQLConf::get_config_entry(key));
         EXPECT_THROW(conf.get_conf_string(key), std::out_of_range);
     }
