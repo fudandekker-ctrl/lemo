@@ -160,7 +160,7 @@ Optimizer::Batch Optimizer::distinct_aggregate_rewrite_batch() const {
     return {"Distinct Aggregate Rewrite", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteDistinctAggregates>::make(access, services().distinct_aggregates); }()}};
 }
 Optimizer::Batch Optimizer::check_cartesian_products_batch() const {
-    return {"Check Cartesian Products", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<CheckCartesianProducts>::make(access, services().cross_join_enabled); }()}};
+    return {"Check Cartesian Products", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<CheckCartesianProducts>::make(access, service_context()->cross_join_enabled()); }()}};
 }
 Optimizer::Batch Optimizer::replace_update_fields_expression_batch() const {
     return {"ReplaceUpdateFieldsExpression", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceUpdateFieldsExpression>::make(access); }()}};
@@ -223,7 +223,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("RewriteCorrelatedScalarSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCorrelatedScalarSubquery>::make(access, services().scalar_subqueries); }(); });
     append("RewriteLateralSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteLateralSubquery>::make(access, services().decorrelation.domain); }(); });
     append("EliminateSerialization", [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSerialization>::make(access); });
-    append("RemoveRedundantAliases", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, services().exclude_subquery_refs_from_remove_redundant_aliases); }(); });
+    append("RemoveRedundantAliases", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, service_context()->exclude_subquery_refs_from_remove_redundant_aliases()); }(); });
     append("RemoveRedundantAggregates", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAggregates>::make(access, services().distinct_keys, services().alias_projection); }(); });
     append("UnwrapCastInBinaryComparison", [&] {
         auto access = CurrentAccess::get();
@@ -285,7 +285,7 @@ Optimizer::Batch Optimizer::push_extra_predicate_through_join_batch() const {
 }
 Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
     return {"Eliminate Sorts", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSorts>::make(access); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantSorts>::make(access, services().partition_expression_options); }()}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantSorts>::make(access, service_context()->partition_expression_options()); }()}};
 }
 Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
     if (excluded_rules_for_assembly().count("org.apache.spark.sql.catalyst.optimizer.DecimalAggregates"))
@@ -313,7 +313,7 @@ Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDown>::make(access, service_context()->limit_push_down()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ColumnPruning>::make(access, service_context()->column_pruning()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseProject>::make(access, service_context()->collapse_project()); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, services().exclude_subquery_refs_from_remove_redundant_aliases); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, service_context()->exclude_subquery_refs_from_remove_redundant_aliases()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }()}};
 }
 Optimizer::Batch Optimizer::normalize_floating_numbers_batch() const {

@@ -170,7 +170,7 @@ SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
     const auto session = QueryExecutionSession::active_session();
     return {"Extract Python UDFs", once, {
         catalyst::NodeFactory<catalyst::ExtractPythonUDFFromJoinCondition>::make(access),
-        catalyst::NodeFactory<catalyst::CheckCartesianProducts>::make(access, services().cross_join_enabled),
+        catalyst::NodeFactory<catalyst::CheckCartesianProducts>::make(access, service_context()->cross_join_enabled()),
         catalyst::NodeFactory<python::ExtractPythonUDFFromAggregate>::make(access),
         catalyst::NodeFactory<python::ExtractGroupingPythonUDFFromAggregate>::make(access),
         catalyst::NodeFactory<python::ExtractPythonUDFs>::make(access,
@@ -200,6 +200,6 @@ SparkOptimizer::Batch SparkOptimizer::user_provided_optimizers_batch() const {
 }
 SparkOptimizer::Batch SparkOptimizer::replace_cte_with_repartition_batch() const {
     auto access = catalyst::CurrentAccess::get();
-    return Batch{"Replace CTE with Repartition", once, {catalyst::NodeFactory<catalyst::ReplaceCTERefWithRepartition>::make(access, services().partition_expression_options, has_read_profile())}};
+    return Batch{"Replace CTE with Repartition", once, {catalyst::NodeFactory<catalyst::ReplaceCTERefWithRepartition>::make(access, service_context()->partition_expression_options(), has_read_profile())}};
 }
 } // namespace lemo::execution

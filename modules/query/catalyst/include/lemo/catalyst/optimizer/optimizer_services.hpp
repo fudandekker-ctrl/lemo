@@ -265,6 +265,18 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S58>::read(access, fields_.get<58>());
     }
+    bool exclude_subquery_refs_from_remove_redundant_aliases() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S33>::read(access, fields_.get<33>());
+    }
+    bool cross_join_enabled() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S42>::read(access, fields_.get<42>());
+    }
+    PartitionExpressionOptions partition_expression_options() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S28>::read(access, fields_.get<28>());
+    }
     OptimizeIn::Bindings optimize_in() const {
         auto access = CurrentAccess::get();
         return FieldRead<S8>::read(access, fields_.get<8>());

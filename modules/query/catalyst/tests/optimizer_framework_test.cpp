@@ -48,6 +48,7 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -468,6 +469,7 @@ public:
     RuleList extended_operator_optimization_rules()const override{auto access=CurrentAccess::get();RuleList rules;for(const auto &rule:fields_.get<0>())rules.push_back(access.local(rule));return rules;}
     using Optimizer::local_relation_early_batch;
     using Optimizer::aggregate_batch;
+    using Optimizer::eliminate_sorts_batch;
     using Optimizer::check_cartesian_products_batch;
     using Factory = Batch (Optimizer::*)() const;
     std::vector<Batch> available() const {
@@ -2290,9 +2292,9 @@ void shared_batch_service_options(lemo::execution::PlanningHeapHost &heap) {
             operator_service_record.values_expression.calls == 0,
             "extra predicate batch has no full-service expansion");
         auto rewrite = [&] { OptimizerAssemblyTrace trace; return probe->rewrite_subquery_batch(); }();
-        check(operator_service_record.completed && operator_service_record.services.calls == 2 &&
-            operator_service_record.values_expression.calls == 2,
-            "rewrite batch retains wide reads only for predicate subqueries and alias policy");
+        check(operator_service_record.completed && operator_service_record.services.calls == 1 &&
+            operator_service_record.values_expression.calls == 1,
+            "rewrite batch retains wide read only for predicate subqueries");
         check(extra.rules.size() == 2 && rewrite.rules.size() == 7 &&
             extra.rules[0]->rule_name().find("PushExtraPredicateThroughJoin") != std::string::npos &&
             rewrite.rules[1]->rule_name().find("PushPredicateThroughJoin") != std::string::npos &&
@@ -2667,6 +2669,107 @@ void membership_case_aggregate_dependencies(lemo::execution::PlanningHeapHost &h
     }
 }
 
+void simple_batch_configuration(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (bool enabled : {false, true}) {
+        const int partitions = enabled ? 17 : 13;
+        std::weak_ptr<duckdb::Connection> unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            unrelated_connection = connection.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(connection)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, connection);
+            args.exclude_subquery_refs_from_remove_redundant_aliases = enabled;
+            args.cross_join_enabled = enabled;
+            args.partition_expression_options.num_shuffle_partitions = partitions;
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            args.exclude_subquery_refs_from_remove_redundant_aliases = !enabled;
+            args.cross_join_enabled = !enabled;
+            args.partition_expression_options.num_shuffle_partitions = 99;
+            auto probe = make<BatchProbe>(settings);
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            auto operators = [&] { OptimizerAssemblyTrace trace; return probe->operator_optimization_rule_set(); }();
+            const auto included = operator_service_record;
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases";
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            auto excluded = [&] { OptimizerAssemblyTrace trace; return probe->operator_optimization_rule_set(); }();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls && excluded.size() + 1 == operators.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "Operator alias policy reads no full services and keeps actual exclusion");
+            auto selected = std::find_if(operators.begin(), operators.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != operators.end(), "actual Operator alias rule exists");
+            auto rewrite = [&] { OptimizerAssemblyTrace trace; return probe->rewrite_subquery_batch(); }();
+            check(operator_service_record.services.calls == 1 && operator_service_record.values_expression.calls == 1,
+                "subquery batch retains only predicate-subquery wide dependency");
+            auto cartesian = [&] { OptimizerAssemblyTrace trace; return probe->check_cartesian_products_batch(); }();
+            check(operator_service_record.completed && operator_service_record.services.calls == 0,
+                "Cartesian check reads only its stored boolean");
+            auto sorts = [&] { OptimizerAssemblyTrace trace; return probe->eliminate_sorts_batch(); }();
+            check(operator_service_record.completed && operator_service_record.services.calls == 0 && sorts.rules.size() == 2,
+                "sort elimination reads only partition configuration");
+            return custom({{"simple configuration consumers", Optimizer::once,
+                {*selected, rewrite.rules[5], cartesian.rules[0], sorts.rules[1]}}});
+        });
+        heap.collect();
+        check(unrelated_connection.expired(), "pure configuration consumers retain no unrelated native connection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rules = access.borrow(root)->batches()[0].rules;
+            auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+            auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+            auto leaf = make<LocalRelation>(LogicalPlan::Attributes{a, b});
+            for (size_t index : {0u, 1u}) {
+                auto alias = make<Alias>(a, "a");
+                auto projected = make<Project>(Project::ProjectList{alias, b}, leaf);
+                auto exists = make<Exists>(make<LocalRelation>(LogicalPlan::Attributes{a}),
+                    Expression::Children{alias->to_attribute()}, ExprId::new_expr_id(), Expression::Children{});
+                auto input = make<Filter>(exists, projected);
+                auto output = rules[index]->apply(input);
+                if (enabled) {
+                    check(output == input, "captured alias policy protects subquery reference after GC");
+                } else {
+                    auto filter = cast<const Filter>(output);
+                    auto project = filter ? cast<const Project>(filter->child()) : PlanningBorrow<const Project>{};
+                    auto query = filter ? cast<const Exists>(filter->condition()) : PlanningBorrow<const Exists>{};
+                    check(project && project->project_list()[0] == a && query &&
+                        query->outer_attrs()[0]->references().contains(*a),
+                        "both actual alias consumers rewrite outer attribute when protection disabled");
+                }
+            }
+            auto join = make<Join>(make<LocalRelation>(LogicalPlan::Attributes{a}),
+                make<LocalRelation>(LogicalPlan::Attributes{b}), make<Inner>(), std::nullopt, JoinHint{});
+            bool rejected = false;
+            try { rules[2]->apply(join); } catch (const CartesianProductError &) { rejected = true; }
+            check(rejected == !enabled, "Cartesian switch retains captured accept/reject behavior after GC");
+            auto ascending = make<SortOrder>(a, SortDirection::ascending());
+            auto descending = make<SortOrder>(a, SortDirection::descending());
+            auto global = make<Sort>(SortOrder::Ordering{ascending}, true, leaf);
+            auto local = make<Sort>(SortOrder::Ordering{descending}, false, global);
+            auto sorted = cast<const Sort>(rules[3]->apply(local));
+            auto repartition = sorted ? cast<const RepartitionByExpression>(sorted->child()) : PlanningBorrow<const RepartitionByExpression>{};
+            check(repartition && sorted->order() == local->order() && !sorted->global() &&
+                repartition->partition_expressions() == LogicalPlan::Expressions{ascending} && repartition->child() == leaf &&
+                repartition->num_partitions() == partitions && !repartition->opt_num_partitions() &&
+                !repartition->opt_advisory_partition_size(),
+                "sort replacement preserves range keys and captured partition count with AQE optional fields unset");
+        });
+        root.reset();
+        heap.collect();
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -2692,7 +2795,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 28) {
+        if (scenario == 29) {
+            simple_batch_configuration(heap);
+        } else if (scenario == 28) {
             membership_case_aggregate_dependencies(heap);
         } else if (scenario == 27) {
             typed_string_operator_dependencies(heap);
@@ -2925,4 +3030,8 @@ TEST(CatalystOptimizerFramework, OperatorTypeAndStringBindingsSurviveGC) {
 
 TEST(CatalystOptimizerFramework, OperatorMembershipCaseAndEmptyAggregateSurviveGC) {
     EXPECT_EQ(run_contract(28), 0);
+}
+
+TEST(CatalystOptimizerFramework, SimpleConfigurationConsumersSurviveGC) {
+    EXPECT_EQ(run_contract(29), 0);
 }

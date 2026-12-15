@@ -3,6 +3,8 @@
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
+#include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -181,8 +183,8 @@ void original_pushdown_and_guards() {
     assert_names(full->cleanup_partition_pruning_filters_batch().rules, {ep+"dynamicpruning.CleanupDynamicPruningFilters",
         cp+"BooleanSimplification",cp+"PruneFilters"});
     const auto python_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_python_udfs_batch(); }();
-    check(shared_batch_trace.completed && shared_batch_trace.services.calls == 1 && shared_batch_trace.values_expression.calls == 1,
-        "Python extraction retains full read only for Cartesian-product policy");
+    check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 && shared_batch_trace.values_expression.calls == 0,
+        "Python extraction has no full-service reads after Cartesian policy migration");
     auto unused_column = make<c::AttributeReference>("unused", duckdb::LogicalType::INTEGER);
     auto kept_column = make<c::AttributeReference>("kept", duckdb::LogicalType::INTEGER);
     auto wide_leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{kept_column, unused_column});
@@ -241,6 +243,67 @@ void original_pushdown_and_guards() {
 // Spark 4.0.1 BooleanSimplificationSuite's DeMorgan law and
 // FilterPushdownSuite's grouped-key case supply the rewrite expectations.
 // The existing CommutativeExpression contract uses MultiCommutativeOp at >= threshold.
+void simple_configuration_across_collection() {
+    e::PlanningHeapHost heap;
+    for (bool enabled : {false, true}) {
+        const int partitions = enabled ? 17 : 13;
+        for (bool cte : {false, true}) {
+            auto root = heap.export_root([&](e::PlanningOwnerAccess &) {
+                using Conf = s::internal::SQLConf;
+                Conf::ExistingScope scope(Conf::create_native_safe());
+                c::OptimizerServices::Arguments args;
+                args.cross_join_enabled = enabled;
+                args.partition_expression_options.num_shuffle_partitions = partitions;
+                c::OptimizerSettings settings;
+                settings.services = make<c::OptimizerServices>(args);
+                args.cross_join_enabled = !enabled;
+                args.partition_expression_options.num_shuffle_partitions = 99;
+                auto optimizer = make<Host>(make<s::ExperimentalMethods>(), settings);
+                c::OptimizerAssemblyTrace::Scope observer(record_shared_batch);
+                auto batch = [&] {
+                    c::OptimizerAssemblyTrace trace;
+                    return cte ? optimizer->replace_cte_with_repartition_batch() : optimizer->extract_python_udfs_batch();
+                }();
+                check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 &&
+                    shared_batch_trace.values_expression.calls == 0,
+                    "both Spark configuration batches have no full-service expansion");
+                check(batch.strategy.kind == Host::Strategy::Kind::Once && batch.rules.size() == (cte ? 1u : 11u),
+                    "Spark configuration migration preserves source batch strategy and arity");
+                return batch.rules[cte ? 0 : 1];
+            });
+            heap.collect();
+            heap.invoke([&](e::PlanningOwnerAccess &access) {
+                auto rule = access.borrow(root);
+                auto a = make<c::AttributeReference>("a", duckdb::LogicalType::INTEGER);
+                auto leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{a});
+                if (!cte) {
+                    auto b = make<c::AttributeReference>("b", duckdb::LogicalType::INTEGER);
+                    auto join = make<c::Join>(leaf, make<c::LocalRelation>(c::LogicalPlan::Attributes{b}),
+                        make<c::Inner>(), std::nullopt, c::JoinHint{});
+                    bool rejected = false;
+                    try { rule->apply(join); } catch (const c::CartesianProductError &) { rejected = true; }
+                    check(rejected == !enabled, "actual Python batch check preserves Cartesian switch after GC");
+                } else {
+                    auto definition = make<c::CTERelationDef>(leaf);
+                    auto reference = make<c::CTERelationRef>(definition->id(), definition->resolved(), definition->output(), definition->is_streaming());
+                    auto main = make<c::Union>(c::LogicalPlan::Children{reference, reference});
+                    auto input = make<c::WithCTE>(main, c::WithCTE::Definitions{definition});
+                    auto result = cast<const c::Union>(rule->apply(input));
+                    auto partitioned = result ? cast<const c::RepartitionByExpression>(result->children()[0]) : e::PlanningBorrow<const c::RepartitionByExpression>{};
+                    check(partitioned && result->children()[0] == result->children()[1] && partitioned->child() == leaf &&
+                        partitioned->num_partitions() == partitions && partitioned->partition_expressions().empty() &&
+                        !partitioned->opt_num_partitions() && !partitioned->opt_advisory_partition_size() &&
+                        cast<const c::RoundRobinPartitioning>(partitioned->partitioning()),
+                        "actual CTE batch shares one RoundRobin producer using captured nondefault partition count after GC");
+                }
+            });
+            root.reset();
+            heap.collect();
+        }
+    }
+    heap.close();
+}
+
 void predicate_options_across_collection(int threshold, size_t selection) {
     e::PlanningHeapHost host;
     auto rule = host.export_root([&](e::PlanningOwnerAccess &) {
@@ -480,4 +543,9 @@ TEST(SparkOptimizer, OptimizerRulePublicationAndCanonicalBatches) {
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();
+}
+
+TEST(SparkOptimizer, SimpleConfigurationConsumersAcrossCollection) {
+    lemo::test::initialize_planner_conf();
+    EXPECT_NO_THROW(simple_configuration_across_collection());
 }
