@@ -12,7 +12,7 @@ namespace {
 // exit releases it after that state's static owner has been destroyed.
 std::shared_ptr<void> exit_permit;
 TEST(FoundationRpcAdmissionDeathTest, PermitReleaseAfterProcessOwnerDestruction) {
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
     ASSERT_EXIT({
         exit_permit = lemo::transport_detail::admit_rpc(
             {"shutdown-fixture", 1}, lemo::transport_detail::RpcClass::Control);

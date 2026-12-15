@@ -941,7 +941,7 @@ def main():
             saved.with_suffix('.explain.txt').write_text(physical)
             output = execute_native(active_case_root/(saved.stem+'-execution'), options)
             return observed_native_plan(options, output)
-        run([binary,'frontend','pg','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
+        run([binary,'frontend','pg','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','orders','--frontend-pg-binding-source','orders'])
         if recovery:
             from pg_spark_aqe import run_spark_aqe
             run_spark_aqe(client=client, query=query, db=db, source_files=spark_source_files,
