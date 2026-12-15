@@ -3184,6 +3184,8 @@ COUNT 修复无 HAVING 时增加 alwaysTrue 标记，If(marker IS NULL, emptyRes
 
 [本地聚焦测试](../../modules/query/catalyst/tests/scalar_subquery_rewrite_test.cpp)连续调用真实 Pullup、递归去关联、域还原和 Scalar Rule，验证 LEFT_SINGLE 选择、right hint、重复子查询、Project/Filter/Aggregate 输出身份、COUNT 三分支、GROUP BY/legacy 选择、topPart/HAVING 重建、NULL/false HAVING、真实原生 count+3 默认值和原生转换错误传播。UnknownRows 只提供基数未知的规划元信息，不生成或计算数据。既有 decorrelate 测试的构造合同随 Scalar 从抽象变为具体同步调整；不因此重跑所有相邻节点。
 
+正式 Optimizer 校验边界另由 [native optimizer 测试](../../modules/query/native_planning/tests/optimizer_read_test.cpp)的 ScalarReuseStableBoundary、ScalarReuseEnvironmentBoundary、ScalarReuseCancellationBoundary 和 ScalarReuseDamagedBindingBoundary 覆盖 ANSI 开/关：重复相关 SUM 经完整 SparkOptimizer::execute 后保留公共输出并降低为一个 Join；环境漂移在最外层 After 入口由测试 worker 注入 SET SESSION，再委托真实 validator 拒绝；已取消 token 与子查询内损坏 Cast 绑定在 Before 拒绝。使用真实受控连接、固定扫描描述和递归子查询规则，不枚举源分区或执行扫描。这些用例验证现有顺序的入口职责，不证明提前复用后的零行执行错误语义、SQL 结果或性能收益，也不改变以上求值顺序。
+
 | 所属模块 / 待办 | 影响及完成条件 |
 |---|---|
 | optimizer / RewritePredicateSubquery 与默认编排 | [Predicate](#rewrite-predicate-subquery)、Scalar/Pullup/Lateral 已有真实部件；按固定原批次验证前置条件、原生资格及默认 OptimizeSubqueries/Analyzer/QueryExecution 交接，不用局部链替代完整默认 Optimizer |

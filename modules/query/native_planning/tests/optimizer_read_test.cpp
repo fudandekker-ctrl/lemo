@@ -137,6 +137,7 @@ auto native_conf(){
     return conf;
 }
 struct Fixture {
+    d::DuckDB &database;
     NativePlanningConnection lease;
     std::shared_ptr<d::Connection> connection;
     PlanningBorrow<const Session> session = node<Session>();
@@ -145,7 +146,7 @@ struct Fixture {
     std::shared_ptr<sql::internal::SQLConf> conf;
     PlanningBorrow<const sql::ExperimentalMethods> extensions = node<sql::ExperimentalMethods>();
     PlanningBorrow<const Counter> splits=node<Counter>();
-    explicit Fixture(d::DuckDB &database) : lease(NativePlanningConnection::create(std::make_unique<d::Connection>(database))),connection(lease.get()), conf(native_conf()) {
+    explicit Fixture(d::DuckDB &database) : database(database), lease(NativePlanningConnection::create(std::make_unique<d::Connection>(database))),connection(lease.get()), conf(native_conf()) {
         configure_exclusions(conf);
     }
     c::OptimizerSettings settings() { return native_settings(lease, manager, hints, conf); }
@@ -278,6 +279,86 @@ void subquery_optimizer_boundary(Fixture &f) {
         }
     });
     check(found,"OptimizeSubqueries retains the scalar expression");
+}
+// Boundary probes retain the production validator and full Spark batches.
+void scalar_reuse_validation(Fixture &f, int fault) {
+    CancellationSource cancellation;
+    NativePlanningCancellationScope cancellation_scope(CancellationContext{}.with(cancellation.token()));
+    // This scope stays alive across execute, including both validation phases.
+    f.lease = cancellation_scope.create_connection(std::make_unique<d::Connection>(f.database));
+    f.connection = f.lease.get();
+    auto settings = f.settings();
+    auto outer = f.scan();
+    auto inner = f.scan();
+    const auto key = inner->output()[0];
+    auto comparison = settings.services->values().decorrelation.domain.bind_comparison(
+        node<c::EqualTo>(key, node<c::OuterReference>(outer->output()[0])));
+    auto filtered = node<c::Filter>(comparison, inner);
+    auto sum = node<c::Alias>(bind_native_sum(*f.connection, key)->to_aggregate_expression(), "sum_value");
+    c::Expression::Ptr aggregate_result = sum;
+    if (fault == 3) {
+        CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq({}));
+        auto cast = compiler.bind_cast(node<c::Cast>(node<c::Literal>(d::Value("17")), d::LogicalType::BIGINT, c::CastMode::Native));
+        auto corrupt = *cast->native_binding();
+        corrupt.can_throw = !corrupt.can_throw;
+        aggregate_result = node<c::Alias>(cast->with_native_binding(corrupt), "sum_value");
+    }
+    auto aggregate = node<c::Aggregate>(c::Expression::Children{}, c::Aggregate::AggregateList{
+        cast_node<const c::NamedExpression>(aggregate_result)}, filtered);
+    auto scalar = node<c::ScalarSubquery>(aggregate, c::Expression::Children{outer->output()[0]});
+    auto plan = node<c::Project>(c::Project::ProjectList{node<c::Alias>(scalar, "one"), node<c::Alias>(scalar, "two")}, outer);
+    auto before = node<Counter>(), after = node<Counter>(), root_after = node<Counter>();
+    using Validator = decltype(settings.validate_read_plan);
+    using Captures = std::tuple<Validator, PlanningBorrow<const Counter>, PlanningBorrow<const Counter>,
+        QualifiedNative<NativePlanningConnection>, int, PlanningBorrow<const Counter>, c::AttributePtr>;
+    settings.validate_read_plan = closure<Validator>(Captures{settings.validate_read_plan, before, after, qualify_native(f.lease), fault, root_after, plan->output()[0]},
+        [](PlanningOwnerAccess &, const Captures &captures, const LP &input, c::OptimizerReadPhase phase) {
+            (phase == c::OptimizerReadPhase::Before ? std::get<1>(captures) : std::get<2>(captures))->increment();
+            const auto output = input->output();
+            const bool root = phase == c::OptimizerReadPhase::After && !output.empty() &&
+                output[0]->expr_id() == std::get<6>(captures)->expr_id();
+            if (root) std::get<5>(captures)->increment();
+            if (root && std::get<4>(captures) == 1) {
+                auto changed = std::get<3>(captures).get().get()->Query("SET SESSION default_order='DESC'");
+                if (changed->HasError()) throw std::runtime_error(changed->GetError());
+            }
+            std::get<0>(captures)(input, phase);
+        });
+    auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings);
+    if (fault == 2) cancellation.cancel();
+    bool rejected = false;
+    try {
+        auto result = optimizer->execute(plan);
+        check(fault == 0, "optimizer boundary must reject the selected actual fault");
+        check(same_output(plan, result), "repeated scalar preserves public output attributes");
+        result->foreach([](const LP &p) {
+            for (const auto &expression : p->expressions())
+                check(!c::ScalarSubquery::has_correlated_scalar_subquery(*expression),
+                    "complete optimizer lowers both correlated scalar occurrences");
+        });
+        auto joins = result->collect<LP>([](const LP &p)->std::optional<LP> {
+            return cast_node<const c::Join>(p) ? std::optional<LP>(p) : std::nullopt;
+        });
+        check(joins.size() == 1, "full optimizer reuses the repeated SUM result");
+    } catch (const Cancelled &) {
+        if (fault != 2) throw;
+        rejected = true;
+    } catch (const std::invalid_argument &error) {
+        if (fault != 1 && fault != 3) throw;
+        if (fault == 1 && std::string(error.what()).find("native binding environment:") != 0) throw;
+        if (fault == 3 && std::string(error.what()).find("native read Cast binding changed") == std::string::npos) throw;
+        rejected = true;
+    }
+    testing::Test::RecordProperty("boundary_observation", "fault=" + std::to_string(fault) +
+        " before=" + std::to_string(before->value()) + " after=" + std::to_string(after->value()) +
+        " root_after=" + std::to_string(root_after->value()) + " rejected=" + std::to_string(rejected));
+    check(rejected == (fault != 0), "actual optimizer refusal matches the selected boundary");
+    check(before->value() > 0, "execute enters the production Before validator");
+    if (fault == 0 || fault == 1) check(after->value() > 0, "execute reaches production After validator");
+    else check(after->value() == 0, "invalid input is rejected before After");
+    check(root_after->value() == ((fault == 0 || fault == 1) ? 1u : 0u),
+        "stable and drift scenarios reach the outermost After boundary exactly once");
+    check(f.splits->value() == 0, "planning boundary never enumerates source partitions");
 }
 void recursive_domain_join_boundary(Fixture &f) {
     const auto outer=f.scan();
@@ -2279,6 +2360,19 @@ TEST_P(OptimizerRead, SemiAntiSettingsContract) {
 
 TEST_P(OptimizerRead, SubqueryOptimizerBoundary) {
     run_fixture(subquery_optimizer_boundary);
+}
+
+TEST_P(OptimizerRead, ScalarReuseStableBoundary) {
+    run_fixture([](Fixture &f) { scalar_reuse_validation(f, 0); });
+}
+TEST_P(OptimizerRead, ScalarReuseEnvironmentBoundary) {
+    run_fixture([](Fixture &f) { scalar_reuse_validation(f, 1); });
+}
+TEST_P(OptimizerRead, ScalarReuseCancellationBoundary) {
+    run_fixture([](Fixture &f) { scalar_reuse_validation(f, 2); });
+}
+TEST_P(OptimizerRead, ScalarReuseDamagedBindingBoundary) {
+    run_fixture([](Fixture &f) { scalar_reuse_validation(f, 3); });
 }
 
 TEST_P(OptimizerRead, RecursiveDomainJoinBoundary) {
