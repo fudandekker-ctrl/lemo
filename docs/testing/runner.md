@@ -250,6 +250,8 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 
 UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试架构)。各层互斥，旧 `system` suite 已撤销；原名入口用 `--tests` 选择，不能将旧 system 集合视为新 E2E 集合。任一显式名称不属于所选层次即失败，即使同时有其他名称匹配，也不静默执行部分选择。
 
+辅助 pytest 入口的入口耗时读取 JUnit XML 的 `testsuite.time`（pytest 会话总耗时），不使用逐用例耗时之和。CTest 入口沿用 CTest 的入口耗时；命令记录中的进程耗时单独保留。XML 缺失、损坏或套件时间无效时不补零，HTML 显示缺失，覆盖提示明确写为“入口有耗时记录”。
+
 普通 HTML 报告在顶部列出测试入口数、未采集用例的入口数，以及已采集用例的通过、失败、跳过和未执行数。接入 GoogleTest 的 C++ UT 由 CTest 按原入口调度。每个入口的 GoogleTest XML 记录具名用例，原始 XML 随本次报告保存。其余只提供入口级结果的 CTest 测试计入未采集用例的入口数。GoogleTest 为测试构建依赖，源码提交与归档 SHA-256 在 `cmake/GoogleTest.cmake` 中固定。
 
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。

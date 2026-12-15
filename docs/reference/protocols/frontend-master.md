@@ -22,6 +22,8 @@
 
 `DescribeNative` / `ExplainPlan` 在[独立有界规划池](../../design/master.md#metadata-planning-isolation)完成后回复。登记锁繁忙或队列满返回可重试 `RESOURCE_EXHAUSTED`，停服拒绝返回 `UNAVAILABLE`；已接纳请求保留原 SQLSTATE 错误正文，协作式取消使用 `57014`（客户端期限或主动取消也可能先得到对应传输状态）。超时不保证底层调用已退出；这些只读请求重试不重放查询或写入。
 
+`ClusterClient` 对 DescribeNative、ExplainPlan、ReadContext 的 `RESOURCE_EXHAUSTED` 最多尝试 8 次，退避从 2ms 翻倍至 20ms，各次发送共用原调用超时预算。其他传输状态及结构化 SQLSTATE 不自动重试；查询和写入提交仍只发送一次。
+
 集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
 <a id="query-submission-identity"></a>

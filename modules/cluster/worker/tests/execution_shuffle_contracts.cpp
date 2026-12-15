@@ -5,8 +5,29 @@
 #include "../src/shuffle_input_filesystem.hpp"
 #include "../src/scan_preparation.hpp"
 
+#include <cerrno>
+#include <cstdio>
+#include <system_error>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 namespace lemo::test::worker_contracts {
 namespace {
+// The deletion fault must never expose an absent path: the reaper may
+// legitimately acknowledge deletion there, before hidden files are restored.
+void exchange_paths(const std::filesystem::path &left, const std::filesystem::path &right) {
+#if defined(__APPLE__)
+    const auto result = ::renamex_np(left.c_str(), right.c_str(), RENAME_SWAP);
+#elif defined(__linux__)
+    const auto result = ::syscall(SYS_renameat2, AT_FDCWD, left.c_str(), AT_FDCWD, right.c_str(), 2 /* RENAME_EXCHANGE */);
+#else
+#error Worker cleanup contract requires atomic path exchange
+#endif
+    if (result != 0) throw std::system_error(errno, std::generic_category(), "exchange cleanup fault paths");
+}
 // Declare after every future, before launching work: release the resource that
 // the loader needs before future destructors wait during exception unwinding.
 struct ReleaseReadPermit {
@@ -52,7 +73,7 @@ void asynchronous_query_close_contract(DuckDBExecutor &executor,const std::files
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const auto tasks=root/"worker"/("session-"+worker.incarnation())/"tasks",saved=root/"saved-tasks";
-    fs::rename(tasks,saved);fs::create_directory_symlink("tasks",tasks);
+    fs::create_directory_symlink("tasks",saved);exchange_paths(tasks,saved);
     require(!client.close_query(worker.incarnation(),"delete-failure"),"failed deletion was acknowledged as closed");
     const auto close_many=[&] {
         for(unsigned i=0;i<8;++i)require(!NetworkClient(worker.endpoint(),1000).close_query(worker.incarnation(),"delete-failure"),
@@ -69,7 +90,7 @@ void asynchronous_query_close_contract(DuckDBExecutor &executor,const std::files
     }
     require(fenced,"draining query did not reject submission through its query fence");
     require(client.health()==worker.incarnation(),"draining query made the Worker unavailable");
-    fs::remove(tasks);fs::rename(saved,tasks);
+    exchange_paths(tasks,saved);fs::remove(saved);
     wait_closed("delete-failure");
     require(!fs::exists(tasks/remote_task_key(task.spec.identity)),"closed query still owns Task files");
     require(client.close_query(worker.incarnation(),"delete-failure"),"confirmed close is not idempotent");

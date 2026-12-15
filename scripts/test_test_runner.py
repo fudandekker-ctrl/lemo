@@ -1940,6 +1940,38 @@ class Contracts(unittest.TestCase):
             path.write_text('<truncated')
             self.assertEqual(runner.junit_results(path, 'main', ['missing'])[0]['status'], 'not-run')
 
+    def test_pytest_entry_duration_uses_suite_time_and_preserves_ctest_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            (output / 'pytest').mkdir()
+            xml = output / 'pytest' / 'example.xml'
+            xml.write_text('<testsuites><testsuite time="2.5"><testcase name="ok" time="0.1"/></testsuite></testsuites>')
+            result = {'name': 'example', 'status': 'passed'}
+            runner.attach_pytest_cases(result, output)
+            self.assertEqual(result['seconds'], 2.5)
+            self.assertEqual(result['case_results'][0]['seconds'], 0.1)
+            self.assertEqual(result['status'], 'passed')
+            result['seconds'] = 3.0
+            runner.attach_pytest_cases(result, output)
+            self.assertEqual(result['seconds'], 3.0)
+
+    def test_pytest_suite_duration_zero_missing_invalid_and_multiple_suites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'entry.xml'
+            self.assertIsNone(runner.pytest_suite_seconds(path))
+            for text, expected in [
+                ('<testsuite time="0"/>', 0.0),
+                ('<testsuites><testsuite time="1.2"/><testsuite time="2.3"/></testsuites>', 3.5),
+                ('<testsuite/>', None), ('<testsuites/>', None),
+                ('<truncated', None), ('<testsuite time="bad"/>', None),
+                ('<testsuite time="NaN"/>', None), ('<testsuite time="inf"/>', None),
+                ('<testsuite time="-1"/>', None),
+                ('<testsuites><testsuite time="1"/><testsuite/></testsuites>', None),
+            ]:
+                with self.subTest(xml=text):
+                    path.write_text(text)
+                    self.assertEqual(runner.pytest_suite_seconds(path), expected)
+
     def test_pytest_checkpoint_distinguishes_finished_interrupted_and_pending_cases(self):
         from html_test_report import render
 
@@ -2028,7 +2060,7 @@ class Contracts(unittest.TestCase):
             self.assertNotIn('已采集用例', html)
             self.assertNotIn('未采集用例的入口', html)
             self.assertNotIn('无用例明细的入口', html)
-            self.assertIn('8.000 秒（2/3 入口有记录）', html)
+            self.assertIn('8.000 秒（2/3 入口有耗时记录）', html)
             self.assertIn('执行耗时 5.500 秒', html)
             self.assertIn('Suite.missing · 通过 · —', html)
             self.assertIn('Suite.zero · 通过 · 0.000 秒', html)

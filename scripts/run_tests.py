@@ -378,10 +378,29 @@ def googletest_cases(path):
         return []
 
 
+def pytest_suite_seconds(path):
+    """Read pytest session time, never substitute the sum of testcase times."""
+    import math
+    try:
+        root = ET.parse(path).getroot()
+        suites = [root] if root.tag == 'testsuite' else list(root.findall('testsuite'))
+        if not suites:
+            return None
+        values = [float(suite.attrib['time']) for suite in suites]
+        total = sum(values)
+        return total if all(math.isfinite(value) and value >= 0 for value in values) and math.isfinite(total) else None
+    except (OSError, ET.ParseError, KeyError, ValueError):
+        return None
+
+
 def attach_pytest_cases(result, output):
     directory = output / 'pytest'
     checkpoint = directory / (result['name'] + '.json')
     case_xml = directory / (result['name'] + '.xml')
+    if 'seconds' not in result:
+        seconds = pytest_suite_seconds(case_xml)
+        if seconds is not None:
+            result['seconds'] = seconds
     try:
         cases = json.loads(checkpoint.read_text())
     except (OSError, ValueError):
