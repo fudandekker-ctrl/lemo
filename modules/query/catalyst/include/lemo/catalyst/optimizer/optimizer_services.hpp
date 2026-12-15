@@ -253,6 +253,22 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S18>::read(access, fields_.get<18>());
     }
+    ReorderJoinOptions reorder_join() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S1>::read(access, fields_.get<1>());
+    }
+    EliminateOuterJoinOptions eliminate_outer_join() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S2>::read(access, fields_.get<2>());
+    }
+    LeftSemiAntiPushDownOptions semi_anti_push_down() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S3>::read(access, fields_.get<3>());
+    }
+    OptimizeJoinCondition::EqualityFactory join_condition_equality() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S4>::read(access, fields_.get<4>());
+    }
     RewriteWithExpressionOptions with_expression() const {
         auto access = CurrentAccess::get();
         return FieldRead<S19>::read(access, fields_.get<19>());

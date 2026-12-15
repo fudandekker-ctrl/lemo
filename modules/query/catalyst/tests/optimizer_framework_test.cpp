@@ -2912,6 +2912,162 @@ void structural_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void join_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &short_name : std::vector<std::string>{"ReorderJoin", "EliminateOuterJoin",
+            "PushDownLeftSemiAntiJoin", "OptimizeJoinCondition"}) {
+        std::weak_ptr<duckdb::Connection> retained_connection, unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get();
+            unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            const Captures captures{qualify_native(connection)};
+            OptimizerServices::Arguments args;
+            const auto evaluator = [&](lemo::NativePlanningConnection lease) {
+                return ConstantEvaluator::make(access, Captures{qualify_native(lease)},
+                    [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+            };
+            args.constant_evaluator = evaluator(unrelated);
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            args.reorder_join.star_schema_detection = true;
+            args.reorder_join.star_schema.statistics.cbo_enabled = true;
+            args.reorder_join.star_schema.fact_table_ratio = 0.8;
+            args.reorder_join.star_schema.ndv_max_error = 0.07;
+            args.reorder_join.star_schema.collapse_project.constant_evaluator = evaluator(connection);
+            args.eliminate_outer_join.evaluate = evaluator(connection);
+            args.eliminate_outer_join.constraints.constraint_propagation_enabled = false;
+            args.eliminate_outer_join.distinct_keys.propagate_distinct_keys_enabled = false;
+            args.join_condition_equality = OptimizeJoinCondition::EqualityFactory::make(access, captures,
+                [](PlanningOwnerAccess &owner, const Captures &stored, const Expression::Ptr &left, const Expression::Ptr &right) {
+                    return owner.cast<const EqualNullSafe>(lemo::CatalystExpressionCompiler(
+                        *std::get<0>(stored).get().get(), AttributeSeq({})).bind_equality(NodeFactory<EqualNullSafe>::make(owner, left, right)));
+                });
+            args.semi_anti_push_down.join_selection.auto_broadcast_join_threshold = -1;
+            args.semi_anti_push_down.join_selection.num_shuffle_partitions = 17;
+            args.semi_anti_push_down.conjunction.multi_commutative_op_threshold = 2;
+            // Capability fixture for INTEGER keys, not a production hash-layout qualification.
+            args.semi_anti_push_down.hash_key_support = JoinSelectionHelper::HashKeySupport::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &, const Expression::Ptr &key) {
+                    return key->data_type() == duckdb::LogicalType::INTEGER;
+                });
+            args.semi_anti_push_down.default_literal = ExtractEquiJoinKeys::DefaultLiteralFactory::make(access, captures,
+                [](PlanningOwnerAccess &owner, const Captures &, const Expression::Ptr &key) -> PlanningBorrow<const Literal> {
+                    if (key->data_type() != duckdb::LogicalType::INTEGER) throw std::logic_error("fixture key must be INTEGER");
+                    return NodeFactory<Literal>::make(owner, duckdb::Value::INTEGER(0));
+                });
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            args.reorder_join.star_schema.fact_table_ratio = 0.1;
+            args.eliminate_outer_join.constraints.constraint_propagation_enabled = true;
+            args.semi_anti_push_down.join_selection.num_shuffle_partitions = 99;
+            const auto reorder = settings.services->reorder_join();
+            const auto outer = settings.services->eliminate_outer_join();
+            const auto semi = settings.services->semi_anti_push_down();
+            check(reorder.star_schema_detection && reorder.star_schema.statistics.cbo_enabled &&
+                reorder.star_schema.fact_table_ratio == 0.8 && reorder.star_schema.ndv_max_error == 0.07 &&
+                reorder.star_schema.collapse_project.constant_evaluator && !outer.constraints.constraint_propagation_enabled &&
+                !outer.distinct_keys.propagate_distinct_keys_enabled && outer.evaluate &&
+                semi.join_selection.auto_broadcast_join_threshold == -1 && semi.join_selection.num_shuffle_partitions == 17 &&
+                semi.conjunction.multi_commutative_op_threshold == 2 && semi.default_literal && semi.hash_key_support &&
+                settings.services->join_condition_equality(), "join dependency reads preserve existing query snapshots and callbacks");
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] { OptimizerAssemblyTrace trace; return probe->operator_optimization_rule_set(); };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto rules = build();
+            const auto included = operator_service_record;
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            const auto excluded = build();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls,
+                "enabling each join consumer adds no full-service expansion");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "join consumer honors actual construction-time exclusion");
+            return *selected;
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "independent join rule keeps its own dependencies without unrelated evaluator or window connection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            const auto rule = access.borrow(root);
+            const auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER, true);
+            const auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER, true);
+            const auto left = make<LocalRelation>(LogicalPlan::Attributes{a});
+            const auto right = make<LocalRelation>(LogicalPlan::Attributes{b});
+            if (short_name == "ReorderJoin") {
+                auto c = make<AttributeReference>("c", duckdb::LogicalType::INTEGER, true);
+                auto third = make<LocalRelation>(LogicalPlan::Attributes{c});
+                auto first = make<Join>(left, right, make<Inner>(), std::optional<Expression::Ptr>{}, JoinHint{});
+                auto all = make<Join>(first, third, make<Inner>(), std::optional<Expression::Ptr>{}, JoinHint{});
+                auto connection = retained_connection.lock();
+                lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+                auto predicate = compiler.bind_equality(make<EqualTo>(a, c));
+                auto original = make<Filter>(predicate, all);
+                auto result = cast<const Project>(rule->apply(original));
+                auto upper = result ? cast<const Join>(result->child()) : PlanningBorrow<const Join>{};
+                auto lower = upper ? cast<const Join>(upper->left()) : PlanningBorrow<const Join>{};
+                check(lower && lower->left() == left && lower->right() == third && upper->right() == right &&
+                    lower->condition() && (*lower->condition())->fast_equals(*predicate) && result->same_output(*original),
+                    "captured CBO gate bypasses heuristic star stats; positional reorder keeps condition and restores output");
+            } else if (short_name == "EliminateOuterJoin") {
+                auto join = make<Join>(left, right, make<LeftOuter>(), std::optional<Expression::Ptr>{}, JoinHint{});
+                auto input = make<Filter>(make<IsNotNull>(b), join);
+                auto result = cast<const Filter>(rule->apply(input));
+                auto changed = result ? cast<const Join>(result->child()) : PlanningBorrow<const Join>{};
+                check(changed && cast<const Inner>(changed->join_type()) && changed->left() == left && changed->right() == right &&
+                    result->condition() == input->condition(), "retained native evaluator proves right-side NULL rejection after GC");
+                auto accepting = make<Filter>(make<IsNull>(b), join);
+                check(rule->apply(accepting) == accepting, "NULL-accepting filter preserves outer join");
+            } else if (short_name == "PushDownLeftSemiAntiJoin") {
+                auto grouped = make<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{a}, left);
+                for (bool anti : {false, true}) {
+                    JoinType::Ptr type = anti ? JoinType::Ptr(make<LeftAnti>()) : JoinType::Ptr(make<LeftSemi>());
+                    auto equality = make<EqualNullSafe>(a, b);
+                    auto input = make<Join>(grouped, right, type, std::optional<Expression::Ptr>{equality}, JoinHint{});
+                    check(rule->apply(input) == input, "captured disabled broadcast threshold preserves semi/anti aggregate boundary");
+                    auto hinted = make<Join>(grouped, right, type, std::optional<Expression::Ptr>{equality},
+                        JoinHint{{}, HintInfo{BROADCAST}});
+                    auto result = cast<const Aggregate>(rule->apply(hinted));
+                    auto lowered = result ? cast<const Join>(result->child()) : PlanningBorrow<const Join>{};
+                    check(lowered && lowered->left() == left && lowered->right() == right && lowered->join_type() == type &&
+                        lowered->condition() && (*lowered->condition())->fast_equals(*equality) && result->same_output(*hinted),
+                        "broadcast hint uses retained default-literal/hash capabilities for NULL-safe semi/anti pushdown after GC");
+                }
+            } else {
+                auto connection = retained_connection.lock();
+                lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+                for (const auto &pair : std::vector<std::pair<duckdb::Value, duckdb::Value>>{
+                        {duckdb::Value(duckdb::LogicalType::INTEGER), duckdb::Value(duckdb::LogicalType::INTEGER)},
+                        {duckdb::Value::INTEGER(1), duckdb::Value::INTEGER(2)}}) {
+                    auto l = make<Literal>(pair.first), r = make<Literal>(pair.second);
+                    auto equal = cast<const EqualTo>(compiler.bind_equality(make<EqualTo>(l, r)));
+                    auto pattern = make<Or>(equal, make<And>(make<IsNull>(l), make<IsNull>(r)));
+                    auto input = make<Join>(left, right, make<Inner>(), std::optional<Expression::Ptr>{pattern}, JoinHint{});
+                    auto result = cast<const Join>(rule->apply(input));
+                    auto condition = result && result->condition() ? cast<const EqualNullSafe>(*result->condition()) : PlanningBorrow<const EqualNullSafe>{};
+                    check(condition && condition->binding_matches_input() && condition->left() == l && condition->right() == r &&
+                        compiler.evaluate_constant(condition) == duckdb::Value::BOOLEAN(pair.first.IsNull()),
+                        "retained native equality binder gives fixed NULL-pair and unequal-pair join acceptance after GC");
+                }
+            }
+        });
+        root.reset();
+        heap.collect();
+        check(retained_connection.expired(), "last join rule root releases its native dependency connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -2937,7 +3093,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 30) {
+        if (scenario == 31) {
+            join_operator_dependencies(heap);
+        } else if (scenario == 30) {
             structural_operator_dependencies(heap);
         } else if (scenario == 29) {
             simple_batch_configuration(heap);
@@ -3182,4 +3340,8 @@ TEST(CatalystOptimizerFramework, SimpleConfigurationConsumersSurviveGC) {
 
 TEST(CatalystOptimizerFramework, OperatorStructuralDependenciesSurviveGC) {
     EXPECT_EQ(run_contract(30), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorJoinDependenciesSurviveGC) {
+    EXPECT_EQ(run_contract(31), 0);
 }
