@@ -419,6 +419,10 @@ Attempt 的进程内取消 token 随输入准备传递；Prefetch、Window 和�
 
 ## 元数据规模与压缩边界
 
+`ShuffleMetadataRegistry::publish` 在逐桶摘要构造前，以 query、Stage/port/Exchange、桶数及 kind 查最近的弱快照，再比较完整有序 map 域和每个当前选中不可变记录的身份。完全相同才复用既有 View/token；替换 Attempt、记录或布局继续执行原摘要与分页路径。lookup 不持有选中输出、不裁决有效 Attempt，最后读者退出后旧 token 仍拒绝读取。命中核对随 map 数增长，未消除真实块记录或首次构造的 M×R 扫描，也不宣称 RSS 或端到端收益。`master_control` 的 mapper 快照合同补同域复用、缺失/外查询拒绝、域/Exchange 变化和最后读者释放断言；按用户要求未编译、未运行。
+
+该适配参考已核读的固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ShuffleStatus.serializedMapStatus` 先查缓存及注销输出时失效、`MapOutputTrackerWorker.getStatuses/updateEpoch` 的复用与失效；另核对 `MapOutputTrackerSuite` 注销失败及 broadcast 分发、`MapStatusSuite` 非空块不编码为零的断言。这里保留 Lemo 不可变选中记录、精确字节/摘要/备用位置及有界分页，不引入 Spark 近似大小、broadcast 传输或 epoch 状态权威；上游测试未运行。
+
 以下成本来自静态核对，尚无 RSS/容量验证；当前选中输出与释放职责仍由 Master 和本页合同维护。
 
 仍需区分以下实际成本，不能将逻辑 M×R 关系视为每层完整对象副本：

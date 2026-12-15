@@ -69,6 +69,24 @@ public:
     };
     std::shared_ptr<const View> publish(const std::string &query,
         const PlanShuffleDomains::Domain &domain, const OutputTracker::InputSnapshot &outputs) {
+        require(bool(domain.maps),"missing map domain");
+        const PublicationKey key{query,domain.stage,domain.port,domain.exchange,domain.buckets,domain.kind};
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            // Weak entries never retain selected outputs after the last reader.
+            for (auto it = publications_.begin(); it != publications_.end();)
+                if (it->second.expired()) it = publications_.erase(it); else ++it;
+            const auto found = publications_.find(key);
+            if (found != publications_.end()) if (auto previous = found->second.lock()) {
+                bool same = *previous->domain.maps == *domain.maps &&
+                    previous->selected.size() == domain.maps->size();
+                for (size_t i = 0; same && i < domain.maps->size(); ++i) {
+                    const auto selected = outputs.find({domain.stage,domain.maps->at(i)});
+                    same = selected != outputs.end() && selected->second == previous->selected[i];
+                }
+                if (same) return previous;
+            }
+        }
         auto view = std::make_shared<View>(); view->query = query; view->domain = domain;
         std::ostringstream identity;
         identity << "shared-shuffle-v1 " << std::quoted(query) << ' ' << domain.stage << ' '
@@ -82,7 +100,7 @@ public:
         const auto empty_map_digest = fingerprint_bytes(empty_map.str()).sha256;
         for (auto map : *domain.maps) {
             const auto found = outputs.find({domain.stage,map});
-            require(found != outputs.end(),"selected map missing at read binding");
+            require(found != outputs.end() && bool(found->second),"selected map missing at read binding");
             const auto &selected = *found->second;
             require(selected.local.identity.query_id == query && selected.local.identity.stage_id == domain.stage &&
                 selected.local.identity.task_id == map,"foreign selected map identity");
@@ -119,8 +137,12 @@ public:
         for (auto it = views_.begin(); it != views_.end();)
             if (it->second.expired()) it = views_.erase(it); else ++it;
         const auto existing = views_.find(view->token);
-        if (existing != views_.end()) if (auto previous = existing->second.lock()) return previous;
+        if (existing != views_.end()) if (auto previous = existing->second.lock()) {
+            publications_[key] = previous;
+            return previous;
+        }
         views_[view->token] = view;
+        publications_[key] = view;
         return view;
     }
     ShuffleMetadataPage page(const ShuffleMetadataRequest &request) const {
@@ -170,6 +192,8 @@ private:
     static void require(bool valid,const char *message) {
         if (!valid) throw std::invalid_argument(std::string("Shuffle metadata: ") + message);
     }
+    using PublicationKey = std::tuple<std::string,uint32_t,uint32_t,uint32_t,uint32_t,ExchangeKind>;
+    std::map<PublicationKey,std::weak_ptr<const View>> publications_;
     mutable std::mutex mutex_;
     std::map<std::string,std::weak_ptr<const View>> views_;
 };

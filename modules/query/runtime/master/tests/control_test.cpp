@@ -81,6 +81,10 @@ void mapper_locality_snapshot_contract() {
         selected->sha256 = {fingerprint_bytes("selected block").sha256};
         selected->worker.endpoint = {"127.0.0.1",1001};
         selected->worker.incarnation = std::move(incarnation);
+        RemoteFile source;
+        source.owner = selected->worker.endpoint; source.key = "map-" + std::to_string(mapper);
+        source.bytes = 10; source.fallback = {"127.0.0.1",1002}; source.fallback_key = "backup";
+        selected->sources.push_back(std::move(source));
         return selected;
     };
     ShuffleMetadataRegistry registry;
@@ -92,6 +96,45 @@ void mapper_locality_snapshot_contract() {
     selected.at({1,3})=output(3,1,"replacement");
     const auto after = registry.publish("mapper-locality",domain,selected);
     check(before->token!=after->token,"repaired mapper did not bind a new selected output snapshot");
+    auto equivalent_domain = domain;
+    equivalent_domain.maps = std::make_shared<const std::vector<uint32_t>>(*domain.maps);
+    check(registry.publish("mapper-locality",equivalent_domain,selected) == after,
+        "an equivalent map domain must reuse the current immutable publication");
+    auto missing = selected; missing.erase({1,7});
+    rejects([&] { (void)registry.publish("mapper-locality",domain,missing); });
+    rejects([&] { (void)registry.publish("foreign-query",domain,selected); });
+    auto subset = domain;
+    subset.maps = std::make_shared<const std::vector<uint32_t>>(std::initializer_list<uint32_t>{7});
+    check(registry.publish("mapper-locality",subset,selected)->selected.size() == 1,
+        "a changed mapper domain reused an unrelated publication");
+    auto other_exchange = domain; ++other_exchange.exchange;
+    check(registry.publish("mapper-locality",other_exchange,selected)->token != after->token,
+        "Exchange identity must participate in publication reuse");
+    std::weak_ptr<const ShuffleMetadataRegistry::View> expired;
+    std::weak_ptr<const SelectedTaskOutput> released_output;
+    {
+        ShuffleMetadataRegistry leases;
+        auto owned = output(3,0,"retired"); released_output = owned;
+        OutputTracker::InputSnapshot inputs{{{1,3},owned}};
+        auto single = domain;
+        single.maps = std::make_shared<const std::vector<uint32_t>>(std::initializer_list<uint32_t>{3});
+        auto lease = leases.publish("mapper-locality",single,inputs); expired = lease;
+        const auto token = lease->token;
+        ShuffleMetadataRequest request;
+        request.query = "mapper-locality"; request.read.snapshot = token;
+        request.read.stage = 1; request.read.port = 0; request.read.exchange = 4;
+        request.read.map_end = 1; request.read.bucket_end = 1;
+        const auto page = leases.page(request);
+        check(page.blocks.size() == 1 && page.blocks[0].file.key == "map-3" &&
+            page.blocks[0].file.bytes == 10 && page.blocks[0].file.fallback.port == 1002 &&
+            page.blocks[0].file.fallback_key == "backup" &&
+            page.blocks[0].sha256 == fingerprint_bytes("selected block").sha256,
+            "publication reuse changed exact block metadata or its fallback");
+        owned.reset(); inputs.clear(); lease.reset();
+        check(expired.expired() && released_output.expired(),
+            "publication lookup retained an output after the last consumer exited");
+        rejects([&] { (void)leases.page(request); });
+    }
 
     std::set<Location> preferred;
     before->add_mapper_preferences(0,1,preferred);
