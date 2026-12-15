@@ -178,7 +178,7 @@ class Configured final:public c::Optimizer{
  static GCArgs prepare(e::PlanningOwnerAccess &access,c::OptimizerSettings settings){return {prepare_base(access,{},std::move(settings))};}
 public:
  Configured(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)){}
- std::vector<Batch>default_batches()const override{return {{"Like Simplification",once,{make<c::LikeSimplification>(services().like_simplification)}}};}
+ std::vector<Batch>default_batches()const override{return {{"Like Simplification",once,{make<c::LikeSimplification>(service_context()->like_simplification())}}};}
 };
 class Unassembled final:public c::Optimizer{
  struct GCArgs{BaseGCArgs base;};friend struct c::NodeFactory<Unassembled>;

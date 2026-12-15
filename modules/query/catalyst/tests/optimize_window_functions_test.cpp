@@ -63,7 +63,7 @@ class Optimizer final:public c::Optimizer {
     struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Optimizer>;
     static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,lemo::execution::PlanningBorrow<const c::OptimizeWindowFunctionsBackend> backend,c::OptimizerSettings settings={}){c::OptimizerServices::Arguments args;args.window_functions=backend;settings.services=make_node<c::OptimizerServices>(std::move(args));return {prepare_base(access,{},std::move(settings))};}
 public:Optimizer(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::Optimizer(access,std::move(args.base)){}
-    std::vector<Batch>default_batches()const override{return {{"OptimizeWindowFunctions",fixed_point(10),{make_node<c::OptimizeWindowFunctions>(services().window_functions)}}};}
+    std::vector<Batch>default_batches()const override{return {{"OptimizeWindowFunctions",fixed_point(10),{make_node<c::OptimizeWindowFunctions>(service_context()->window_functions())}}};}
 };
 auto native_backend(lemo::NativePlanningConnection owner){auto access=lemo::execution::CurrentAccess::get();return lemo::make_native_window_functions_backend(access,std::move(owner));}
 // Same public metadata and native state type are insufficient to certify First.
