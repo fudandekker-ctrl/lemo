@@ -56,14 +56,12 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children) const override { return planning_node<FailingType>(); }
 };
-void configuration_read_order() {
+void child_type_read_order() {
     auto input = planning_node<Concat>(Expression::Children{integer(1),planning_node<FailingType>()});
     auto observations=planning_node<Observations>();auto &calls=observations->calls();auto access=CurrentAccess::get();
     auto none=ConcatTypeCoercion::ImplicitCast::make(access,observations,[](PlanningOwnerAccess &,const PlanningBorrow<const Observations> &value,const E &,const NativeInputType &)->std::optional<E>{++value->calls();return {};});
-    check(planning_node<ConcatTypeCoercion>(none,true)->apply(input) == input && calls == 2,"true config short-circuits binary type scan before per-child service");
-    calls = 0;
-    rejects([&] { planning_node<ConcatTypeCoercion>(none,false)->apply(input); },"type lookup failed");
-    check(calls == 0,"false config eagerly maps all data types before any implicit cast");
+    rejects([&] { planning_node<ConcatTypeCoercion>(none)->apply(input); },"type lookup failed");
+    check(calls == 0,"coercion eagerly maps all data types before any implicit cast");
 }
 void source_branches_and_native_values(){
     d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &connection=*owner.get();auto access=CurrentAccess::get();lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));auto implicit=lemo::native_concat_type_coercion_cast(access,owner);auto helper=planning_node<ConcatTypeCoercion>(implicit);auto rule=planning_node<ConcatCoercion>(helper,true);auto batch=planning_node<Batch>(rule);
@@ -82,9 +80,8 @@ void source_branches_and_native_values(){
         check(value(input)==original&&as<Alias>(as<Project>(input)->project_list()[0])->expr_id()==as<Alias>(as<Project>(output)->project_list()[0])->expr_id()&&output->get_tag_value(tag)==7,"original tree, output identity and tags retained");check(batch->execute(output)->fast_equals(*output),"source FixedPoint(3) converges");
     }
     auto empty=planning_node<Concat>(Expression::Children{});check(planning_node<ConcatTypeCoercion>()->apply(empty)==empty,"empty branch before capability lookup");
-    auto binaries=planning_node<Concat>(Expression::Children{blob("123"),blob("456")});check(planning_node<ConcatTypeCoercion>()->apply(binaries)==binaries,"false default preserves all-binary before service lookup");
+    auto binaries=planning_node<Concat>(Expression::Children{blob("123"),blob("456")});check(planning_node<ConcatTypeCoercion>()->apply(binaries)==binaries,"all-binary input preserves all-binary before service lookup");
     auto binary=lemo::bind_native_concat(connection,binaries->children().to_vector(),NativeConcatKind::Operator);check(same(compiler.evaluate_constant(binary),oracle(connection,"SELECT '123'::BLOB || '456'::BLOB")),"binary false path retains native binary operation");
-    auto strings=as<Concat>(planning_node<ConcatTypeCoercion>(implicit,true)->apply(binaries));for(const auto &c:strings->children())check(as<Cast>(c)->data_type()==d::LogicalType::VARCHAR,"binary-as-string true casts each child");check(same(compiler.evaluate_constant(lemo::bind_native_concat(connection,strings->children().to_vector(),NativeConcatKind::Operator)),oracle(connection,"SELECT CAST('123'::BLOB AS VARCHAR)||CAST('456'::BLOB AS VARCHAR)")),"binary true path computes native formatting");
     auto waiting=project(planning_node<Concat>(Expression::Children{planning_node<UnresolvedAttribute>(std::vector<std::string>{"x"}),integer(1)}));check(rule->apply(waiting)->fast_equals(*waiting),"Concat children wait before data type lookup");
     auto analyzed=project(planning_node<Concat>(Expression::Children{integer(1),text("x")}));analyzed->set_analyzed();check(rule->apply(analyzed)==analyzed,"analyzed subtree skipped");
     auto combined=planning_node<CombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{planning_node<ConcatCoercion>(helper)});auto seed=project(planning_node<Concat>(Expression::Children{integer(2),text("x")}));check(value(combined->apply(seed))->fast_equals(*value(rule->apply(seed))),"production Combined uses source transform");
@@ -94,7 +91,7 @@ void kind_null_arrays_and_error_contracts(){
     for(auto kind:{NativeConcatKind::Operator,NativeConcatKind::Function}){
         auto bound=lemo::bind_native_concat(connection,{text("a"),text("b")},kind);auto changed=as<Concat>(bound->with_new_children({null(),text("x")}));auto rewritten=as<Concat>(helper->apply(changed));check(rewritten->function()==changed->function()&&rewritten->function()->kind()==kind,"kind identity survives source rewrite");auto prepared=lemo::bind_native_concat(connection,rewritten->children().to_vector(),rewritten->function()->kind());const auto sql=kind==NativeConcatKind::Operator?"SELECT CAST(NULL AS VARCHAR)||'x'":"SELECT concat(CAST(NULL AS VARCHAR),'x')";check(same(compiler.evaluate_constant(prepared),oracle(connection,sql)),"typed NULL keeps Operator/Function distinction");
         auto all=as<Concat>(helper->apply(planning_node<Concat>(Expression::Children{null(),null()})));auto all_prepared=lemo::bind_native_concat(connection,all->children().to_vector(),kind);const auto all_sql=kind==NativeConcatKind::Operator?"SELECT CAST(NULL AS VARCHAR)||CAST(NULL AS VARCHAR)":"SELECT concat(CAST(NULL AS VARCHAR),CAST(NULL AS VARCHAR))";check(same(compiler.evaluate_constant(all_prepared),oracle(connection,all_sql)),"source STRING boundary for all NULL has explicit native type oracle");
-        auto blobs=lemo::bind_native_concat(connection,{blob("a"),blob("b")},NativeConcatKind::Operator);auto recast=as<Concat>(planning_node<ConcatTypeCoercion>(implicit,true)->apply(blobs));check(!recast->binding_matches_input()&&!recast->resolved()&&recast->function()->kind()==NativeConcatKind::Operator,"changing binary signature invalidates old proof while retaining kind");
+        auto blobs=lemo::bind_native_concat(connection,{blob("a"),blob("b")},kind);check(helper->apply(blobs)==blobs && blobs->binding_matches_input(),"all-binary concatenation retains its valid native proof and kind");
     }
     auto list=lit(d::Value::LIST(d::LogicalType::INTEGER,{d::Value::INTEGER(1)}));auto arrays=lemo::bind_native_concat(connection,{list,list},NativeConcatKind::Operator);check(helper->apply(arrays)==arrays,"None for LIST retains original array domain and valid native proof");
     auto observations=planning_node<Observations>();auto &visited=observations->visits();auto raw=planning_node<Concat>(Expression::Children{integer(1),integer(2),integer(3)});using Capture=std::tuple<ConcatTypeCoercion::ImplicitCast,PlanningBorrow<const Observations>>;auto partial_cast=ConcatTypeCoercion::ImplicitCast::make(access,Capture{implicit,observations},[](PlanningOwnerAccess &,const Capture &values,const E &e,const NativeInputType &t)->std::optional<E>{auto &visited=std::get<1>(values)->visits();visited.push_back(static_cast<int>(visited.size()));if(visited.size()==2)return {};return std::get<0>(values)(e,t);});auto partial=planning_node<ConcatTypeCoercion>(partial_cast);auto result=as<Concat>(partial->apply(raw));check(visited.size()==3&&as<Cast>(result->children()[0])&&result->children()[1]==raw->children()[1]&&as<Cast>(result->children()[2])&&!result->resolved(),"per-child None does not suppress remaining conversions or accept invalid heterogeneous parent");
@@ -116,4 +113,4 @@ void producer_lifetime(){
 }
 
 } // namespace
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{configuration_read_order();source_branches_and_native_values();kind_null_arrays_and_error_contracts();custom_cast_guard();});producer_lifetime();std::cout<<"Concat coercion contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{child_type_read_order();source_branches_and_native_values();kind_null_arrays_and_error_contracts();custom_cast_guard();});producer_lifetime();std::cout<<"Concat coercion contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -102,7 +102,6 @@ struct Projection {
     std::optional<NullFunction> null_function;
     std::string_view scalar_function;
     bool case_insensitive_like = false;
-    bool binary_as_string = false;
     std::optional<std::string> alias;
     std::optional<std::string> star_qualifier;
     std::vector<Column> star_exclusions;
@@ -205,7 +204,6 @@ struct SessionOptions {
     std::optional<bool> group_by_ordinal;
     std::optional<bool> group_by_aliases;
     std::optional<bool> chunk_base64_string;
-    std::optional<bool> concat_binary_as_string;
     std::optional<bool> timestamp_ntz;
     std::optional<std::string_view> binary_output_style;
     std::map<std::string, std::string> custom_settings;
@@ -245,7 +243,7 @@ struct ShowViews {
     std::string schema;
     std::optional<std::string> pattern;
 };
-enum class StoreAssignmentPolicy { Ansi, Strict, Legacy };
+enum class StoreAssignmentPolicy { Ansi, Strict };
 struct InsertQuery {
     std::string target;
     Query query;

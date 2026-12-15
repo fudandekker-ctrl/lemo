@@ -87,67 +87,22 @@ def missing_default_disabled(run_sql):
         "is missing data for target column: user_id" in disabled.stderr), (disabled.stdout, disabled.stderr)
 
 
-def legacy_string_assignment(run_sql):
-    policy = "spark.sql.storeAssignmentPolicy"
-    legacy = run_sql(
-        f"SET {policy}=LEGACY; "
-        "INSERT INTO orders SELECT CASE amount WHEN 4 THEN ' 31.25 ' WHEN 6 THEN 'bad' "
-        "WHEN 10 THEN '9223372036854775808.0' ELSE '+.' END, amount + 100 "
-        "FROM slice_source WHERE user_id IN (0, 1) OR amount = 10; "
-        "INSERT INTO event_times (user_id) SELECT 2147483648L FROM slice_source WHERE user_id = 0; "
-        "SELECT user_id, amount FROM orders WHERE amount >= 100 ORDER BY amount; "
-        "SELECT user_id FROM event_times WHERE event_time IS NULL")
-    assert legacy.returncode == 0 and legacy.stdout.splitlines() == [
-        f"{policy}\tLEGACY", "31\t104", r"\N" + "\t106", r"\N" + "\t110", "0\t150", "-2147483648"], (
-            legacy.stdout, legacy.stderr)
+def retired_assignment_policy(run_sql):
+    key = "spark.sql.storeAssignmentPolicy"
+    before = run_sql("SELECT COUNT(*) FROM orders")
+    assert before.returncode == 0, (before.stdout, before.stderr)
+    for value in ("LEGACY", "legacy"):
+        failed = run_sql(f"SET {key}={value}; INSERT INTO orders VALUES (9, 90)")
+        assert failed.returncode != 0 and not failed.stdout and "requires ANSI or STRICT" in failed.stderr, (
+            failed.stdout, failed.stderr)
+    after = run_sql("SELECT COUNT(*) FROM orders")
+    assert after.returncode == 0 and after.stdout == before.stdout, (before.stdout, after.stdout, after.stderr)
 
 
-def legacy_float_assignment(run_sql):
-    policy = "spark.sql.storeAssignmentPolicy"
-    legacy_floating = run_sql(
-        f"SET {policy}=LEGACY; "
-        "INSERT INTO orders SELECT CASE amount "
-        "WHEN 4 THEN CAST('NaN' AS DOUBLE) WHEN 6 THEN CAST('Infinity' AS DOUBLE) "
-        "WHEN 10 THEN CAST('-Infinity' AS DOUBLE) WHEN 12 THEN -21.75D END, amount + 200 "
-        "FROM slice_source WHERE amount IN (-1, 4, 6, 10, 12); "
-        "INSERT INTO event_times (user_id) SELECT CAST(2147483648D AS FLOAT) FROM slice_source WHERE user_id = 0; "
-        "SELECT user_id, amount FROM orders WHERE amount >= 199 ORDER BY amount; "
-        "SELECT user_id FROM event_times WHERE user_id = 2147483647")
-    assert legacy_floating.returncode == 0 and legacy_floating.stdout.splitlines() == [
-        f"{policy}\tLEGACY", r"\N" + "\t199", "0\t204", "9223372036854775807\t206",
-        "-9223372036854775808\t210", "-21\t212", "2147483647"], (
-            legacy_floating.stdout, legacy_floating.stderr)
-
-
-def legacy_decimal_rounding(run_sql):
-    policy = "spark.sql.storeAssignmentPolicy"
-    legacy_decimal = run_sql(
-        f"SET {policy}=LEGACY; "
-        "INSERT INTO money SELECT amount, CASE amount WHEN 4 THEN 9.995BD WHEN 6 THEN -9.995BD "
-        "WHEN 10 THEN 99.994BD WHEN 12 THEN 99.995BD WHEN -1 THEN -99.995BD END "
-        "FROM slice_source WHERE amount IN (-1, 4, 6, 7, 10, 12); "
-        "INSERT INTO money SELECT amount, amount * 3 FROM slice_source WHERE amount = 50; "
-        "SELECT source_amount, rounded FROM money ORDER BY source_amount")
-    assert legacy_decimal.returncode == 0 and legacy_decimal.stdout.splitlines() == [
-        f"{policy}\tLEGACY", "-1\t" + r"\N", "4\t10.00", "6\t-10.00",
-        "7\t" + r"\N", "10\t99.99", "12\t" + r"\N", "50\t" + r"\N"], (
-            legacy_decimal.stdout, legacy_decimal.stderr)
-
-
-def legacy_decimal_integer_assignment(run_sql):
-    policy = "spark.sql.storeAssignmentPolicy"
-    legacy_decimal_integer = run_sql(
-        f"SET {policy}=LEGACY; "
-        "INSERT INTO orders SELECT CASE amount WHEN 4 THEN 9223372036854775808.99BD "
-        "WHEN 6 THEN -9223372036854775809.99BD WHEN 10 THEN 18446744073709551617.75BD "
-        "WHEN 12 THEN -0.99BD END, amount + 300 "
-        "FROM slice_source WHERE amount IN (-1, 4, 6, 10, 12); "
-        "INSERT INTO event_times (user_id) SELECT 2147483649.99BD FROM slice_source WHERE user_id = 0; "
-        "SELECT user_id, amount FROM orders WHERE amount >= 299 ORDER BY amount; "
-        "SELECT user_id FROM event_times WHERE user_id = -2147483647")
-    assert legacy_decimal_integer.returncode == 0 and legacy_decimal_integer.stdout.splitlines() == [
-        f"{policy}\tLEGACY", r"\N" + "\t299", "-9223372036854775808\t304", "9223372036854775807\t306",
-        "1\t310", "0\t312", "-2147483647"], (legacy_decimal_integer.stdout, legacy_decimal_integer.stderr)
+def ansi_decimal_assignment(run_sql):
+    written = run_sql("INSERT INTO money SELECT 1, CAST(1.235 AS DECIMAL(4,3)) "
+                      "FROM slice_source WHERE user_id = 0; SELECT source_amount, rounded FROM money")
+    assert written.returncode == 0 and written.stdout.splitlines() == ["1\t1.24"], (written.stdout, written.stderr)
 
 
 def cte_write(run_sql):
@@ -208,10 +163,8 @@ def reject_strict(run_sql, value):
 INSERT_CASES = {
     'column_mapping_and_assignment': column_mapping_and_assignment,
     'missing_default_disabled': missing_default_disabled,
-    'legacy_string_assignment': legacy_string_assignment,
-    'legacy_float_assignment': legacy_float_assignment,
-    'legacy_decimal_rounding': legacy_decimal_rounding,
-    'legacy_decimal_integer_assignment': legacy_decimal_integer_assignment,
+    'retired_assignment_policy': retired_assignment_policy,
+    'ansi_decimal_assignment': ansi_decimal_assignment,
     'cte_write': cte_write,
     'from_first_write': from_first_write,
     'temporal_assignment': temporal_assignment,
@@ -308,8 +261,7 @@ STRICT_REJECTIONS = {
 INSERT_ENTRY_CASES = {
     'spark_sql_insert': ('column_mapping_and_assignment', 'cte_write', 'from_first_write', 'temporal_assignment'),
     'spark_sql_insert_assignment': (
-        'missing_default_disabled', 'legacy_string_assignment', 'legacy_float_assignment',
-        'legacy_decimal_rounding', 'legacy_decimal_integer_assignment', *STRICT_REJECTIONS,
+        'missing_default_disabled', 'retired_assignment_policy', 'ansi_decimal_assignment', *STRICT_REJECTIONS,
     ),
     'spark_sql_insert_validation': (
         'multiple_from_writes', 'too_few_values', 'too_many_values', 'duplicate_target_columns',

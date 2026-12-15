@@ -1835,12 +1835,6 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         arguments.push_back(compile_child(size->child()));
         result = bind_native_scalar(connection_, "main", "cardinality", std::move(arguments));
         result = bind_native_cast(connection_, std::move(result), d::LogicalType::INTEGER);
-        if (size->legacy_size_of_null()) {
-            auto coalesce = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, d::LogicalType::INTEGER);
-            coalesce->GetChildrenMutable().push_back(std::move(result));
-            coalesce->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(-1)));
-            result = std::move(coalesce);
-        }
     } else if (auto named = access.cast<const c::CreateNamedStruct>(expression)) {
         std::vector<std::string> names;
         for (const auto &name : named->names()) names.push_back(*name);

@@ -24,15 +24,13 @@ Expression::Ptr ConcatTypeCoercion::apply(const Expression::Ptr &expression) con
     if (!expression) throw std::invalid_argument("null ConcatTypeCoercion expression");
     const auto *concat = dynamic_cast<const Concat *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!concat || concat->children().empty()) return expression;
-    if (!concat_binary_as_string_value()) {
-        bool all_binary = true;
-        // Scala map(dataType).forall is eager; read all types before casting.
-        for (const auto &child : concat->children()) {
-            const auto type = child->data_type();
-            all_binary = (type == duckdb::LogicalType::BLOB) && all_binary;
-        }
-        if (all_binary) return expression;
+    bool all_binary = true;
+    // Read every child type before requesting any string conversion.
+    for (const auto &child : concat->children()) {
+        const auto type = child->data_type();
+        all_binary = (type == duckdb::LogicalType::BLOB) && all_binary;
     }
+    if (all_binary) return expression;
     if (!implicit_cast_value()) throw UnsupportedAnalysisPath("ConcatTypeCoercion native string-cast service unavailable");
     const auto target = NativeInputType::exact(duckdb::LogicalType::VARCHAR);
     const auto original_children = concat->children();

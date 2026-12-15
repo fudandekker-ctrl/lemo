@@ -20,7 +20,6 @@
 #include "lemo/catalyst/analysis/eliminate_event_time_watermark.hpp"
 #include "lemo/catalyst/analysis/update_outer_references.hpp"
 #include "lemo/catalyst/analysis/lookup_functions.hpp"
-#include "lemo/catalyst/analysis/keep_legacy_outputs.hpp"
 #include "lemo/catalyst/analysis/cte_substitution.hpp"
 #include "lemo/catalyst/analysis/windows_substitution.hpp"
 #include "lemo/catalyst/analysis/eliminate_unions.hpp"
@@ -109,9 +108,7 @@ Analyzer::Batch Analyzer::remove_unresolved_hints_batch() const {
     if (!configuration().hint_error_handler) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
     return {"Remove Unresolved Hints", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::RemoveAllHints>::make(access, configuration().hint_error_handler); }()}};
 }
-Analyzer::Batch Analyzer::keep_legacy_outputs_batch() const {
-    return {"Keep Legacy Outputs", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<KeepLegacyOutputs>::make(access, configuration().legacy_keep_command_output_schema); }()}};
-}
+
 Analyzer::Batch Analyzer::simple_sanity_check_batch() const {
     auto manager = catalog_manager();
     const auto &settings = configuration().single_pass_resolver;
@@ -132,7 +129,7 @@ Analyzer::Batch Analyzer::cleanup_batch() const {
     return {"Cleanup", analyzer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<CleanupAliases>::make(access); }()}};
 }
 std::vector<Analyzer::Batch> Analyzer::early_batches() const {
-    return {substitution_batch(), disable_hints_batch(), hints_batch(), simple_sanity_check_batch(), keep_legacy_outputs_batch()};
+    return {substitution_batch(), disable_hints_batch(), hints_batch(), simple_sanity_check_batch()};
 }
 // Analyzer.scala:415-514. Assemble before RuleExecutor executes any rule.
 std::vector<Analyzer::Batch> Analyzer::batches() const {

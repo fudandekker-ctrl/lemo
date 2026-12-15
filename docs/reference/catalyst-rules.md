@@ -273,7 +273,7 @@ RuleExecutor.execute与execute_and_track已保留源动态覆盖合同：继承�
 
 [analyzer.hpp](../../modules/query/catalyst/include/lemo/catalyst/analysis/analyzer.hpp)按固定Analyzer.scala:299–395保留RuleExecutor/CheckAnalysis职责组合、查询配置快照、execute→新AnalysisContext→executeSameContext、ExprId完整性钩子、固定点上限100及errorOnExceed/配置key。CatalogManager、ResolverExtension保留typed接口；目录handle缺失时访问明确拒绝。三组resolution扩展和两组single-pass扩展保留源默认空集合；这不是将核心规则置空。
 
-**该Analyzer仍为抽象类：is_view与默认规则/原生依赖必须由完整实现提供；check_analysis0已有[具体检查主体](#check-analysis-body)；execute_and_check已按源进入Hybrid。** [默认批次顺序](#analyzer-default-batches)已有17批的实际组装入口，缺失批次在组装时明确拒绝，尚不能运行完整默认链；Hybrid机制已有下节组件，已由继承的execute_and_check入口装配，默认规则/检查仍缺，不创建能接受SQL的半成品默认Analyzer。单独execute仍只执行规则，不检查或提前标记analyzed；execute_and_check不以固定点路径硬编码替代Hybrid模式选择。AliasHelper/ColumnResolutionHelper、目录解析及默认具体检查/规则仍按源模块接入。
+**该Analyzer仍为抽象类：is_view与默认规则/原生依赖必须由完整实现提供；check_analysis0已有[具体检查主体](#check-analysis-body)；execute_and_check已按源进入Hybrid。** [默认批次顺序](#analyzer-default-batches)已有16个保留批次的实际组装入口，缺失批次在组装时明确拒绝，尚不能运行完整默认链；Hybrid机制已有下节组件，已由继承的execute_and_check入口装配，默认规则/检查仍缺，不创建能接受SQL的半成品默认Analyzer。单独execute仍只执行规则，不检查或提前标记analyzed；execute_and_check不以固定点路径硬编码替代Hybrid模式选择。AliasHelper/ColumnResolutionHelper、目录解析及默认具体检查/规则仍按源模块接入。
 
 [check_analysis.hpp](../../modules/query/catalyst/include/lemo/catalyst/analysis/check_analysis.hpp) / [实现](../../modules/query/catalyst/src/analysis/check_analysis.cpp)保留CheckAnalysis.scala:231–252的成功门禁：准备计划后清理旧延迟错误，运行[具体check_analysis0](#check-analysis-body)，抛出最高优先级延迟错误，finally清理，再对原计划递归setAnalyzed。只有AnalysisException附带checked plan，其他异常保留原类型传播。extended_check_rules保留接口，执行位置仍归完整check_analysis0（源:948），不移动到生命周期wrapper里。
 
@@ -289,7 +289,7 @@ Analyzer.scala:393–519的顺序如下；当前只登记源合同，不安装�
 
 | 顺序 | 源batch | 策略与关键位置 |
 |---|---|---|
-| 1–5 | Substitution；Disable Hints；Hints；Simple Sanity Check；Keep Legacy Outputs | FixedPoint；Once；FixedPoint；Once；Once。Hints最后追加hintResolutionRules |
+| 上游1–4 | Substitution；Disable Hints；Hints；Simple Sanity Check | FixedPoint；Once；FixedPoint；Once。Hints最后追加hintResolutionRules；上游第5个旧输出兼容批次已移除 |
 | 6 | Resolution | FixedPoint；ResolveReferences紧邻ResolveLateralColumnAliasReference；SubstituteExecuteImmediate后接ANSI/非ANSI typeCoercionRules，再接ResolveWithCTE/ExtractDistributedSequenceID、ResolveUpdateEventTimeWatermarkColumn、extendedResolutionRules |
 | 7–10 | Remove TempResolvedColumn；Post-Hoc Resolution；Remove Unresolved Hints；Nondeterministic | 均Once；Post-Hoc先ResolveCommandsWithIfExists，再postHocResolutionRules |
 | 11–13 | ScalaUDF Null Handling；UDF；DML rewrite | FixedPoint；Once；FixedPoint。编码器解析在DML重写前，不因DuckDB后端就随意改变源职责顺序 |
@@ -1645,7 +1645,7 @@ AnalyzerSettings包含对应Hybrid、Guard和Resolver的查询配置投影；Ana
 
 Hybrid同步借用`const Analyzer&`，生命周期由调用方保证；继承的execute_and_check在栈内创建Hybrid并在返回前销毁，不要求Analyzer由shared_ptr管理，也不引入shared_from_this或空deleter假所有权。Guard/Resolver仍是每次新建的owned对象，避免复用one-shot解析状态。该适配只改变C++对象生命周期表达，原状态/错误机制不变。
 
-**Analyzer仍为抽象类。** check_analysis0已有[检查主体](#check-analysis-body)，is_view及默认规则/原生依赖仍须提供；默认batches已按[17批结构](#analyzer-default-batches)组装，缺失批次立即拒绝，不能执行缩减默认链；当前生产入口仍未切换，不安装空源规则批次或将fixture作为默认Analyzer。新增[catalyst_analyzer_hybrid_entry](../../modules/query/catalyst/tests/analyzer_hybrid_entry_test.cpp)使用明确的EntryProbe规则/检查fixture，执行真实RuleExecutor、CheckAnalysis生命周期及Hybrid/Guard/Resolver/Runner；测试覆盖analyzed捷径先于目录访问、固定/solo/dual选择、testing下Once幂等检查、Analyzer/context/tracker恢复、扩展交接、逐次新建解析器与失败不接受计划。Fixture不实现默认SQL解析、目录或完整检查，相关缺口仍在上方原待办中。
+**Analyzer仍为抽象类。** check_analysis0已有[检查主体](#check-analysis-body)，is_view及默认规则/原生依赖仍须提供；默认batches已按[16批结构](#analyzer-default-batches)组装，缺失批次立即拒绝，不能执行缩减默认链；当前生产入口仍未切换，不安装空源规则批次或将fixture作为默认Analyzer。新增[catalyst_analyzer_hybrid_entry](../../modules/query/catalyst/tests/analyzer_hybrid_entry_test.cpp)使用明确的EntryProbe规则/检查fixture，执行真实RuleExecutor、CheckAnalysis生命周期及Hybrid/Guard/Resolver/Runner；测试覆盖analyzed捷径先于目录访问、固定/solo/dual选择、testing下Once幂等检查、Analyzer/context/tracker恢复、扩展交接、逐次新建解析器与失败不接受计划。Fixture不实现默认SQL解析、目录或完整检查，相关缺口仍在上方原待办中。
 
 本轮闭合的是正式框架入口及对象所有权。完整默认批次、RelationResolution临时View/生产目录供给、FunctionResolution完整绑定环境与会话接线、完整CheckAnalysis组合/默认接入、PG目录发布及QueryExecution完整准备仍是真正主干缺口；已有关系加载、函数builder和检查主体不再按整组件缺失表述；函数/复杂类型与独立节点分支按原owner登记，明确拒绝，不要求补全这些细节后才推进下一批。
 
@@ -1681,7 +1681,7 @@ C++的[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/l
 <a id="substitution-batch"></a>
 ## Substitution 六规则批次
 
-[Analyzer::substitution_batch](../../modules/query/catalyst/src/analysis/analyzer.cpp)对应固定Analyzer.scala:391–402的实际六规则顺序和原fixedPoint策略（默认100、超限报错、原配置key），没有省略规则、安装NoOp或建立第二套批次注册机制。该受保护部件已被[17批默认组装结构](#analyzer-default-batches)使用；**未迁移批次在组装时拒绝，完整默认链及CheckAnalysis/PG入口仍未完成**。当前测试由明确BatchHost仅运行这一真实批次，不作为默认SQL分析器。
+[Analyzer::substitution_batch](../../modules/query/catalyst/src/analysis/analyzer.cpp)对应固定Analyzer.scala:391–402的实际六规则顺序和原fixedPoint策略（默认100、超限报错、原配置key），没有省略规则、安装NoOp或建立第二套批次注册机制。该受保护部件已被[16批默认组装结构](#analyzer-default-batches)使用；**未迁移批次在组装时拒绝，完整默认链及CheckAnalysis/PG入口仍未完成**。当前测试由明确BatchHost仅运行这一真实批次，不作为默认SQL分析器。
 
 | 顺序与固定源 | 当前接口/合同 |
 |---|---|
@@ -1708,7 +1708,7 @@ C++的[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/l
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
-| 其余early batches和完整Analyzer / analysis | Disable Hints、Hints及后续Remove Unresolved Hints已有下节真实批次部件；Keep Legacy Outputs已有下节部件；LookupFunctions及五个early批次组合已有[下节](#lookup-functions)，下一步按Resolution依赖推进；本部件不替代其他必要批次/检查 |
+| 其余early batches和完整Analyzer / analysis | Disable Hints、Hints及后续Remove Unresolved Hints已有下节真实批次部件；旧KeepLegacyOutputs部件已退出；LookupFunctions及四个保留early批次组合已有[下节](#lookup-functions)，下一步按Resolution依赖推进；本部件不替代其他必要批次/检查 |
 | BaseGroupingSets分支 / 分组描述、analysis | [永久描述与ordinal消费者](#grouping-descriptors)已有；完整GroupingAnalytics展开/ALL组合等仍待分组分析模块，不假递归普通表达式 |
 | 完整Window binding/Frame/Task与PG节点adapter / analysis、DuckDB、frontend | 普通/pipe替换已接，具体窗口能力仍归原owner；未绑定或未支持描述必须拒绝执行，完整配置权威接线前不推导生产可用 |
 
@@ -1726,7 +1726,7 @@ C++的[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/l
 | 分区属性 | 复用PartitionExpressionOptions，所有ByExpression/Rebalance使用同一查询快照的num_shuffle_partitions；不把未知数量降为1，不以hint代替物理要求校验。数量非正由永久节点构造约束拒绝 |
 | RemoveAllHints / DisableHints；up + unknown ruleId | 清理未知hint前调用原HintErrorHandler；disable默认false，true使用同一诊断清理。遵守analyzed子树跳过；不吞回调异常、不静默忽略未知提示 |
 
-Analyzer新增受保护的`disable_hints_batch`（Once）、`hints_batch`（原FixedPoint，两个源规则后追加hintResolutionRules）和`remove_unresolved_hints_batch`（Once）部件。后者在完整Analyzer中的源位置仍是Post-Hoc Resolution之后，**没有将它提前塞进early batches**。默认Analyzer仍抽象，五个early部件已按[下节](#lookup-functions)组合；完整Resolution等后续批次仍未安装；测试Host只组合这些真实部件，不是完整SQL分析器。HintErrorHandler由查询配置持有，缺失时构造批次明确拒绝；尚未提供生产默认logger绑定，不能把测试recording handler当生产日志。
+Analyzer新增受保护的`disable_hints_batch`（Once）、`hints_batch`（原FixedPoint，两个源规则后追加hintResolutionRules）和`remove_unresolved_hints_batch`（Once）部件。后者在完整Analyzer中的源位置仍是Post-Hoc Resolution之后，**没有将它提前塞进early batches**。默认Analyzer仍抽象，四个保留early部件已按[下节](#lookup-functions)组合；完整Resolution等后续批次仍未安装；测试Host只组合这些真实部件，不是完整SQL分析器。HintErrorHandler由查询配置持有，缺失时构造批次明确拒绝；尚未提供生产默认logger绑定，不能把测试recording handler当生产日志。
 
 两个字符串入口必须区分：Join StringLiteral使用已有源对应parseAttributeName；分区家族源调用SQL parser.parseMultipartIdentifier，通过`ResolveHintsSettings.parse_multipart_identifier`交给前端解析适配。未绑定时字符串分区参数抛UnsupportedAnalysisPath，不用简单字符串切分伪装完整SQL标识符解析。typed UnresolvedAttribute和数字参数不依赖该接口。C++错误工厂保留源condition/参数键，四个legacy错误在源资源中无SQLSTATE，因此为空；class展示使用永久node_name，SortOrder集合使用C++节点诊断列表，SQL表达式使用DuckDB渲染，未冒充JVM类名或Scala集合格式。
 
@@ -1738,35 +1738,22 @@ Analyzer新增受保护的`disable_hints_batch`（Once）、`hints_batch`（原F
 | SQL multipart identifier parser绑定 / frontend adapter | 数字/typed属性路径可规划；字符串分区列名明确拒绝。绑定真实PG解析及owned名称结果，验证空格/引用点号/转义/错误Origin，再开放该路径 |
 | Unicode hint名称 / analysis | 当前名称识别仅ASCII；非ASCII名称（包括未知名称）明确拒绝，防止源Locale.ROOT可识别的BROADCAſT/REPARTıTıON被静默忽略。完成Unicode ROOT折叠及已知/未知名称反例后解除限制；不影响关系标识符的查询resolver |
 | 默认HintErrorHandler / analysis入口组合 | 当前必须注入真实handler；补源logger对应的生产日志/诊断接入与回调异常测试，不用NoOp消除缺口 |
-| 完整Analyzer批次 / analysis | Keep Legacy Outputs部件已按下节闭合；五个early组件含LookupFunctions已按下节组合；尚缺完整Resolution等后续批次；按源顺序装配并证明前后错误优先级及正式PG入口，不将这些批次片段视为完成 |
+| 完整Analyzer批次 / analysis | 旧KeepLegacyOutputs部件已退出；四个保留early组件含LookupFunctions已组合；尚缺完整Resolution等后续批次；按源顺序装配并证明前后错误优先级及正式PG入口，不将这些批次片段视为完成 |
 
 
 <a id="keep-legacy-outputs"></a>
-## KeepLegacyOutputs：命令输出兼容合同
+## 命令输出 Schema：固定当前列名
 
-[KeepLegacyOutputs](../../modules/query/catalyst/include/lemo/catalyst/analysis/keep_legacy_outputs.hpp)及[实现](../../modules/query/catalyst/src/analysis/keep_legacy_outputs.cpp)对应固定Spark4.0.1 `analysis/KeepLegacyOutputs.scala`全文，查询快照开关对应SQLConf.scala:5110–5117的`spark.sql.legacy.keepCommandOutputSchema`，默认false。关闭时返回原计划；开启时按COMMAND向上resolve并跳过analyzed子树，未显式使用ruleId，保留unknown_rule_id。没有目录查询、数据行计算、分布变化或物化。
+旧 KeepLegacyOutputs 规则、会话快照字段及专属 Analyzer early batch 已移除，不再将当前列名改为历史版本名称。四个永久命令描述节点仍归 [v2Commands](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_commands.hpp)：ShowTables 输出 namespace/tableName/isTemporary，ShowNamespaces 输出 namespace，DescribeNamespace 输出 info_name/info_value，ShowTableProperties 输出 key/value。
 
-| 源分支 | 输出合同 |
-|---|---|
-| ShowTables | 断言三列，仅第一列withName("database")，其余属性保持 |
-| ShowNamespaces | 断言一列，withName("databaseName") |
-| DescribeNamespace | 断言两列，分别改为database_description_item/value |
-| ShowTableProperties且propertyKey已定义 | 保留原最后一列；无key不改动，已定义的空字符串仍命中 |
-
-四个[永久命令节点](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_commands.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/v2_commands.cpp)分别对应`logical/v2Commands.scala:619–634、662–675、926–940、1016–1029`，保留namespace/table子计划、extended/pattern/propertyKey、显式output与每次构造产生fresh ExprId的默认属性。类型用DuckDB VARCHAR/BOOLEAN，DescribeNamespace保留源comment和NULL属性；输出作为源case-class表达式字段参与遍历/结构相等/哈希，复制孩子不得重新生成output身份。规则仅通过Attribute.with_name改名，保留类型、NULL、metadata、qualifier、ExprId和原生类型注解，不重建绑定属性。源assert/空last以始终生效的C++logic_error拒绝损坏输出；没有默默补列。
-
-Analyzer新增受保护`keep_legacy_outputs_batch`，保持原名和Once策略。它是源第五个early batch的真实部件，五个earlyBatches已按[下节](#lookup-functions)组合，含第四个LookupFunctions；**默认Analyzer仍抽象，不能用early组合代替后续Resolution和完整检查**。命令节点归plans、规则及批次归analysis，未新增公共执行协议或引擎依赖。
-
-源测试实际核读范围：DescribeNamespaceSuiteBase:50–65、ShowNamespacesSuiteBase:124–127、ShowTblPropertiesSuiteBase:95–114、v1/ShowTablesSuite:111–132。它们是完整SQL命令测试，该实现覆盖命令输出描述；ShowTablesExtended和namespace quoting行为来自其他机制，未包含。未运行上游JVM suite或PG命令。
-
-[catalyst_keep_legacy_outputs](../../modules/query/catalyst/tests/keep_legacy_outputs_test.cpp)验证四个默认输出/原生类型/NULL/comment/fresh身份、输出表达式遍历及重建、结构相等/哈希、孩子复制保留载荷与输出、开关/四分支及不匹配命令、属性身份和注解保留、幂等/Once、损坏输出拒绝及analyzed跳过。测试Host只消费真实批次，不提供完整CheckAnalysis或目录执行。
+命令描述保留显式 output、fresh ExprId、类型、NULL、comment、遍历/复制及结构身份合同；输出描述不表示目录查询或命令执行已经接入。[catalyst_command_output_schema](../../modules/query/catalyst/tests/command_output_schema_test.cpp)保留默认输出、属性身份、复制与hash相关断言。旧改名测试随旧规则退出，本次未编译或运行这些测试。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | UnresolvedNamespace等命令目标解析 / plans、analysis、catalog | 永久定位节点和ResolveCatalogs generic组件已按[目录合同](catalyst-catalog.md#resolve-catalogs)接入；变量/生产temp-view及完整命令解析仍缺，未开放真实PG命令 |
 | PG命令映射与执行 / frontend adapter、execution | 输出描述已移植不代表SQL命令已运行；补权限、catalog绑定、正式命令执行及行内容验证。不在普通Task算子间增加导出导入 |
-| 其余v2Commands节点 / plans | 未迁ShowTablesExtended等命令仍未支持，必须按源节点及对应机制移植；不扩大当前四类型规则匹配范围 |
-| 完整earlyBatches与默认Analyzer / analysis | 函数节点/本地registry基础已有下节；LookupFunctions规则及五个early batch部件已有[下节](#lookup-functions)，生产builtin/internal填充、完整目录/View与Resolution仍缺，不能以空批次或bool回调绕过；源顺序与错误优先级验证后方可装配 |
+| 其余v2Commands节点 / plans | 未迁ShowTablesExtended等命令仍未支持，必须按源节点及对应机制移植；不把命令描述当作执行能力 |
+| 完整earlyBatches与默认Analyzer / analysis | 函数节点/本地registry基础已有下节；LookupFunctions规则及四个保留early batch部件已有[下节](#lookup-functions)，生产builtin/internal填充、完整目录/View与Resolution仍缺，不能以空批次或bool回调绕过；源顺序与错误优先级验证后方可装配 |
 
 
 <a id="function-registry"></a>
@@ -1815,9 +1802,9 @@ QueryCompilationErrors补FunctionIdentifier版`unresolvedRoutineError`，实际�
 
 两个unresolvedRoutineError重载均按DataTypeErrorsBase.scala:27–36格式化SQL标识：String先parseAttributeName，Seq直接引用分段，并移除源自动子查询前缀。固定上游suite期望`system`/`builtin`分别引用，不能用整串反引号包装`system.builtin`；注册表合同测试同时验证此格式。错误资源/能力错误沿[目录合同](catalyst-catalog.md#function-catalog)保留原condition和SQLSTATE，诊断字符串不是可执行SQL。
 
-Analyzer新增protected `simple_sanity_check_batch`及`early_batches`，五个真实部件按原序组合：Substitution、Disable Hints、Hints（后接扩展）、Simple Sanity Check、Keep Legacy Outputs。目录/函数依赖按源职责组合为owned对象，共享同一CatalogManager、会话registry、查询case-sensitive和LookupCatalog配置；internal引用由已有查询配置注入。**Analyzer仍因check_analysis0和is_view而抽象；默认batches已有[17批组装结构](#analyzer-default-batches)，Resolution等未迁移批次在组装时拒绝，没有发布能接受SQL的半成品默认Analyzer。** Remove Unresolved Hints仍在其后续原位置，不并入early。
+Analyzer新增protected `simple_sanity_check_batch`及`early_batches`，四个保留部件按原相对顺序组合：Substitution、Disable Hints、Hints（后接扩展）、Simple Sanity Check。目录/函数依赖按源职责组合为owned对象，共享同一CatalogManager、会话registry、查询case-sensitive和LookupCatalog配置；internal引用由已有查询配置注入。**Analyzer仍因check_analysis0和is_view而抽象；默认batches已有[批次组装结构](#analyzer-default-batches)，Resolution等未迁移批次在组装时拒绝，没有发布能接受SQL的半成品默认Analyzer。** Remove Unresolved Hints仍在其后续原位置，不并入early。
 
-[catalyst_lookup_functions](../../modules/query/catalyst/tests/lookup_functions_test.cpp)验证三个永久引用仅查一次/每个registered出现都预查、重复apply重新查询、catalog变化不沿用旧缓存、大小写与完整分段/原Identifier、命名空间隔离、原函数/参数保持未绑定、analyzed跳过、missing与capability不同错误、Origin/searchPath、未定义函数优先于未定义关系，以及真实五批次顺序和执行交接。FunctionCatalog测试仅吞typed NoSuchFunction，不吞同SQLSTATE/condition的普通错误；绑定计数证明预查不绑定。早期Host只执行真实部件，完整CheckAnalysis明确拒绝，未运行JVM、PG SQL或函数计算。
+[catalyst_lookup_functions](../../modules/query/catalyst/tests/lookup_functions_test.cpp)验证三个永久引用仅查一次/每个registered出现都预查、重复apply重新查询、catalog变化不沿用旧缓存、大小写与完整分段/原Identifier、命名空间隔离、原函数/参数保持未绑定、analyzed跳过、missing与capability不同错误、Origin/searchPath、未定义函数优先于未定义关系，以及真实四批次顺序和执行交接。FunctionCatalog测试仅吞typed NoSuchFunction，不吞同SQLSTATE/condition的普通错误；绑定计数证明预查不绑定。早期Host只执行真实部件，完整CheckAnalysis明确拒绝，未运行JVM、PG SQL或函数计算。
 
 待办仍是生产builtin/internal与永久目录填充、V1目录/UDF权限加载、完整FunctionResolution原生绑定、Resolution/后续Analyzer批次与最终CheckAnalysis。缓存/预查与早期批次合同不再登记为未实现；函数/复杂类型的独立绑定分支按原owner推进，不阻塞其余框架模块。
 
@@ -1961,7 +1948,7 @@ ALL仅匹配global、单个排序项、单段未解析名称，大小写不敏�
 <a id="analyzer-default-batches"></a>
 ## Analyzer 默认批次与 CheckAnalysis 主干依赖
 
-固定底稿：Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本节实际核读`Analyzer.scala:299–515`的入口、扩展、完整17批定义，`CheckAnalysis.scala:1–1231`的检查体与辅助方法；PreemptedError和生命周期见[原owner](#analyzer-check-lifecycle)。源码定位不代表下列未迁移规则已经实施。上游测试实际核读`PullOutNondeterministicSuite.scala`全文及`AnalysisSuite.scala`的非确定性提取/清理、迭代上限场景；未运行JVM。其余默认批次测试与完整AnalysisErrorSuite仍须逐模块核对，不能以本表替代规则内部证据。
+固定底稿：Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本节实际核读`Analyzer.scala:299–515`的入口、扩展、上游完整17批定义（本项目移除旧输出兼容批次后保留16批），`CheckAnalysis.scala:1–1231`的检查体与辅助方法；PreemptedError和生命周期见[原owner](#analyzer-check-lifecycle)。源码定位不代表下列未迁移规则已经实施。上游测试实际核读`PullOutNondeterministicSuite.scala`全文及`AnalysisSuite.scala`的非确定性提取/清理、迭代上限场景；未运行JVM。其余默认批次测试与完整AnalysisErrorSuite仍须逐模块核对，不能以本表替代规则内部证据。
 
 [Analyzer接口](../../modules/query/catalyst/include/lemo/catalyst/analysis/analyzer.hpp)与[实现](../../modules/query/catalyst/src/analysis/analyzer.cpp)持有默认`batches()`及具名批次工厂。C++工厂是组装表达方式，规则仍是原RuleExecutor的Batch/Once/FixedPoint，没有第二种调度或按字符串查规则的provider。未提供typed resolution_services时，缺失批次工厂仍在完整组装阶段拒绝。提供时按下述native read能力证明组装真实源规则；不产生可执行占位规则。Analyzer仍因is_view而抽象，具体检查主体已有[实现](#check-analysis-body)，默认规则与原生依赖仍须装配；测试的局部Host覆盖batches仅是夹具。
 
@@ -1971,7 +1958,7 @@ ALL仅匹配global、单个排序项、单段未解析名称，大小写不敏�
 
 [native read证明](../../modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_read.cpp)接受PG已有的NativeQueryTable-backed DataSourceV2Relation、SubqueryAlias、OneRow、Project/Filter及四种普通Join；表达式限定已实际绑定的属性/Alias/Literal/Boolean/NULL检查与五种普通比较。逐层检查ExprId可见域、固定Schema及真实native重新绑定事实，叶输出作为声明而非空输入引用；ON条件使用Join前孩子域，保留外连接NULL扩展。不以resolved或analyzed标记证明可执行。未迁命令/DDL、UDF、Cast、其他节点和嵌入子查询明确拒绝；DecimalPrecision/BooleanEquality的异型域由实际同型绑定证明排除。native read当前仅资格fixed-point路径；single-pass/dual-run显式拒绝，并在Hybrid选择前检查，避免绕过mandatory证明。通用Analyzer原Hybrid行为保持。生产Session、Catalog视图查询、完整节点域和QueryExecution贯通仍未完成。
 
-F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spark.sql.analyzer.maxIterations)`；O=Once。17批的完整源次序如下，native read无producer的空组在组装后过滤。
+F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spark.sql.analyzer.maxIterations)`；O=Once。上游17批的完整源次序如下（本项目跳过已移除的第5批），native read无producer的空组在组装后过滤。
 
 | 顺序 / Spark行 | 原批次 / 策略 | 当前C++组装与实现状态 |
 |---|---|---|
@@ -1979,7 +1966,7 @@ F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spar
 | 2 / 403–404 | Disable Hints / O | 真实DisableHints |
 | 3 / 405–408 | Hints / F | 两条内建hint后追加hint_resolution_rules |
 | 4 / 409–410 | Simple Sanity Check / O | 真实LookupFunctions元信息预检 |
-| 5 / 411–412 | Keep Legacy Outputs / O | 真实KeepLegacyOutputs |
+| 上游 5 / 411–412 | Keep Legacy Outputs | 已移除；命令输出固定当前 Schema |
 | 6 / 416–480 | Resolution / F | 已装配经强制native read域证明的真实规则；完整通用域顺序见下方，缺失producer域明确拒绝 |
 | 7 / 481 | Remove TempResolvedColumn / O | 已接真实RemoveTempResolvedColumn，见[聚合候选解析](#resolve-aggregate-functions)；不提前放入Resolution固定点 |
 | 8 / 482–484 | Post-Hoc Resolution / O | [已接原两分支规则及后置扩展顺序](#resolve-commands-with-if-exists)，全默认Resolution及函数命令lookup仍缺 |
@@ -2046,7 +2033,7 @@ ResolveCatalogs → ResolveInsertInto → ResolveRelations → ResolvePartitionS
 | 原生语义适配：类型、排序与UDF | 原生提供绑定/转换/可排序性/求值事实，框架消费；Scala encoder与native UDF并非天然相同，未核对前保持拒绝，不将后端计算搬入C++框架 |
 | planning：Optimizer、QueryExecution | 默认批次/校验入口和阶段权威仍需移植；缺单个可选改写不应阻塞结构推进，生产切换仍依完整目标门禁 |
 
-[本批测试](../../modules/query/catalyst/tests/analyzer_batches_test.cpp)核对两个真实尾批工厂的策略/规则身份、通过实际RuleExecutor执行非确定性提取→alias清理、保留输出ExprId、不提前analyzed及迭代耗尽拒绝。默认组装缺失时验证在执行任何早期extension规则之前拒绝。本测试不证明17批运行成功，也不替代完整CheckAnalysis、PG SQL或Task验证。
+[本批测试](../../modules/query/catalyst/tests/analyzer_batches_test.cpp)核对两个真实尾批工厂的策略/规则身份、通过实际RuleExecutor执行非确定性提取→alias清理、保留输出ExprId、不提前analyzed及迭代耗尽拒绝。默认组装缺失时验证在执行任何早期extension规则之前拒绝。本测试不证明完整保留批次运行成功，也不替代完整CheckAnalysis、PG SQL或Task验证。
 
 <a id="resolve-functions"></a>
 ## ResolveFunctions / FunctionResolution：函数名称到永久表达式
@@ -2101,7 +2088,7 @@ Aggregate只在operator已resolved，或有Window且所有表达式/孩子都res
 
 [UnresolvedHaving](../../modules/query/catalyst/include/lemo/catalyst/analysis/unresolved_having.hpp)是源UnresolvedUnaryNode：condition为表达式、child为唯一计划孩子，output为空、resolved恒false。其直接Aggregate保持形状，但该Aggregate孩子仍递归处理LCA；不把整棵Having子树禁用。ColumnResolutionHelper的outer解析同源先查该Aggregate输入，再查其输出。该描述和保护不等于Having→Filter、ResolveAggregateFunctions或完整Having SQL已实现。
 
-Spark `Analyzer.scala:425–428`要求ResolveReferences紧邻本规则，禁止在两者之间插规则；原完整Resolution顺序已在[17批owner](#analyzer-default-batches)记录，默认Resolution仍因其余缺口拒绝组装。局部 RuleExecutor 夹具按该顺序实际执行两条规则。默认 Analyzer 缺少批次时仍拒绝组装。
+Spark `Analyzer.scala:425–428`要求ResolveReferences紧邻本规则，禁止在两者之间插规则；原完整Resolution顺序已在[批次owner](#analyzer-default-batches)记录，默认Resolution仍因其余缺口拒绝组装。局部 RuleExecutor 夹具按该顺序实际执行两条规则。默认 Analyzer 缺少批次时仍拒绝组装。
 
 ### 证据、验证与待办
 
@@ -3701,7 +3688,7 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 | 子项/触发 | 固定源独立合同及完成条件 | 当前实现和真实消费者 |
 |---|---|---|
 | 生成器匹配/输入资格 | 原对象仅非outer的ExplodeBase/Inline；一元输入且只能Attribute，避免重复昂贵/抛错表达式 | 保留bottom-up GENERATE pruning，源未传ruleId，C++同样使用unknown_rule_id。Explode/PosExplode/Inline走原匹配；outer、非Attribute、真实Stack均不改；不是按名字猜类别，不把任意生成器视为可推导 |
-| 非空/非NULL候选 | 原构造 `IsNotNull(input)` 和 `Size(input)>0`，减去child.constraints，只合取剩余项后放到Generate孩子 | 复用永久Size/Null/GreaterThan/ExpressionSet及原约束缓存；同源配置进入ConstraintOptions、conjunction、projection与legacySizeOfNull快照。比较由查询native collaborator绑定，必须保留原GreaterThan/两操作数及有效绑定；缺失、改义或native错误显式拒绝/传播，不插空条件 |
+| 非空/非NULL候选 | 原构造 `IsNotNull(input)` 和 `Size(input)>0`，减去child.constraints，只合取剩余项后放到Generate孩子 | 复用永久Size/Null/GreaterThan/ExpressionSet及原约束缓存；同源配置进入ConstraintOptions、conjunction、projection与NULL-preserving Size合同。比较由查询native collaborator绑定，必须保留原GreaterThan/两操作数及有效绑定；缺失、改义或native错误显式拒绝/传播，不插空条件 |
 | 原约束消费者 | 已有约束去重，两候选全有则原树不变，部分已有则只补缺项 | 实际消费LocalRelation/Filter约束。新Filter保留查询candidate_limit并清旧native ordering proof，Generate经with_new_children保留字段/输出身份、qualifier、unrequired index、origin/tag；不新增Gather或算子间物化 |
 | 配置与批次 | 固定Optimizer原Infer Filters/Once及其幂等例外；关闭约束传播只关闭第二条规则的推导 | [默认批次](../../modules/query/catalyst/src/optimizer/default_batches.cpp)真实安装原两规则，使用[OptimizerServices](../../modules/query/catalyst/include/lemo/catalyst/optimizer/optimizer_services.hpp)的共享约束/投影/合取快照和native comparison服务。ConstraintPropagation=false时第一条仍按源推导，Once例外仍有效；规则排除也有实际消费者。19个非扩展组可构造不表示完整默认链可执行 |
 
@@ -4042,10 +4029,10 @@ CANNOT_UP_CAST_DATATYPE错误工厂保留42846、expression/sourceType/targetTyp
 | 原 owner 待办 | 影响与完成条件 |
 |---|---|
 | native/types / 类型资格 | 完整浮点、时间、字符串、复杂类型/附件、alias和自定义cast资格尚缺，命中未知明确拒绝；按DuckDB事实补齐，不复制Spark计算类型表，也不把未知当成cannot-upcast |
-| analysis/expressions / 一般Decimal与legacy | [UpCast节点](catalyst-expressions.md#up-cast)的一般Decimal具体data_type、非decimal→一般Decimal默认类型，及legacy loose string/atomic分支尚未适配；各自明确拒绝，核证原生默认/绑定及原资格后开放 |
+| analysis/expressions / 一般Decimal | [UpCast节点](catalyst-expressions.md#up-cast)的一般Decimal具体data_type、非decimal→一般Decimal默认类型尚未适配；明确拒绝，核证原生默认/绑定及原资格后开放。旧legacy loose string/atomic选项与占位分支已删除 |
 | frontend/analysis / producer与完整Resolution | encoder等对象域、PG/adapter UpCast生产者及完整原批次/会话安装仍缺；当前组件不能冒充默认Analyzer，Resolution继续拒绝组装；目标最终需在原owner接齐 |
 
-[测试](../../modules/query/catalyst/tests/up_cast_test.cpp)消费真实LP、RuleExecutor和native compiler，覆盖pattern/身份/复制、表达式/算子未解析等待、analyzed保护、原top-down跨轮组合；integral/decimal值与NULL由DuckDB执行，非法缩窄错误类/四参数/path/Origin；generic decimal保留38,0且不调用binder；未知浮点/alias/注册覆盖/legacy、缺服务和损坏binder明确拒绝。注册覆盖核证不执行其kernel。未运行PG/encoder、复杂类型转换、完整Task或跨实例恢复。
+[测试](../../modules/query/catalyst/tests/up_cast_test.cpp)消费真实LP、RuleExecutor和native compiler，覆盖pattern/身份/复制、表达式/算子未解析等待、analyzed保护、原top-down跨轮组合；integral/decimal值与NULL由DuckDB执行，非法缩窄错误类/四参数/path/Origin；generic decimal保留38,0且不调用binder；未知浮点/alias/注册覆盖、缺服务和损坏binder明确拒绝。注册覆盖核证不执行其kernel。未运行PG/encoder、复杂类型转换、完整Task或跨实例恢复。
 
 首轮测试夹具编译失败由runner归environment-failure，实际是本批测试auto推断为类型枚举而非LogicalType对象；第二轮夹具编译失败为误用旧SetAlias接口，已按固定native头文件改为WithAlias。两轮均未执行产品断言，修订后以最终报告为准。
 
@@ -4246,17 +4233,17 @@ Concat的C++ native definition额外保存Operator/Function种类，二者NULL�
 <a id="concat-type-coercion"></a>
 ### ConcatCoercion：原字符串资格分支与 native CONCAT 绑定
 
-固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读TypeCoercionBase.scala:328–333、TypeCoercionHelper.scala:423–437、普通/ANSI原顺序、SQLConf.CONCAT_BINARY_AS_STRING及源Concat描述。两列表均在FunctionArgumentConversion之后；配置默认false。[原规则/helper](../../modules/query/catalyst/include/lemo/catalyst/analysis/concat_type_coercion.hpp)/[实现](../../modules/query/catalyst/src/analysis/concat_type_coercion.cpp)复用TypeCoercionRule/Combined，仅对Concat的未就绪孩子等待，不另加全表达式门禁。
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读TypeCoercionBase.scala:328–333、TypeCoercionHelper.scala:423–437、普通/ANSI原顺序、SQLConf.CONCAT_BINARY_AS_STRING及源Concat描述。两列表均在FunctionArgumentConversion之后；本项目已移除concatBinaryAsString配置。[原规则/helper](../../modules/query/catalyst/include/lemo/catalyst/analysis/concat_type_coercion.hpp)/[实现](../../modules/query/catalyst/src/analysis/concat_type_coercion.cpp)复用TypeCoercionRule/Combined，仅对Concat的未就绪孩子等待，不另加全表达式门禁。
 
-Empty先保持；config=false时按源map(dataType).forall的**先完整读取类型**顺序检查all BLOB，全部binary即保持，不咨询转换服务。config=true短路该类型扫描。其余按孩子顺序调用implicitCast(String)，每项None只保持该孩子，不中断后续转换或回滚其他项；真实错误传播。已有字符串复用原对象；返回的Cast须保持原child、native mode、目标VARCHAR和有效绑定/解析事实，坏提供者明确拒绝，不伪造同型描述。
+Empty先保持；按源当前map(dataType).forall的**先完整读取类型**顺序检查all BLOB，全部binary即保持，不咨询转换服务。旧配置短路路线已删除。其余按孩子顺序调用implicitCast(String)，每项None只保持该孩子，不中断后续转换或回滚其他项；真实错误传播。已有字符串复用原对象；返回的Cast须保持原child、native mode、目标VARCHAR和有效绑定/解析事实，坏提供者明确拒绝，不伪造同型描述。
 
 [native CONCAT专用服务](../../modules/query/native_planning/src/catalyst_binding/catalyst_type_coercion.cpp)与通用ImplicitCastCost分开：固定DuckDB2.0.0 `ConcatFun`的类型callback可选择VARCHAR并接受numeric等标量，默认通用numeric→VARCHAR cost却可为负。源规则已指定字符串边界后，服务使用typed source与VARCHAR的metadata槽询问固定callback，再由真实CastSet和compiler.bind_cast提供转换；不执行实际值、不加数据槽/输入、不查询整SQL或实现文本格式化。类型callback及实际Cast均归DuckDB，二进制转文本格式不声称等同Spark UTF-8实现。Array/LIST保持原数组域，返回None；其它复杂/别名/附件、非默认collation及custom Cast环境未核证时明确拒绝，不能把unknown冒作已知无转换。
 
-换子继续保留原native definition中的Operator/Function kind；输入不再匹配时旧proof不能使用，可能仍读取到旧data_type不代表新目标。显式bind_native_concat(...,原kind)负责重绑并生成新计算描述，保留Operator传播NULL与Function忽略NULL的差异。all BLOB/config=false只保证本规则保持，最终native kind的计算/输出合同仍由其原binder拥有；不以此覆盖原生Function语义。ALL NULL经源规则落到VARCHAR边界，独立SQL对照显式CAST NULL AS VARCHAR，不把原生未定型NULL当oracle。
+换子继续保留原native definition中的Operator/Function kind；输入不再匹配时旧proof不能使用，可能仍读取到旧data_type不代表新目标。显式bind_native_concat(...,原kind)负责重绑并生成新计算描述，保留Operator传播NULL与Function忽略NULL的差异。all BLOB只保证本规则保持，最终native kind的计算/输出合同仍由其原binder拥有；不以此覆盖原生Function语义。ALL NULL经源规则落到VARCHAR边界，独立SQL对照显式CAST NULL AS VARCHAR，不把原生未定型NULL当oracle。
 
-[直接测试](../../modules/engine/duckdb/tests/concat_type_coercion_test.cpp)在真实FixedPoint(3)/Combined中覆盖数字/Boolean/Decimal/日期时间/BLOB转文本、empty及两种配置、未解析/analyzed、逐项None/异常顺序、配置短路与完整类型扫描、目标同型复用、alias身份/tag/原树、坏provider/TRY拒绝；断言通用implicit cost为负但CONCAT专用资格成功。真实原生重绑/执行分别核Operator/Function、typed NULL/ALL NULL、BLOB签名失效、数组None保持、原始错误延迟传播、custom cast拒绝、描述跨实例恢复及helper闭包寿命，与独立DuckDB SQL比较类型和值。
+[直接测试](../../modules/engine/duckdb/tests/concat_type_coercion_test.cpp)在真实FixedPoint(3)/Combined中覆盖数字/Boolean/Decimal/日期时间/BLOB转文本、empty及全BINARY保持、未解析/analyzed、逐项None/异常顺序、完整类型扫描、目标同型复用、alias身份/tag/原树、坏provider/TRY拒绝；断言通用implicit cost为负但CONCAT专用资格成功。真实原生重绑/执行分别核Operator/Function、typed NULL/ALL NULL、BLOB原生签名保持、数组None保持、原始错误延迟传播、custom cast拒绝、描述跨实例恢复及helper闭包寿命，与独立DuckDB SQL比较类型和值。
 
-规划图迁移分支已完整适配原catalyst_concat_type_coercion注册夹具：配置短路/逐项None/抛错次数由受管Observations记录，ImplicitCast闭包持真实native服务/受控Connection及观察Member，FixedPoint/Combined保原规则。原29处check、9处rejects与全部字符串预期保留，新增一处producer弱连接释放检查，GC后在新实例恢复原Cast描述；原Binary/Function/NULL/数组、custom cast/TRY/坏回调拒绝保持。未新增CONCAT类型策略；collector c62828e9d的字符串/Concat/Stack四项记录四项构建及实际执行全部通过，原配置/逐项失败/NULL/数组/custom cast拒绝与新增producer释放/恢复保持。新独立审查未执行，不替代完整CONCAT族或生产Task验收。
+规划图迁移的历史collector c62828e9d证据仅覆盖此前候选，不覆盖本次旧配置删除。当前夹具保留逐项None/错误顺序、完整类型扫描、ImplicitCast闭包寿命、FixedPoint/Combined、Operator/Function/NULL/数组和坏provider/custom cast拒绝断言；本次未编译或运行，运行结果待验证。
 
 
 源Concat测试主题在TypeCoercionSuiteBase:295–347，显式使用普通TypeCoercion.ConcatCoercion；ANSI suite虽继承base，继承执行的仍是普通规则，不称独立ANSI Concat主题。已核主题与两个源列表，未运行JVM。未核复杂/别名/collation/custom Cast完整资格及更多编码/时区/类型组合，留本节及原[Concat表达式owner](catalyst-expressions.md)相关待办。完整FunctionArgument helper/默认array公共类型、普通/ANSI默认类型序列、Analyzer统一native父准备与生产PG/完整Task仍未闭合；本批是原规则结构和限定native表达式交接，不证明数据读写/Shuffle/多机/spill。

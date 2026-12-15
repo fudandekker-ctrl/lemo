@@ -23,19 +23,16 @@ class ConcatTypeCoercion final : public execution::PlanningHeapObject {
 public:
     using ImplicitCast = PlanningClosure<std::optional<Expression::Ptr>(const Expression::Ptr &, const NativeInputType &)>;
 private:
-    struct GCArgs { std::tuple<typename FieldCodec<ImplicitCast>::Stored, bool> fields; };
+    struct GCArgs { std::tuple<typename FieldCodec<ImplicitCast>::Stored> fields; };
     friend struct NodeFactory<ConcatTypeCoercion>;
-    static GCArgs prepare(PlanningOwnerAccess &access, ImplicitCast implicit_cast = {}, bool concat_binary_as_string = false) { return {{FieldCodec<ImplicitCast>::store(access, implicit_cast), concat_binary_as_string}}; }
+    static GCArgs prepare(PlanningOwnerAccess &access, ImplicitCast implicit_cast = {}) { return {{FieldCodec<ImplicitCast>::store(access, implicit_cast)}}; }
 public:
     ConcatTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 private:
-
-private:
     ImplicitCast implicit_cast_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<ImplicitCast>::Stored>::read(access, fields_.get<0>()); }
-    bool concat_binary_as_string_value() const { return fields_.get<1>(); }
-    PlanningFields<typename FieldCodec<ImplicitCast>::Stored, bool> fields_;
+    PlanningFields<typename FieldCodec<ImplicitCast>::Stored> fields_;
 };
 class ConcatCoercion final : public TypeCoercionRule {
 public:

@@ -40,7 +40,6 @@ struct AnalyzerSettings {
     OptimizeUpdateFields::Binder update_fields_binder;
     ResolveHintsSettings hints;
     PlanningBorrow<const HintErrorHandler> hint_error_handler;
-    bool legacy_keep_command_output_schema = false;
     PlanningBorrow<const FunctionRegistry> internal_function_registry;
     SubqueryValidationSettings subquery_validation;
     CheckAnalysisSettings check_analysis;
@@ -58,13 +57,12 @@ class AnalyzerSettingsStored {
     using S5 = typename FieldCodec<decltype(AnalyzerSettings::update_fields_binder)>::Stored;
     using S6 = typename FieldCodec<decltype(AnalyzerSettings::hints)>::Stored;
     using S7 = typename FieldCodec<decltype(AnalyzerSettings::hint_error_handler)>::Stored;
-    using S8 = typename FieldCodec<decltype(AnalyzerSettings::legacy_keep_command_output_schema)>::Stored;
-    using S9 = typename FieldCodec<decltype(AnalyzerSettings::internal_function_registry)>::Stored;
-    using S10 = typename FieldCodec<decltype(AnalyzerSettings::subquery_validation)>::Stored;
-    using S11 = typename FieldCodec<decltype(AnalyzerSettings::check_analysis)>::Stored;
-    using S12 = typename FieldCodec<decltype(AnalyzerSettings::resolution_services)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12>;
-    explicit AnalyzerSettingsStored(std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12> &&values) noexcept : fields_(std::move(values)) {}
+    using S8 = typename FieldCodec<decltype(AnalyzerSettings::internal_function_registry)>::Stored;
+    using S9 = typename FieldCodec<decltype(AnalyzerSettings::subquery_validation)>::Stored;
+    using S10 = typename FieldCodec<decltype(AnalyzerSettings::check_analysis)>::Stored;
+    using S11 = typename FieldCodec<decltype(AnalyzerSettings::resolution_services)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11>;
+    explicit AnalyzerSettingsStored(std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11> &&values) noexcept : fields_(std::move(values)) {}
 public:
     AnalyzerSettingsStored(AnalyzerSettingsStored &&) noexcept = default;
     AnalyzerSettingsStored(const AnalyzerSettingsStored &) = default;
@@ -89,7 +87,6 @@ template<> struct FieldCodec<AnalyzerSettings> {
             FieldCodec<decltype(AnalyzerSettings::update_fields_binder)>::store(access, std::move(value.update_fields_binder)),
             FieldCodec<decltype(AnalyzerSettings::hints)>::store(access, std::move(value.hints)),
             FieldCodec<decltype(AnalyzerSettings::hint_error_handler)>::store(access, std::move(value.hint_error_handler)),
-            FieldCodec<decltype(AnalyzerSettings::legacy_keep_command_output_schema)>::store(access, std::move(value.legacy_keep_command_output_schema)),
             FieldCodec<decltype(AnalyzerSettings::internal_function_registry)>::store(access, std::move(value.internal_function_registry)),
             FieldCodec<decltype(AnalyzerSettings::subquery_validation)>::store(access, std::move(value.subquery_validation)),
             FieldCodec<decltype(AnalyzerSettings::check_analysis)>::store(access, std::move(value.check_analysis)),
@@ -108,11 +105,10 @@ template<> struct FieldRead<AnalyzerSettingsStored> {
             FieldRead<typename FieldCodec<decltype(AnalyzerSettings::update_fields_binder)>::Stored>::read(access, value.fields_.get<5>()),
             FieldRead<typename FieldCodec<decltype(AnalyzerSettings::hints)>::Stored>::read(access, value.fields_.get<6>()),
             FieldRead<typename FieldCodec<decltype(AnalyzerSettings::hint_error_handler)>::Stored>::read(access, value.fields_.get<7>()),
-            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::legacy_keep_command_output_schema)>::Stored>::read(access, value.fields_.get<8>()),
-            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::internal_function_registry)>::Stored>::read(access, value.fields_.get<9>()),
-            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::subquery_validation)>::Stored>::read(access, value.fields_.get<10>()),
-            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::check_analysis)>::Stored>::read(access, value.fields_.get<11>()),
-            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::resolution_services)>::Stored>::read(access, value.fields_.get<12>())};
+            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::internal_function_registry)>::Stored>::read(access, value.fields_.get<8>()),
+            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::subquery_validation)>::Stored>::read(access, value.fields_.get<9>()),
+            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::check_analysis)>::Stored>::read(access, value.fields_.get<10>()),
+            FieldRead<typename FieldCodec<decltype(AnalyzerSettings::resolution_services)>::Stored>::read(access, value.fields_.get<11>())};
     }
 };
 
@@ -158,7 +154,6 @@ protected:
     Batch disable_hints_batch() const;
     Batch hints_batch() const;
     Batch remove_unresolved_hints_batch() const;
-    Batch keep_legacy_outputs_batch() const;
     Batch simple_sanity_check_batch() const;
     Batch nondeterministic_batch() const;
     Batch cleanup_batch() const;

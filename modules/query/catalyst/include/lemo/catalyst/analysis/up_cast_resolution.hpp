@@ -32,9 +32,9 @@ private:
     using Bind = decltype(NativeBindings::bind_cast);
     using CanStored = typename FieldCodec<Can>::Stored;
     using BindStored = typename FieldCodec<Bind>::Stored;
-    struct GCArgs { std::tuple<CanStored, BindStored, bool> fields; };
+    struct GCArgs { std::tuple<CanStored, BindStored> fields; };
     friend struct NodeFactory<UpCastResolution>;
-    static GCArgs prepare(PlanningOwnerAccess &, NativeBindings, bool legacy_loose_upcast = false);
+    static GCArgs prepare(PlanningOwnerAccess &, NativeBindings);
 public:
     UpCastResolution(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
@@ -45,7 +45,6 @@ private:
         auto access = CurrentAccess::get();
         return {FieldRead<CanStored>::read(access, fields_.get<0>()), FieldRead<BindStored>::read(access, fields_.get<1>())};
     }
-    bool legacy_loose_upcast() const { return fields_.get<2>(); }
-    PlanningFields<CanStored, BindStored, bool> fields_;
+    PlanningFields<CanStored, BindStored> fields_;
 };
 } // namespace lemo::catalyst

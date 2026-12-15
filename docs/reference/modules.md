@@ -535,7 +535,6 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 | `catalyst/catalog/session_catalog.hpp/.cpp`、`catalyst/analysis/function_resolution.hpp/.cpp`、`modules/query/catalyst/src/analysis/function_registry.cpp` | `lemo_catalyst_analysis` | [builtin/temp函数元信息](catalyst-catalog.md#function-metadata)、原view context和internal分流；virtual operator说明，不执行builder/计算 |
 | `catalyst/analysis/function_registry.hpp` | `lemo_catalyst_analysis` | 源泛型注册表、锁外builder、clone和Empty合同；不作为永久FunctionCatalog权威，不装载Spark计算实现 |
 | `catalyst/plans/logical/v2_commands.hpp`、`modules/query/catalyst/src/plans/logical/v2_commands.cpp` | `lemo_catalyst_plans` | 四个show/describe输出描述与Create/DropVariable父节点描述；无命令执行/目录查询 |
-| `catalyst/analysis/keep_legacy_outputs.hpp`、`modules/query/catalyst/src/analysis/keep_legacy_outputs.cpp` | `lemo_catalyst_analysis` | [KeepLegacyOutputs](catalyst-rules.md#keep-legacy-outputs)及Once批次部件；仅规划属性改写 |
 | `catalyst/analysis/resolve_hints.hpp`、`modules/query/catalyst/src/analysis/resolve_hints.cpp` | `lemo_catalyst_analysis` | Spark ResolveHints规则与Analyzer批次部件；消费plans节点/HintErrorHandler，不依赖optimizer/runtime |
 | `catalyst/plans/logical/with_window_definition.hpp/.cpp`；`analysis/unresolved_ordinal.hpp`、`analysis/lazy_expression.hpp` | 前者`lemo_catalyst_plans`；后两者`lemo_catalyst_expressions` header-only | 源窗口定义opaque map、序号和lazy永久描述，见[Substitution](catalyst-rules.md#substitution-batch)；不增加求值或执行职责 |
 | `catalyst/analysis/cte_substitution.hpp/.cpp`、`catalyst/internal/legacy_behavior_policy.hpp` | `lemo_catalyst_analysis`（枚举header-only） | [CTESubstitution](catalyst-rules.md#cte-substitution)：原优先级/Def与Ref身份/放置/Command和子查询边界；不做绑定或递归执行，未安装完整默认批次 |
@@ -1230,7 +1229,7 @@ WindowFrameCoercion/WindowFrameTypeCoercion归 `lemo_catalyst_analysis`，沿Typ
 FunctionArgumentConversion/FunctionArgumentTypeCoercion归 `lemo_catalyst_analysis`；查询native公共类型/Cast服务归既有 `lemo_catalyst_duckdb`，保留原TypeCoercionRule/Combined以及一般common和Least无字符串提升两种职责。数组/Map/Coalesce沿既有compiler，Least/Concat沿各自原生准备，不新增反向依赖。[五类源分支、真实消费者及完整helper待办](catalyst-rules.md#function-argument-type-coercion)。
 
 
-ConcatCoercion/ConcatTypeCoercion归 `lemo_catalyst_analysis`；CONCAT特定字符串转换资格归既有 `lemo_catalyst_duckdb`，使用固定原生类型callback与Cast binder而非通用implicit cost或C++格式化。kind/签名及计算仍由原Concat binder/compiler拥有。[原配置/逐项None合同及未验证边界](catalyst-rules.md#concat-type-coercion)。
+ConcatCoercion/ConcatTypeCoercion归 `lemo_catalyst_analysis`；CONCAT特定字符串转换资格归既有 `lemo_catalyst_duckdb`，使用固定原生类型callback与Cast binder而非通用implicit cost或C++格式化。kind/签名及计算仍由原Concat binder/compiler拥有。[固定二进制/逐项None合同及未验证边界](catalyst-rules.md#concat-type-coercion)。
 
 
 StackCoercion/StackTypeCoercion归 `lemo_catalyst_analysis`，沿原TypeCoercionRule/Combined；typed Binder借用既有 `lemo_catalyst_duckdb` 的Stack控制求值，只有命中SQLNULL Literal才准备。新描述不保存binder/连接，真实schema消费者为ResolveGenerate。[正行数NULL规则、懒求值及未迁诊断/行执行](catalyst-rules.md#stack-type-coercion)。

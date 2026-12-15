@@ -128,7 +128,7 @@ ORDER BY total DESC, user_id LIMIT 10'
 
 对已登记的可写表，`INSERT INTO [TABLE] target SELECT ... FROM source` 按位置追加全部目标列，复用 Master 的目标快照和事务提交。可信部署进程须设置 `LEMO_SPARK_SQL_WRITE_TARGETS`，以换行分隔明确允许写入的来源名。查询输入仍走读来源授权。成功的 INSERT 不输出结果行。发生提交或确认错误时，诊断包含原操作 ID，CLI 不重新提交写入。内联 `VALUES` 写入仍受 Stage 输入域校验限制。
 在目标名后指定列列表或 `BY NAME` 可按列名对齐查询输出。列名不区分 ASCII 大小写。可以在 `INSERT INTO` 前或输入查询开头定义非递归 CTE。 单目标追加也接受 `FROM source INSERT INTO target SELECT ...`。受管 Iceberg v2 目标中省略的可空列填入 `NULL`，省略必填列时报错。将 `spark.sql.defaultColumn.useNullsForMissingDefaultValues` 设为 `false` 后须提供所有目标列。列默认值表达式尚未接入。
-`spark.sql.storeAssignmentPolicy` 默认是 `ANSI`。切换到 `STRICT` 后，已接入的写入转换按 Spark 的拓宽规则检查，例如允许 `INT` 写入 `BIGINT`，拒绝 `DOUBLE` 隐式写入 `BIGINT`。`LEGACY` 已支持文本到整数、浮点数、布尔值和二进制的转换，有符号整数窄化回绕，以及浮点数写入整数。浮点数写入 `INT` 或 `BIGINT` 时向零截断，越界时取对应端点，`NaN` 写为零。整数或十进制写入定点十进制列时按目标小数位舍入，溢出则填入 `NULL`。十进制写入有符号整数时向零截断，再按目标整数位宽回绕。其他十进制和时间类型的转换仍待接入。
+`spark.sql.storeAssignmentPolicy` 默认是 `ANSI`，仅接受 `ANSI` 和 `STRICT`。STRICT 沿已接入的 Spark 拓宽规则检查，例如允许 `INT` 写入 `BIGINT`，拒绝 `DOUBLE` 隐式写入 `BIGINT`。旧 `LEGACY` 值及其回绕、饱和和溢出填 NULL 转换路线已移除，设置时即报错。
 
 `TABLESAMPLE (n ROWS)` 在读取输入关系时应用行数限制，先于外层筛选、连接和聚合。n 须为可折叠、非 NULL、非负的 INT，`REPEATABLE (seed)` 对按行截取无影响。百分比和桶采样尚未接入。
 支持 SELECT、SELECT DISTINCT、VALUES 和 `TABLE source`，可使用行注释、嵌套块注释及分号分隔的多条语句。
@@ -203,7 +203,7 @@ STRING 转 BINARY 保留原始 UTF-8 字节，支持字符串表达式和列值�
 `FIND_IN_SET(word, csv)` 按逗号拆分文本，用二进制排序规则查找第一个匹配字段。位置从 1 开始，未匹配返回 0，NULL 输入返回 NULL。
 `REVERSE` 按 Unicode 码点反转 STRING。组合附加符会和其他码点一起反转。数组反转尚未接入。
 `CONCAT` 和 `||` 支持字符串拼接及 BINARY 值之间的拼接，任一输入为 NULL 时返回 NULL。`CONCAT()` 返回空字符串。字符串拼接可隐式转换当前支持转为 STRING 的标量。
-`CONCAT`、`||` 和 `CONCAT_WS` 走字符串分支时将合法 UTF-8 的 BINARY 值转换为 STRING。设置 `spark.sql.function.concatBinaryAsString=true` 也会让全 BINARY 的 `CONCAT` 和 `||` 返回 STRING，重置后恢复 BINARY 输出。
+`CONCAT`、`||` 和 `CONCAT_WS` 走字符串分支时将合法 UTF-8 的 BINARY 值转换为 STRING。全 BINARY 的 `CONCAT` 和 `||` 保持 BINARY 输出；旧配置 `spark.sql.function.concatBinaryAsString` 已移除，SET 和 RESET 不再接受该键。
 `CONCAT_WS(separator[, value ...])` 用分隔符拼接字符串和可转换为字符串的标量。NULL 分隔符返回 NULL，NULL 值会被跳过，空字符串值会保留。
 `TRIM`、`BTRIM`、`LTRIM` 和 `RTRIM` 默认去除 ASCII 空格，也可指定要去除的字符集合。`TRIM([BOTH|LEADING|TRAILING] [characters] FROM value)` 支持指定方向。两参数函数形式中，BTRIM 的原字符串在前，其余三种的字符集合在前。
 `LIKE` 和 `NOT LIKE` 区分大小写，支持 `%`、`_` 和 NULL。默认转义符为反斜线，单模式形式可用 `ESCAPE` 指定一个字符。

@@ -57,8 +57,8 @@ struct Fixture {
         result.projection.candidate_limit = 7; result.projection.empty_to_null_ordering_compatible = true;
         return result;
     }
-    Expr positive(const AttributePtr &a,bool legacy=false) {
-        return compiler.bind_comparison(make<GreaterThan>(make<Size>(a,legacy),make<Literal>(d::Value::INTEGER(0))));
+    Expr positive(const AttributePtr &a) {
+        return compiler.bind_comparison(make<GreaterThan>(make<Size>(a),make<Literal>(d::Value::INTEGER(0))));
     }
     auto generate(int kind=0,bool outer=false,Expr value={},LP child={}) {
         if (!value) value=input; if (!child) child=leaf;
@@ -171,14 +171,14 @@ void native_data() {
     auto rows=f.connection->Query(sql); if(rows->HasError())rows->ThrowError(); auto chunk=rows->Fetch();
     auto data=std::make_shared<lemo::NativeLocalRelationData>(f.lease,rows->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
     auto leaf=make<LocalRelation>(LogicalPlan::Attributes{f.input},lemo::catalyst_local_relation_data(data));
-    for(bool legacy:{false,true}) {
-        auto options=f.options();options.legacy_size_of_null=legacy;
+    {
+        auto options=f.options();
         auto inferred=as<Filter>(as<Generate>(make<InferFiltersFromGenerate>(options)->apply(f.generate(0,false,{},leaf)))->child())->condition();
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{f.input->data_type()});input.SetChildCardinality(chunk->size());input.data[0].Reference(chunk->data[0]);
         auto native=f.compiler.compile(inferred);
         f.connection->context->RunFunctionInTransaction([&] {
             d::ExpressionExecutor executor(*f.connection->context,*native);d::Vector values(d::LogicalType::BOOLEAN);executor.ExecuteExpression(input,values);
-            for(size_t i=0;i<4;++i)check(d::Value::NotDistinctFrom(values.GetValue(i),d::Value::BOOLEAN(i>=2)),"NULL/empty removed while NULL element/duplicates retained for both Size modes");
+            for(size_t i=0;i<4;++i)check(d::Value::NotDistinctFrom(values.GetValue(i),d::Value::BOOLEAN(i>=2)),"NULL/empty removed while NULL element/duplicates retained with NULL-preserving Size");
         });
         check(unnest_rows(f,sql,{})==3 && unnest_rows(f,sql,inferred)==3,"complete native filter/unnest pipelines preserve expected three-row bag");
     }

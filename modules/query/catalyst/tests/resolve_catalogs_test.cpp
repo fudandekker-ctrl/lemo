@@ -18,7 +18,6 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_catalogs.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
-#include "lemo/catalyst/analysis/keep_legacy_outputs.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/catalyst/catalog/supports_namespaces.hpp"
@@ -138,7 +137,7 @@ void namespace_contract() {
     auto show_ns = f.rule->apply(make_node<ShowNamespaces>(make_node<UnresolvedNamespace>(std::vector<std::string>{}), std::nullopt));
     auto show_tables = f.rule->apply(make_node<ShowTables>(CurrentNamespace::instance(), std::nullopt));
     check(expect<ResolvedNamespace>(show_ns->children()[0])->name_space().empty() && expect<ResolvedNamespace>(show_tables->children()[0])->name_space() == std::vector<std::string>{"db1"}, "real command children retain root/current parser distinction");
-    check(make_node<KeepLegacyOutputs>(true)->apply(show_tables)->output().at(0)->name() == "database", "catalog targets and output compatibility compose without execution");
+    check(show_tables->output().at(0)->name() == "namespace", "catalog target resolution preserves the current output schema");
 }
 void identifier_contract() {
     Fixture f; auto prod = make_node<Plugin>(); f.add("prod", prod);

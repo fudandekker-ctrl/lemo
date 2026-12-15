@@ -1257,14 +1257,15 @@ def concatenation(binary, settings, db):
          "SELECT X'C3A9' || 'x' || X'57', CONCAT('x', X'C3A9', 2), "
          "CONCAT_WS(X'7C', X'C3A9', NULL, 'z'), HEX(X'FF' || X'80'), "
          "TYPEOF(CONCAT(X'FF', X'80')), CONCAT('x', CAST(NULL AS BINARY)); "
-         "SET spark.sql.function.concatBinaryAsString=true; "
-         "SELECT X'C3A9' || X'57', TYPEOF(CONCAT(X'C3A9', X'57')); "
-         "RESET spark.sql.function.concatBinaryAsString; SELECT TYPEOF(X'C3A9' || X'57')"],
+         "SELECT HEX(X'C3A9' || X'57'), TYPEOF(CONCAT(X'C3A9', X'57')), TYPEOF(X'C3A9' || X'57')"],
         env=settings, capture_output=True, text=True, timeout=30)
     assert binary_concat.returncode == 0 and binary_concat.stdout.splitlines() == [
         "éxW\txé2\té|z\tFF80\tbinary\t" + r"\N",
-        "spark.sql.function.concatBinaryAsString\ttrue", "éW\tstring", "binary",
+        "C3A957\tbinary\tbinary",
     ], (binary_concat.stdout, binary_concat.stderr)
+    key = "spark.sql.function.concatBinaryAsString"
+    for statement in (f"SET {key}", f"SET {key}=true", f"SET {key}=false", f"RESET {key}"):
+        check_cli_failure(binary, settings, statement, [], "unsupported Spark SQL session setting")
 
 
 def padding(binary, settings, db):

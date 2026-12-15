@@ -89,7 +89,7 @@ NTZ CAST 和比较中的字符串字面量支持校验并丢弃数字偏移与 `
 固定 `using-join.sql` 前两条创建语句完成，第一条内联临时视图间的 LEFT OUTER JOIN
 在 Stage 实际集合域校验处拒绝，后续排序与连接用例尚未运行。
 固定 `typeCoercion/native/concat.sql` 在同一会话回放 10/14 匹配。混合 BINARY/STRING 与
-`spark.sql.function.concatBinaryAsString` 已覆盖。第 2 条尚缺 DOUBLE 到 STRING 的转换，
+旧 `spark.sql.function.concatBinaryAsString` 在当时回放中已覆盖，现已移除；该历史匹配数不代表当前候选的回放结果。第 2 条尚缺 DOUBLE 到 STRING 的转换，
 第 12 条数组 VALUES 解析失败，导致第 13、14 条无法解析其临时视图。
 数组夹具同时含嵌套数组、结构和 map。现有公共 `TypeKind` 只承载标量结果，内部 List/Struct 标记不能提供 Spark 公共嵌套类型及逐层空值属性。
 该缺口需要先确定公共类型和 Arrow 结果合同。DOUBLE 到 STRING 需要对照 Spark 的 JVM 格式，特别是指数表示、负零和极值。

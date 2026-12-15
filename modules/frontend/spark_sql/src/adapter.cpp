@@ -348,7 +348,6 @@ constexpr SessionSetting session_settings[] = {
     {"spark.sql.groupByOrdinal", &SessionOptions::group_by_ordinal, true},
     {"spark.sql.orderByOrdinal", &SessionOptions::order_by_ordinal, true},
     {"spark.sql.chunkBase64String.enabled", &SessionOptions::chunk_base64_string, true},
-    {"spark.sql.function.concatBinaryAsString", &SessionOptions::concat_binary_as_string, false},
     {"spark.sql.defaultColumn.useNullsForMissingDefaultValues",
      &SessionOptions::use_nulls_for_missing_insert_columns, true},
 };
@@ -753,8 +752,8 @@ private:
             if (take('=')) {
                 auto value = identifier();
                 const auto policy = ascii_lower(value);
-                if (policy != "ansi" && policy != "strict" && policy != "legacy") {
-                    fail("spark.sql.storeAssignmentPolicy requires ANSI, STRICT or LEGACY");
+                if (policy != "ansi" && policy != "strict") {
+                    fail("spark.sql.storeAssignmentPolicy requires ANSI or STRICT");
                 }
                 if (!end_of_statement()) fail("unexpected syntax after spark.sql.storeAssignmentPolicy");
                 options_.store_assignment_policy = std::move(value);
@@ -976,7 +975,6 @@ private:
         auto policy = ascii_lower(options_.store_assignment_policy.value_or("ANSI"));
         return InsertQuery{std::move(target), std::move(terms_), std::move(columns), by_name,
                                 options_.use_nulls_for_missing_insert_columns.value_or(true),
-                                policy == "legacy" ? StoreAssignmentPolicy::Legacy :
                                     policy == "strict" ? StoreAssignmentPolicy::Strict : StoreAssignmentPolicy::Ansi};
     }
 
@@ -2327,7 +2325,6 @@ private:
                 Projection result;
                 result.name = "concat(" + left.name + ", " + right.name + ")";
                 result.scalar_function = "CONCAT";
-                result.binary_as_string = options_.concat_binary_as_string.value_or(false);
                 result.arguments = {std::move(left), std::move(right)};
                 left = std::move(result);
                 continue;
@@ -2580,7 +2577,6 @@ private:
             take('(');
             result.name = separated ? "concat_ws(" : "concat(";
             result.scalar_function = separated ? "CONCAT_WS" : "CONCAT";
-            result.binary_as_string = options_.concat_binary_as_string.value_or(false);
             if (!take(')')) {
                 do {
                     if (result.arguments.size() == 128) fail("concatenation argument limit exceeded");
@@ -5766,7 +5762,7 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
             const DataType string{TypeKind::Varchar};
             std::vector<Expression> arguments;
             const bool separated = projection.scalar_function == "CONCAT_WS";
-            bool binary = !separated && !projection.binary_as_string && !projection.arguments.empty();
+            bool binary = !separated && !projection.arguments.empty();
             for (const auto &argument : projection.arguments) {
                 auto value = resolve_nullable(argument, resolve);
                 binary &= !is_void(value) && value->type.kind == TypeKind::Blob;
@@ -7390,164 +7386,6 @@ static bool strict_insert_assignment(const DataType &source, const DataType &tar
         (source.kind == TypeKind::Date && target.kind == TypeKind::Timestamp);
 }
 
-static Expression legacy_insert_cast(Expression value, const DataType &target) {
-    const auto source = value->type.kind;
-    if (value->type == target || strict_insert_assignment(value->type, target)) {
-        return spark_cast(std::move(value), target);
-    }
-    if (target.kind == TypeKind::Decimal && (signed_integer(source) || source == TypeKind::Decimal)) {
-        if (signed_integer(source)) {
-            value = cast_expression(std::move(value), {TypeKind::Decimal, 20, 0});
-        }
-        const auto input = value->type;
-        const auto integer_digits = target.precision - target.scale;
-        if (input.precision - input.scale < integer_digits) {
-            return spark_cast(std::move(value), target);
-        }
-        // A half-way tie rounds away from zero. Test the first overflowing
-        // magnitude before the native cast rounds and narrows the value.
-        std::string limit = input.scale > target.scale
-            ? (integer_digits ? std::string(integer_digits, '9') : "0") +
-                "." + std::string(target.scale, '9') + "5"
-            : "1" + std::string(integer_digits, '0');
-        const DataType boolean{TypeKind::Boolean};
-        const auto compare = [&](const char *operation, std::string threshold) {
-            auto literal = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::DecimalLiteral, input, false, 0, 0, {}, std::move(threshold), 0, {}});
-            return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, boolean, value->nullable, 0, 0, {}, operation, 0,
-                {value, std::move(literal)}});
-        };
-        auto overflow = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Or, boolean, value->nullable, 0, 0, {}, {}, 0,
-            {compare(">=", limit), compare("<=", "-" + limit)}});
-        return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Case, target, true, 0, 0, {}, {}, 0,
-            {std::move(overflow), null_expression(target), spark_cast(value, target)}});
-    }
-    if (source == TypeKind::Decimal && signed_integer(target.kind)) {
-        const DataType wide{TypeKind::Decimal, 20, 0};
-        const DataType boolean{TypeKind::Boolean};
-        const char *period_text;
-        const char *half_text;
-        switch (target.kind) {
-        case TypeKind::TinyInt: period_text = "256"; half_text = "128"; break;
-        case TypeKind::SmallInt: period_text = "65536"; half_text = "32768"; break;
-        case TypeKind::Integer: period_text = "4294967296"; half_text = "2147483648"; break;
-        default: period_text = "18446744073709551616"; half_text = "9223372036854775808"; break;
-        }
-        const auto decimal = [&](std::string text) {
-            return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::DecimalLiteral, wide, false, 0, 0, {}, std::move(text), 0, {}});
-        };
-        // Truncate before taking the residue, so an expanded decimal never passes through DOUBLE.
-        const DataType integral{TypeKind::Decimal, value->type.precision, 0};
-        if (value->type.scale != 0) {
-            value = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, integral, value->nullable, 0, 0, {}, "trunc", 0, {value}});
-        }
-        const auto period = decimal(period_text);
-        const auto residue = cast_expression(compose_arithmetic(Arithmetic::Remainder, std::move(value), period), wide);
-        const auto compare = [&](const char *op, std::string threshold) {
-            return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, boolean, residue->nullable, 0, 0, {}, op, 0,
-                {residue, decimal(std::move(threshold))}});
-        };
-        return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Case, target, true, 0, 0, {}, {}, 0,
-            {compare(">=", half_text), cast_expression(compose_arithmetic(Arithmetic::Subtract, residue, period), target),
-             compare("<", "-" + std::string(half_text)),
-             cast_expression(compose_arithmetic(Arithmetic::Add, residue, period), target),
-             cast_expression(residue, target)}});
-    }
-    if (source == TypeKind::Double && target.kind == TypeKind::Float) {
-        return spark_double_to_float(value);
-    }
-    if (floating_point(source) && signed_integer(target.kind)) {
-        const DataType integer{TypeKind::Integer};
-        if (target.kind == TypeKind::TinyInt || target.kind == TypeKind::SmallInt) {
-            // Spark narrows these two types after Java's saturating conversion to INT.
-            return legacy_insert_cast(legacy_insert_cast(std::move(value), integer), target);
-        }
-        const DataType real{TypeKind::Double};
-        const DataType boolean{TypeKind::Boolean};
-        value = spark_cast(std::move(value), real);
-        const auto compare = [&](const char *operation, const char *threshold) {
-            auto limit = std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::DoubleLiteral, real, false, 0, 0, {}, threshold, 0, {}});
-            return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Compare, boolean, value->nullable, 0, 0, {}, operation, 0,
-                {value, std::move(limit)}});
-        };
-        const bool bigint = target.kind == TypeKind::BigInt;
-        const auto bound = [&](int64_t limit) {
-            return cast_expression(integer_literal(limit, 'L'), target);
-        };
-        return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Case, target, true, 0, 0, {}, {}, 0,
-            {compare("=", "NaN"), bound(0),
-             compare(">=", bigint ? "9223372036854775808" : "2147483648"), bound(bigint ? INT64_MAX : INT32_MAX),
-             compare("<=", bigint ? "-9223372036854775808" : "-2147483648"), bound(bigint ? INT64_MIN : INT32_MIN),
-             spark_floating_integer_cast(value, target)}});
-    }
-    if (source == TypeKind::Varchar && (target.kind == TypeKind::Boolean || floating_point(target.kind) ||
-                                        target.kind == TypeKind::Blob)) {
-        return spark_try_cast(std::move(value), target);
-    }
-    if (source == TypeKind::Varchar && signed_integer(target.kind)) {
-        const DataType text{TypeKind::Varchar};
-        const DataType integer{TypeKind::Integer};
-        const DataType boolean{TypeKind::Boolean};
-        const auto scalar = [](const char *name, DataType result, std::vector<Expression> arguments) {
-            return std::make_shared<const BoundExpression>(BoundExpression{
-                ExpressionKind::Scalar, result, true, 0, 0, {}, name, 0, std::move(arguments)});
-        };
-        const auto decimal_point = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::TextLiteral, text, false, 0, 0, {}, ".", 0, {}});
-        auto trimmed = trim_cast_text(value);
-        auto point = scalar("strpos", integer, {trimmed, decimal_point});
-        auto has_point = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Compare, boolean, true, 0, 0, {}, ">", 0, {point, integer_literal(0, 0)}});
-        auto prefix_length = compose_arithmetic(Arithmetic::Subtract, point, integer_literal(1, 0));
-        auto prefix = scalar("left", text, {trimmed, std::move(prefix_length)});
-        auto signed_digits = scalar("is_integer_text", boolean, {prefix});
-        auto integer_part = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Case, target, true, 0, 0, {}, {}, 0,
-            {std::move(signed_digits), spark_try_cast(std::move(prefix), target), cast_expression(integer_literal(0, 0), target)}});
-        // Appending a digit also admits the legacy "." and "+." spellings as zero.
-        auto zero_digit = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::TextLiteral, text, false, 0, 0, {}, "0", 0, {}});
-        auto fixed_point = scalar("is_fixed_point_text", boolean,
-                                  {scalar("concat_operator", text, {trimmed, std::move(zero_digit)})});
-        auto decimal_value = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Case, target, true, 0, 0, {}, {}, 0,
-            {std::move(fixed_point), std::move(integer_part), null_expression(target)}});
-        return std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Case, target, true, 0, 0, {}, {}, 0,
-            {std::move(has_point), std::move(decimal_value), spark_try_cast(std::move(trimmed), target)}});
-    }
-    if (signed_integer(source) && signed_integer(target.kind)) {
-        const int bits = target.kind == TypeKind::TinyInt ? 8 : target.kind == TypeKind::SmallInt ? 16 : 32;
-        const int64_t period = int64_t{1} << bits;
-        auto wide = cast_expression(std::move(value), {TypeKind::BigInt});
-        auto residue = compose_arithmetic(Arithmetic::PositiveModulo, std::move(wide), integer_literal(period, 'L'));
-        auto wraps_negative = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Compare, {TypeKind::Boolean}, true, 0, 0, {}, ">=",
-            0, {residue, integer_literal(period / 2, 'L')}});
-        auto negative = compose_arithmetic(Arithmetic::Subtract, residue, integer_literal(period, 'L'));
-        auto wrapped = std::make_shared<const BoundExpression>(BoundExpression{
-            ExpressionKind::Case, {TypeKind::BigInt}, true, 0, 0, {}, {},
-            0, {std::move(wraps_negative), std::move(negative), std::move(residue)}});
-        return cast_expression(std::move(wrapped), target);
-    }
-    if (source == TypeKind::Boolean && (signed_integer(target.kind) || floating_point(target.kind) ||
-                                       target.kind == TypeKind::Decimal)) {
-        return spark_cast(std::move(value), target);
-    }
-    throw std::invalid_argument("LEGACY INSERT conversion from " + type_sql(value->type) +
-                                " to " + type_sql(target) + " is not supported");
-}
-
 StatementPlan bind_insert(BoundQuery input, SourceBinding target, const InsertQuery &insert) {
     auto &query = input.query;
     const auto &schema = query.native_blocks.at(query.native_root - 1).output_schema;
@@ -7656,19 +7494,18 @@ StatementPlan bind_insert(BoundQuery input, SourceBinding target, const InsertQu
             const auto source_kind = expression->type.kind;
             const bool datetime_assignment = (datetime(source_kind) && datetime(type.kind)) ||
                 widens_to_timestamp_ltz(source_kind, type.kind);
-            const bool legacy = insert.store_assignment_policy == StoreAssignmentPolicy::Legacy;
             const bool assignable = insert.store_assignment_policy == StoreAssignmentPolicy::Strict
                 ? strict_insert_assignment(expression->type, type)
                 : type.kind == TypeKind::Varchar || (numeric(source_kind) && numeric(type.kind)) ||
                     datetime_assignment;
-            if (!untyped_null && expression->type != type && !legacy && !assignable) {
+            if (!untyped_null && expression->type != type && !assignable) {
                 throw std::invalid_argument(
                     "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] INSERT cannot implicitly assign " +
                     type_sql(expression->type) + " to " + type_sql(type) + " for " + target.source_name +
                     "." + field.name);
             }
             expression = untyped_null ? cast_expression(expression, type) :
-                legacy ? legacy_insert_cast(std::move(expression), type) : spark_cast(std::move(expression), type);
+                spark_cast(std::move(expression), type);
             const auto &name = target.source_schema[i].name;
             block.output_schema.push_back({static_cast<uint32_t>(i + 1), name, expression->type, expression->nullable});
             block.projections.push_back({name, std::move(expression)});

@@ -237,8 +237,8 @@ void errors_and_batch() {
     check(f.rule()->apply(marked) == marked && f.catalog->loads() == loads, "analyzed subtree bypasses precheck");
     auto host=make_node<EarlyHost>(f); auto batches = host->actual_early_batches();
     std::vector<std::string> names; for (const auto &batch : batches) names.push_back(batch.name);
-    check(names == std::vector<std::string>({"Substitution", "Disable Hints", "Hints", "Simple Sanity Check", "Keep Legacy Outputs"}) &&
-        batches.at(3).strategy.kind == EarlyHost::Strategy::Kind::Once && batches.at(3).rules.at(0)->rule_name() == "org.apache.spark.sql.catalyst.analysis.Analyzer$LookupFunctions", "all five source early batches in original order");
+    check(names == std::vector<std::string>({"Substitution", "Disable Hints", "Hints", "Simple Sanity Check"}) &&
+        batches.at(3).strategy.kind == EarlyHost::Strategy::Kind::Once && batches.at(3).rules.at(0)->rule_name() == "org.apache.spark.sql.catalyst.analysis.Analyzer$LookupFunctions", "current early batches retain their order without legacy output rewriting");
     auto input = project({{"reg"}}); auto result = AnalysisHelperContext::mark_in_analyzer([&] { return host->execute(input); });
     check(result == input && !result->analyzed() && !AnalysisHelperContext::in_analyzer(), "real early batch chain preserves unresolved function, does not accept SQL and restores scope");
 }

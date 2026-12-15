@@ -100,7 +100,6 @@ public:
     bool pull_out_nested_data_outer_ref_expressions_enabled = true;
     InferFiltersFromConstraintsOptions infer_filters;
     InferFiltersFromGenerateOptions::ComparisonBinder generate_comparison;
-    bool legacy_size_of_null = false;
     bool cross_join_enabled = true;
     PlanningBorrow<const OptimizeWindowFunctionsBackend> window_functions;
     InferWindowGroupLimitOptions window_group_limit;
@@ -160,25 +159,24 @@ private:
     using S37 = typename FieldCodec<decltype(Arguments::pull_out_nested_data_outer_ref_expressions_enabled)>::Stored;
     using S38 = typename FieldCodec<decltype(Arguments::infer_filters)>::Stored;
     using S39 = typename FieldCodec<decltype(Arguments::generate_comparison)>::Stored;
-    using S40 = typename FieldCodec<decltype(Arguments::legacy_size_of_null)>::Stored;
-    using S41 = typename FieldCodec<decltype(Arguments::cross_join_enabled)>::Stored;
-    using S42 = typename FieldCodec<decltype(Arguments::window_functions)>::Stored;
-    using S43 = typename FieldCodec<decltype(Arguments::window_group_limit)>::Stored;
-    using S44 = typename FieldCodec<decltype(Arguments::constant_evaluator)>::Stored;
-    using S45 = typename FieldCodec<decltype(Arguments::bind_least)>::Stored;
-    using S46 = typename FieldCodec<decltype(Arguments::set_operations)>::Stored;
-    using S47 = typename FieldCodec<decltype(Arguments::associative_arithmetic)>::Stored;
-    using S48 = typename FieldCodec<decltype(Arguments::unwrap_comparison)>::Stored;
-    using S49 = typename FieldCodec<decltype(Arguments::unwrap_in)>::Stored;
-    using S50 = typename FieldCodec<decltype(Arguments::unwrap_in_set)>::Stored;
-    using S51 = typename FieldCodec<decltype(Arguments::unwrap_numeric_literal)>::Stored;
-    using S52 = typename FieldCodec<decltype(Arguments::unwrap_numeric_qualification)>::Stored;
-    using S53 = typename FieldCodec<decltype(Arguments::unwrap_temporal_literal)>::Stored;
-    using S54 = typename FieldCodec<decltype(Arguments::format_expressions)>::Stored;
-    using S55 = typename FieldCodec<decltype(Arguments::decimal_aggregates)>::Stored;
-    using S56 = typename FieldCodec<decltype(Arguments::random_range)>::Stored;
-    using S57 = typename FieldCodec<decltype(Arguments::materialize_nonempty_zero_column_relations)>::Stored;
-    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields; };
+    using S40 = typename FieldCodec<decltype(Arguments::cross_join_enabled)>::Stored;
+    using S41 = typename FieldCodec<decltype(Arguments::window_functions)>::Stored;
+    using S42 = typename FieldCodec<decltype(Arguments::window_group_limit)>::Stored;
+    using S43 = typename FieldCodec<decltype(Arguments::constant_evaluator)>::Stored;
+    using S44 = typename FieldCodec<decltype(Arguments::bind_least)>::Stored;
+    using S45 = typename FieldCodec<decltype(Arguments::set_operations)>::Stored;
+    using S46 = typename FieldCodec<decltype(Arguments::associative_arithmetic)>::Stored;
+    using S47 = typename FieldCodec<decltype(Arguments::unwrap_comparison)>::Stored;
+    using S48 = typename FieldCodec<decltype(Arguments::unwrap_in)>::Stored;
+    using S49 = typename FieldCodec<decltype(Arguments::unwrap_in_set)>::Stored;
+    using S50 = typename FieldCodec<decltype(Arguments::unwrap_numeric_literal)>::Stored;
+    using S51 = typename FieldCodec<decltype(Arguments::unwrap_numeric_qualification)>::Stored;
+    using S52 = typename FieldCodec<decltype(Arguments::unwrap_temporal_literal)>::Stored;
+    using S53 = typename FieldCodec<decltype(Arguments::format_expressions)>::Stored;
+    using S54 = typename FieldCodec<decltype(Arguments::decimal_aggregates)>::Stored;
+    using S55 = typename FieldCodec<decltype(Arguments::random_range)>::Stored;
+    using S56 = typename FieldCodec<decltype(Arguments::materialize_nonempty_zero_column_relations)>::Stored;
+    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56> fields; };
     friend struct NodeFactory<OptimizerServices>;
     static GCArgs prepare(PlanningOwnerAccess &access, Arguments args) {
         return {{FieldCodec<decltype(Arguments::update_fields_binder)>::store(access, std::move(args.update_fields_binder)),
@@ -221,7 +219,6 @@ private:
             FieldCodec<decltype(Arguments::pull_out_nested_data_outer_ref_expressions_enabled)>::store(access, std::move(args.pull_out_nested_data_outer_ref_expressions_enabled)),
             FieldCodec<decltype(Arguments::infer_filters)>::store(access, std::move(args.infer_filters)),
             FieldCodec<decltype(Arguments::generate_comparison)>::store(access, std::move(args.generate_comparison)),
-            FieldCodec<decltype(Arguments::legacy_size_of_null)>::store(access, std::move(args.legacy_size_of_null)),
             FieldCodec<decltype(Arguments::cross_join_enabled)>::store(access, std::move(args.cross_join_enabled)),
             FieldCodec<decltype(Arguments::window_functions)>::store(access, std::move(args.window_functions)),
             FieldCodec<decltype(Arguments::window_group_limit)>::store(access, std::move(args.window_group_limit)),
@@ -308,10 +305,9 @@ public:
             FieldRead<S53>::read(access, fields_.get<53>()),
             FieldRead<S54>::read(access, fields_.get<54>()),
             FieldRead<S55>::read(access, fields_.get<55>()),
-            FieldRead<S56>::read(access, fields_.get<56>()),
-            FieldRead<S57>::read(access, fields_.get<57>())};
+            FieldRead<S56>::read(access, fields_.get<56>())};
     }
 private:
-    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields_;
+    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56> fields_;
 };
 } // namespace lemo::catalyst

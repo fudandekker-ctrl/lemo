@@ -161,7 +161,7 @@ NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:1
 
 实际核读的源测试包括ShowNamespacesParserSuite:28–44、ShowTablesParserSuite:28–37（root/current的区别），ShowNamespacesSuiteBase:108–117（USE namespace不影响root列表），AnalysisHelperSuite:76–108（analyzed整树/子树跳过）。未找到直接ResolveCatalogs独立suite；metadata门控、temp placeholder身份和异常传播有源码证据，由本地聚焦合同补足，不声称有上游同名用例。未运行Spark parser/JVM/PG命令或DDL执行。
 
-[catalyst_resolve_catalogs](../../modules/query/catalyst/tests/resolve_catalogs_test.cpp)使用真实LookupCatalog/CatalogManager、规则与永久节点，验证空/current区别、按需metadata及owned复制、能力缺失/loader错误、单段/多段/global-temp保留名与真实temp事实、placeholder身份、无统计/复制、analyzed跳过、真实命令输出组合，以及变量父节点在generic child访问前拒绝；fixture temp集合不代表生产temp-view目录。既有variable_manager测试验证qualify不解析/不改状态，keep_legacy_outputs验证扩展同一v2_commands头后原输出合同保持。
+[catalyst_resolve_catalogs](../../modules/query/catalyst/tests/resolve_catalogs_test.cpp)使用真实LookupCatalog/CatalogManager、规则与永久节点，验证空/current区别、按需metadata及owned复制、能力缺失/loader错误、单段/多段/global-temp保留名与真实temp事实、placeholder身份、无统计/复制、analyzed跳过、真实命令当前输出Schema保持，以及变量父节点在generic child访问前拒绝；fixture temp集合不代表生产temp-view目录。既有variable_manager测试验证qualify不解析/不改状态，command_output_schema验证扩展同一v2_commands头后原输出合同保持。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|

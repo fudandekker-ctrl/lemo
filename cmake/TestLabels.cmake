@@ -252,7 +252,7 @@ lemo_label_tests(ut
   catalyst_analyzer_batches
   catalyst_substitution_batch
   catalyst_resolve_hints
-  catalyst_keep_legacy_outputs
+  catalyst_command_output_schema
   catalyst_function_registry
   catalyst_function_resolution_metadata
   catalyst_resolve_functions
@@ -1270,7 +1270,7 @@ lemo_label_tests(plan
   catalyst_analyzer_batches
   catalyst_substitution_batch
   catalyst_resolve_hints
-  catalyst_keep_legacy_outputs
+  catalyst_command_output_schema
   catalyst_function_registry
   catalyst_function_resolution_metadata
   catalyst_resolve_functions

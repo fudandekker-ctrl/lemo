@@ -31,7 +31,9 @@ TEST(SQLConf, RetiredSemanticSettingsAreNotRegistered) {
                             "spark.sql.legacy.setopsPrecedence.enabled",
                             "spark.sql.legacy.integerGroupingId", "spark.sql.legacy.groupingIdWithAppendedUserGroupBy",
                             "spark.sql.legacy.statisticalAggregate", "spark.sql.legacy.allowParameterlessCount",
-                            "spark.sql.legacy.allowStarWithSingleTableIdentifierInCount"}) {
+                            "spark.sql.legacy.allowStarWithSingleTableIdentifierInCount",
+                            "spark.sql.function.concatBinaryAsString", "spark.sql.legacy.keepCommandOutputSchema",
+                            "spark.sql.legacy.sizeOfNull", "spark.sql.legacy.doLooseUpcast"}) {
         EXPECT_FALSE(SQLConf::get_config_entry(key));
         EXPECT_THROW(conf.get_conf_string(key), std::out_of_range);
     }

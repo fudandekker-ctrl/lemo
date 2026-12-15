@@ -38,7 +38,7 @@ LogicalPlan::Ptr InferFiltersFromGenerate::apply(const Ptr &plan) const {
         const auto &input = children.front();
         if (!dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = input; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return {};
         if (!options_value().bind_comparison) throw UnsupportedOptimizerPath("InferFiltersFromGenerate native comparison binding unavailable");
-        auto size = [&] { auto access = CurrentAccess::get(); return NodeFactory<Size>::make(access, input, options_value().legacy_size_of_null); }();
+        auto size = [&] { auto access = CurrentAccess::get(); return NodeFactory<Size>::make(access, input); }();
         auto zero = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(0)); }();
         auto comparison = options_value().bind_comparison([&] { auto access = CurrentAccess::get(); return NodeFactory<GreaterThan>::make(access, size, zero); }());
         if (!comparison || !dynamic_cast<const GreaterThan *>([&] { const auto planning_checked_borrow = comparison; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || !comparison->binding_matches_input() ||

@@ -2128,6 +2128,5 @@ SHARED_CHAIN_CASES = frozenset({'aborted_transaction_chain_commit', 'aborted_tra
 
 SHARED_SPARK_SUCCESSES = frozenset({
     'column_mapping_and_assignment', 'cte_write', 'from_first_write', 'temporal_assignment',
-    'legacy_string_assignment', 'legacy_float_assignment', 'legacy_decimal_rounding',
-    'legacy_decimal_integer_assignment',
+    'retired_assignment_policy', 'ansi_decimal_assignment',
 })

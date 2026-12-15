@@ -26,7 +26,6 @@ struct InferFiltersFromGenerateOptions {
     ConstraintOptions constraints;
     CommutativeOptions conjunction;
     AliasProjectionOptions projection;
-    bool legacy_size_of_null = false;
     ComparisonBinder bind_comparison;
 };
 class InferFiltersFromGenerateOptionsStored {
@@ -35,10 +34,9 @@ class InferFiltersFromGenerateOptionsStored {
     using S0 = typename FieldCodec<decltype(InferFiltersFromGenerateOptions::constraints)>::Stored;
     using S1 = typename FieldCodec<decltype(InferFiltersFromGenerateOptions::conjunction)>::Stored;
     using S2 = typename FieldCodec<decltype(InferFiltersFromGenerateOptions::projection)>::Stored;
-    using S3 = typename FieldCodec<decltype(InferFiltersFromGenerateOptions::legacy_size_of_null)>::Stored;
-    using S4 = typename FieldCodec<decltype(InferFiltersFromGenerateOptions::bind_comparison)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3, S4>;
-    explicit InferFiltersFromGenerateOptionsStored(std::tuple<S0, S1, S2, S3, S4> &&values) noexcept : fields_(std::move(values)) {}
+    using S3 = typename FieldCodec<decltype(InferFiltersFromGenerateOptions::bind_comparison)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3>;
+    explicit InferFiltersFromGenerateOptionsStored(std::tuple<S0, S1, S2, S3> &&values) noexcept : fields_(std::move(values)) {}
 public:
     InferFiltersFromGenerateOptionsStored(InferFiltersFromGenerateOptionsStored &&) noexcept = default;
     InferFiltersFromGenerateOptionsStored(const InferFiltersFromGenerateOptionsStored &) = default;
@@ -58,7 +56,6 @@ template<> struct FieldCodec<InferFiltersFromGenerateOptions> {
         return Stored({FieldCodec<decltype(InferFiltersFromGenerateOptions::constraints)>::store(access, std::move(value.constraints)),
             FieldCodec<decltype(InferFiltersFromGenerateOptions::conjunction)>::store(access, std::move(value.conjunction)),
             FieldCodec<decltype(InferFiltersFromGenerateOptions::projection)>::store(access, std::move(value.projection)),
-            FieldCodec<decltype(InferFiltersFromGenerateOptions::legacy_size_of_null)>::store(access, std::move(value.legacy_size_of_null)),
             FieldCodec<decltype(InferFiltersFromGenerateOptions::bind_comparison)>::store(access, std::move(value.bind_comparison))});
     }
 };
@@ -69,8 +66,7 @@ template<> struct FieldRead<InferFiltersFromGenerateOptionsStored> {
         return {FieldRead<typename FieldCodec<decltype(InferFiltersFromGenerateOptions::constraints)>::Stored>::read(access, value.fields_.get<0>()),
             FieldRead<typename FieldCodec<decltype(InferFiltersFromGenerateOptions::conjunction)>::Stored>::read(access, value.fields_.get<1>()),
             FieldRead<typename FieldCodec<decltype(InferFiltersFromGenerateOptions::projection)>::Stored>::read(access, value.fields_.get<2>()),
-            FieldRead<typename FieldCodec<decltype(InferFiltersFromGenerateOptions::legacy_size_of_null)>::Stored>::read(access, value.fields_.get<3>()),
-            FieldRead<typename FieldCodec<decltype(InferFiltersFromGenerateOptions::bind_comparison)>::Stored>::read(access, value.fields_.get<4>())};
+            FieldRead<typename FieldCodec<decltype(InferFiltersFromGenerateOptions::bind_comparison)>::Stored>::read(access, value.fields_.get<3>())};
     }
 };
 

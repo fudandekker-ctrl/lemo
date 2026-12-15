@@ -164,10 +164,9 @@ void run() {
     const auto fixed_type = d::LogicalType::ARRAY(d::LogicalType::INTEGER, 2);
     for (const auto &type : {list_type, map_type, fixed_type}) {
         Expr input = lit(d::Value(type));
-        auto modern = planning_node<c::Size>(input), legacy = planning_node<c::Size>(input, true);
-        check(modern->nullable() && !legacy->nullable() && modern->foldable() && modern->resolved(), "Size source NULL/foldability/type contract");
+        auto modern = planning_node<c::Size>(input);
+        check(modern->nullable() && modern->foldable() && modern->resolved(), "Size source NULL/foldability/type contract");
         compare(modern, "NULL::INTEGER");
-        compare(legacy, "-1::INTEGER");
     }
     compare(planning_node<c::Size>(lit(d::Value::ARRAY(d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value::INTEGER(2)}))), "2::INTEGER");
     auto bad_size = planning_node<c::Size>(number(1));

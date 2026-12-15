@@ -274,7 +274,7 @@ Optimizer::Batch Optimizer::replace_operators_batch() const {
 Optimizer::Batch Optimizer::infer_filters_batch() const {
     const auto &native = services();
     InferFiltersFromGenerateOptions generate{native.infer_filters.constraints, native.infer_filters.conjunction,
-        native.infer_filters.projection, native.legacy_size_of_null, native.generate_comparison};
+        native.infer_filters.projection, native.generate_comparison};
     return {"Infer Filters", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<InferFiltersFromGenerate>::make(access, generate); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<InferFiltersFromConstraints>::make(access, native.infer_filters); }()}};
 }

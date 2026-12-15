@@ -19,11 +19,11 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 namespace lemo::catalyst {
-UpCastResolution::GCArgs UpCastResolution::prepare(PlanningOwnerAccess &access, NativeBindings bindings, bool loose) {
+UpCastResolution::GCArgs UpCastResolution::prepare(PlanningOwnerAccess &access, NativeBindings bindings) {
     if (!bindings.can_up_cast || !bindings.bind_cast)
         throw std::invalid_argument("UpCastResolution requires same-query native qualification and binding");
     return {{FieldCodec<Can>::store(access, std::move(bindings.can_up_cast)),
-        FieldCodec<Bind>::store(access, std::move(bindings.bind_cast)), loose}};
+        FieldCodec<Bind>::store(access, std::move(bindings.bind_cast))}};
 }
 Expression::Ptr UpCastResolution::resolve(const PlanningBorrow<const UpCast> &upcast) const {
     if (!upcast || !upcast->child()->resolved()) throw std::invalid_argument("UpCastResolution requires resolved child");
@@ -35,8 +35,6 @@ Expression::Ptr UpCastResolution::resolve(const PlanningBorrow<const UpCast> &up
         }
         throw UnsupportedAnalysisPath("UpCastResolution general decimal default native target unavailable");
     }
-    if (legacy_loose_upcast() && child->data_type().id() == duckdb::LogicalTypeId::VARCHAR)
-        throw UnsupportedAnalysisPath("UpCastResolution legacy loose string/atomic qualification unavailable");
     const auto target = upcast->data_type();
     const auto qualification = bindings().can_up_cast(child->data_type(), target);
     if (!qualification) throw UnsupportedAnalysisPath("UpCastResolution native type domain not qualified");

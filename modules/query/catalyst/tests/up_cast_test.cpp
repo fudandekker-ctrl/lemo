@@ -91,7 +91,7 @@ struct Fixture {
     d::Connection &connection = *lease.get();
     lemo::CatalystExpressionCompiler compiler{connection, AttributeSeq({})};
     lemo::execution::PlanningBorrow<const NativeState> state = planning_node<NativeState>(lease);
-    lemo::execution::PlanningBorrow<const UpCastResolution> resolution(bool loose = false, bool bad = false) {
+    lemo::execution::PlanningBorrow<const UpCastResolution> resolution(bool bad = false) {
         auto access = lemo::execution::CurrentAccess::get();
         using Captures = std::tuple<lemo::execution::PlanningBorrow<const NativeState>, bool>;
         using Can = decltype(UpCastResolution::NativeBindings::can_up_cast);
@@ -105,7 +105,7 @@ struct Fixture {
             const lemo::execution::PlanningBorrow<const Cast> &cast) -> lemo::execution::PlanningBorrow<const Cast> {
             return std::get<0>(values)->bind(cast, std::get<1>(values));
         });
-        return planning_node<UpCastResolution>(UpCastResolution::NativeBindings{can, bind}, loose);
+        return planning_node<UpCastResolution>(UpCastResolution::NativeBindings{can, bind});
     }
 };
 void descriptors_and_traversal() {
@@ -164,10 +164,8 @@ void qualification_and_errors() {
     auto aliased = d::LogicalType(d::LogicalType::INTEGER).WithAlias("custom_type");
     check(!f.compiler.qualify_up_cast(aliased, d::LogicalType::BIGINT).has_value(), "alias semantics require separate qualification");
     auto text = planning_node<Literal>(d::Value("7"));
-    auto loose = planning_node<ResolveUpCast>(f.resolution(true));
-    rejects<UnsupportedAnalysisPath>([&] { (void)loose->apply(project(planning_node<UpCast>(text, d::LogicalType::BIGINT))); }, "legacy loose");
-    auto still_numeric = loose->apply(project(planning_node<UpCast>(integer, d::LogicalType::BIGINT)));
-    check(still_numeric->resolved(), "deferred legacy string branch does not disable qualified numeric resolution");
+    rejects<UnsupportedAnalysisPath>([&] { (void)rule->apply(project(planning_node<UpCast>(text, d::LogicalType::BIGINT))); }, "not qualified");
+
 }
 bool never_execute(d::Vector &, d::Vector &, d::idx_t, d::CastParameters &) { throw std::runtime_error("custom cast must not execute"); }
 void decimal_and_contracts() {
@@ -182,7 +180,7 @@ void decimal_and_contracts() {
     auto dec = value(rule->apply(project(planning_node<UpCast>(planning_node<Literal>(d::Value("12.34").DefaultCastAs(d::LogicalType::DECIMAL(4, 2))), d::LogicalType::DECIMAL(8, 3)))));
     check(f.compiler.evaluate_constant(dec).ToString() == "12.340", "native decimal widening preserves exact value");
     rejects<std::invalid_argument>([] { (void)planning_node<UpCastResolution>(UpCastResolution::NativeBindings{}); }, "same-query");
-    auto bad = f.resolution(false, true);
+    auto bad = f.resolution(true);
     rejects<std::logic_error>([&] { (void)bad->resolve(planning_node<UpCast>(integer, d::LogicalType::BIGINT)); }, "changed the qualified cast contract");
     d::CastFunctionSet::Get(*f.connection.context).RegisterCastFunction(d::LogicalType::INTEGER, d::LogicalType::BIGINT, d::BoundCastInfo(never_execute));
     check(!f.compiler.qualify_up_cast(d::LogicalType::INTEGER, d::LogicalType::BIGINT).has_value(), "registered cast override is unknown without invoking its kernel");

@@ -586,7 +586,7 @@ Native计算为 `map_entries(argument) → list_transform(entry → struct_pack(
 
 CreateArray 保留有序 children、逐元素 foldable、容器非 NULL、相同输入类型检查和空集合默认类型快照。CreateMap 保留交错 key/value children、keys/values 两个视图、奇数参数的结构化错误、分侧类型检查、惰性 MAP 类型和 stateful 描述复制。计算类型使用 DuckDB LIST/MAP；已绑定输入必须类型一致，隐式转换仍由原生类型绑定阶段插入。嵌套 NULL/metadata 通过 TypeAnnotations 合并；类型冲突不制造单 task 或另一套类型提升表。空集合的 useStringTypeWhenEmpty 为调用者捕获的显式参数，默认 false；会话配置消费仍未接通。
 
-Size 保留 INTEGER 返回类型和显式 legacySizeOfNull（默认 false）；普通 NULL 输入返回 NULL，legacy 返回 -1。ExpectsInputTypes 使用 NativeInputType.one_of 描述 Array/Map 输入族，覆盖 DuckDB LIST/固定 ARRAY/MAP；不接受普通标量。长度通过原生 cardinality，再以 DuckDB CAST 转成 INTEGER，legacy 用原生 COALESCE；子表达式只执行一次，长度溢出沿原生转换报错，未通过大于 INT32_MAX 的实物集合验证。
+Size 保留 INTEGER 返回类型，NULL 输入统一返回 NULL；旧legacySizeOfNull字段及-1路线已移除。ExpectsInputTypes 使用 NativeInputType.one_of 描述 Array/Map 输入族，覆盖 DuckDB LIST/固定 ARRAY/MAP；不接受普通标量。长度通过原生 cardinality，再以 DuckDB CAST 转成 INTEGER；子表达式只执行一次，长度溢出沿原生转换报错，未通过大于 INT32_MAX 的实物集合验证。
 
 [原生编译器](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)将数组降为 list_value、Map 的两侧降为原生 LIST 后调用 map()，空 VARCHAR 配置采用原生 CAST；没有 C++ 逐行构造、复制集合内容或额外物化。已核读固定 DuckDB 2.0.0 的 list_value.cpp、map.cpp 和 cardinality.cpp 的绑定、向量化执行及异常路径。Map 的键域与 NULL/重复键异常服从 DuckDB；不复刻 Spark MAP_KEY_DEDUP_POLICY、ArrayBasedMapBuilder 或 Spark 对 MAP/VARIANT 键域的独立限制。DuckDB map() 标为 fallible，因此 CreateMap 不发布 Spark NoThrow 标记，throwable 保守为 true；真实计算状态仍由 DuckDB executor 管理。Size 的 INTEGER 转换也保守为 throwable。上层规则不能仅凭集合长度已知就消除尚未证明安全的原生计算。
 
