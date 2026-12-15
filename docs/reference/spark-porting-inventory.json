@@ -527,7 +527,7 @@
       ],
       "contract_to_preserve": "LogicalQueryStage/QueryStageExec、物化统计、剩余 LP/PP 重优化和安装",
       "lemo_candidates": [
-        "include/lemo/master/planning.hpp",
+        "modules/query/adaptive/native/include/lemo/adaptive/native_planning.hpp",
         "modules/query/native_planning/src/adaptive.cpp",
         "include/lemo/master/adaptive_plan_state.hpp"
       ],

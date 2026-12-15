@@ -19,7 +19,7 @@ public:
                 old == "--managed-namespace" || old == "--native-optimizer-rule" || old == "--aqe-rule";
             if (!repeated && !seen_.insert(old).second)
                 throw std::invalid_argument("duplicate parameter (including deprecated alias): " + std::string(entry.name));
-            return old;
+            return entry.name;
         }
         return name;
     }

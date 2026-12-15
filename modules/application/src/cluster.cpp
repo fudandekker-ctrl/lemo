@@ -134,15 +134,15 @@ bool run_cluster_cli(int argc,char **argv) {
                 if (value == "true" || value == "1") value = "on";
                 else if (value == "false" || value == "0") value = "off";
             }
-            if(option=="--advertise-host")advertise=value;
+            if(option=="--master-advertise-host")advertise=value;
 
-            else if (option == "--auto-rewrite-enabled") {
+            else if (option == "--master-auto-rewrite-enabled") {
                 require(value == "on" || value == "off","--auto-rewrite-enabled requires on|off");
                 auto_rewrite.enabled = value == "on";
-            } else if (option == "--auto-rewrite-mode") {
+            } else if (option == "--master-auto-rewrite-mode") {
                 require(value == "independent" || value == "embedded", "automatic rewrite mode requires independent|embedded");
                 embedded_rewrite = value == "embedded";
-            } else if (option == "--auto-rewrite") {
+            } else if (option == "--master-auto-rewrite-target") {
                 const auto first = value.find(',');
                 const auto last = value.rfind(',');
                 require(auto_rewrite.source.empty() && first != value.npos && first > 0 && last + 1 < value.size(),
@@ -154,26 +154,26 @@ bool run_cluster_cli(int argc,char **argv) {
                 }
                 auto_rewrite.source = value.substr(0,first);
                 auto_rewrite.principal = value.substr(last+1);
-            } else if (option == "--auto-rewrite-resource-percent" || option == "--auto-rewrite-target-bytes" ||
-                       option == "--auto-rewrite-bytes-per-second") {
+            } else if (option == "--master-auto-rewrite-resource-percent" || option == "--master-auto-rewrite-target-bytes" ||
+                       option == "--master-auto-rewrite-bytes-per-second") {
                 uint64_t number = 0;
                 const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
                 require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size(), "invalid automatic rewrite budget");
-                if (option == "--auto-rewrite-resource-percent") {
+                if (option == "--master-auto-rewrite-resource-percent") {
                     require(number <= 100, "automatic rewrite percentage must be 0..100");
                     execution_options.automatic_rewrite_percent = static_cast<uint32_t>(number);
-                } else if (option == "--auto-rewrite-target-bytes") {
+                } else if (option == "--master-auto-rewrite-target-bytes") {
                     require(number >= 4 && number <= lemo::metadata_rewrite_byte_limit, "invalid automatic rewrite target size");
                     auto_rewrite.target_bytes = number;
                 } else {
                     require(number > 0 && number <= INT64_MAX, "invalid automatic rewrite bytes per second");
                     auto_rewrite.bytes_per_second = number;
                 }
-            } else if (option == "--auto-rewrite-interval-ms" || option == "--auto-rewrite-min-files") {
+            } else if (option == "--master-auto-rewrite-interval-ms" || option == "--master-auto-rewrite-min-files") {
                 int number = 0;
                 const auto parsed = std::from_chars(value.data(),value.data()+value.size(),number);
                 require(parsed.ec == std::errc{} && parsed.ptr == value.data()+value.size(),"invalid automatic rewrite limit");
-                if (option == "--auto-rewrite-interval-ms") {
+                if (option == "--master-auto-rewrite-interval-ms") {
                     require(number >= 1000 && number <= 3600000,"automatic rewrite interval must be 1000..3600000 ms");
                     auto_rewrite.interval_ms = number;
                 } else {
@@ -181,102 +181,102 @@ bool run_cluster_cli(int argc,char **argv) {
                     auto_rewrite.min_files = number;
                 }
             }
-            else if(option=="--exchange-reuse") {
+            else if(option=="--query-exchange-reuse-enabled") {
                 require(value=="on" || value=="off","--exchange-reuse requires on|off");
                 exchange_reuse=value=="on";
             }
-            else if(option=="--reuse-hash-partitioning") {
+            else if(option=="--query-hash-partition-reuse-enabled") {
                 require(value=="on" || value=="off","--reuse-hash-partitioning requires on|off");
                 reuse_hash_partitioning=value=="on";
             }
-            else if(option=="--state-aggregates") {
+            else if(option=="--query-state-aggregates-enabled") {
                 require(value=="on" || value=="off","--state-aggregates requires on|off");
                 state_aggregates=value=="on";
             }
-            else if(option=="--auto-broadcast") {
+            else if(option=="--query-auto-broadcast-enabled") {
                 require(value=="on" || value=="off","--auto-broadcast requires on|off");
                 auto_broadcast=value=="on";
             }
-            else if(option=="--auto-broadcast-threshold-bytes") {
+            else if(option=="--query-broadcast-threshold-bytes") {
                 size_t parsed=0;
                 auto_broadcast_threshold_bytes=std::stoll(value,&parsed);
                 require(parsed==value.size(),"--auto-broadcast-threshold-bytes requires an integer byte count");
             }
-            else if(option=="--non-equi-broadcast-max-rows") {
+            else if(option=="--query-non-equi-broadcast-max-rows") {
                 const auto end = value.data() + value.size();
                 const auto parsed = std::from_chars(value.data(), end, non_equi_broadcast_max_rows);
                 require(parsed.ec == std::errc{} && parsed.ptr == end,
                     "--non-equi-broadcast-max-rows requires a nonnegative integer");
             }
-            else if(option=="--native-optimizer-rule") {
+            else if(option=="--query-optimizer-rule") {
                 const auto equal=value.find('=');require(equal!=std::string::npos,"--native-optimizer-rule requires NAME=on|off");
                 const auto state=value.substr(equal+1);require(state=="on" || state=="off","--native-optimizer-rule requires NAME=on|off");
                 lemo::set_native_optimizer_rule(native_optimizer,value.substr(0,equal),state=="on");
             }
-            else if(option=="--join-strategy") {
+            else if(option=="--query-join-strategy") {
                 require(!strategy_set && (value=="auto" || value=="shuffle" || value=="broadcast-right"),"--join-strategy requires auto|shuffle|broadcast-right and may occur once");
                 strategy_set=true;strategy=value=="shuffle"?lemo::JoinStrategy::Shuffle:value=="broadcast-right"?lemo::JoinStrategy::BroadcastRight:lemo::JoinStrategy::Auto;
             }
-        else if (option == "--aqe-rule") {
+        else if (option == "--query-aqe-rule") {
             const auto equal = value.find('=');
             if (equal == std::string::npos || (value.substr(equal+1) != "on" && value.substr(equal+1) != "off"))
                 throw std::invalid_argument("--aqe-rule requires NAME=on|off");
             lemo::set_adaptive_rule(execution_options.aqe_rules, value.substr(0,equal), value.substr(equal+1)=="on");
         }
-            else if(option=="--aqe-non-equi-target-pairs") {
+            else if(option=="--query-aqe-non-equi-target-pairs") {
                 auto &target = execution_options.aqe_rules.non_equi_target_pairs;
                 const auto end = value.data() + value.size();
                 const auto parsed = std::from_chars(value.data(), end, target);
                 require(parsed.ec == std::errc{} && parsed.ptr == end && target,
                     "--aqe-non-equi-target-pairs requires a positive integer");
             }
-            else if(option=="--aqe"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
-            else if(option=="--catalog" || option=="--metadata") {
+            else if(option=="--query-aqe-enabled"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
+            else if(option=="--master-legacy-catalog-endpoint" || option=="--master-metadata-endpoint") {
                 require(!catalog_endpoint, "choose exactly one --catalog or --metadata endpoint");
-                catalog_endpoint=lemo::Endpoint::parse(value);iceberg_metadata=option=="--metadata";
+                catalog_endpoint=lemo::Endpoint::parse(value);iceberg_metadata=option=="--master-metadata-endpoint";
             }
-            else if(option=="--managed-iceberg-scan") {
+            else if(option=="--query-iceberg-scan-planner") {
                 require(value=="master" || value=="metadata","--managed-iceberg-scan requires master|metadata");
                 master_iceberg_scan=value=="master";
             }
-            else if(option=="--iceberg-partition-pruning") {
+            else if(option=="--query-iceberg-partition-pruning-enabled") {
                 require(value=="on" || value=="off","--iceberg-partition-pruning requires on|off");
                 iceberg_partition_pruning=value=="on";
             }
-            else if(option=="--iceberg-join-partition-pruning") {
+            else if(option=="--query-iceberg-join-partition-pruning-enabled") {
                 require(value=="on" || value=="off","--iceberg-join-partition-pruning requires on|off");
                 iceberg_join_partition_pruning=value=="on";
             }
-            else if(option=="--dpp-reuse-broadcast-only") {
+            else if(option=="--query-dpp-reuse-broadcast-only") {
                 require(value=="on" || value=="off","--query-dpp-reuse-broadcast-only requires on|off");
                 dpp_reuse_broadcast_only=value=="on";
             }
-            else if(option=="--extensions")extensions=fs::absolute(value);
-            else if(option=="--broadcast-metadata-reuse") {
+            else if(option=="--master-extension-directory")extensions=fs::absolute(value);
+            else if(option=="--task-broadcast-metadata-reuse-enabled") {
                 require(value=="on" || value=="off","broadcast metadata reuse must be on|off");execution_options.broadcast_metadata_reuse=value=="on";
             }
-            else if(option=="--task-definition-reuse") {
+            else if(option=="--task-definition-reuse-enabled") {
                 require(value=="on" || value=="off","task definition reuse must be on|off");execution_options.task_definition_reuse=value=="on";
             }
-            else if(option=="--task-result-metadata") {
+            else if(option=="--task-result-metadata-enabled") {
                 require(value=="on" || value=="off","task result metadata must be on|off");execution_options.task_result_metadata=value=="on";
             }
-            else if(option=="--result-retain-concurrency") {
+            else if(option=="--query-result-retain-concurrency") {
                 uint32_t count=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),count);
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && count>=1 && count<=4,
                     "result retain concurrency must be 1..4");execution_options.result_retention_concurrency=count;
             }
-            else if(option=="--task-timeout-ms" || option=="--admission-timeout-ms"){
+            else if(option=="--task-execution-timeout-ms" || option=="--task-admission-timeout-ms"){
                 int timeout=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),timeout);
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && timeout>=0 && timeout<=3600000,"Coordinator timeout must be 0..3600000 ms (0 disables the fixed bound)");
-                if(option=="--task-timeout-ms")execution_options.task_timeout_ms=timeout;else execution_options.admission_timeout_ms=timeout;
+                if(option=="--task-execution-timeout-ms")execution_options.task_timeout_ms=timeout;else execution_options.admission_timeout_ms=timeout;
             }
-            else if(option=="--member-lease-ms") {
+            else if(option=="--master-worker-lease-ms") {
                 const auto parsed=std::from_chars(value.data(),value.data()+value.size(),member_lease_ms);
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && member_lease_ms>=500 && member_lease_ms<=3600000,"member lease must be 500..3600000 ms");
             }
-            else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
-            else if(option=="--managed-namespace"){
+            else if(option=="--query-result-consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
+            else if(option=="--master-managed-namespace"){
                 const auto equal=value.find('=');
                 require(equal!=std::string::npos && equal>0,"expected PG_SCHEMA=CATALOG.NAMESPACE");
                 auto schema=value.substr(0,equal),target=value.substr(equal+1);
@@ -286,22 +286,22 @@ bool run_cluster_cli(int argc,char **argv) {
                 for(const auto &entry:managed_namespaces)require(entry.second!=target,"managed namespace already mapped");
                 require(managed_namespaces.emplace(schema,target).second,"duplicate PG schema mapping");
             }
-            else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
+            else if(option=="--master-frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else {
-                require(option=="--shared-table" || option=="--object-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option; use --shared-table for local files or --object-table for exact remote URIs");
+                require(option=="--master-shared-table" || option=="--master-object-table" || option=="--master-catalog-table" || option=="--master-internal-table","unknown Coordinator option; use --shared-table for local files or --object-table for exact remote URIs");
                 const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
                 const auto name=value.substr(0,equal),source=value.substr(equal+1);
                 require(name.rfind("managed:",0)!=0,"reserved managed source prefix");
-                if(option=="--shared-table"){
+                if(option=="--master-shared-table"){
                     require(!catalog_tables.count(name) && !object_tables.count(name),"duplicate source");
                     tables[name].files.push_back(fs::absolute(source));
                 }
-                else if(option=="--object-table") {
+                else if(option=="--master-object-table") {
                     require(!tables.count(name) && !catalog_tables.count(name),"duplicate source");
                     require(source.rfind("s3://",0)==0 || source.rfind("hdfs://",0)==0,"object table requires s3:// or hdfs:// URI");
                     object_tables[name].push_back(source);
                 }
-                else {require(!tables.count(name) && !object_tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--internal-table")internal_tables.insert(name);}
+                else {require(!tables.count(name) && !object_tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--master-internal-table")internal_tables.insert(name);}
             }
         }
         if(roles.empty())roles.insert("postgres");
@@ -545,8 +545,8 @@ bool run_cluster_cli(int argc,char **argv) {
         ParameterSpellings spellings("worker");
         for (int i=5;i<argc;i+=2) {
             const std::string option=spellings.parse(argv[i]),value=argv[i+1];
-            if (option=="--advertise-host") advertise=value;
-            else if (option=="--heartbeat-ms") {
+            if (option=="--worker-advertise-host") advertise=value;
+            else if (option=="--worker-heartbeat-interval-ms") {
                 const auto parsed=std::from_chars(value.data(),value.data()+value.size(),heartbeat_ms);
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && heartbeat_ms>=50 && heartbeat_ms<=60000,"heartbeat must be 50..60000 ms");
             } else throw std::invalid_argument("unknown Worker membership option");
@@ -648,9 +648,9 @@ bool run_cluster_cli(int argc,char **argv) {
         ParameterSpellings spellings("submit");
         for (int i=first_option;i<argc;i+=2) {
             const std::string key=spellings.parse(argv[i]),value=argv[i+1];
-            if(key=="--native-query" && bound_path.empty()) bound_path=value;
-            else if(key=="--principal" && principal.empty()) principal=value;
-            else if (key=="--partitions") {
+            if(key=="--query-native-plan-file" && bound_path.empty()) bound_path=value;
+            else if(key=="--query-principal" && principal.empty()) principal=value;
+            else if (key=="--query-partitions") {
                 const auto p=std::from_chars(value.data(),value.data()+value.size(),partitions);
                 require(p.ec==std::errc{} && p.ptr==value.data()+value.size() && partitions>0 && partitions<=10000,"invalid partitions");
             } else throw std::invalid_argument("unknown query option");

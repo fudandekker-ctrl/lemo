@@ -17,7 +17,7 @@ static int run_contract_scenario(int argc, char **argv) {
             for (const bool modern_first : {false, true}) {
                 ParameterSpellings parser("master");
                 const std::string modern = "--task-execution-timeout-ms", old = "--task-timeout-ms";
-                require(parser.parse(modern_first ? modern : old) == old, "parameter alias did not normalize");
+                require(parser.parse(modern_first ? modern : old) == modern, "parameter alias did not normalize");
                 bool rejected = false;
                 try { (void)parser.parse(modern_first ? old : modern); }
                 catch (const std::invalid_argument &error) {
@@ -26,8 +26,8 @@ static int run_contract_scenario(int argc, char **argv) {
                 require(rejected, "mixed aliases bypassed duplicate detection");
             }
         } else if (name == "repeatable") {
-            require(master.parse("--query-optimizer-rule") == "--native-optimizer-rule" &&
-                master.parse("--native-optimizer-rule") == "--native-optimizer-rule",
+            require(master.parse("--query-optimizer-rule") == "--query-optimizer-rule" &&
+                master.parse("--native-optimizer-rule") == "--query-optimizer-rule",
                 "repeatable rule aliases were rejected");
         } else if (name == "role-isolation") {
             ParameterSpellings worker("worker");
@@ -35,7 +35,7 @@ static int run_contract_scenario(int argc, char **argv) {
             require(worker.parse(master_option) == master_option &&
                 worker.parse(master_option) == master_option,
                 "another role's option entered this role's duplicate ledger");
-            require(master.parse(master_option) == "--task-timeout-ms",
+            require(master.parse(master_option) == "--task-execution-timeout-ms",
                 "other parser changed the master ledger");
         } else if (name == "unknown") {
             require(master.parse("--unknown-option") == "--unknown-option" &&
@@ -85,10 +85,10 @@ TEST(ParameterSpellingsTest, EveryDeclaredAliasNormalizesAndRetainsItsRepetition
     for (const auto &entry : lemo::cli_parameter_names) {
         SCOPED_TRACE(std::string(entry.role) + " " + entry.name);
         ParameterSpellings parser(entry.role);
-        EXPECT_EQ(parser.parse(entry.name), entry.old_name);
+        EXPECT_EQ(parser.parse(entry.name), entry.name);
         if (repeatable.count(entry.old_name)) {
-            EXPECT_EQ(parser.parse(entry.old_name), entry.old_name);
-            EXPECT_EQ(parser.parse(entry.name), entry.old_name);
+            EXPECT_EQ(parser.parse(entry.old_name), entry.name);
+            EXPECT_EQ(parser.parse(entry.name), entry.name);
         } else {
             EXPECT_THROW(parser.parse(entry.old_name), std::invalid_argument);
             EXPECT_THROW(parser.parse(entry.name), std::invalid_argument);
@@ -97,10 +97,10 @@ TEST(ParameterSpellingsTest, EveryDeclaredAliasNormalizesAndRetainsItsRepetition
 }
 TEST(ParameterSpellingsTest, RejectionDoesNotConsumeAnotherOptionOrAnotherParser) {
     lemo::application_detail::ParameterSpellings first("master"), second("master");
-    EXPECT_EQ(first.parse("--master-advertise-host"), "--advertise-host");
+    EXPECT_EQ(first.parse("--master-advertise-host"), "--master-advertise-host");
     EXPECT_THROW(first.parse("--advertise-host"), std::invalid_argument);
-    EXPECT_EQ(first.parse("--master-metadata-endpoint"), "--metadata");
-    EXPECT_EQ(second.parse("--advertise-host"), "--advertise-host");
+    EXPECT_EQ(first.parse("--master-metadata-endpoint"), "--master-metadata-endpoint");
+    EXPECT_EQ(second.parse("--advertise-host"), "--master-advertise-host");
     EXPECT_EQ(first.parse(""), ""); EXPECT_EQ(first.parse(""), "");
 }
 int main(int argc, char **argv) {

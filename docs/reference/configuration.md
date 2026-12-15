@@ -78,7 +78,7 @@
 
 以下各表是“旧入口 → 规范语义名”对照。CLI 使用语义名的连字符形式，环境使用 LEMO_ 加大写语义名，PG 使用 lemo. 加语义名；仅在原本提供的入口公开。
 
-- CLI：参数的旧作用域拼写保留为别名；角色命令只接受正式名称；标量重复（包括新旧同用）拒绝，重复型来源、角色和逐规则选项仍按原集合规则处理。
+- CLI：参数的旧作用域拼写保留为别名；C++ 角色参数解析统一返回规范名称，由 master、worker 和 submit 的消费者直接处理；角色命令只接受正式名称；标量重复（包括新旧同用）拒绝，重复型来源、角色和逐规则选项仍按原集合规则处理。
 - 环境：规范后缀和旧作用域后缀均仅使用 LEMO_；布尔归一后冲突时拒绝，其余值保持原字符串比较。不能依赖环境遍历顺序选值；旧 presence 的 0/空字符串仍表示开启，规范 false 表示关闭。
 - PG：仅注册规范名称，每个参数保留单一 PostgreSQL GUC 事务栈，支持 SHOW、SET、SET LOCAL、RESET、事务/子事务回滚和 Portal 快照。旧作用域名称不作为别名；加载时发现旧配置则报错并给出新名，加载后 SET 旧名被保留前缀校验拒绝。旧部署须先停 frontend，将 postgresql.conf、postgresql.auto.conf、ALTER ROLE/DATABASE 设置及客户端 SET 中的旧名按表替换，再重启；不要只更新模块而保留旧 PG 配置。
 - 实例 JSON：部署器生成规范字段，启动器接受新旧字段并拒绝同项重复；角色校验和在线资源恢复保持原行为。*.startup.json 仍输出已有内部字段形状供诊断读取，resources.state 不改写。
@@ -145,7 +145,7 @@ top-n  in-clause  grouping-sets  runtime-filter
 distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group-limit
 ```
 
-`--aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`；注册见 [adaptive_options.hpp](../../modules/query/runtime/master/include/lemo/master/adaptive_options.hpp)。
+`--aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`；注册见 [adaptive_options.hpp](../../modules/query/compilation/include/lemo/compilation/adaptive_options.hpp)。
 
 ## Master 任务与结果
 
