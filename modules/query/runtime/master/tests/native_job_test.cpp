@@ -1,3 +1,5 @@
+#include "../src/query/adaptive_installation.hpp"
+#include <tuple>
 #include "gtest_runner.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
@@ -579,9 +581,10 @@ private:
     std::shared_ptr<InstallationGate> gate_;
     bool reading_;
 };
-void source_graph_installation_inflight() {
-    for (const bool after_job : {false, true}) for (const bool reading : {false, true})
-        for (const bool cancelled : {false, true}) {
+enum class InstallationFailurePoint { Outputs, NativeJob, Dag, CurrentPlan };
+void source_graph_installation_inflight(InstallationFailurePoint point, bool reading, bool cancelled) {
+    const bool after_job = point != InstallationFailurePoint::Outputs;
+    {
         Fixture f;
         f.select(0, 2); f.select(0, 5); f.outputs->commit(0, 1);
         WorkerInventory inventory;
@@ -664,12 +667,22 @@ void source_graph_installation_inflight() {
             "fixture did not hold the intended in-flight work and reservation");
         const auto original = cancelled ? std::make_exception_ptr(Cancelled()) :
             std::make_exception_ptr(std::runtime_error("failure after actual graph installation step"));
+        auto current_plan = f.snapshot;
         hooks.prepare = [&](uint32_t stage) {
             check(stage == 1, "installation did not target the ready unstarted consumer");
             state.commit_revision(std::move(*candidate), [&](const auto &installation) {
-                dag.replace_unstarted_graph(installation.proof(), {1}, [&] {
+                detail::install_adaptive_objects([&] {
                     f.outputs->replace_unstarted_graph(installation.proof(), {1});
-                    if (after_job) f.owner->install_plan(std::move(token));
+                    if (point == InstallationFailurePoint::Outputs) std::rethrow_exception(original);
+                }, [&] {
+                    f.owner->install_plan(std::move(token));
+                    if (point == InstallationFailurePoint::NativeJob) std::rethrow_exception(original);
+                }, [&](const auto &install_outputs) {
+                    dag.replace_unstarted_graph(installation.proof(), {1}, install_outputs);
+                    if (point == InstallationFailurePoint::Dag) std::rethrow_exception(original);
+                }, [&] {
+                    current_plan = snapshot;
+                    // Model a later caller failure before AQE publishes its receipt.
                     std::rethrow_exception(original);
                 });
             }, lookup);
@@ -679,6 +692,8 @@ void source_graph_installation_inflight() {
         check(state.validated_plan().snapshot() == f.snapshot && f.outputs->missing(1).size() == 1 &&
             f.outputs->find(0, 2) == prefix && lookup(0) == materialization,
             "failed installation published a receipt, reverted its output step or changed selected prefix facts");
+        check(current_plan == (point == InstallationFailurePoint::CurrentPlan ? snapshot : f.snapshot),
+            "installation crossed the current-plan adoption boundary out of order");
         auto retry = state.prepare_source_revision(proposal, lookup, [](const auto &) { return true; });
         check(bool(retry), "failed installation advanced adaptive state");
         bool installed = false;
@@ -898,9 +913,25 @@ TEST(NativeJob, SourceGraphInstallation) {
     source_graph_installation();
 }
 
-TEST(NativeJob, SourceGraphInstallationInflight) {
-    source_graph_installation_inflight();
+class NativeJobInstallationFailure : public ::testing::TestWithParam<
+    std::tuple<InstallationFailurePoint, bool, bool>> {};
+
+TEST_P(NativeJobInstallationFailure, FencesAndDrainsInflightWork) {
+    const auto [point, reading, cancelled] = GetParam();
+    source_graph_installation_inflight(point, reading, cancelled);
 }
+
+INSTANTIATE_TEST_SUITE_P(InstallationSteps, NativeJobInstallationFailure,
+    ::testing::Combine(::testing::Values(InstallationFailurePoint::Outputs,
+        InstallationFailurePoint::NativeJob, InstallationFailurePoint::Dag, InstallationFailurePoint::CurrentPlan),
+        ::testing::Bool(), ::testing::Bool()),
+    [](const auto &info) {
+        const auto [point, reading, cancelled] = info.param;
+        const std::string step = point == InstallationFailurePoint::Outputs ? "AfterOutputs" :
+            point == InstallationFailurePoint::NativeJob ? "AfterNativeJob" :
+            point == InstallationFailurePoint::Dag ? "AfterDag" : "AfterCurrentPlan";
+        return step + (reading ? "ResultCallback" : "Submission") + (cancelled ? "Cancelled" : "Failed");
+    });
 
 TEST(NativeJob, ZeroResultJob) {
     zero_result_job();

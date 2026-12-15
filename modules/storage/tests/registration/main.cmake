@@ -359,6 +359,7 @@ macro(lemo_register_storage_tests_part_087)
       seal_write_interruption commit_write_interruption historical_snapshot_after_self_append read_write_transaction_rejection
       repeat_portal_execute parallel_publication_restart hdfs_direct_io hdfs_upload_cancel
       hdfs_metadata_footer_reads hdfs_unknown_data_close hdfs_metadata_output_close hdfs_metadata_publish_lost
+      read_range_preparation_holds read_range_end_response_loss read_range_preparation_cancel read_range_version_mismatch read_range_close_journal_restart
       read_execution_abort read_begin_response_loss read_end_response_loss read_close_journal_restart
       snapshot_expiration_gc table_drop_and_recreate read_restart_gc schema_mapping
       manifest_rewrite_concurrent_publication manifest_rewrite_planning_comparison manifest_rewrite_crash_before_publication manifest_rewrite_crash_after_publication

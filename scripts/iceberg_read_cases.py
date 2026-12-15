@@ -301,10 +301,133 @@ def check_basic_read_case(case, *, query, failed, location, first, faults):
         raise ValueError(f'Unknown basic Iceberg read case: {case}')
 
 
-def check_read_fault_case(case, *, client, query, reads_drained, store, faults, expected):
+def check_read_fault_case(case, *, client, query, reads_drained, store, faults, expected, master_log=None, workers=()):
     """Original terminal read failure assertions; unknown cleanup retires the host."""
     import sqlite3
-    if case == 'read_execution_abort':
+    if case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch'):
+        # Request a distributed full sort without the TopN shortcut. Require
+        # an actual preparation event as well as independent TM acquisitions;
+        # sorted rows alone cannot establish the preparation path.
+        reads_drained()
+        def transactions():
+            with sqlite3.connect(store / 'catalog.db') as db:
+                return {row[0]: row[1:] for row in db.execute(
+                    "SELECT t.transaction_id,t.state,i.table_id,i.metadata "
+                    "FROM ice_read_transactions t JOIN ice_read_identity i "
+                    "ON i.catalog=t.catalog AND i.transaction_id=t.transaction_id "
+                    "WHERE t.ns='default' AND t.name='orders'")}
+        import json
+        import time
+        assert master_log is not None, 'Range evidence requires the real QueryService log'
+        def event_ids(event, path=master_log):
+            identities = set()
+            if not path.exists():
+                return identities
+            for line in path.read_text().splitlines():
+                try:
+                    record = json.loads(line[line.index('{'):])
+                except (ValueError, json.JSONDecodeError):
+                    continue
+                if record.get('event') == event:
+                    identities.add(record['query_id'])
+            return identities
+        def preparation_ids():
+            return event_ids('planning_job_started')
+        before_jobs = preparation_ids()
+        before = transactions()
+        previous_partitions = int(query('SHOW lemo.query_partitions')[0][0])
+        sql = 'SELECT user_id FROM business.orders ORDER BY user_id NULLS FIRST'
+        cancelled = case == 'read_range_preparation_cancel'
+        mismatched = case == 'read_range_version_mismatch'
+        stopped = []
+        query_pending = False
+        try:
+            query('SET lemo.query_partitions=3')
+            if mismatched:
+                faults['range_exact_acquisitions'] = set()
+                faults['range_read_version_mismatch'] = True
+            if case == 'read_range_end_response_loss':
+                faults['drop_read_end'] = True
+            if cancelled:
+                import os
+                import signal
+                from test_pg_custom_scan import packet
+                assert workers, 'cancellation requires real Worker processes'
+                try:
+                    for worker in workers:
+                        assert worker.poll() is None, worker.returncode
+                        os.kill(worker.pid, signal.SIGSTOP)
+                        stopped.append(worker)
+                    query_pending = True
+                    client.socket.sendall(packet(b'Q', sql.encode() + b'\0'))
+                    deadline = time.monotonic() + 10
+                    while not preparation_ids() - before_jobs:
+                        assert time.monotonic() < deadline, 'cancellation did not reach preparation execution'
+                        time.sleep(.02)
+                    scheduling_log = master_log.parent / 'master/logs/scheduling.log'
+                    while not (event_ids('dispatch', scheduling_log) & (preparation_ids() - before_jobs)):
+                        assert time.monotonic() < deadline, 'preparation did not reach actual dispatch'
+                        time.sleep(.02)
+                    acquired_inflight = {identity: value for identity, value in transactions().items()
+                                         if identity not in before}
+                    assert sum(value[0] == 'active' for value in acquired_inflight.values()) >= 2, acquired_inflight
+                    client.cancel()
+                    deadline = time.monotonic() + 10
+                    while not (event_ids('query_cancel_requested') & (preparation_ids() - before_jobs)):
+                        assert time.monotonic() < deadline, 'Master did not accept cancellation of the preparation Job'
+                        time.sleep(.02)
+                    held_after_cancel = {identity: value for identity, value in transactions().items()
+                                         if identity not in before}
+                    assert sum(value[0] == 'active' for value in held_after_cancel.values()) >= 2, (
+                        'cancellation released a read before the stopped Worker confirmed exit', held_after_cancel)
+                finally:
+                    for worker in stopped:
+                        if worker.poll() is None:
+                            os.kill(worker.pid, signal.SIGCONT)
+                rows, errors, _, _ = client.read_until(b'Z')
+                query_pending = False
+                assert not rows and errors and errors[0]['C'] == '57014', (rows, errors)
+            elif mismatched:
+                rows, errors, _, _ = client.query(sql)
+                assert not rows and errors and not faults['range_read_version_mismatch'], (rows, errors)
+                assert errors[0]['C'] == 'XX000' and 'preparation read differs' in errors[0]['M'], errors
+                assert not preparation_ids() - before_jobs, 'mismatched preparation dispatched a Job'
+            else:
+                rows = query(sql)
+        finally:
+            faults.pop('range_read_version_mismatch', None)
+            faults.pop('range_exact_acquisitions', None)
+            if query_pending:
+                # A timeout before ReadyForQuery retires this session. Never
+                # issue a SET on a connection that still owns an active query.
+                try:
+                    client.cancel()
+                except Exception:
+                    pass
+                client.socket.close()
+            else:
+                query(f'SET lemo.query_partitions={previous_partitions}')
+        keys = [key for (key, _), count in expected.items() for _ in range(count)]
+        keys.sort(key=lambda key: (key is not None, key if key is not None else 0))
+        if not cancelled and not mismatched:
+            assert rows == [[None if key is None else str(key)] for key in keys], rows
+        reads_drained()
+        deadline = time.monotonic() + 10
+        while not mismatched and not preparation_ids() - before_jobs:
+            assert time.monotonic() < deadline, 'ordered read did not execute a real preparation Job'
+            time.sleep(.02)
+        acquired = {identity: value for identity, value in transactions().items() if identity not in before}
+        assert len(acquired) >= 2, ('Range preparation and main read need independent acquisitions', acquired)
+        if cancelled or mismatched:
+            assert any(value[0] == 'aborted' for value in acquired.values()), acquired
+            assert query('SELECT 1') == [['1']], 'cancelled session was not reusable'
+        else:
+            assert all(value[0] == 'committed' for value in acquired.values()), acquired
+        if case == 'read_range_end_response_loss':
+            assert not faults['drop_read_end'], 'read end response loss was not reached'
+        assert len({value[1:] for value in acquired.values()}) == 1, (
+            'preparation and main read must consume the same fixed table and metadata', acquired)
+    elif case == 'read_execution_abort':
         reads_drained()
         with sqlite3.connect(store / 'catalog.db') as db:
             aborted_before = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='aborted'").fetchone()[0]

@@ -88,6 +88,8 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 上述场景分别跨越准备、读取管理器与服务边界；Range 的读取持有场景采用受控 `PlanningJobExecutor`，QueryService 的读取获取场景采用受控编译回调，元信息 peer 也不是真实 TM。它们不能证明同一 SQL 经生产 `ScopedQueryCompiler`、真实 Range 准备 Job、QueryService 和真实 metadata 服务的完整组合已验收。`native_range_rdd_execution` 当前被 [Range RDD owner](../reference/rdd-core.md#native-range-rdd) 记录的规划运行失败阻断，尚未到达上述读取持有断言，恢复入口后仍需补验。**剩余组合证据缺口（L2，待专项处理）**：主 owner 为本节，接收人待分配；下一步需贯通上述生产组合，核对取消、固定版本、退出确认及恢复交接，不以各入口分别通过替代端到端验收。重新进入 L1 的条件是具备该组合场景及正式入口。
 
+`pg_hdfs_iceberg_real` 新增具名 `read_range_preparation_holds`：沿真实 PG、QueryService、编译器、Worker 及 metadata 服务以三分区请求执行无 LIMIT 的全局排序，比较独立预期的完整有序结果，并要求实际 `planning_job_started` 事件及至少两个新读取身份；TM 中这些身份须固定同一表/metadata，正常结束后均为 committed，读取日志及活跃持有排空。该断言不以排序结果或获取次数单独证明准备 Job 已执行；事件本身为通用准备事件，尚无 Range 类型的独立事件身份核验。**仅接入源码，按用户要求未编译、未运行**；仍未关闭生产组合验收，新增源码场景 `read_range_preparation_cancel` 在真实准备事件与活跃持有后取消，并恢复 Worker、核对 aborted 终态和会话可复用；`read_range_end_response_loss` 丢失实际收尾回复后核对原身份终态；`read_range_version_mismatch` 在 metadata 代理篡改独立精确版本获取回复，要求拒绝及释放；`read_range_close_journal_restart` 沿原持久收尾夹具执行排序、重启并保留原终态意图。均未编译、未运行；后者仍模拟关闭确认尚未落盘，不是任意指令级崩溃覆盖。实际 Range 路径、未确认退出期间持有及无错误派发的组合证据仍待核实。
+
 验证分层：`iceberg_store` / `metadata_runtime` 覆盖取消围栏、迟到 Begin、终态重放及保护隔离；`cluster_registry` 覆盖 draining、身份不匹配和无成员记录时不确认；resident 专项覆盖正常查询收尾、获取/结束响应丢失，以及保留真实 query/Worker 身份、模拟关闭确认尚未落盘的 Master 重启恢复。该重启场景不等于所有指令级崩溃窗口均已实测；运行证据以 runner 报告为准。
 
 真实 HDFS 的 `pg_hdfs_iceberg_real` 另加入重启与 GC 的组合场景。PG 发起读取，夹具在旧数据文件实际 OPEN 时暂停 Worker，重启 Master 后通过真实 TM 覆盖数据并发布旧快照过期。处理过回收清单且 Worker 未确认退出时，原读取事务仍活跃，旧数据仍在。恢复原 Worker 后，场景要求原事务转为 aborted 并解除持有，同一次过期任务删除旧文件并保留新文件。故障限制在夹具中，未改写读取日志。该场景使用原 Worker 的关闭证明，主机重启及跨启动序列的证明仍属独立边界。实际运行证据见 runner 报告。

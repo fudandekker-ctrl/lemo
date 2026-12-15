@@ -1,3 +1,4 @@
+#include "adaptive_installation.hpp"
 #include "disk_cache_fill.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/common/environment.hpp"
@@ -876,25 +877,28 @@ struct NetworkCoordinator::Impl {
                         check_cancelled();
                         if (abort) throw AbortBeforeGraphWrite{};
                     }
-                    const auto install_outputs = [&] {
+                    detail::install_adaptive_objects([&] {
                         if (installation.proof().graph_replacement()) {
                             outputs->replace_unstarted_graph(installation.proof(), decision.revised_stages);
                         } else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
+                    }, [&] {
                         if (job_installation) native_job->install_plan(std::move(*job_installation));
-                    };
-                    if (installation.proof().graph_replacement()) {
-                        dag.replace_unstarted_graph(installation.proof(), decision.revised_stages, install_outputs);
-                        checked_stages.clear();
-                        for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
-                            if(std::find(decision.retired_stages.begin(),decision.retired_stages.end(),it->first.first)!=decision.retired_stages.end())
-                                it=candidate_bases.erase(it);
-                            else ++it;
-                        }
-                    } else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
-                    for (auto stage : decision.revised_stages) checked_stages.erase(stage);
-                    for (auto stage : decision.retired_stages) checked_stages.erase(stage);
-                    active_plan.swap(next_plan);
-                    task_bases.swap(candidate_bases);
+                    }, [&](const auto &install_outputs) {
+                        if (installation.proof().graph_replacement()) {
+                            dag.replace_unstarted_graph(installation.proof(), decision.revised_stages, install_outputs);
+                            checked_stages.clear();
+                            for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
+                                if(std::find(decision.retired_stages.begin(),decision.retired_stages.end(),it->first.first)!=decision.retired_stages.end())
+                                    it=candidate_bases.erase(it);
+                                else ++it;
+                            }
+                        } else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
+                    }, [&] {
+                        for (auto stage : decision.revised_stages) checked_stages.erase(stage);
+                        for (auto stage : decision.retired_stages) checked_stages.erase(stage);
+                        active_plan.swap(next_plan);
+                        task_bases.swap(candidate_bases);
+                    });
                 }, current_sources);
             } catch (const AbortBeforeGraphWrite &) {
                 return false;

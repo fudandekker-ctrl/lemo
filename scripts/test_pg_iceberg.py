@@ -195,6 +195,11 @@ READ_WRITE_CASES = (
     'hdfs_metadata_publish_exists',
     'hdfs_metadata_publish_lost',
     'hdfs_immutable_metadata_validation',
+    'read_range_preparation_holds',
+    'read_range_end_response_loss',
+    'read_range_preparation_cancel',
+    'read_range_version_mismatch',
+    'read_range_close_journal_restart',
     'read_execution_abort',
     'read_begin_response_loss',
     'read_end_response_loss',
@@ -553,6 +558,10 @@ def main():
         return Counter((r['user_id'], r['amount']) for r in
                        StaticTable.from_metadata(location()).scan().to_arrow().to_pylist())
 
+    def current_master_log():
+        return Path(next(log.name for log in reversed(logs)
+                         if Path(log.name).name.startswith('coordinator-')))
+
     def query(sql):
         rows, errors, _, _ = client.query(sql)
         assert not errors, (sql, errors)
@@ -719,9 +728,9 @@ def main():
                 def table(name):
                     return catalog_rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
                 check_create_rejections(case, query, peer, failed, table, catalog_rows, prepared=True)
-            elif shared_family == 'basic:seeded' and case in ('read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
+            elif shared_family == 'basic:seeded' and case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch', 'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss'):
                 check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
-                                      store=store, faults=faults, expected=bag)
+                                      store=store, faults=faults, expected=bag, master_log=current_master_log(), workers=workers)
             elif shared_family == 'join':
                 join_partition_cases(root, join_log, query, reads_drained,
                     join_heads['events'], enabled=join_enabled, case=case)
@@ -974,6 +983,18 @@ def main():
             if is_ddl and faults['ddl_after']:
                 action = faults['ddl_after']; faults['ddl_after'] = None; action()
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'DDL response lost after metadata publication')
+            if (request.service == 'Metadata' and request.method == 'BeginReadTransaction'
+                    and request.message.snapshot_only and request.message.table.name == 'orders'
+                    and faults.get('range_read_version_mismatch')):
+                seen = faults.setdefault('range_exact_acquisitions', set())
+                seen.add(request.message.transaction_id)
+                # Main execution fixes its input first (latest or exact). The
+                # independent preparation then requests that exact revision.
+                if len(seen) >= 2 and request.message.revision > 0:
+                    faults['range_read_version_mismatch'] = False
+                    reply.revision += 1
+                # Corrupt only the reply to an exact-version acquisition. The
+                # real TM has already persisted the original identity for cleanup.
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and faults['drop_read_begin']:
                 faults['drop_read_begin'] = False
                 context.abort(grpc.StatusCode.UNAVAILABLE, 'lost successful read acquisition response')
@@ -3165,6 +3186,12 @@ def main():
             if read_write_case is not None:
                 return
 
+        if read_write_case in ('read_range_preparation_holds', 'read_range_end_response_loss', 'read_range_preparation_cancel', 'read_range_version_mismatch'):
+            from iceberg_read_cases import check_read_fault_case
+            check_read_fault_case(read_write_case, client=client, query=query, reads_drained=reads_drained,
+                                  store=store, faults=faults, expected=expected, master_log=current_master_log(), workers=workers)
+            return
+
         if read_write_case in (None, 'read_execution_abort'):
             from iceberg_read_cases import check_read_fault_case
             check_read_fault_case('read_execution_abort', client=client, query=query, reads_drained=reads_drained,
@@ -3187,15 +3214,27 @@ def main():
             if read_write_case is not None:
                 return
 
-        if read_write_case in (None, 'read_close_journal_restart'):
+        if read_write_case in (None, 'read_close_journal_restart', 'read_range_close_journal_restart'):
             faults['block_read_end'] = True
-            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+            if read_write_case == 'read_range_close_journal_restart':
+                query('SET lemo.query_partitions=3')
+                keys = [key for (key, _), count in expected.items() for _ in range(count)]
+                keys.sort(key=lambda key: (key is not None, key if key is not None else 0))
+                assert query('SELECT user_id FROM business.orders ORDER BY user_id NULLS FIRST') == [
+                    [None if key is None else str(key)] for key in keys]
+            else:
+                assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
             deadline = time.monotonic() + 10
             while not faults['read_end_blocked']:
                 assert time.monotonic() < deadline, 'read end never reached fault gate'
                 time.sleep(.02)
             pending_reads = list((root / 'master/metadata-reads').glob('*.read'))
             assert pending_reads, 'unknown read end lost recovery journal'
+            if read_write_case == 'read_range_close_journal_restart':
+                assert len(pending_reads) >= 2, 'main and preparation scopes must survive unknown cleanup'
+                with sqlite3.connect(store / 'catalog.db') as db:
+                    active = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='active'").fetchone()[0]
+                assert active >= 2, 'unknown cleanup released the main or preparation read before recovery'
             master.terminate()
             master.wait(timeout=10)
             # Model a crash just before persisting a Worker-close acknowledgement.
