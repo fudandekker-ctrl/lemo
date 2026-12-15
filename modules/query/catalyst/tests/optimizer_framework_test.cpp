@@ -1185,6 +1185,93 @@ void empty_relation_service_ownership(lemo::execution::PlanningHeapHost &heap) {
     check(connection_lifetime.expired(),"final rule root releases the Cast callback and its native capture");
 }
 
+void project_consumer_behavior(const PlanningBorrow<const Rule<LogicalPlan>> &rule, const std::string &name) {
+    auto a=make<AttributeReference>("a",duckdb::LogicalType::INTEGER,false);
+    auto b=make<AttributeReference>("b",duckdb::LogicalType::INTEGER,false);
+    auto input=make<LocalRelation>(LogicalPlan::Attributes{a,b});
+    if(name=="CollapseProject") {
+        auto lower=make<Project>(Project::ProjectList{make<Alias>(make<IsNull>(a),"v")},input);
+        auto v=lower->output()[0];
+        auto upper=make<Project>(Project::ProjectList{make<Alias>(v,"x"),make<Alias>(v,"y")},lower);
+        auto control_input=make<LocalRelation>(LogicalPlan::Attributes{a,b});
+        auto control_lower=make<Project>(Project::ProjectList{make<Alias>(make<IsNull>(a),"v")},control_input);
+        auto control_v=control_lower->output()[0];
+        auto control_upper=make<Project>(Project::ProjectList{
+            make<Alias>(control_v,"x"),make<Alias>(control_v,"y")},control_lower);
+        auto conservative=cast<const Project>(make<CollapseProject>()->apply(control_upper));
+        check(conservative && conservative->child()==control_lower,
+            "default inline policy retains the repeated noncheap producer as a counterexample");
+        auto result=cast<const Project>(rule->apply(upper));
+        check(result && result->child()==input && result->output().size()==2 &&
+            result->output()[0]->expr_id()==upper->output()[0]->expr_id() &&
+            result->output()[1]->expr_id()==upper->output()[1]->expr_id(),
+            "actual CollapseProject preserves nondefault always_inline and output identities");
+    } else if(name=="CombineUnions") {
+        auto lower=make<Project>(Project::ProjectList{make<Alias>(a,"v")},input);
+        auto upper=make<Project>(Project::ProjectList{make<Alias>(lower->output()[0],"x")},lower);
+        auto other=make<LocalRelation>(LogicalPlan::Attributes{make<AttributeReference>("other",duckdb::LogicalType::INTEGER,false)});
+        auto result=cast<const Union>(rule->apply(make<Union>(upper,other)));
+        auto collapsed=result ? cast<const Project>(result->children()[0]) : PlanningBorrow<const Project>{};
+        check(result && result->children().size()==2 && collapsed && collapsed->child()==input &&
+            collapsed->output()[0]->expr_id()==upper->output()[0]->expr_id(),
+            "actual CombineUnions uses its retained collapse helper and preserves branch identity");
+    } else {
+        auto definition=make<CTERelationDef>(input);
+        auto reference=make<CTERelationRef>(definition->id(),true,definition->output(),false);
+        auto body=make<Project>(Project::ProjectList{reference->output()[0]},reference);
+        auto result=cast<const WithCTE>(rule->apply(make<WithCTE>(body,WithCTE::Definitions{definition})));
+        check(result && result->cte_defs().size()==1 && result->cte_defs()[0]->output().size()==1 &&
+            result->cte_defs()[0]->output()[0]->expr_id()==a->expr_id(),
+            "actual CTE consumer prunes the unused producer column with its retained operation helper");
+    }
+}
+void project_consumer_ownership(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    const std::vector<std::string> names{"CollapseProject","CombineUnions","PushdownPredicatesAndPruneColumnsForCTEDef"};
+    for(const auto &name:names) {
+        std::weak_ptr<duckdb::Connection> connection_lifetime;
+        auto rule_root=heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf=lemo::sql::internal::SQLConf;
+            Conf::ExistingScope conf_scope(std::make_shared<Conf>());
+            auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            connection_lifetime=connection.get();
+            using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator=ConstantEvaluator::make(access,Captures(qualify_native(connection)),
+                [](PlanningOwnerAccess &,const Captures &captures,const Expression::Ptr &expression) {
+                    return ConstantEvaluation::evaluated(lemo::CatalystExpressionCompiler(
+                        *std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_constant(expression));
+                });
+            args.eliminate_outer_join.evaluate=args.constant_evaluator;
+            args.scalar_subqueries.evaluator=args.constant_evaluator;
+            args.window_functions=lemo::make_native_window_functions_backend(access,connection);
+            args.collapse_project.constant_evaluator=args.constant_evaluator;
+            args.collapse_project.always_inline=true;
+            OptimizerSettings settings;
+            settings.services=make<OptimizerServices>(std::move(args));
+            auto probe=make<BatchProbe>(std::move(settings));
+            const auto rules=probe->operator_optimization_rule_set();
+            const auto full_name="org.apache.spark.sql.catalyst.optimizer."+name;
+            const auto found=std::find_if(rules.begin(),rules.end(),[&](const auto &rule){return rule->rule_name()==full_name;});
+            check(found!=rules.end(),"actual Operator assembly publishes the selected Project consumer");
+            const auto selected=*found;
+            const auto conf=lemo::sql::internal::SQLConf::get();
+            conf->set_conf_string("spark.sql.optimizer.excludedRules",full_name);
+            const auto excluded=probe->operator_optimization_rule_set();
+            conf->unset_conf("spark.sql.optimizer.excludedRules");
+            check(excluded.size()+1==rules.size() && std::none_of(excluded.begin(),excluded.end(),
+                [&](const auto &rule){return rule->rule_name()==full_name;}),
+                "each optional Project consumer still honors construction-time exclusion");
+            return selected;
+        });
+        heap.collect();
+        check(!connection_lifetime.expired(),"selected Project consumer alone retains its callback graph after optimizer collection");
+        heap.invoke([&](PlanningOwnerAccess &access){project_consumer_behavior(access.borrow(rule_root),name);});
+        rule_root={};heap.collect();
+        check(connection_lifetime.expired(),"last selected Project consumer root releases its callback connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1210,7 +1297,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 14) {
+        if (scenario == 15) {
+            project_consumer_ownership(heap);
+        } else if (scenario == 14) {
             empty_relation_service_ownership(heap);
         } else if (scenario == 13) {
             local_relation_service_ownership(heap);
@@ -1340,6 +1429,13 @@ TEST(CatalystOptimizerFramework, LocalRelationServiceOwnershipAcrossCollection) 
 
 TEST(CatalystOptimizerFramework, EmptyRelationServiceOwnershipAcrossCollection) {
     const int status = run_contract(14);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, ProjectConsumersOwnershipAcrossCollection) {
+    const int status = run_contract(15);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

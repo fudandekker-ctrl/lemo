@@ -273,6 +273,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S24>::read(access, fields_.get<24>());
     }
+    CollapseProjectOptions collapse_project() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S20>::read(access, fields_.get<20>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),
