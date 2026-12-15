@@ -182,7 +182,8 @@ void filter_zero_tuple_condition(Fixture &f, int mode) {
     else if (mode == 3) condition = lemo::CatalystExpressionCompiler(*f.connection, AttributeSeq({})).bind_cast(
         make<Cast>(make<Literal>(duckdb::Value("not_a_boolean")), duckdb::LogicalType::BOOLEAN, CastMode::Native));
     else if (mode == 4) condition = make<IsNull>(make<Rand>(make<Literal>(duckdb::Value::BIGINT(7))));
-    else condition = lit(1);
+    else if (mode == 5) condition = lit(1);
+    else condition = make<Literal>(mode == 8 ? duckdb::Value(duckdb::LogicalType::BOOLEAN) : duckdb::Value::BOOLEAN(mode == 6));
     auto having = make<Filter>(condition, aggregate);
     Plan prepared;
     if (mode == 5) {
@@ -211,14 +212,14 @@ void filter_zero_tuple_condition(Fixture &f, int mode) {
         no_scalar(result);
         check(result->output()[0]->expr_id() == prepared->output()[0]->expr_id(), "Filter handling retains public output identity");
         auto field = as<Project>(result->child())->project_list().back();
-        if (mode == 1 || mode == 2) {
+        if (mode == 1 || mode == 2 || mode == 7 || mode == 8) {
             check(bool(planning_cast<const Attribute>(field)), "false or NULL empty-input condition needs no COUNT correction");
             check(joins(result).at(0)->right()->exists([](const Plan &p) { return bool(planning_cast<const Filter>(p)); }),
                 "false or NULL HAVING remains on the joined subquery");
         } else {
             auto correction = as<CaseWhen>(as<Alias>(field)->child());
             auto empty_value = correction->branches()[0].second;
-            if (mode == 0) check(as<Literal>(empty_value)->value() == duckdb::Value::BIGINT(0),
+            if (mode == 0 || mode == 6) check(as<Literal>(empty_value)->value() == duckdb::Value::BIGINT(0),
                 "true empty-input condition retains the native COUNT default");
             else {
                 auto deferred = as<If>(empty_value);
@@ -229,8 +230,84 @@ void filter_zero_tuple_condition(Fixture &f, int mode) {
             }
         }
     }
-    check(calls->value() == (mode == 4 ? 0u : 1u),
-        "Filter consumes a computed condition once without reevaluating the returned Literal");
+    check(calls->value() == (mode >= 4 ? 0u : 1u),
+        "Filter forwards literal conditions and computes only nonliteral foldable conditions");
+}
+void project_zero_tuple_value(Fixture &f, int mode) {
+    auto x = attr("outer_key"), a = attr("inner_value");
+    auto input = relation({x});
+    auto filtered = make<Filter>(eq(a, make<OuterReference>(x), f.services), relation({a}));
+    auto count_function = lemo::bind_native_count(*f.connection, a);
+    auto count = make<Alias>(count_function->to_aggregate_expression(), "count_value");
+    auto sum = make<Alias>(lemo::bind_native_sum(*f.connection, a)->to_aggregate_expression(), "sum_value");
+    auto value = mode == 6 ? sum : count;
+    Plan aggregate = make<Aggregate>(Expression::Children{}, Names{value}, filtered);
+    Expr expression = value->to_attribute();
+    if (mode == 2) expression = lemo::bind_native_binary_arithmetic(*f.connection,
+        make<Add>(expression, make<Literal>(duckdb::Value::BIGINT(3))));
+    else if (mode == 3) expression = lemo::CatalystExpressionCompiler(*f.connection, AttributeSeq({})).bind_cast(
+        make<Cast>(expression, duckdb::LogicalType::DOUBLE, CastMode::Native));
+    else if (mode == 4) expression = lemo::CatalystExpressionCompiler(*f.connection, AttributeSeq({})).bind_cast(
+        make<Cast>(make<Literal>(duckdb::Value("invalid_integer")), duckdb::LogicalType::INTEGER, CastMode::Native));
+    else if (mode == 5) expression = make<Rand>(make<Literal>(duckdb::Value::BIGINT(7)));
+    Names fields;
+    if (mode == 0) fields.push_back(value->to_attribute());
+    else fields.push_back(make<Alias>(expression, "projected_value"));
+    Plan projected = make<Project>(fields, aggregate);
+    if (mode >= 1 && mode <= 4) {
+        auto first = make<Alias>(projected->output()[0], "forwarded_once");
+        projected = make<Project>(Names{first}, projected);
+        projected = make<Project>(Names{make<Alias>(first->to_attribute(), "forwarded_twice")}, projected);
+    }
+    auto prepared = f.pull(host(scalar(projected, x), input), true);
+    auto calls = make<ZeroEvaluationCalls>();
+    auto options = f.options;
+    options.evaluator = counted_evaluator(f, calls);
+    auto rule = make<RewriteCorrelatedScalarSubquery>(options);
+    if (mode == 4) {
+        rejects<duckdb::Exception>([&] { rule->apply(prepared); }, "new Project conversion still exposes its native execution error");
+    } else {
+        auto result = as<Project>(rule->apply(prepared));
+        no_scalar(result);
+        check(result->output()[0]->expr_id() == prepared->output()[0]->expr_id(), "forwarding retains public output identity");
+        auto field = as<Project>(result->child())->project_list().back();
+        if (mode == 6) {
+            check(bool(planning_cast<const Attribute>(field)), "forwarded NULL SUM needs no COUNT correction");
+            check(result->output()[0]->data_type() == sum->data_type() &&
+                same_type_annotations(result->output()[0]->type_annotations(), sum->type_annotations()),
+                "SUM forwarding preserves native type and annotations");
+        } else {
+            auto empty = as<If>(as<Alias>(field)->child())->true_value();
+            if (mode == 5) check(bool(planning_cast<const Rand>(as<Alias>(empty)->child())),
+                "nonfoldable projection remains symbolic");
+            else {
+                const auto expected = mode == 3 ? duckdb::Value::DOUBLE(0) : duckdb::Value::BIGINT(mode == 2 ? 3 : 0);
+                auto literal = as<Literal>(empty);
+                check(literal->data_type() == expected.type() && literal->value() == expected,
+                    "forwarding retains prepared values and real arithmetic/Cast results");
+                if (mode <= 1) check(literal == count_function->default_result() &&
+                    same_type_annotations(literal->type_annotations(), count_function->default_result()->type_annotations()),
+                    "direct and renamed projections preserve the prepared Literal identity and annotations");
+            }
+        }
+    }
+    check(calls->value() == (mode >= 2 && mode <= 4 ? 1u : 0u),
+        "only a newly computed projection enters the native evaluator");
+}
+void generic_zero_tuple_forwarding(Fixture &f) {
+    auto x = attr("outer_key"), a = attr("inner_value");
+    auto input = relation({x});
+    auto inner = make<Project>(Names{make<Alias>(make<OuterReference>(x), "outer_value")}, relation({a}));
+    auto prepared = f.pull(host(scalar(inner, x), input));
+    auto calls = make<ZeroEvaluationCalls>();
+    auto options = f.options;
+    options.evaluator = counted_evaluator(f, calls);
+    auto result = make<RewriteCorrelatedScalarSubquery>(options)->apply(prepared);
+    no_scalar(result);
+    check(joins(result).size() >= 2, "domain restoration exercises the generic Join zero-input branch");
+    check(result->output()[0]->expr_id() == prepared->output()[0]->expr_id() &&
+        result->output()[0]->data_type() == duckdb::LogicalType::INTEGER, "generic forwarding retains public identity and type");
+    check(calls->value() == 0, "generic Join and Project forward prepared NULL bindings without computation");
 }
 void single_and_duplicates(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto inner=make<Project>(Names{a},make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a})));
@@ -348,11 +425,25 @@ TEST_P(FilterZeroTupleCondition, ConsumesBindingResult) {
     const auto mode = GetParam();
     with_fixture([&](auto &fixture) { filter_zero_tuple_condition(fixture, mode); });
 }
-INSTANTIATE_TEST_SUITE_P(Conditions, FilterZeroTupleCondition, testing::Values(0, 1, 2, 3, 4, 5),
+INSTANTIATE_TEST_SUITE_P(Conditions, FilterZeroTupleCondition, testing::Values(0, 1, 2, 3, 4, 5, 6, 7, 8),
     ([](const testing::TestParamInfo<int> &info) {
-        const std::string names[] = {"True", "False", "Null", "NativeError", "NonFoldable", "NonBoolean"};
+        const std::string names[] = {"True", "False", "Null", "NativeError", "NonFoldable", "NonBoolean", "LiteralTrue", "LiteralFalse", "LiteralNull"};
         return names[info.param];
     }));
+
+class ProjectZeroTupleValue : public testing::TestWithParam<int> {};
+TEST_P(ProjectZeroTupleValue, ForwardsPreparedValues) {
+    const auto mode = GetParam();
+    with_fixture([&](auto &fixture) { project_zero_tuple_value(fixture, mode); });
+}
+INSTANTIATE_TEST_SUITE_P(Projections, ProjectZeroTupleValue, testing::Values(0, 1, 2, 3, 4, 5, 6),
+    ([](const testing::TestParamInfo<int> &info) {
+        const std::string names[] = {"Direct", "Aliases", "Arithmetic", "Cast", "NativeError", "NonFoldable", "TypedNull"};
+        return names[info.param];
+    }));
+TEST(ScalarSubqueryRewrite, GenericZeroTupleForwarding) {
+    with_fixture([](auto &fixture) { generic_zero_tuple_forwarding(fixture); });
+}
 
 int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();

@@ -52,6 +52,8 @@ Expression::Ptr RewriteCorrelatedScalarSubquery::extract(const Expr &expression,
 }
 Expression::Ptr RewriteCorrelatedScalarSubquery::try_eval(const Expr &expression) const {
     const auto trimmed=trim_aliases(expression);
+    // A prepared value is forwarded; only an expression needs evaluation.
+    if (CurrentAccess::get().cast<const Literal>(trimmed)) return trimmed;
     if (!trimmed->foldable()) return expression;
     const auto result=options_value().evaluator(trimmed->fresh_copy_if_contains_stateful_expression());
     if (const auto error=result.error()) std::rethrow_exception(error);
