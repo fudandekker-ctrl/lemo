@@ -577,9 +577,9 @@ SerdeInfo 在构造时保留 STORED AS 与 INPUTFORMAT/OUTPUTFORMAT 不可同时
 [ColumnArray](../../modules/query/catalyst/include/lemo/catalyst/catalog/column_array.hpp)是既有 metadata array 的 Column 元素实例，固定 Int 长度、槽位更新、浅 clone 及对象身份保持源 Array 合同；不是行/值传输或 SQL array。PP 使用与剩余 catalog API 适配限制见 [CreateTableExec](spark-plan.md#create-table-definition)。这些定义不补 ColumnImpl case-class 相等、Column默认值分析、Hive catalog/provider、DDL执行或表事务。定义断言位于 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)，本次未编译、未运行 C++。
 
 <a id="v1-write-definition"></a>
-## V1Write 与自定义指标接口（定义）
+## 写接口与自定义指标接口（定义）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `sql/core/src/main/java/org/apache/spark/sql/connector/write/V1Write.java` 对应 [v1_write.hpp](../../modules/query/catalyst/include/lemo/catalyst/connector/write/v1_write.hpp)。V1Write 真实继承现有 Write，仅新增公开抽象 toInsertableRelation；返回域保留为 `sql::sources::InsertableRelation` 的受管借用，仅前向声明，该 DataFrame/provider 接口未翻译，不用 Table/LP/批次替代。继承的 supportedCustomMetrics/reportDriverMetrics 默认空序列及 batch/streaming 拒绝沿现有 Write；既有 description 的 native `Write` 文本适配保留，未新增 JVM 类名反射。
+Lemo 当前写准备统一消费 [Write](../../modules/query/catalyst/include/lemo/catalyst/connector/write/write.hpp)；已从本项目移除要求 JVM provider/DataFrame 的 V1Write→InsertableRelation 适配，不再保留仅描述该旧入口的接口声明。实际写入能力以[当前能力](../development/capabilities.md)和[写准备合同](spark-plan.md)为准。下述指标接口的固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
 
 同 commit 的 connector/metric [CustomMetric](../../modules/query/catalyst/include/lemo/catalyst/connector/metric/custom_metric.hpp)保留 name、description、aggregateTaskMetrics(long[]) 三个抽象方法及 initialValue=0；[CustomTaskMetric](../../modules/query/catalyst/include/lemo/catalyst/connector/metric/custom_task_metric.hpp)保留 name/value 两方法。对象由既有规划堆管理，返回字符串、signed int64 指标及长整型序列对应原接口，不存 SQL 行或通用 SQL 值。没有移植 CustomSumMetric/CustomAvgMetric、反射零参构造、任务指标采集或 UI 聚合。
 

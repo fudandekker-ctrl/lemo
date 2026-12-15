@@ -1746,7 +1746,7 @@ def main():
             assert current() == appended
             with channel(endpoint) as peer:
                 assert state(peer).state == 'ready'
-                options = ['--auto-rewrite-enabled', 'off']
+                options = ['--master-auto-rewrite-enabled', 'off']
                 if local_rewrite_recovery:
                     options += ['--master-auto-rewrite-mode', 'embedded']
                 master, restarted_master_ep = start(coordinator_args + options, 'coordinator', coordinator_env)
@@ -1758,7 +1758,7 @@ def main():
                     master.wait(timeout=10)
                 finally:
                     resume_release.set()
-                master, final_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator', coordinator_env)
+                master, final_master_ep = start(coordinator_args + ['--master-auto-rewrite-enabled', 'off'], 'coordinator', coordinator_env)
                 assert final_master_ep != restarted_master_ep
                 deadline = time.monotonic() + 40
                 while True:

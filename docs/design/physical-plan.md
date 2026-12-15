@@ -412,4 +412,4 @@ Spark 主参照继续为 **v4.0.1**；Velox 的辅助参照固定到 **`94467766
 
 查询级 `state_aggregates=false` 对已准入的普通非 DISTINCT 聚合生成单阶段 Complete；默认仍采用 Spark Partial／Final。Complete 接收原始输入而非导出的聚合状态，DuckDB 执行本地聚合，Shuffle 负责建立完整输入域。全局聚合必须有 AllTuples 请求及一个实际分区；分组聚合必须证明完整组键共置或实际 Single。分组键规范化后的属性身份用于请求分布，FILTER 与结果身份保留。绑定层的实际分布检查不因开关关闭而绕过。
 
-DISTINCT、含 Expand 的聚合及仅键去重保留既有必要准备；本接缝不扩大原生函数、DISTINCT、流式或中间编码支持。上游差异和本轮未运行的断言范围见[查询策略接线](../reference/optimizer-framework.md#查询策略接线)。
+DISTINCT、含 Expand 的聚合及仅键去重保留既有必要准备；本接缝不扩大原生函数、DISTINCT、流式或中间编码支持。上游差异和本轮未运行的断言范围见[查询策略接线](../reference/optimizer-framework.md#spark-规划的优化与执行交接)。

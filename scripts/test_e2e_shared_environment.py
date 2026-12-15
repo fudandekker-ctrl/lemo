@@ -21,6 +21,11 @@ def command(case, *, hdfs=False):
 
 
 class SharedSelection(unittest.TestCase):
+    def test_retired_assignment_policy_uses_unchanged_catalog_fence(self):
+        from resident_shared_cases import SHARED_SPARK_REJECTIONS, SHARED_SPARK_SUCCESSES
+        self.assertIn('retired_assignment_policy', SHARED_SPARK_REJECTIONS)
+        self.assertNotIn('retired_assignment_policy', SHARED_SPARK_SUCCESSES)
+
     def test_hdfs_ddl_independent_cases_do_not_enter_generic_pool(self):
         import e2e_workflow_cases as workflows
         item = SimpleNamespace()

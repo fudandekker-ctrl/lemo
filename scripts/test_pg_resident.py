@@ -649,7 +649,7 @@ def main():
             'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
             'common_checks_owner':'pg_resident',
             'common_checks_executed':args.case is None and args.subcase in (None, 'two_worker_query_acceptance'),
-            'tables':[str(master_args[i+1]).split('=',1)[0] for i,arg in enumerate(master_args) if arg=='--shared-table'],
+            'tables':[str(master_args[i+1]).split('=',1)[0] for i,arg in enumerate(master_args) if arg=='--master-shared-table'],
         },indent=2)+'\n')
         timing_phase('coordinator_start')
         if recovery:
@@ -699,7 +699,7 @@ def main():
                 time.sleep(.02)
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
-        run([binary,'frontend','pg','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
+        run([binary,'frontend','pg','init',frontend,'--frontend-pg-dependency-directory',args.deps,'--frontend-pg-module-path',module,'--frontend-pg-master-endpoint',endpoint,'--frontend-pg-port','55439','--frontend-pg-socket-directory',sockets,'--frontend-pg-listen-address','','--frontend-pg-password-file',password,'--frontend-pg-local-auth-method','trust'])
         timing_phase('frontend_start_bootstrap')
         run([binary,'frontend','pg','start',frontend]);started=True
         timing_phase('source_binding')

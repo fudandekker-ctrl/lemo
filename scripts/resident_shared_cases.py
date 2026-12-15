@@ -98,7 +98,7 @@ SHARED_CONSOLE_CASES = frozenset({
 })
 
 SHARED_SPARK_REJECTIONS = frozenset({
-    'missing_default_disabled', 'strict_double_assignment', 'strict_decimal_assignment',
+    'retired_assignment_policy', 'missing_default_disabled', 'strict_double_assignment', 'strict_decimal_assignment',
     'multiple_from_writes', 'too_few_values', 'too_many_values', 'duplicate_target_columns',
     'unknown_target_column', 'too_many_explicit_columns', 'too_few_explicit_columns',
     'missing_required_column', 'ambiguous_named_columns', 'extra_named_column',
@@ -2128,5 +2128,5 @@ SHARED_CHAIN_CASES = frozenset({'aborted_transaction_chain_commit', 'aborted_tra
 
 SHARED_SPARK_SUCCESSES = frozenset({
     'column_mapping_and_assignment', 'cte_write', 'from_first_write', 'temporal_assignment',
-    'retired_assignment_policy', 'ansi_decimal_assignment',
+    'ansi_decimal_assignment',
 })

@@ -130,7 +130,7 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 
 优化参数配置在 `master`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
 
-- `--query-state-aggregates-enabled on|off`：默认 `on`，对已准入的普通聚合选择 Partial／Final。`off` 对普通非 DISTINCT 聚合选择 Complete，直接消费完整原始分组输入：全局聚合必须单分区，分组聚合仍需满足键分布。DISTINCT、含 Expand 的聚合和仅键去重保留各自必要准备链；开关不扩展函数准入，也不关闭分布校验。见[聚合阶段](../../design/physical-plan.md)及[查询策略接线](../../reference/optimizer-framework.md#查询策略接线)。
+- `--query-state-aggregates-enabled on|off`：默认 `on`，对已准入的普通聚合选择 Partial／Final。`off` 对普通非 DISTINCT 聚合选择 Complete，直接消费完整原始分组输入：全局聚合必须单分区，分组聚合仍需满足键分布。DISTINCT、含 Expand 的聚合和仅键去重保留各自必要准备链；开关不扩展函数准入，也不关闭分布校验。见[聚合阶段](../../design/physical-plan.md)及[查询策略接线](../../reference/optimizer-framework.md#spark-规划的优化与执行交接)。
 - 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/planning/compilation.md#窄依赖与-mapreduce-执行区域)。
 - `--query-exchange-reuse-enabled on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。原生 Spark source 规划使用同一开关。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--query-hash-partition-reuse-enabled on|off`：默认 `on`，当已有 Hash 分区满足消费者的完整键与桶域要求时，省略冗余 Shuffle。关闭时为计算或继承的多分区 Hash 属性恢复显式 Shuffle；已有直接 ShuffleExchange 边界和单分区输入保持合法，不重复叠加 Exchange。必要分布及排序校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。

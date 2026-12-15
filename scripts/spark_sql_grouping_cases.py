@@ -292,8 +292,10 @@ def disabled_group_by_ordinal(binary, settings, db):
 def grouping_id_user_key_order(binary, settings, db):
     query = ("SELECT GROUPING_ID() AS g, COUNT(*) AS n FROM slice_source "
              "GROUP BY user_id, amount GROUPING SETS ((amount), ())")
-    expected = sorted(f"{2 if gid == 1 else 3}\t{count}" for gid, count in db.execute(
-        "SELECT GROUPING_ID(amount, user_id), COUNT(*) FROM slice_source "
+    # user_id is omitted in every set: its high grouping bit is always 2.
+    # DuckDB requires GROUPING arguments to occur in the actual grouping sets.
+    expected = sorted(f"{2 + gid}\t{count}" for gid, count in db.execute(
+        "SELECT GROUPING_ID(amount), COUNT(*) FROM slice_source "
         "GROUP BY GROUPING SETS ((amount), ())").fetchall())
     result = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', query], env=settings,
                             capture_output=True, text=True, timeout=30)
