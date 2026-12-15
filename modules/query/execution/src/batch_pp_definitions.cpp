@@ -21,7 +21,6 @@
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/execution/row_data_source_scan_exec.hpp"
 #include "lemo/execution/hive/hive_table_scan_exec.hpp"
-#include "lemo/execution/map_elements_exec.hpp"
 #include "lemo/execution/datasources/v2/partition_execs.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"

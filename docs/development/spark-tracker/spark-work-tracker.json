@@ -11543,10 +11543,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源TypedImperativeAggregate使用对象状态并可fallback到排序聚合；本地对象算法应由DuckDB适配而非复制JVM行引擎。；实际已有：现NativeAggregateFunction/原生state资格/Hash与Sort backend可处理已绑定原生函数。；确认缺口：ReplaceHashWithSortAgg明确ObjectHash不在represented physical domain；NativeReadPlannerBackend.make_aggregate仅生成HashAggregate，未建立TypedImperative/UDAF状态到原生函数的等价资格。；待核：逐函数证明对象状态/输入/空域/fallback语义；不能因没有ObjectHash类判所有聚合缺失。；依据：modules/query/execution/src/replace_hash_with_sort_agg.cpp:65、modules/query/integration/src/native_read_session.cpp:122、modules/query/spark_task/src/native_rdd_planning_bindings.cpp:608；本轮静态复核，未修改实现或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 1 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -11561,17 +11561,11 @@
         ],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/ObjectHashAggregateExec.scala:60",
-        "implementation_files": [
-          "modules/query/execution/src/replace_hash_with_sort_agg.cpp",
-          "modules/query/integration/src/native_read_session.cpp",
-          "modules/query/spark_task/src/native_rdd_planning_bindings.cpp"
-        ],
-        "completed_scope": "现NativeAggregateFunction/原生state资格/Hash与Sort backend可处理已绑定原生函数。",
-        "goal": "承接 ObjectHashAggregateExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "ReplaceHashWithSortAgg明确ObjectHash不在represented physical domain；NativeReadPlannerBackend.make_aggregate仅生成HashAggregate，未建立TypedImperative/UDAF状态到原生函数的等价资格。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "逐函数证明对象状态/输入/空域/fallback语义；不能因没有ObjectHash类判所有聚合缺失。"
         ],
@@ -11657,10 +11651,8 @@
           ]
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "现NativeAggregateFunction/原生state资格/Hash与Sort backend可处理已绑定原生函数。 ReplaceHashWithSortAgg明确ObjectHash不在represented physical domain；NativeReadPlannerBackend.make_aggregate仅生成HashAggregate，未建立TypedImperative/UDAF状态到原生函数的等价资格。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26220,10 +26212,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：按serializer表达式把对象列编码成声明的结果字段。；实际已有：已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52、modules/query/catalyst/src/plans/logical/object.cpp:51、modules/query/catalyst/src/analysis/deduplicate_relations.cpp:67；本轮静态复核，未修改实现或运行测试。 本轮：BasicOperators 已按固定 Spark 4.0.1 SparkStrategies.scala 的 SerializeFromObject 分支原样传递 serializer 与待规划 child。PP 的 do_execute 和 do_consume 仍明确拒绝；对象执行 provider 与 Worker 接线待定义。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -26235,20 +26227,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:108",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp",
-          "modules/query/catalyst/src/plans/logical/object.cpp",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp"
-        ],
-        "completed_scope": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。",
-        "goal": "必须承接 SerializeFromObjectExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -26304,7 +26287,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -26314,10 +26297,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26402,10 +26383,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：一次将整个分片的对象iterator交给用户函数，可改变行数；不能用逐行Project代替。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52；本轮静态复核，未修改实现或运行测试。 本轮：LP 持 IteratorMappingFunctionDescription，PP 需要 ObjectIteratorFunction1。缺保持函数身份和逐分区对象迭代生命周期的执行绑定；AnyIterator 目前只有名义接口。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -26417,18 +26398,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:186",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp"
-        ],
-        "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "必须承接 MapPartitionsExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -26478,7 +26452,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -26488,10 +26462,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "确认当前主链缺少承接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26746,10 +26718,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。实际对象函数及R/Arrow分组执行provider未安装，do_execute明确拒绝；未创建解释器、进程或行编解码。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。 本轮：LP 持 ElementMappingFunctionDescription，PP 目前只接受 AnyFunction1。固定源策略直接保留函数，支持 Java MapFunction 与 Scala Function1；当前两端缺共同函数身份及执行绑定，do_consume 和 do_execute 均为占位。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -26761,20 +26733,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:273",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp",
-          "modules/query/execution/include/lemo/execution/r_object_execs.hpp",
-          "modules/query/execution/src/batch_pp_definitions.cpp"
-        ],
-        "completed_scope": "本具体PP源码定义及必要依赖；尚未装配对应默认Planner策略。",
-        "goal": "必须承接 MapElementsExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "实际对象函数及R/Arrow分组执行provider未安装，do_execute明确拒绝；未创建解释器、进程或行编解码。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
         ],
@@ -26831,7 +26794,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -26841,10 +26804,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "定义已翻译，原生执行未闭合",
-          "at": "2026-12-03",
-          "basis": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。实际对象函数及R/Arrow分组执行provider未安装，do_execute明确拒绝；未创建解释器、进程或行编解码。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
-          "scope": "仅源码定义、必要元描述及已明确的LP选择；不是完整执行或验收。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26942,10 +26903,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：调用对象函数生成新列，与原child字段合并并保输出身份。；实际已有：已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52、modules/query/catalyst/src/plans/logical/object.cpp:103、modules/query/catalyst/src/analysis/deduplicate_relations.cpp:67；本轮静态复核，未修改实现或运行测试。 本轮：LP 持 NativeFunctionDefinition，PP 需要 AnyFunction1。缺把输入反序列化绑定到实际函数并将新增列按 serializer 投影的生产执行链。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -26957,20 +26918,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:324",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp",
-          "modules/query/catalyst/src/plans/logical/object.cpp",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp"
-        ],
-        "completed_scope": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。",
-        "goal": "必须承接 AppendColumnsExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -27026,7 +26978,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -27036,10 +26988,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27124,10 +27074,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：同时输出原对象列与函数生成列，使用两侧encoder/deserializer。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52；本轮静态复核，未修改实现或运行测试。 本轮：LP 持 NativeFunctionDefinition，PP 需要 AnyFunction1；固定源保留输入和新增列两组 serializer。缺对同一对象输入求值、分开绑定两组输出以及 Worker 执行。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -27139,18 +27089,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:357",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp"
-        ],
-        "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "必须承接 AppendColumnsWithObjectExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -27207,7 +27150,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -27217,10 +27160,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "确认当前主链缺少承接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27291,10 +27232,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：按clustered key和required ordering把组iterator交用户函数，按encoder产出。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52；本轮静态复核，未修改实现或运行测试。 本轮：LP 持 GroupMappingFunctionDescription，PP 需要 MapGroupsFunction2。PP 已声明分组分布和键排序；缺按分组键打开受管迭代器并调用实际回调的执行绑定。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -27306,18 +27247,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:394",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp"
-        ],
-        "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "必须承接 MapGroupsExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -27380,7 +27314,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -27390,10 +27324,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "确认当前主链缺少承接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27884,10 +27816,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：两侧clustered/sorted组进行cogroup函数调用，不等价于普通关系Join。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52；本轮静态复核，未修改实现或运行测试。 本轮：LP 持 CoGroupMappingFunctionDescription，PP 需要 CoGroupFunction3。物理节点已经声明两侧分布和排序；缺对齐两侧键域并向实际回调提供两组对象迭代器的执行者。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -27899,18 +27831,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:617",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp"
-        ],
-        "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "必须承接 CoGroupExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+        "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -27974,7 +27899,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -27984,10 +27909,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "确认当前主链缺少承接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -33926,29 +33849,25 @@
         },
         {
           "name": "ObjectHashAggregateExec",
-          "translation": "现NativeAggregateFunction/原生state资格/Hash与Sort backend可处理已绑定原生函数。",
-          "execution": "modules/query/execution/src/replace_hash_with_sort_agg.cpp:65；modules/query/integration/src/native_read_session.cpp:122；modules/query/spark_task/src/native_rdd_planning_bindings.cpp:608",
-          "verification": "spark_native_aggregate=passed",
-          "remaining": "ReplaceHashWithSortAgg明确ObjectHash不在represented physical domain；NativeReadPlannerBackend.make_aggregate仅生成HashAggregate，未建立TypedImperative/UDAF状态到原生函数的等价资格。 待核：逐函数证明对象状态/输入/空域/fallback语义；不能因没有ObjectHash类判所有聚合缺失。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-ObjectHashAggregateExec",
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/ObjectHashAggregateExec.scala",
           "source_line": 60,
           "source_blob": "7e8ce3e884a3c58ef8654aeab12e25c3b6e2baf5",
-          "group": "关系/执行节点",
-          "implementation_files": [
-            "modules/query/execution/src/replace_hash_with_sort_agg.cpp"
-          ],
+          "group": "范围外（对象 API）",
+          "implementation_files": [],
           "parents": [
             "BaseAggregateExec"
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
+          "scope": "excluded",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "现NativeAggregateFunction/原生state资格/Hash与Sort backend可处理已绑定原生函数。 ReplaceHashWithSortAgg明确ObjectHash不在represented physical domain；NativeReadPlannerBackend.make_aggregate仅生成HashAggregate，未建立TypedImperative/UDAF状态到原生函数的等价资格。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "已有底座，算子主链未接"
         },
@@ -36395,12 +36314,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala",
           "source_line": 108,
           "source_blob": "2fefd8f70cd5c10b028a6ad418181be8e7db001c",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外（对象 API）",
           "implementation_files": [],
-          "translation": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52；modules/query/catalyst/src/plans/logical/object.cpp:51；modules/query/catalyst/src/analysis/deduplicate_relations.cpp:67",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-SerializeFromObjectExec",
           "parents": [
             "ObjectConsumerExec",
@@ -36408,13 +36327,11 @@
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "已有底座，算子主链未接"
         },
@@ -36423,12 +36340,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala",
           "source_line": 186,
           "source_blob": "2fefd8f70cd5c10b028a6ad418181be8e7db001c",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外（对象 API）",
           "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-MapPartitionsExec",
           "parents": [
             "ObjectConsumerExec",
@@ -36436,13 +36353,11 @@
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "确认当前主链缺少承接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "确认当前主链缺少承接"
         },
@@ -36476,12 +36391,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala",
           "source_line": 273,
           "source_blob": "2fefd8f70cd5c10b028a6ad418181be8e7db001c",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外（对象 API）",
           "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-MapElementsExec",
           "parents": [
             "ObjectConsumerExec",
@@ -36490,13 +36405,11 @@
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "确认当前主链缺少承接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "确认当前主链缺少承接"
         },
@@ -36505,25 +36418,23 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala",
           "source_line": 324,
           "source_blob": "2fefd8f70cd5c10b028a6ad418181be8e7db001c",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外（对象 API）",
           "implementation_files": [],
-          "translation": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52；modules/query/catalyst/src/plans/logical/object.cpp:103；modules/query/catalyst/src/analysis/deduplicate_relations.cpp:67",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-AppendColumnsExec",
           "parents": [
             "UnaryExecNode"
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有对应对象LogicalPlan（object.cpp），并由DeduplicateRelations/ColumnPruning/规则真实消费；对象物理执行仍另算。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "已有底座，算子主链未接"
         },
@@ -36532,25 +36443,23 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala",
           "source_line": 357,
           "source_blob": "2fefd8f70cd5c10b028a6ad418181be8e7db001c",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外（对象 API）",
           "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-AppendColumnsWithObjectExec",
           "parents": [
             "ObjectConsumerExec"
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "确认当前主链缺少承接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "确认当前主链缺少承接"
         },
@@ -36559,12 +36468,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala",
           "source_line": 394,
           "source_blob": "2fefd8f70cd5c10b028a6ad418181be8e7db001c",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外（对象 API）",
           "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-MapGroupsExec",
           "parents": [
             "UnaryExecNode",
@@ -36572,13 +36481,11 @@
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "确认当前主链缺少承接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "确认当前主链缺少承接"
         },
@@ -36638,12 +36545,12 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala",
           "source_line": 617,
           "source_blob": "2fefd8f70cd5c10b028a6ad418181be8e7db001c",
-          "group": "跨语言/对象执行（承接待核）",
+          "group": "范围外（对象 API）",
           "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "execution": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "verification": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
+          "remaining": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "issue": "OPERATOR-CoGroupExec",
           "parents": [
             "BinaryExecNode",
@@ -36651,13 +36558,11 @@
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "确认当前主链缺少承接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
           },
           "followup_kind": "确认当前主链缺少承接"
         },

@@ -6,7 +6,6 @@
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
-#include "lemo/execution/map_elements_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"

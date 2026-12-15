@@ -62,7 +62,6 @@ ReplaceHashWithSortAgg::Ptr ReplaceHashWithSortAgg::apply(const Ptr &plan) const
     if (!plan) throw std::invalid_argument("null ReplaceHashWithSortAgg plan");
     if (!enabled()) return plan;
     return plan->transform_down([](const Ptr &node) -> std::optional<Ptr> {
-        // ObjectHashAggregateExec is not in the represented physical domain.
         const auto hash = catalyst::CurrentAccess::get().cast<const Hash>(node);
         if (!hash || hash->grouping_expressions().empty()) return {};
         auto sort = hash->to_sort_aggregate();

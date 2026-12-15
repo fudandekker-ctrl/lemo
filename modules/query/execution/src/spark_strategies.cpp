@@ -4,7 +4,6 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/execution/external_rdd_scan_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
-#include "lemo/execution/map_elements_exec.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/expressions/python_udaf.hpp"
@@ -43,7 +42,6 @@
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/objects.hpp"
-#include "lemo/execution/serialize_from_object_exec.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
@@ -337,10 +335,7 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     }
     if (auto object = access.cast<const c::DeserializeToObject>(plan))
         return {c::NodeFactory<DeserializeToObjectExec>::make(access, object->deserializer(), object->output_obj_attr(), plan_later(object->child()))};
-    if (auto object = access.cast<const c::SerializeFromObject>(plan)) {
-        return {c::NodeFactory<SerializeFromObjectExec>::make(access, object->serializer(),
-            plan_later(object->child()))};
-    }
+
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};
     if (const auto project = access.cast<const c::Project>(plan)) {
         const auto filter = access.cast<const c::Filter>(project->child());

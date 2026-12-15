@@ -3,7 +3,6 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/python/python_sql_metrics.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
-#include "lemo/execution/aggregate/object_hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/merging_sessions_exec.hpp"
 #include "lemo/execution/aggregate/updating_sessions_exec.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
@@ -274,80 +273,6 @@ void python_metrics_definition() {
     verify_aggregate_copy_context(plan, first);
 }
 
-
-
-
-
-void object_hash_definition() {
-    using Object = agg::ObjectHashAggregateExec;
-    static_assert(std::is_base_of_v<agg::BaseAggregateExec<>, Object>);
-    auto key = attr("object_key"), value = attr("object_value"), buffer = attr("object_buffer"), incoming = attr("object_input_buffer");
-    auto fn = make<Function>(value, c::AggregateFunction::BufferAttributes{buffer}, c::AggregateFunction::BufferAttributes{incoming});
-    auto complete = make<c::AggregateExpression>(fn, c::AggregateMode::Complete, false);
-    auto input = make<Input>(Attrs{key, value}, make<c::HashPartitioning>(c::Expression::Children{key}, 4));
-    auto build = [&] { return make<Object>(c::Expression::Children{key}, false, std::optional<int32_t>(4), Names{key}, AExprs{complete}, Attrs{value}, 3, Names{key}, input); };
-    auto without_session = build();
-    auto first_session = make<ObjectAggregateSession>(), other_session = make<ObjectAggregateSession>();
-    e::PlanningBorrow<const Object> plan;
-    { auto active = first_session->activate_query(); plan = build(); }
-    check(plan->node_name() == "ObjectHashAggregate" && plan->child() == input && plan->required_child_distribution_expressions()->size() == 1 &&
-        !plan->is_streaming() && plan->num_shuffle_partitions() == std::optional<int32_t>(4) && plan->grouping_expressions() == Names{key} &&
-        plan->aggregate_expressions() == AExprs{complete} && plan->aggregate_attributes() == Attrs{value} && plan->initial_input_buffer_offset() == 3 &&
-        plan->result_expressions() == Names{key}, "ObjectHashAggregate retains all nine raw source parameters");
-    check(plan->all_attributes() == Attrs({key, value, buffer, value, incoming}),
-        "source allAttributes appends child, buffers, aggregate attributes and all input buffers even in Complete mode");
-    check(plan->output() == Attrs{key} && plan->output_ordering().empty() && plan->required_child_ordering()[0].empty() &&
-        bool(cast<c::ClusteredDistribution>(plan->required_child_distribution()[0])) && first_session->context_calls == 0,
-        "ObjectHash uses partition-only BaseAggregate planning defaults and metrics remain cold");
-    auto converted = plan->to_sort_aggregate();
-    check(converted->child() == input && converted->aggregate_expressions() == AExprs{complete} && converted->initial_input_buffer_offset() == 3,
-        "inherited toSortAggregate preserves source common fields without installing the replacement rule");
-    auto no_requirement = make<Object>(std::nullopt, false, std::nullopt, Names{}, AExprs{}, Attrs{}, 0, Names{}, input);
-    auto global = make<Object>(c::Expression::Children{}, false, std::nullopt, Names{}, AExprs{}, Attrs{}, 0, Names{}, input);
-    check(!no_requirement->fast_equals(*global) && bool(cast<c::UnspecifiedDistribution>(no_requirement->required_child_distribution()[0])) &&
-        bool(cast<c::AllTuples>(global->required_child_distribution()[0])), "None and Some(empty) remain distinct distribution fields");
-    auto shifted = make<Object>(c::Expression::Children{key}, false, std::optional<int32_t>(4), Names{key}, AExprs{complete}, Attrs{value}, 4, Names{key}, input);
-    check(!shifted->fast_equals(*plan) && without_session->fast_equals(*plan) && without_session->hash_code() == plan->hash_code(),
-        "offset participates in source identity while captured Session does not");
-    const auto hash = plan->hash_code();
-    first_session->fail_context = true;
-    rejects([&] { plan->metrics(); }, "fixture context failure");
-    first_session->fail_context = false;
-    e::metric::SQLMetricMap values;
-    e::PlanningBorrow<const Object> copied;
-    { auto active = other_session->activate_query(); values = plan->metrics(); copied = cast<Object>(plan->make_copy({plan->child()})); }
-    check(values.size() == 4 && values.at("numOutputRows")->metric_type() == "sum" && values.at("aggTime")->metric_type() == "timing" &&
-        values.at("spillSize")->metric_type() == "size" && values.at("numTasksFallBacked")->metric_type() == "sum" &&
-        values.at("aggTime")->name() == std::optional<std::string>("time in aggregation build") && values.at("spillSize")->is_registered() &&
-        first_session->context_calls == 2 && other_session->context_calls == 0, "lazy metrics retry failure and register four source metrics in the construction Session");
-    check(plan->metrics().at("numOutputRows") == values.at("numOutputRows") && first_session->context_calls == 2 &&
-        plan->hash_code() == hash && copied->fast_equals(*plan) && copied->hash_code() == hash,
-        "metrics are cached outside source structural identity and clone preserves all source keys");
-    auto copy_metrics = copied->metrics();
-    check(copy_metrics.at("numOutputRows") != values.at("numOutputRows") && first_session->context_calls == 3 && other_session->context_calls == 0,
-        "public makeCopy gets a cold metric cache and retains the original actual Session");
-    { auto active = other_session->activate_query(); rejects([&] { without_session->metrics(); }, "construction Session"); }
-    { auto active = other_session->activate_query();
-      auto recaptured = cast<Object>(without_session->clone());
-      check(recaptured->metrics().size() == 4 && other_session->context_calls == 1,
-          "SparkPlan.makeCopy with no captured Session follows the current active construction Session"); }
-
-    check(plan->simple_string(0).find("ObjectHashAggregate(keys=") == 0 && plan->simple_string(0).find("more fields") != std::string::npos &&
-        plan->simple_string().find("output=") == std::string::npos && plan->verbose_string().find("output=") != std::string::npos,
-        "simple and verbose diagnostics preserve source labels and truncation roles");
-    auto changed_input = make<Input>(Attrs{key, value}, make<c::UnknownPartitioning>(2));
-    auto replaced = cast<Object>(plan->with_new_children({changed_input}));
-    check(replaced && replaced->child() == changed_input && replaced->aggregate_expressions() == AExprs{complete}, "child copy retains source fields");
-    auto rewritten = cast<Object>(plan->transform_expressions_down([&](const Expr &expression) -> std::optional<Expr> {
-        if (expression->fast_equals(*key)) return key->with_name("renamed_object_key");
-        return {};
-    }));
-    check(rewritten && rewritten->grouping_expressions()[0]->name() == "renamed_object_key" && rewritten->initial_input_buffer_offset() == 3 &&
-        rewritten->aggregate_expressions()[0]->result_id() == complete->result_id(), "expression rewriting retains field types and non-expression keys");
-    rejects([&] { plan->execute(); }, "ObjectHashAggregateExec execution is not implemented");
-    rejects([&] { global->execute(); }, "ObjectHashAggregateExec execution is not implemented");
-    verify_aggregate_copy_context(plan, first_session);
-}
 void merging_sessions_definition() {
     using Merge = agg::MergingSessionsExec;
     static_assert(std::is_base_of_v<agg::BaseAggregateExec<>, Merge>);
@@ -490,8 +415,6 @@ void updating_sessions_definition() {
 void run() {
     python_metrics_definition();
 
-
-    object_hash_definition();
     merging_sessions_definition();
     updating_sessions_definition();
     auto k = attr("key"), value = attr("value"), old_input = attr("old_input"), current_input = attr("current_input"), buffer = attr("buffer");
