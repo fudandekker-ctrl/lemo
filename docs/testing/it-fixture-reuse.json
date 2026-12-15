@@ -14946,69 +14946,6 @@
     {
       "review_state": "reviewed",
       "decision": "independent",
-      "reason": "同一事务工作流覆盖stale append/rebase successor、pending/committed恢复及缺失文件，持久化catalog/warehouse是被测状态；保留独立目录。",
-      "evidence": [
-        "modules/catalog/transaction/tests/internal_test.cpp:300-405"
-      ],
-      "implementation_state": "unchanged",
-      "validation": "not_run_by_user_instruction",
-      "name": "internal_transaction",
-      "namespace": "main",
-      "command": "lemo_it_scenario_test internal_transaction -1 -- $<TARGET_FILE:internal_transaction_test>",
-      "sources": [
-        "modules/catalog/transaction/tests/internal_test.cpp"
-      ],
-      "source_sha256": {
-        "modules/catalog/transaction/tests/internal_test.cpp": "b9e238047bfe8d7a97870899ef883e86cbab57a3e7d8f027da241cbe16aab16e"
-      },
-      "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；不运行远端、PG或故障测试",
-      "correctness_review": {
-        "state": "static_reviewed",
-        "baseline": "42a013fc05f3faa0024ea3e9763fd534d5919092",
-        "method": "static_only_no_build_or_tests",
-        "source_sha256": {
-          "modules/catalog/transaction/tests/internal_test.cpp": "9d9e87dc67e537593b32169d8be79f041c00bfb4f7425673f493bedcfc0a2dfe"
-        },
-        "scenarios": [
-          {
-            "id": "internal_transaction/preseal_abandonment",
-            "location": "modules/catalog/transaction/tests/internal_test.cpp:38-192",
-            "conclusion": "读完整preseal四组合和abandonment：源清理失败不改变head、abort/reclaim幂等；unknown commit NetworkError不标abandon；committed receipt保护owned data",
-            "review": {
-              "method": "static_only_no_build_or_tests",
-              "independent_review": "completed",
-              "reviewer": "/root/next20_storage"
-            }
-          },
-          {
-            "id": "internal_transaction/main_workflow",
-            "location": "modules/catalog/transaction/tests/internal_test.cpp:196-534",
-            "conclusion": "已补读整个main及internal_v1_rejection.hpp：并发2append精确roots/groups/data集合与hash；pending/applied/abort三rebase恢复，513 tasks分512+1；wrong rows/schema/required NULL拒绝；decimal完整双文件四行结果现已补强，见resolved_findings。retired v1在decode/plan/prepare/seal/commit/status/abort/reclaim明确invalid_argument及消息、原bytes和durable state不变；flat v2 sealed兼容统计6。main一般rejects仍任意std::exception，错误性质多数不被断言；成功删除root，失败保留路径。注册catalog/main.cmake:25-30 timeout60。",
-            "review": {
-              "method": "static_only_no_build_or_tests",
-              "independent_review": "completed",
-              "reviewer": "/root/next20_storage"
-            }
-          }
-        ],
-        "remaining": [
-          "未运行（用户禁止）；不声明运行通过或全产品机制穷尽"
-        ],
-        "static_findings": [],
-        "validation": "Not built or executed. Historical outer fixture hashes retained; current correctness hashes identify reviewed source.",
-        "resolved_findings": [
-          {
-            "id": "typed_full_result",
-            "location": "modules/catalog/transaction/tests/internal_test.cpp:430-458",
-            "conclusion": "独立复核diff：遍历两个selected文件、两列VARCHAR投影逐cell先查validity再取string，收集全部行排序，独立四行expected各含两份精确DECIMAL/DATE与NULL对。固定类型值不含分隔符或NULL文本，无编码歧义；bag比较不引入无ORDER BY顺序承诺。schema仍独立比对types；静态修复闭环，未运行。"
-          }
-        ]
-      }
-    },
-    {
-      "review_state": "reviewed",
-      "decision": "independent",
       "reason": "4个stage分别绑定HTTP handler的metadata-stat/read/list/entry阻塞门闩、normal文件和请求计数；独立服务状态为取消断言输入，不与其他stage共用mutable gate。",
       "evidence": [
         "scripts/test_manifest_cancellation.py:74-108/141-150"

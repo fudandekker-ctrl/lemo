@@ -3,9 +3,10 @@ import json
 import hashlib
 import shlex
 import subprocess
+import sqlite3
 import time
 from pathlib import Path
-from e2e_shared_environment import catalog_fixture_snapshot
+from spark_sql_write_state import snapshot
 
 
 class SharedSparkWriter:
@@ -38,12 +39,15 @@ class SharedSparkWriter:
             identity=sorted(tuple(row[:4]) for row in rows)
             if self.members is None:self.members=identity
             assert identity==self.members,'Shared Spark membership changed'
-            if 'LEMO_QUERIES 1 0' in diagnostics and all(row[8:10]==['0','0'] for row in rows):return
+            with sqlite3.connect((self.info['root']/'warehouse'/'catalog.db').resolve().as_uri()+'?mode=ro', uri=True) as db:
+                active = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='active'").fetchone()[0]
+                pins = db.execute('SELECT count(*) FROM ice_reads').fetchone()[0]
+            if 'LEMO_QUERIES 1 0' in diagnostics and all(row[8:10]==['0','0'] for row in rows) and not active and not pins:return
             assert time.monotonic()<deadline,(diagnostics,text)
             time.sleep(.02)
 
     def snapshot(self):
-        return catalog_fixture_snapshot(self.info['root']/'catalog.sqlite',self.info['root']/'warehouse')
+        return snapshot(self.info['root']/'warehouse')
 
     def acquire(self, case=None):
         from resident_shared_cases import SHARED_SPARK_SUCCESSES

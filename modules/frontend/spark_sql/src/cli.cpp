@@ -675,7 +675,7 @@ void execute_query(const spark_sql::Query &statement, QueryAction action, const 
         check_interrupt();
         opening_cursor = true;
         const auto descriptor = client.open_result(id, cursor, limits);
-        if (descriptor.schema != schema || descriptor.limits.rows != limits.rows ||
+        if (!result_schema_matches_binding(descriptor.schema, schema) || descriptor.limits.rows != limits.rows ||
             descriptor.limits.bytes != limits.bytes) {
             throw std::runtime_error("result descriptor mismatch");
         }
@@ -687,7 +687,7 @@ void execute_query(const spark_sql::Query &statement, QueryAction action, const 
                 throw std::runtime_error("result batch identity or schema mismatch");
             }
             check_interrupt();
-            print_batch(batch, schema, options.binary_output_style.value_or("UTF-8"));
+            print_batch(batch, descriptor.schema, options.binary_output_style.value_or("UTF-8"));
             if (batch.end) break;
         }
         client.close_result(id, cursor);

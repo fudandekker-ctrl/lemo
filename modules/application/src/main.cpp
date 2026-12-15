@@ -109,7 +109,6 @@ int main(int argc, char **argv) {
             throw std::invalid_argument("retired Iceberg recovery command; preserve historical logs and objects");
         if (lemo::run_open_table_admin(argc, argv)) return 0;
         if (lemo::run_metadata_cli(argc, argv)) return 0;
-        if (lemo::run_internal_cli(argc, argv)) return 0;
         if (run_cluster_cli(argc, argv)) return 0;
         if (argc >= 3 && std::string(argv[1]) == "worker-resources") {
             lemo::NetworkClient client(lemo::Endpoint::parse(argv[2]),3000);
@@ -185,8 +184,6 @@ int main(int argc, char **argv) {
                       << "  lemo worker-stats HOST:PORT\n"
                       << "  lemo reclaim-s3-request CATALOG REQUEST_ID\n"
                       << "  lemo catalog-serve IPV4:PORT DATABASE SESSION_DIRECTORY\n"
-                      << "  lemo internal-create ENDPOINT WAREHOUSE TABLE OPERATION SCHEMA_FILE\n"
-                      << "  lemo internal-resume|internal-status|internal-abort|internal-reclaim ENDPOINT WAREHOUSE OPERATION\n"
                       << "  lemo master HOST:PORT ROOT [OPTIONS]\n"
                       << "  lemo worker MASTER HOST:PORT ROOT [OPTIONS]\n"
                       << "  lemo frontend spark-sql -e SQL | -f FILE\n"

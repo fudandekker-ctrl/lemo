@@ -175,7 +175,7 @@ include(modules/catalog/metastore/client.cmake)
 include(modules/catalog/metastore/legacy_catalog.cmake)
 include(modules/catalog/table_metadata.cmake)
 include(modules/query/table_access/tables.cmake)
-include(modules/catalog/metastore/legacy_transactions.cmake)
+include(modules/catalog/metastore/file_publication.cmake)
 
 # Current cross-role convenience entry points, not role-owned services.
 include(modules/query/integration/query_compilation.cmake)
@@ -257,8 +257,6 @@ lemo_forbid_dependencies(lemo_worker_client ${lemo_role_targets} lemo_executor)
 # Membership/resource authority and metadata codecs cannot link query execution.
 lemo_forbid_dependencies(lemo_cluster_membership lemo_master lemo_native_adaptive_planning
   lemo_worker lemo_executor lemo_spark_execution lemo_spark_read_application)
-lemo_forbid_dependencies(lemo_internal_metadata lemo_plan lemo_table lemo_master
-  lemo_worker lemo_spark_execution lemo_spark_read_application)
 lemo_forbid_dependencies(lemo_master lemo_frontend_runtime lemo_worker lemo_catalog lemo_table lemo_transaction lemo_spark_read_application)
 lemo_forbid_dependencies(lemo_worker lemo_frontend_runtime lemo_master lemo_catalog lemo_table lemo_transaction lemo_spark_read_application
   lemo_native_planning_headers lemo_native_query_analysis lemo_spark_execution lemo_spark_task lemo_catalyst_analysis lemo_catalyst_optimizer)
@@ -298,8 +296,6 @@ lemo_forbid_dependencies(lemo_storage_base lemo_file_io_binding lemo_storage lem
 lemo_forbid_dependencies(lemo_executor lemo_file_io_binding lemo_storage)
 lemo_forbid_dependencies(lemo_file_io_binding lemo_storage lemo_executor lemo_duckdb_types
   lemo_catalog lemo_catalog_client lemo_catalog_rpc lemo_transaction lemo_table lemo_master lemo_worker)
-lemo_forbid_dependencies(lemo_internal_metadata lemo_file_io_binding lemo_catalog lemo_catalog_client lemo_catalog_rpc lemo_catalog_wire
-  lemo_transport lemo_grpc_wire lemo_executor lemo_storage lemo_iceberg_references lemo_duckdb_types)
 lemo_forbid_dependencies(lemo_catalog lemo_catalog_client lemo_catalog_rpc lemo_catalog_wire lemo_transport)
 lemo_forbid_dependencies(lemo_catalog_client lemo_catalog lemo_catalog_rpc lemo_query_write_preparation
   lemo_master lemo_worker lemo_executor lemo_storage lemo_table)

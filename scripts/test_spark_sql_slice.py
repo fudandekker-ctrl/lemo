@@ -31,13 +31,13 @@ try:
     manifest_path = os.environ.get('LEMO_SPARK_SQL_REGRESSION_MANIFEST') if sys.argv[2:] == ["grouping"] else None
     upstream_input = os.environ.get('LEMO_SPARK_SQL_REGRESSION_INPUT', 'linear-regression.sql')
     upstream_cases = regression_manifest(manifest_path, upstream_input) if manifest_path else None
-    if sys.argv[2:] == ["insert"]:
-        table_schemas, extra_sources = prepare_insert(binary, root, children)
+    if sys.argv[2:3] == ["insert"]:
+        table_schemas, extra_sources = prepare_insert(binary, root, children, metadata=sys.argv[3])
     settings = start_cluster(binary, root, children, facts, extra_sources)
     if upstream_cases:
         cases, directives = upstream_cases
         replay_regression(binary, root, upstream_input, cases, directives, settings)
-    if sys.argv[2:] == ["insert"]:
+    if sys.argv[2:3] == ["insert"]:
         write_cli = insert_cli(binary, settings, table_schemas)
         for case_id in INSERT_CASE_IDS:
             check_insert(case_id, write_cli)

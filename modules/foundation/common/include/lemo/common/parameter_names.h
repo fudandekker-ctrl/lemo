@@ -70,7 +70,6 @@ inline constexpr CliParameterName cli_parameter_names[] = {
     {"master", "--object-table", "--master-object-table"},
     {"master", "--catalog-table", "--master-catalog-table"},
     {"master", "--internal-table", "--master-internal-table"},
-    {"master", "--internal-warehouse", "--master-internal-warehouse-directory"},
     {"master", "--managed-namespace", "--master-managed-namespace"},
     {"master", "--managed-iceberg-scan", "--query-iceberg-scan-planner"},
     {"master", "--extensions", "--master-extension-directory"},

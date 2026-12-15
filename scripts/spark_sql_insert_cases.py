@@ -5,10 +5,10 @@ import subprocess
 from spark_sql_cluster_fixture import start
 
 
-def prepare_insert(binary, root, children, *, shared_cases=()):
+def prepare_insert(binary, root, children, *, metadata, shared_cases=()):
     warehouse = root / 'warehouse'
     warehouse.mkdir()
-    catalog = start(binary, root, children, 'catalog', 'catalog-serve', '127.0.0.1:0', root/'catalog.sqlite', root/'catalog')
+    catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
     schema = root / 'insert-schema.txt'
     table_schemas = {
         'orders': '2 11 "user_id" 0 0 0 1 29 "amount" 0 0 0 1\n',
@@ -25,14 +25,13 @@ def prepare_insert(binary, root, children, *, shared_cases=()):
             table_schemas[f'shared_{case}__{table}'] = columns
     for table, columns in table_schemas.items():
         schema.write_text(columns)
-        subprocess.run([str(binary), 'internal-create', catalog, str(warehouse), table,
+        subprocess.run([str(binary), 'metadata-create', catalog, 'local.default.' + table,
                         f'create-{table}', str(schema)], check=True, capture_output=True, text=True, timeout=15)
     aliases = {} if shared_cases else {table: table for table in original_schemas}
     aliases.update({f'shared_{case}.{table}': f'shared_{case}__{table}'
                     for case in shared_cases for table in original_schemas})
-    table_args = tuple(arg for alias, table in aliases.items() for arg in ('--internal-table', f'{alias}={table}'))
-    extra_sources = ('--catalog', catalog, '--internal-warehouse', warehouse,
-                     *table_args)
+    table_args = tuple(arg for alias, table in aliases.items() for arg in ('--internal-table', f'{alias}=local.default.{table}'))
+    extra_sources = ('--metadata', catalog, *table_args)
     return table_schemas, extra_sources
 
 

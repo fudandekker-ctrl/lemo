@@ -20,7 +20,7 @@ void check(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
 FixedSourceResolver empty_resolver() {
-    return FixedSourceResolver({}, {}, {}, {}, false, {},
+    return FixedSourceResolver({}, {}, {}, {}, false,
         [](const std::string &) { return std::optional<std::string>{}; });
 }
 void cancellation_precedes_authorization() {
@@ -36,7 +36,7 @@ void describe_rpc_cancellation() {
     using namespace std::chrono_literals;
     for (const bool historical : {false, true}) {
         test::DescriptionPeer peer(historical ? test::DescriptionPeer::Method::Version : test::DescriptionPeer::Method::Current);
-        FixedSourceResolver resolver({}, {{"source", "catalog.ns.target"}}, peer.endpoint, {}, true, {},
+        FixedSourceResolver resolver({}, {{"source", "catalog.ns.target"}}, peer.endpoint, {}, true,
             [](const std::string &) { return std::optional<std::string>{}; });
         const std::optional<SourceSnapshot> snapshot = historical ?
             std::optional<SourceSnapshot>({"fixed-table", 7, "file:///fixed.metadata.json", 11}) : std::nullopt;
@@ -75,7 +75,7 @@ void read_context_source_cancellation() {
     using namespace std::chrono_literals;
     test::DescriptionPeer peer(test::DescriptionPeer::Method::Current);
     FixedSourceResolver resolver({},{{"blocked","catalog.ns.target"},{"next","catalog.ns.independent"}},
-        peer.endpoint,{},true,{},[](const std::string &){return std::optional<std::string>{};});
+        peer.endpoint,{},true,[](const std::string &){return std::optional<std::string>{};});
     unsigned authorized=0;
     const auto authorize=[&](const std::string &principal) {
         check(principal=="reader","ReadContext changed principal");++authorized;

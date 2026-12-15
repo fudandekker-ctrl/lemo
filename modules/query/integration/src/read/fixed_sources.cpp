@@ -5,7 +5,6 @@
 #include "lemo/common/environment.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/catalog/catalog_client.hpp"
-#include "lemo/table/internal.hpp"
 #include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/date.hpp>
 #include <duckdb/common/types/time.hpp>
@@ -466,10 +465,10 @@ void restrict_rewrite_sources(TableCatalog &fixed, const std::vector<std::string
 
 FixedSourceResolver::FixedSourceResolver(TableCatalog tables, std::map<std::string, std::string> catalog_tables,
     std::optional<Endpoint> catalog_endpoint, std::filesystem::path extensions, bool iceberg_metadata,
-    std::set<std::string> internal_tables, ManagedTarget managed_target)
+    ManagedTarget managed_target)
     : tables_(std::move(tables)), catalog_tables_(std::move(catalog_tables)),
       catalog_endpoint_(std::move(catalog_endpoint)), extensions_(std::move(extensions)),
-      iceberg_metadata_(iceberg_metadata), internal_tables_(std::move(internal_tables)),
+      iceberg_metadata_(iceberg_metadata),
       managed_target_(std::move(managed_target)) {}
 
 TableDefinition FixedSourceResolver::operator()(const std::string &name,
@@ -485,7 +484,6 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
     if(local!=tables_.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
     const auto remote=catalog_tables_.find(name);const auto dynamic=managed_target_(name);
     require(remote!=catalog_tables_.end() || dynamic,"unregistered source");
-    if(internal_tables_.count(name) && !iceberg_metadata_){CatalogClient catalog(*catalog_endpoint_);return InternalTableFormat{}.plan(catalog.load(remote->second,revision),LocalFileIO{}).table;}
     if(iceberg_metadata_){
         MetadataClient client(*catalog_endpoint_);
         const auto id=resolve_metadata_table(dynamic?*dynamic:remote->second);

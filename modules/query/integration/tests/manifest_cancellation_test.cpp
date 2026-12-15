@@ -139,7 +139,7 @@ void run(const std::string &endpoint, const fs::path &extensions, const fs::path
     manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected Worker participant"); });
     auto scope = manager.create(); scope->bind("cancelled-scan");
     FixedSourceResolver resolver({}, {{"target", "catalog.ns.target"}, {"independent", "catalog.ns.independent"}},
-        peer.endpoint, extensions, true, {}, [](const std::string &) { return std::optional<std::string>{}; });
+        peer.endpoint, extensions, true, [](const std::string &) { return std::optional<std::string>{}; });
     const SourceSnapshot target{uuid, 7, target_uri, 11};
     CancellationSource cancellation;
     std::promise<void> reached_exit, allow_exit;

@@ -484,7 +484,7 @@ TEST(PgSession, DescriptorMismatchPreventsFetchAndDoesNotInventOpenedCursor) {
     for(bool limits:{false,true}) {
         TransportScope scope;const auto wire=prepare(scope);
         if(limits)scope.state->descriptor_limits=ResultLimits{2,256};
-        else scope.state->schema[0].nullable=true;
+        else scope.state->schema[0].type={TypeKind::Integer};
         auto session=std::make_unique<Session>(scope.endpoint,wire,"reader",1,ResultLimits{1,256});
         LemoPgError error{};EXPECT_EQ(wait(*session,error),-1);
         EXPECT_STREQ(error.sqlstate,"0A000");EXPECT_STREQ(error.message,"result descriptor mismatch");
@@ -492,6 +492,38 @@ TEST(PgSession, DescriptorMismatchPreventsFetchAndDoesNotInventOpenedCursor) {
         EXPECT_EQ(scope.state->count("fetch:query-1"),0u);
         EXPECT_EQ(scope.state->count("close:query-1"),0u);
         EXPECT_EQ(scope.state->count("release:query-1"),1u);
+    }
+}
+
+TEST(PgSession, FinalDescriptorMayWidenNullabilityWithoutChangingLayout) {
+    TransportScope scope;const auto wire=prepare(scope);
+    scope.state->schema[0].nullable=true;
+    auto session=std::make_unique<Session>(scope.endpoint,wire,"reader",1,ResultLimits{1,256});
+    auto response=batch(0,1,true);
+    response.mutable_batch()->add_rows()->add_cells();
+    scope.state->fetch()->finish(response);
+    LemoPgError error{};ASSERT_EQ(wait(*session,error),1) << error.message;
+    EXPECT_FALSE(session->schema[0].nullable); // Bind-time metadata remains immutable.
+    const char *value="sentinel";uint32_t bytes=99;
+    EXPECT_EQ(session->cell(0,0,&value,&bytes),0);
+    EXPECT_EQ(value,nullptr);EXPECT_EQ(bytes,0u);
+    session.reset();
+    EXPECT_EQ(scope.state->count("submit"),1u);
+    EXPECT_EQ(scope.state->count("release:query-1"),1u);
+}
+
+TEST(PgSession, ResultSchemaOnlyAdmitsMonotonicNullabilityChanges) {
+    const Schema bound{{42,"id",{TypeKind::BigInt},false}};
+    auto actual=bound;actual[0].nullable=true;
+    EXPECT_TRUE(result_schema_matches_binding(actual,bound));
+    EXPECT_FALSE(result_schema_matches_binding(bound,actual));
+    for (unsigned fault=0;fault<4;++fault) {
+        auto changed=actual;
+        if(fault==0)changed[0].id=43;
+        if(fault==1)changed[0].name="other";
+        if(fault==2)changed[0].type={TypeKind::Integer};
+        if(fault==3)changed.clear();
+        EXPECT_FALSE(result_schema_matches_binding(changed,bound));
     }
 }
 

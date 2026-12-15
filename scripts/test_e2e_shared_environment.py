@@ -308,11 +308,6 @@ class SharedSelection(unittest.TestCase):
         self.assertIsNone(shared.shared_command([*base, '--case', 'join_pruning_unreviewed']))
 
     def test_new_entries_preserve_modes_and_exclude_mutations(self):
-        base=[sys.executable,str(ROOT/'scripts/test_pg_internal.py'),'/bin/lemo','/deps','/module']
-        self.assertIsNotNone(shared.shared_command([*base,'--case','grouped_source_reads']))
-        self.assertIsNone(shared.shared_command([*base,'--case','native_read_result_types']))
-        self.assertIsNotNone(shared.shared_command([*base,'--native-planning','--case','native_read_result_types']))
-        self.assertIsNone(shared.shared_command([*base,'--case','publish_and_readback']))
         console=[sys.executable,str(ROOT/'scripts/test_console_resident.py'),'--binary','/bin/lemo',
                  '--metadata','/metadata','--pg-deps','/deps','--pg-module','/module']
         self.assertIsNotNone(shared.shared_command([*console,'--case','compile_only_preview']))
@@ -460,7 +455,6 @@ class SharedProcess(unittest.TestCase):
     def test_adapter_preserves_family_modes_and_report_configuration(self):
         cases = [('test_pg_resident.py', [], '--shared-native-cases'),
                  ('test_pg_resident_catalog.py', [], '--shared-read-cases'),
-                 ('test_pg_internal.py', [], '--shared-read-cases'),
                  ('test_console_resident.py', [], '--shared-read-cases'),
                  ('test_pg_iceberg.py', ['--shared-family', 'create'], '--shared-ddl-admission'),
                  ('test_pg_iceberg.py', ['--shared-family', 'add-column'], '--shared-ddl-admission'),
@@ -593,34 +587,41 @@ class DurableRejectionBaseline(unittest.TestCase):
         from spark_sql_write_state import validate_write_transition
         import copy
         names=('orders','required_orders','event_times','money')
-        tables=[('t'+str(i),'shared_cte_write__'+name,1) for i,name in enumerate(names)]
-        tables.append(('foreign','shared_other__orders',1))
-        schema=('tables','snapshots','columns','commits','write_intents','write_files',
-                'reference_sets','write_references','snapshot_reference_sets','snapshot_references',
-                'reference_groups','reference_group_members','write_reference_groups',
-                'snapshot_reference_groups','catalog_settings','orphan_fences','published_files')
-        old={name:[] for name in schema};old['tables']=tables
-        before=(list(old.items()), [('operations/seed/metadata','fixed')])
-        new=copy.deepcopy(old);new['tables'][0]=('t0','shared_cte_write__orders',2)
-        new['commits']=[('op','t0',2)];new['write_intents']=[('op','payload','committed')]
-        new['write_files']=[('/warehouse/operations/op/data.parquet','op')]
-        new['published_files']=[('/warehouse/operations/op/data.parquet',5,'digest')]
-        files=[*before[1],('operations/op/data.parquet','new')]
+        tables=[('catalog','default','shared_cte_write__'+name,'t'+str(i),'m1',None) for i,name in enumerate(names)]
+        tables.append(('catalog','default','shared_other__orders','foreign','m1',None))
+        old={'ice_tables':tables,'ice_operations':[],'ice_objects':[],
+             'ice_reads':[],'ice_read_transactions':[],'settings':[],
+             'ice_rewrite_probes':[(r[0],r[3],r[1],r[2],r[4]) for r in tables],
+             'ice_data_rewrite_checks':[(r[0],r[3],r[1],r[2],r[4]) for r in tables],
+             '__locations':[(row[3],row[3]) for row in tables]}
+        before=(list(old.items()), [('t0/metadata/seed','fixed')])
+        new=copy.deepcopy(old);new['ice_tables'][0]=(*tables[0][:4],'m2','m1')
+        for table in ('ice_rewrite_probes', 'ice_data_rewrite_checks'):
+            new[table][0]=(*new[table][0][:4],'m2')
+        new['ice_operations']=[('catalog','op','payload','t0','default',tables[0][2],'committed','selected')]
+        new['ice_objects']=[('catalog','/warehouse/t0/data/file.parquet','op',5,'digest')]
+        files=[*before[1],('t0/data/file.parquet','new')]
         validate_write_transition(before,(list(new.items()),files),'cte_write')
         for table,row in (
-            ('commits',('alien','foreign',2)),
-            ('write_intents',('unknown','payload','prepared')),
-            ('write_references',('op','/foreign/file')),
-            ('reference_group_members',('/foreign/group','/foreign/file')),
-            ('catalog_settings',('unexpected',1)),
+            ('ice_operations',('catalog','alien','payload','foreign','default','foreign','committed','')),
+            ('ice_operations',('catalog','unknown','payload','t0','default',tables[0][2],'ready','')),
+            ('ice_objects',('catalog','/foreign/file','alien',5,'digest')),
+            ('ice_read_transactions',('catalog','read','default','table','pin','active')),
+            ('settings',('unexpected',1)),
         ):
             bad=copy.deepcopy(new);bad[table].append(row)
             with self.subTest(table=table),self.assertRaises(AssertionError):
                 validate_write_transition(before,(list(bad.items()),files),'cte_write')
+        bad=copy.deepcopy(new);bad['ice_tables'][-1]=(*tables[-1][:4],'foreign-changed','m1')
+        with self.assertRaisesRegex(AssertionError,'Another case'):
+            validate_write_transition(before,(list(bad.items()),files),'cte_write')
+        bad=copy.deepcopy(new);bad['ice_rewrite_probes'][-1]=(*bad['ice_rewrite_probes'][-1][:4],'foreign-changed')
+        with self.assertRaisesRegex(AssertionError,'Another case rewrite'):
+            validate_write_transition(before,(list(bad.items()),files),'cte_write')
         with self.assertRaisesRegex(AssertionError,'warehouse'):
-            validate_write_transition(before,(list(new.items()),[('operations/seed/metadata','corrupt')]),'cte_write')
+            validate_write_transition(before,(list(new.items()),[('t0/metadata/seed','corrupt')]),'cte_write')
         with self.assertRaisesRegex(AssertionError,'escaped'):
-            validate_write_transition(before,(list(new.items()),[*files,('operations/alien/unknown','bad')]),'cte_write')
+            validate_write_transition(before,(list(new.items()),[*files,('foreign/unknown','bad')]),'cte_write')
 
     def test_call_failure_is_recorded_before_yield_fixture_teardown(self):
         from run_e2e_pytest import Results

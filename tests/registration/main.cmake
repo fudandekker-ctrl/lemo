@@ -114,38 +114,6 @@ macro(lemo_register_integration_tests_part_088)
       invalid_text_datum row_exceeds_batch_bytes drop_and_rebind_mapping
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_resident_catalog_result_errors PROPERTIES TIMEOUT 120)
-    lemo_add_e2e_workflows(pg_internal --cases
-      grouped_source_reads explain_is_read_only write_probe_and_describe publish_and_readback prepared_write_operation_identity limit_zero_publication portal_reexecute_commits_once
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
-    set_tests_properties(pg_internal PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-    lemo_add_e2e_workflows(pg_internal_source_planning --cases
-      join_source_publication join_overflow_preserves_snapshot scalar_overflow_preserves_snapshot self_insert_reads_pinned_input source_planning_and_worker_usage
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
-    set_tests_properties(pg_internal_source_planning PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-    lemo_add_e2e_workflows(pg_internal_admission --cases
-      unsupported_write_syntax constraint_and_trigger_rejection explicit_transaction_rejection writer_and_reader_permissions
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
-    set_tests_properties(pg_internal_admission PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-    lemo_add_e2e_workflows(pg_internal_recovery --cases
-      lost_submit_keeps_durable_identity lost_wait_reply lost_write_result_reply catalog_commit_reply_loss cancel_without_workers cancel_after_pointer_commit backend_death_after_pointer_commit
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
-    set_tests_properties(pg_internal_recovery PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-    lemo_add_e2e_workflows(pg_native_insert --cases
-      grouped_source_reads explain_is_read_only write_probe_and_describe publish_and_readback prepared_write_operation_identity limit_zero_publication portal_reexecute_commits_once native_read_result_types
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --native-planning)
-    set_tests_properties(pg_native_insert PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-    lemo_add_e2e_workflows(pg_native_insert_source_planning --cases
-      join_source_publication join_overflow_preserves_snapshot scalar_overflow_preserves_snapshot self_insert_reads_pinned_input source_planning_and_worker_usage
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --native-planning)
-    set_tests_properties(pg_native_insert_source_planning PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-    lemo_add_e2e_workflows(pg_native_insert_admission --cases
-      unsupported_write_syntax constraint_and_trigger_rejection explicit_transaction_rejection writer_and_reader_permissions
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --native-planning)
-    set_tests_properties(pg_native_insert_admission PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-    lemo_add_e2e_workflows(pg_native_insert_recovery --cases
-      lost_submit_keeps_durable_identity lost_wait_reply lost_write_result_reply catalog_commit_reply_loss cancel_without_workers cancel_after_pointer_commit backend_death_after_pointer_commit
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_internal.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --native-planning)
-    set_tests_properties(pg_native_insert_recovery PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_native_subqueries_correlation --subcases
       disjunctive_correlated_count joined_alias_scalar correlated_max correlated_empty_count correlated_null_safe_count nested_outer_reference nested_alias_shadowing materialized_outer_reference correlated_values_max
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-subqueries)
@@ -2592,15 +2560,15 @@ macro(lemo_register_integration_tests_part_088)
     add_test(NAME spark_sql_window_range COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_window_range
       --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_window_range" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo>)
     add_test(NAME spark_sql_insert COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_insert
-      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo>)
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
     add_test(NAME spark_sql_expression_errors COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_expression_errors
       --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_expression_errors" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo>)
     add_test(NAME spark_sql_insert_assignment COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_insert_assignment
-      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert_assignment" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo>)
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert_assignment" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
     add_test(NAME spark_sql_insert_validation COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_insert_validation
-      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert_validation" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo>)
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert_validation" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
     add_test(NAME spark_sql_insert_authorization COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_insert_authorization
-      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert_authorization" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo>)
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_insert_authorization" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
     set_tests_properties(spark_sql_slice spark_sql_group_by spark_sql_set_operations spark_sql_time_zone spark_sql_calendar_names spark_sql_expressions spark_sql_expression_aggregates spark_sql_numeric_expressions spark_sql_binary_expressions spark_sql_null_expressions spark_sql_text_expressions spark_sql_numeric_casts spark_sql_scalar_casts spark_sql_parse_expressions spark_sql_subquery_expressions spark_sql_binary_overlay spark_sql_expression_errors spark_sql_membership spark_sql_values spark_sql_try_arithmetic spark_sql_arithmetic spark_sql_try_cast spark_sql_value_types spark_sql_window_ranking spark_sql_window_values spark_sql_range spark_sql_aggregate_functions spark_sql_sampling spark_sql_statistical_aggregates spark_sql_grouping spark_sql_aggregate_filters spark_sql_projection spark_sql_joins spark_sql_case spark_sql_cli_script spark_sql_catalog_metadata spark_sql_session_views spark_sql_session spark_sql_numeric_functions spark_sql_ordering spark_sql_literals spark_sql_authorization spark_sql_binary_functions spark_sql_read_syntax spark_sql_string_functions spark_sql_projection_checks spark_sql_temporal spark_sql_division spark_sql_atomic_comparison spark_sql_type_inspection spark_sql_date_functions spark_sql_window_range spark_sql_insert spark_sql_insert_assignment spark_sql_insert_validation spark_sql_insert_authorization PROPERTIES TIMEOUT 120)
     if(NOT EXISTS "${LEMO_PG_FRONTEND_DEPS}/install/bin/pg_config")
       message(FATAL_ERROR "Prepare pinned PG first: python3 scripts/bootstrap_pg.py --deps PATH")

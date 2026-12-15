@@ -479,8 +479,6 @@ def main():
     # The legacy model/codecs are independent of Catalog roles and engine IO.
     # Resolve targets rather than comparing spelling so relative edges count.
     entries = [ROOT / "modules/catalog/model/include/lemo/catalog/catalog_model.hpp",
-               ROOT / "modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp",
-               ROOT / "modules/catalog/metastore/src/internal_metadata.cpp",
                ROOT / "modules/query/integration/include/lemo/cli/query_write_preparation.hpp"]
     denied_names = {"lemo/catalog/catalog.hpp", "lemo/catalog/catalog_service.hpp",
                     "lemo/catalog/catalog_client.hpp", "lemo/catalog/catalog_rpc_service.hpp",

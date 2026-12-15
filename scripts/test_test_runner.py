@@ -1063,11 +1063,11 @@ class Contracts(unittest.TestCase):
             indirect.unlink()
             # Pure legacy codecs and write contracts must not regain a client,
             # even through a private relative include. Product must only compose.
-            codec = root / 'modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp'
+            codec = root / 'modules/catalog/model/include/lemo/catalog/catalog_model.hpp'
             original_codec = codec.read_text()
             codec.write_text(original_codec + '\n#include "client_leak.inc"\n')
             indirect = codec.with_name('client_leak.inc')
-            indirect.write_text('#include "catalog_client.hpp"\n')
+            indirect.write_text('#include "lemo/catalog/catalog_client.hpp"\n')
             errors = io.StringIO()
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
                 self.assertEqual(boundaries.main(), 1)

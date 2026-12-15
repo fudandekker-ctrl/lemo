@@ -104,14 +104,14 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 - [S3 发布与回收 API](reference/s3.md)。
 - [元信息服务与固定读取接口](reference/metadata-service.md)、[文件发布与完整性](reference/file-publication.md)。
 
-旧自有格式只在[兼容事务设计](design/compatibility/internal-tables.md)、[兼容 Catalog 接口](reference/compatibility/catalog.md)及[兼容操作指南](guides/tables/compatibility/internal-tables.md)维护，不作为正常建表和写入入口。
+内部表只采用受管 Iceberg；外部表及文件发布仍使用的 [Catalog 接口](reference/compatibility/catalog.md)单独维护。
 
 ## 部署和操作指南
 
 - 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)、[独立部署脚本](guides/deployment/script.md)。
 - [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：编译规则、默认值、配置与回退。
 - 查询与恢复：[SQL](guides/sql.md)、[查询失败与重新提交](guides/recovery.md)。
-- 表：[标准 Iceberg 内表](guides/tables/internal.md)、[旧格式兼容](guides/tables/compatibility/internal-tables.md)、[外部目录](guides/tables/external-catalog.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
+- 表：[标准 Iceberg 内表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
 - 存储：[S3](guides/storage/s3.md)、[HDFS](guides/storage/hdfs.md)。
 - [旧 Catalog 来源导出](guides/tables/catalog-query.md)：检查 Iceberg 来源的 Schema 和固定快照。
 - 验证环境：[Linux](testing/environments/linux.md)、[真实 HDFS](testing/environments/hdfs.md)、[真实 S3](testing/environments/s3.md)。

@@ -57,7 +57,6 @@ TOOLING_AUXILIARY = {
 TOOLING_BEHAVIOR_MAIN = {
     'compilation_contracts_api',
     'file_io_contracts',
-    'internal_metadata_contracts',
     'lemo_identity',
     'metadata_model',
     'native_adaptive_api',

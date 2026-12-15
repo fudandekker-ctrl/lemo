@@ -26,7 +26,6 @@
 #include "lemo/table/scan.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
-#include "lemo/transaction/internal.hpp"
 #include <set>
 #include <any>
 #include "lemo/storage/immutable_file.hpp"
@@ -111,7 +110,7 @@ bool run_cluster_cli(int argc,char **argv) {
     const bool compaction_child = command == "compaction";
     if (command=="master" || compaction_child) {
         (void)lemo::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
@@ -123,7 +122,7 @@ bool run_cluster_cli(int argc,char **argv) {
         std::optional<lemo::Endpoint> catalog_endpoint;bool iceberg_metadata=false, master_iceberg_scan=false;
         bool iceberg_partition_pruning=true, iceberg_join_partition_pruning=true;
         bool dpp_reuse_broadcast_only=true;
-        std::set<std::string> internal_tables;fs::path internal_warehouse;
+        std::set<std::string> internal_tables;
         fs::path extensions=".deps/duckdb_extensions";lemo::QueryConsumptionOptions consumption;std::set<std::string> roles;
         lemo::MetadataMaintenanceOptions auto_rewrite;
         bool embedded_rewrite = false;
@@ -252,7 +251,6 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(value=="on" || value=="off","--query-dpp-reuse-broadcast-only requires on|off");
                 dpp_reuse_broadcast_only=value=="on";
             }
-            else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
             else if(option=="--extensions")extensions=fs::absolute(value);
             else if(option=="--broadcast-metadata-reuse") {
                 require(value=="on" || value=="off","broadcast metadata reuse must be on|off");execution_options.broadcast_metadata_reuse=value=="on";
@@ -314,7 +312,7 @@ bool run_cluster_cli(int argc,char **argv) {
             require(fs::is_regular_file(extensions / "avro.duckdb_extension"),
                     "--managed-iceberg-scan master requires the Avro extension");
         }
-        require(internal_tables.empty() || iceberg_metadata || !internal_warehouse.empty(),"legacy internal tables require --catalog and --internal-warehouse");
+        require(internal_tables.empty() || iceberg_metadata,"internal tables require --metadata");
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         require(managed_namespaces.empty() || (iceberg_metadata && catalog_endpoint),"managed namespaces require --metadata");
         const auto managed_target=[managed_namespaces](const std::string &source)->std::optional<std::string> {
@@ -431,8 +429,6 @@ bool run_cluster_cli(int argc,char **argv) {
             lemo::compaction_process::serve(selector);
             return true;
         }
-        std::shared_ptr<lemo::InternalTransactionCleanup> transaction_cleanup;
-        if (!internal_tables.empty() && !iceberg_metadata) transaction_cleanup = std::make_shared<lemo::InternalTransactionCleanup>(*catalog_endpoint, internal_warehouse);
         const auto metadata_writes = fs::absolute(fs::path(argv[3]) / "metadata-writes").lexically_normal();
         for(auto &entry:tables)entry.second=lemo::discover_shared_parquet_table(entry.second.files,entry.first);
         for(const auto &entry:object_tables) {
@@ -450,7 +446,7 @@ bool run_cluster_cli(int argc,char **argv) {
         std::shared_ptr<lemo::MetadataReadManager> read_manager;
         if(iceberg_metadata)read_manager=std::make_shared<lemo::MetadataReadManager>(*catalog_endpoint,fs::path(argv[3])/"metadata-reads");
         const lemo::FixedSourceResolver resolve(tables, catalog_tables, catalog_endpoint, extensions,
-            iceberg_metadata, internal_tables, managed_target);
+            iceberg_metadata, managed_target);
         std::vector<lemo::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
@@ -475,8 +471,8 @@ bool run_cluster_cli(int argc,char **argv) {
                     const lemo::PlanningCheck &check) {
                 return lemo::describe_source_bindings(resolve,authorize,names,principal,check);
             },std::move(source_catalogs),
-            lemo::QueryWritePreparer(lower_with_scope,planning_runtime,authorize,internal_tables,
-                catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target),
+            lemo::QueryWritePreparer(lower_with_scope,planning_runtime,authorize,
+                catalog_endpoint,iceberg_metadata,metadata_writes,internal_target),
             [planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal,
                     const lemo::PlanningCheck &check) {
                 check();

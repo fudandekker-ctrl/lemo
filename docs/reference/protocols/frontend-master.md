@@ -454,6 +454,8 @@ SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是
 
 QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 仅保留现有类型化消息，旧独立文本编解码接口已删除。C++ 测试适配器直接序列化生成消息，Python 调试响应使用 Protobuf JSON 表示；这些是测试内部适配，不是新增生产协议。PG 网关仍保留本地有界 ResultError 解码。
 
+前端核对最终 ResultDescriptor 时，字段数量、顺序、ID、名称、类型和协商限制必须与绑定布局一致。唯一允许的变化是最终物理输出将绑定时的非空字段扩展为可空；已可空字段不能被描述收紧。Spark CLI 与 PG 共用 `result_schema_matches_binding` 检查。该规则不修改消息字段、游标身份或重放约束；PG 的缓存描述保持原类型与字段布局，NULL 仍通过批次的 optional 单元格表达。物理输出与绑定布局的可空性来源见[原生读应用](../catalyst-catalog.md)。
+
 ResultBatch 包含 sequence、columns、end 和行。每个单元格的 optional bytes 区分 NULL 与空值；非 NULL 仍按 Schema 使用规范标量表示，文本不再做十六进制消息封装。BLOB、时间及非有限值的计算/PG 映射规则见下文和类型参考。最多 1024 行/1 MiB，最小 byte limit 为 256；按 Protobuf 大小及响应围栏预留空间构造有界批次，超大单行明确失败，不跳过坏行。PG 仍自行检查本地类型是否可表示 NUL 等值。
 
 master 使用 4 工作线程、最多 64 排队作业的独立取数池。正常 FetchBatch RPC 挂起等待当前批次，由读取完成回调直接回复 batch/error；不占用普通控制 RPC 工作线程，也不持有 Query 全局锁等待。最多接纳 64 个挂起取批 RPC，超过上限或取数队列满时返回 RESOURCE_EXHAUSTED。每查询仅一个在途序号；同序号请求共享读取，下一序号不能越过未完成读取。请求取消/超时不推进消费序号或丢弃已读取批次，读取仍受 Worker RPC 预算约束，完成后拒绝向已取消请求交付；重试仍按最近批次重放。pending 消息保留兼容既有客户端，PG 对旧服务端 pending 仍作有界退避。游标与 future 共享不可变类型化批次；Close 中断/等待取数，关闭后不交付迟到结果。

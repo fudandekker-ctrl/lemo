@@ -169,7 +169,8 @@ template<class Client> struct BasicSession {
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;completion.notify();return;
         }
         auto d=[&]{return call([&]{return client.open_result(id,cursor,limits);});}();
-        require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
+        require(result_schema_matches_binding(d.schema,schema) && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");
+        opened=true;
         auto next_renewal=Clock::now()+std::chrono::seconds(1);
         for(;;) {
             renew_if_due(next_renewal);

@@ -31,7 +31,7 @@ Worker 的 `result_lease_protocol` 随 Registry 已核验的 incarnation/registr
 
 Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链接完整 lemo_native_query_analysis，封装 DuckDB 执行固定任务，负责注册、接纳、取消、候选输出发布及资源退出；不选择全局计划或有效 Attempt。Worker 侧 Shuffle 输入输出实现仍在该节点宿主，Exchange 布局与有效输出控制归 query。
 
-表访问按实际依赖分开：`lemo_storage_base` 拥有纯 FileIO 契约及 LocalFileIO 实现，`lemo_file_io_binding` 只适配显式原生扫描能力，`lemo_storage` 拥有 S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_internal_metadata` 拥有 Catalog 内部快照/manifest 的原编解码与基于 FileIO 的引用读取，仅依赖 catalog_model/common/storage_base；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配和 InternalTableFormat，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。旧事务显式链接 internal_metadata、Task 协议与 endpoint，并私有消费 CatalogClient、Storage 和 Executor；实际文件/NULL 校验保留原引擎依赖，不依赖 lemo_table 或 lemo_plan。异常、大小限制、固定读取及提交语义不变。
+表访问按实际依赖分开：`lemo_storage_base` 拥有纯 FileIO 契约及 LocalFileIO 实现，`lemo_file_io_binding` 只适配显式原生扫描能力，`lemo_storage` 拥有 S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。`lemo_transaction` 仅保留已有 S3 文件发布与回收；旧自有内表编解码及事务已删除。
 
 基础设施的实现与公共头保持同一物理归属：指纹实现及 SHA-256 helper 位于 foundation/common；规划线程 owner 与规划堆分别位于 foundation/planning_memory/owner、heap，仅导出各自所需公共头，不再通过整个 query/execution include 目录提供基础接口。保留 `lemo/execution/planning_*` 拼写是源码兼容，不引入 query 依赖。
 
@@ -97,9 +97,8 @@ Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/
 
 旧自有 Catalog 与独立 Iceberg metadata 模型分别维护。[catalog_model.hpp](../../modules/catalog/model/include/lemo/catalog/catalog_model.hpp) 和 `lemo_catalog_model` 只提供原 CatalogSnapshot/CatalogCommit/PublishedFile/ReferenceIndex/WriteState 及冲突类型；[catalog.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog.hpp) 兼容包含模型并声明 SQLite CatalogStore，原 `lemo_catalog` 仅编译 store。CatalogClient 由 [catalog_client.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_client.hpp) 和 `lemo_catalog_client` 提供，公开依赖模型和 endpoint；[catalog_rpc_service.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_rpc_service.hpp) 只声明 RPC 宿主，`lemo_catalog_rpc` 私有链接 store 和 transport。二者共用一份私有 catalog_wire.cpp 中的原 protobuf 转换；客户端/RPC 的可隔离处理通过本模块私有 Operations/Service 模板与直接 UT 共用，Native 调用路径不变；客户端调用、服务处理、状态/异常映射及字段均未改变。旧 catalog_service.hpp 保留兼容聚合包含，生产消费者和夹具改为显式消费实际角色；只使用客户端不再连带 SQLite store 或服务实现。
 
-[internal_metadata.hpp](../../modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp) 只消费值模型和 FileIO/指纹契约，不再包含 catalog_service.hpp；编解码与 manifest 校验正文保持。Iceberg 引用遍历仍保留固定 DuckDB 版本检查、Avro 加载、边界限制及原失败行为，未重写为通用解析器。FileIO 的文件访问与原生扫描配置已分离，见下文；旧事务文件校验及独立 C++23 metadata 服务仍保留各自实现。
 
-`catalog_contracts`、`internal_metadata_contracts` 与 `catalog_client_api` 分别只链接值、原编解码、客户端入口。夹具检查完整类型隔离、固定 v2 文本及原符号消费；CMake 拒绝模型/编解码引入 store/RPC/引擎，客户端夹具拒绝引入服务或 SQLite。原 catalog/catalog_gc 两个 store 夹具只链接 CatalogStore 与 SQLite，不再经旧事务或读应用带入客户端和引擎；HDFS 扫描夹具移除旧聚合 Catalog 依赖。源码门禁沿归一化的相对 include 检查窄头闭包。上述夹具及门禁已登记；本次未配置、编译、运行测试或执行门禁，不能据此宣称文件恢复或真实 RPC 已验证。
+`catalog_contracts` 与 `catalog_client_api` 分别检查值模型与客户端入口的隔离；客户端夹具拒绝引入服务或 SQLite。原 catalog/catalog_gc 两个 store 夹具只链接 CatalogStore 与 SQLite，不再经旧事务或读应用带入客户端和引擎；HDFS 扫描夹具移除旧聚合 Catalog 依赖。源码门禁沿归一化的相对 include 检查窄头闭包。上述夹具及门禁已登记；本次未配置、编译、运行测试或执行门禁，不能据此宣称文件恢复或真实 RPC 已验证。
 
 ### FileIO 文件访问与原生扫描接缝
 
@@ -171,11 +170,11 @@ RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/s
 
 [query_write_preparation.hpp/.cpp](../../modules/query/integration/include/lemo/cli/query_write_preparation.hpp) 的 QueryWritePreparer、QuerySchemaControl、QueryWriteReceiptLookup 归 `lemo_query_write_preparation`。application 在原服务回调构造位置注入同一编译器、runtime、授权、目标解析、Catalog 配置和清理宿主；具名 callable 按值复制原闭包，完整客户端、事务和规划实现留在 PRIVATE 依赖中。master、Worker、读准备、Catalog 及事务库不能反向依赖这一组合目标。
 
-写入流程保留取消→授权→statement 校验的顺序；受管路径按原 operation 查回执、准备目标、编译，再设置 table output 和持久写入交接，原 lifecycle 失败补偿仍只包围同一段。旧自有路径保留固定目标核对、原文件规划、选中文件指纹/行数检查、原 commit 未知重放及错误映射；未新增或转移事务状态权威。DDL 保留解析先于授权、名称绑定/返回身份复核及原错误映射；回执查询仍先授权。读取 manager 激活、StopReads、维护线程及服务销毁顺序仍归产品组装。三个流程的迁移依据是原正文和静态审查，不宣称新增事务或恢复能力。
+写入流程保留取消→授权→statement 校验的顺序；受管路径按原 operation 查回执、准备目标、编译，再设置 table output 和持久写入交接，原 lifecycle 失败补偿仍只包围同一段。非受管写入在准备入口明确拒绝；未新增或转移事务状态权威。DDL 保留解析先于授权、名称绑定/返回身份复核及原错误映射；回执查询仍先授权。读取 manager 激活、StopReads、维护线程及服务销毁顺序仍归产品组装。三个流程的迁移依据是原正文和静态审查，不宣称新增事务或恢复能力。
 
 QueryWritePreparer 与读查询共用 Spark 规划入口。ClusterWriteResolver 接收 QueryService 当前的 PlanningJobExecutor，写入输入的子查询与 Range 准备复用原准备 Job owner。bind_table_write_output 绑定完整末端写出合同并重新验证 native Job 的定义，不改变实际 Stage provenance。NetworkCoordinator 接收完整 QueryExecutionDefinition，native 表 action 与查询结果 action 分开完成；协议与事务归属均不变，详见[表 action 合同](../design/managed-tables.md#与前端计算的交接)。
 
-`query_write_preparation` 聚焦夹具覆盖取消先于授权/校验、授权异常身份保留、复制回执 callable 后授权状态独立、DDL 解析与元信息可用性检查顺序；不发 RPC、不创建事务或实际编译，不能替代受管/旧自有写入及真实租约释放验证。本次未配置、编译或运行测试。
+`query_write_preparation` 聚焦夹具覆盖取消先于授权/校验、授权异常身份保留、复制回执 callable 后授权状态独立、DDL 解析与元信息可用性检查顺序；不发 RPC、不创建事务或实际编译，不能替代受管写入及真实租约释放验证。本次未配置、编译或运行测试。
 
 本轮生命周期核查沿原实现读取：MetadataReadScope 的 finish 只记录结束意图，实际释放要求本地 drained 和全部 Worker 关闭证明，Catalog 客户端执行原 read commit/cancel；Manager.stop 停止轮询并保留未完成日志，不把停止等同于远端已释放。Result action observer 经原 publication fence 结算实际 Outcome，保留原错误身份；失败无法表示时不制造成功或第二份终态。这里是限定源码核查，不是完整并发/恢复认证；本轮不修改这些状态机或对象持有/销毁顺序，已知 FullOuter/Expand 运行问题仍沿原证据记录。
 
@@ -263,7 +262,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 | 类型与原生批次 | [schema.cpp](../../modules/foundation/common/src/schema.cpp) 校验公共 Schema，[native_plan.cpp](../../modules/engine/executor/src/native_plan.cpp) 提交原生片段，[result_stream.cpp](../../modules/engine/executor/src/result_stream.cpp) 适配结果读取，[output_writer.cpp](../../modules/engine/executor/src/output_writer.cpp) 适配批次写出 |
 | 结果消费 | [result_store.cpp](../../modules/cluster/worker/src/result_store.cpp) 管理结果文件及租约，[cursor.cpp](../../modules/query/result/src/cursor.cpp) 的 `fetch_batch_shared/close` 管理批次重放和读者退出 |
 | 写入准备、DDL 与回执 | [query_write_preparation.cpp](../../modules/query/integration/src/query_write_preparation.cpp) 的 QueryWritePreparer/QuerySchemaControl/QueryWriteReceiptLookup 协调编译与表提交交接；[metadata_execution.cpp](../../modules/query/integration/src/write/metadata_execution.cpp) 维护受管写入持久交接，实际表提交仍归 Catalog |
-| 自有内部表提交 | [internal.cpp](../../modules/catalog/transaction/src/internal.cpp) 的 `seal/commit/status` 处理持久操作，[catalog.cpp](../../modules/catalog/metastore/src/catalog.cpp) 维护条件提交与回执 |
+| 自有内部表提交 | `internal.cpp`（历史文件，已删除） 的 `seal/commit/status` 处理持久操作，[catalog.cpp](../../modules/catalog/metastore/src/catalog.cpp) 维护条件提交与回执 |
 
 <a id="跨模块主链路核对"></a>
 
@@ -678,7 +677,6 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_catalog_client` | catalog_model、endpoint | catalog_wire、transport |
 | `lemo_catalog_rpc` | catalog_model | catalog store、catalog_wire、transport |
 | `lemo_catalog_wire` | 无公开使用要求 | catalog_model、transport |
-| `lemo_internal_metadata` | catalog_model、storage_base | 无 |
 | `lemo_iceberg_references` | storage_base | executor、file_io_binding |
 | `lemo_query_preparation` | integration/query_execution_contracts、plan、metadata_model | query_read_adapter、query_compilation、读应用 |
 | `lemo_query_write_preparation` | integration/query_execution_contracts、plan、metadata_model、endpoint | 读准备、读取适配、写入交接适配、Catalog/metadata 客户端、事务、表访问、静态物理编译、native_fragment、transport |
@@ -767,9 +765,8 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 ## 内部表自有 transaction
 
-`table/internal.hpp` / `modules/catalog/metastore/src/internal_metadata.cpp` 拥有 `LEMO_INTERNAL_TABLE 2` 快照、`LEMO_INTERNAL_MANIFEST 1` 清单编解码、manifest 复用描述、校验展开与固定读取，数据格式目前只接受 Parquet。`transaction/internal.hpp` / `modules/catalog/transaction/src/internal.cpp` 拥有选定 Attempt、不可变操作日志、文件发布、快照构造、提交协调与恢复。二者在主 C++17 构建中，不链接 iceberg-cpp；复用既有 CatalogClient/SQLite 的条件提交、持久回执、引用索引及回收围栏，未另建表头权威。
 
-`cli/internal_execution.cpp` 保留旧自有格式管理；`cli/cluster.cpp` 按注册格式组合写入，`cli/metadata_execution.cpp` 拥有 Iceberg 选中输出的不可变本地交接记录、文件锁及原身份恢复调用，不构造 Iceberg 快照。`transaction/iceberg` 与独立 C++23 服务复用原生库执行标准内表事务。计算角色不依赖 transaction；两条格式路径不双写。职责见[元信息设计](../design/managed-tables.md#内部事务与-catalog)，旧格式见[兼容合同](../design/compatibility/internal-tables.md)。
+`cluster.cpp` 只组合受管 Iceberg 内表写入。`metadata_execution.cpp` 拥有选中输出的持久交接与原身份恢复调用，`transaction/iceberg` 与独立 C++23 服务执行原生事务；计算角色不拥有提交权威。职责见[受管内表设计](../design/managed-tables.md)。
 
 ## 常驻 PG 内部表写入
 
@@ -777,7 +774,7 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。常驻 master 的入口组合层直接调用 `plan_table_output` 配置表输出。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
 
-T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快照关联，提供封存、原子提交与可达性围栏；不解析 manifest 或依赖 table/transaction 实现。内部 transaction 解析/验证 manifest 并登记成员，复用已登记旧组。平铺存储、seal、历史回填、提交与 GC 保留；旧平铺只读查询已退役，查询入口和拒绝契约见[Catalog 接口](compatibility/catalog.md#两层引用索引t05)，角色依赖不变。
+T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快照关联，提供封存、原子提交与可达性围栏；不解析 manifest 或依赖 table/transaction 实现。旧内表 transaction 的 manifest 解析与登记消费者已移除；外部表及文件发布仍使用的 Catalog 存储/RPC 接口保留。平铺存储、seal、历史回填、提交与 GC 保留；旧平铺只读查询已退役，查询入口和拒绝契约见[Catalog 接口](compatibility/catalog.md#两层引用索引t05)，角色依赖不变。
 
 ## Worker 直接输出交接
 

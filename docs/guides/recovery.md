@@ -9,7 +9,7 @@ Task/Attempt、Stage 轮次、请求快照和结果选择由 Master 在内存维
 | 常驻服务仍在运行，查询超时或客户端断开 | 有查询 ID 时，在原 master 上用 `lemo cluster-status MASTER_ENDPOINT QUERY_ID` 核对状态。需要停止时执行 `lemo cluster-cancel MASTER_ENDPOINT QUERY_ID`，再用同一 ID 核对终态。断开连接本身不能证明任务与清理均已完成。 |
 | Master 重启，原 SELECT 尚未完成 | 核对服务和 Worker 注册后重新提交 SQL。新查询从新的执行上下文开始，原输入快照能否继续使用取决于来源合同。 |
 | 配置了 HDFS 结果归档，原 SELECT 已成功归档 | 在保留期限内，使用原服务根与同一 HDFS 前缀部署，等待 Worker 重新注册，按原 Query ID 从头打开结果。原 PG 连接及游标位置不会恢复。操作条件见[集群指南](deployment/cluster.md#local--cluster-存储模式)。 |
-| 表写入断线，或返回 SQLSTATE 08007 | 保留原操作 ID。标准 Iceberg 内表按[写入回执](tables/internal.md#pg-断连后查询写入回执)确认，旧格式按[兼容恢复入口](tables/compatibility/internal-tables.md#确认恢复与放弃)确认。提交结论未知时，重复执行 SQL 会发起新操作。 |
+| 表写入断线，或返回 SQLSTATE 08007 | 保留原操作 ID。标准 Iceberg 内表按[写入回执](tables/internal.md#pg-断连后查询写入回执)确认。提交结论未知时，重复执行 SQL 会发起新操作。 |
 
 ## 查询执行与历史兼容边界
 

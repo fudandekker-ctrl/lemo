@@ -1,7 +1,6 @@
 #include "lemo/cli/query_write_preparation.hpp"
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/metadata_execution.hpp"
-#include "lemo/catalog/catalog_client.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
@@ -13,8 +12,6 @@
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/task.hpp"
-#include "lemo/table/internal.hpp"
-#include "lemo/transaction/internal.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/transport/client.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -115,105 +112,65 @@ void bind_table_write_output(CompiledQuery &query, TableOutput output) {
 
 QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
     std::shared_ptr<NativePlanningRuntime> planning_runtime, Authorize authorize,
-    std::set<std::string> internal_tables, std::map<std::string, std::string> catalog_tables,
-    std::optional<Endpoint> catalog_endpoint, std::filesystem::path internal_warehouse,
-    std::shared_ptr<InternalTransactionCleanup> transaction_cleanup, bool iceberg_metadata,
+    std::optional<Endpoint> catalog_endpoint, bool iceberg_metadata,
     std::filesystem::path metadata_writes, Target internal_target)
     : prepare_([lower_with_scope=std::move(lower_with_scope),
             planning_runtime=std::move(planning_runtime),authorize=std::move(authorize),
-            internal_tables=std::move(internal_tables),catalog_tables=std::move(catalog_tables),
-            catalog_endpoint=std::move(catalog_endpoint),internal_warehouse=std::move(internal_warehouse),
-            transaction_cleanup=std::move(transaction_cleanup),iceberg_metadata,metadata_writes=std::move(metadata_writes),
+            catalog_endpoint=std::move(catalog_endpoint),iceberg_metadata,metadata_writes=std::move(metadata_writes),
             internal_target=std::move(internal_target)]
             (const StatementPlan &statement,uint32_t partitions,const std::string &principal,
              const std::string &operation,bool pg_receipt,const PlanningCheck &check_cancelled,PlanningJobExecutor &jobs) {
                 check_cancelled();authorize(principal);lemo::validate_statement(statement);
                 const auto &target=*statement.insert_target;
-                if (!iceberg_metadata && (pg_receipt || statement.cow_delete || !statement.rewrite_files.empty()))
-                    throw lemo::ClusterQueryError("0A000", "client write operation requires managed Iceberg");
-                if(!iceberg_metadata && (!statement.overwrite_partitions.empty() || statement.overwrite_scope))
-                    throw lemo::ClusterQueryError("0A000","partition overwrite requires a managed Iceberg table");
-                if(!iceberg_metadata && !internal_tables.count(target.source_name))throw lemo::ClusterQueryError("0A000","INSERT target is not a registered internal table");
-                if (iceberg_metadata) {
-                    lemo::MetadataClient client(*catalog_endpoint);
-                    if (pg_receipt) {
-                        lemo::wire::WriteReceiptResponse receipt;
-                        require(receipt.ParseFromString(client.lookup_write_receipt(operation)),
-                            "invalid metadata write receipt response");
-                        if (receipt.state() != "unknown")
-                            throw lemo::ClusterQueryError("23505", "write operation already registered");
-                    }
-                    const auto table = internal_target(target.source_name);
-                    const auto target_write = lemo::prepare_managed_iceberg_target(
-                        client, table, statement, *planning_runtime, operation, pg_receipt, check_cancelled);
-                    check_cancelled();
-                    auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
-                        principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,&jobs,true);
-                    const auto lifecycle=plan.lifecycle;
-                    try {
-                    TableOutput output{plan.result_port,target_write.schema};
-                    output.count_matched_rows=statement.cow_update;
-                    output.destination=target_write.location + "/data/" + operation;
-                    const auto &partition_fields = target_write.partition_spec.fields;
-                    if (!partition_fields.empty()) {
-                        const auto &field = partition_fields.front();
-                        output.partition_spec = IcebergWritePartitionSpec{
-                            static_cast<uint32_t>(target_write.partition_spec.spec_id),
-                            static_cast<uint32_t>(field.source_id), static_cast<uint32_t>(field.field_id),
-                            field.name, field.transform};
-                        for (size_t i = 1; i < partition_fields.size(); ++i) {
-                            const auto &extra = partition_fields[i];
-                            output.partition_spec->additional_fields.push_back({
-                                static_cast<uint32_t>(extra.source_id), static_cast<uint32_t>(extra.field_id),
-                                extra.name, extra.transform});
-                        }
-                    }
-                    const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
-                    const bool native_table_write = table_write_backend &&
-                        std::string_view(table_write_backend) == "native";
-                    if ((output.partition_source() || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
-                        output.upload_registry = catalog_endpoint->str();
-                    const bool explicit_overwrite = statement.overwrite_scope || !statement.overwrite_partitions.empty();
-                    const bool append = !statement.cow_delete && !statement.cow_update &&
-                        statement.rewrite_files.empty();
-                    bind_table_write_output_impl(plan, std::move(output),
-                        (explicit_overwrite || append) ? planning_runtime.get() : nullptr);
-                    check_cancelled();
-                    return lemo::make_cluster_metadata_write(
-                        std::move(plan), *catalog_endpoint, metadata_writes, operation, target_write.make_write);
-                    } catch(...) {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}throw;}
+                if (!iceberg_metadata || !catalog_endpoint)
+                    throw lemo::ClusterQueryError("0A000", "table writes require managed Iceberg");
+                lemo::MetadataClient client(*catalog_endpoint);
+                if (pg_receipt) {
+                    lemo::wire::WriteReceiptResponse receipt;
+                    require(receipt.ParseFromString(client.lookup_write_receipt(operation)),
+                        "invalid metadata write receipt response");
+                    if (receipt.state() != "unknown")
+                        throw lemo::ClusterQueryError("23505", "write operation already registered");
                 }
-                lemo::CatalogClient catalog(*catalog_endpoint);
+                const auto table = internal_target(target.source_name);
+                const auto target_write = lemo::prepare_managed_iceberg_target(
+                    client, table, statement, *planning_runtime, operation, pg_receipt, check_cancelled);
                 check_cancelled();
-                const auto base=catalog.load(catalog_tables.at(target.source_name),target.snapshot->catalog_revision);
-                require(base.table_id==target.snapshot->table_id && base.metadata_uri==target.snapshot->metadata_uri &&
-                        base.schema==target.source_schema && base.revision==target.snapshot->snapshot_id,"fixed INSERT target changed");
+                auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
+                    principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,&jobs,true);
+                const auto lifecycle=plan.lifecycle;
+                try {
+                TableOutput output{plan.result_port,target_write.schema};
+                output.count_matched_rows=statement.cow_update;
+                output.destination=target_write.location + "/data/" + operation;
+                const auto &partition_fields = target_write.partition_spec.fields;
+                if (!partition_fields.empty()) {
+                    const auto &field = partition_fields.front();
+                    output.partition_spec = IcebergWritePartitionSpec{
+                        static_cast<uint32_t>(target_write.partition_spec.spec_id),
+                        static_cast<uint32_t>(field.source_id), static_cast<uint32_t>(field.field_id),
+                        field.name, field.transform};
+                    for (size_t i = 1; i < partition_fields.size(); ++i) {
+                        const auto &extra = partition_fields[i];
+                        output.partition_spec->additional_fields.push_back({
+                            static_cast<uint32_t>(extra.source_id), static_cast<uint32_t>(extra.field_id),
+                            extra.name, extra.transform});
+                    }
+                }
+                const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
+                const bool native_table_write = table_write_backend &&
+                    std::string_view(table_write_backend) == "native";
+                if ((output.partition_source() || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
+                    output.upload_registry = catalog_endpoint->str();
+                const bool explicit_overwrite = statement.overwrite_scope || !statement.overwrite_partitions.empty();
+                const bool append = !statement.cow_delete && !statement.cow_update &&
+                    statement.rewrite_files.empty();
+                bind_table_write_output_impl(plan, std::move(output),
+                    (explicit_overwrite || append) ? planning_runtime.get() : nullptr);
                 check_cancelled();
-                lemo::InternalTableFormat{}.plan(base,lemo::LocalFileIO{});
-                check_cancelled();
-                auto plan=lower_with_scope(statement.query,partitions,principal,check_cancelled,{}, {},false,&jobs,true);
-                check_cancelled();
-                bind_table_write_output_impl(plan, TableOutput{plan.result_port,base.schema}, planning_runtime.get());
-                return lemo::PreparedClusterWrite{std::move(plan),
-                    [base,operation,catalog_endpoint,internal_warehouse,transaction_cleanup](const std::vector<lemo::ResultManifest> &selected,const std::string &query) {
-                        lemo::CatalogClient client(*catalog_endpoint);lemo::InternalTransaction tx(client,internal_warehouse);
-                        lemo::InternalWrite write{operation,query,lemo::InternalWriteMode::Append,base,{}};
-                        uint64_t rows=0;
-                        for(const auto &m:selected){
-                            require(m.outputs.size()==1,"internal INSERT requires one terminal file per Task");const auto &f=m.outputs.front();
-                            require(f.rows<=UINT64_MAX-rows,"INSERT row count overflow");rows+=f.rows;
-                            const auto digest=lemo::fingerprint_local_file(f.path);require(digest.bytes==f.bytes,"INSERT output changed");
-                            write.selected.push_back({m.identity,{f.path.string(),f.rows,digest}});
-                        }
-                        try {
-                            tx.prepare_for_commit(write);
-                            lemo::CatalogSnapshot committed;
-                            try {committed=tx.commit(operation);}
-                            catch(const lemo::NetworkError &){committed=tx.commit(operation);}
-                            return lemo::WriteResult{operation,committed.table_id,committed.metadata_uri,rows,committed.revision};
-                        } catch(const lemo::CatalogConflict &e){transaction_cleanup->wake();throw lemo::ClusterQueryError("40001",std::string(e.what())+"; operation="+operation);}
-                        catch(const std::exception &e){transaction_cleanup->wake();throw lemo::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
-                    }};
+                return lemo::make_cluster_metadata_write(
+                    std::move(plan), *catalog_endpoint, metadata_writes, operation, target_write.make_write);
+                } catch(...) {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}throw;}
             }) {}
 PreparedClusterWrite QueryWritePreparer::operator()(const StatementPlan &statement, uint32_t partitions,
     const std::string &principal, const std::string &operation, bool pg_receipt, const PlanningCheck &check,

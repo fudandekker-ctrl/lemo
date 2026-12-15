@@ -20,12 +20,11 @@ void rejects(Entry entry, std::vector<std::string> arguments, const std::string 
     catch (const std::exception &error) { EXPECT_NE(std::string(error.what()).find(reason), std::string::npos) << error.what(); }
 }
 TEST(ApplicationCli, UnknownDomainsDoNotConsumeCommandsAndRetiredCommandsFailLocally) {
-    for (const auto entry : {lemo::run_metadata_cli, lemo::run_internal_cli, run_cluster_cli}) {
+    for (const auto entry : {lemo::run_metadata_cli, run_cluster_cli}) {
         EXPECT_FALSE(invoke(entry, {"lemo"})); EXPECT_FALSE(invoke(entry, {"lemo", "other-command"}));
     }
     for (const auto *command : {"metadata-resume", "metadata-abort", "metadata-reclaim"})
         rejects(lemo::run_metadata_cli, {"lemo", command}, "retired file-based metadata recovery");
-    rejects(lemo::run_internal_cli, {"lemo", "internal-create"}, "requires ENDPOINT WAREHOUSE");
     rejects(lemo::run_metadata_cli, {"lemo", "metadata-create"}, "requires endpoint and arguments");
 }
 struct MasterCase { const char *name, *option, *value, *reason; };
@@ -61,6 +60,7 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"Source", "--master-shared-table", "orders=", "NAME=SOURCE"},
     MasterCase{"ReservedSource", "--master-shared-table", "managed:orders=/unused", "reserved managed source"},
     MasterCase{"ObjectScheme", "--master-object-table", "orders=file:///unused", "s3:// or hdfs://"},
+    MasterCase{"RemovedInternalWarehouse", "--master-internal-warehouse-directory", "/unused", "unknown Coordinator option"},
     MasterCase{"ForeignOption", "--worker-heartbeat-interval-ms", "5000", "unknown Coordinator option"}),
     [](const auto &info) { return info.param.name; });
 TEST(ApplicationCli, WorkerHeartbeatBoundsAndRoleIsolationRejectBeforeLaunch) {

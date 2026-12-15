@@ -16,7 +16,7 @@ class FixedSourceResolver {
 public:
     using ManagedTarget = std::function<std::optional<std::string>(const std::string &)>;
     FixedSourceResolver(TableCatalog, std::map<std::string, std::string>, std::optional<Endpoint>,
-        std::filesystem::path extensions, bool iceberg_metadata, std::set<std::string> internal_tables,
+        std::filesystem::path extensions, bool iceberg_metadata,
         ManagedTarget);
 
     TableDefinition operator()(const std::string &name, const std::optional<SourceSnapshot> &snapshot,
@@ -31,7 +31,6 @@ private:
     std::optional<Endpoint> catalog_endpoint_;
     std::filesystem::path extensions_;
     bool iceberg_metadata_;
-    std::set<std::string> internal_tables_;
     ManagedTarget managed_target_;
 };
 

@@ -116,7 +116,7 @@ def run_workflow(command, tail, timeout=0, *, arm_timer=True, properties=None):
                 if (properties and len(command) > 1 and
                         Path(command[1]).resolve() in {Path(__file__).with_name(name).resolve()
                             for name in ('test_pg_iceberg.py', 'test_pg_resident.py', 'test_pg_resident_catalog.py',
-                                         'test_pg_internal.py', 'test_console_resident.py')}
+                                         'test_console_resident.py')}
                         and line.startswith('artifacts=')):
                     properties('fixture', line.strip().split('=', 1)[1])
             exit_code = process.wait()

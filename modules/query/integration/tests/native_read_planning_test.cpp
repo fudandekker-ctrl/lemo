@@ -1782,15 +1782,19 @@ void mapped_required_read_contract() {
     TableDefinition mapped({"mapped-source-must-not-open.parquet"}, schema);
     mapped.snapshot = SourceSnapshot{"mapped-source", 2, "hdfs://metadata-2.json", 13};
     auto mapped_query = test::scan_query_fixture("orders", mapped);
-    mapped.parquet_read_schema = schema;
     const auto configuration = [](e::PlanningOwnerAccess &) { return NativeReadPlanningConfiguration{}; };
+    const auto ordinary_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
+        identity(), session_identity(), [] {}, schema);
+    check(!ordinary_plan.public_schema.fields.front().nullable,
+        "an actual non-null source proof must retain its result nullability");
+    mapped.parquet_read_schema = schema;
     check(mapped_query.relational->relations.front().definition.parquet_read_schema.empty(),
         "frontend descriptor should not carry the physical Parquet mapping");
     const auto required_key = test::query_column(mapped_query, 1, "key");
     mapped_query.native_blocks.front().filter = std::make_shared<BoundExpression>(BoundExpression{
         ExpressionKind::IsNull, {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {required_key}});
     const auto mapped_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
-        identity(), session_identity(), [] {});
+        identity(), session_identity(), [] {}, schema);
     bool has_mapped_input = false;
     for (const auto &stage : mapped_plan.query.stages)
         for (const auto &task : stage.tasks)
@@ -1798,6 +1802,12 @@ void mapped_required_read_contract() {
                 has_mapped_input |= input.parquet_read_schema == schema;
     check(mapped_plan.public_schema.fields.front().nullable && has_mapped_input,
         "planning must preserve the IS NULL scan and its required field mapping");
+    auto incompatible = schema;
+    incompatible.front().type = {TypeKind::Integer};
+    rejects<ClusterQueryError>([&] {
+        application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
+            identity(), session_identity(), [] {}, incompatible);
+    });
 }
 void contracts() {
     auto conf = sql::internal::SQLConf::create_native_safe();

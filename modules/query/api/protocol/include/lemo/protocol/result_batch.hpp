@@ -16,4 +16,16 @@ struct ResultDescriptor {
     Schema schema;
     ResultLimits limits;
 };
+// The final physical result may conservatively widen bind-time nullability.
+// Every other layout property, and already-nullable columns, stays fixed.
+inline bool result_schema_matches_binding(const Schema &actual, const Schema &bound) {
+    if (actual.size() != bound.size()) return false;
+    for (size_t i = 0; i < actual.size(); ++i) {
+        if (bound[i].nullable && !actual[i].nullable) return false;
+        auto field = actual[i];
+        field.nullable = bound[i].nullable;
+        if (!(field == bound[i])) return false;
+    }
+    return true;
+}
 } // namespace lemo

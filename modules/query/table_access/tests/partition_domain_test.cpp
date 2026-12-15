@@ -1,6 +1,5 @@
 #include "gtest_runner.hpp"
 #include "lemo/table/scan.hpp"
-#include "lemo/table/internal.hpp"
 
 namespace {
 using lemo::IcebergPartitionDomain;
@@ -56,13 +55,6 @@ public:
     std::string canonical_uri(const std::string &) const override { ++canonicalizations; throw std::logic_error("unexpected canonicalization"); }
     std::string scan_location(const std::string &) const override { ++locations; throw std::logic_error("unexpected data location"); }
 };
-TEST(TableScanEntry, InternalFormatRejectsNonLocalIoBeforeMetadataRead) {
-    ReadTripwire io;
-    lemo::CatalogSnapshot snapshot;
-    try { lemo::InternalTableFormat{}.plan(snapshot,io); FAIL() << "non-local IO accepted"; }
-    catch (const std::invalid_argument &error) { EXPECT_STREQ(error.what(),"invalid lemo internal snapshot"); }
-    EXPECT_EQ(io.reads,0u); EXPECT_EQ(io.canonicalizations,0u); EXPECT_EQ(io.locations,0u);
-}
 TEST(TableScanEntry, IcebergPreCancellationPrecedesSnapshotValidationAndIo) {
     ReadTripwire io;
     lemo::IcebergTableFormat format(".");

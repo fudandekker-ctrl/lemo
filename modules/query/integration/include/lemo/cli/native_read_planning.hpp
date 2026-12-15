@@ -83,6 +83,7 @@ public:
     NativeReadCompilationResult compile(const NativeQuery &, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf>, Configure,
         physical::PlanIdentity, physical::SessionId, const PlanningCheck &,
+        // Layout identity/types are fixed; nullable is widened to the actual physical output.
         const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
         bool table_write = false, bool bypass_cache = false) const;
     bool has_shared_planning_owner() const { return bool(planning_heap_); }

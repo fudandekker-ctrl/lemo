@@ -11,7 +11,7 @@
 
 源码按八个能力模块组织：foundation（公共基础）、storage（文件/格式/存储）、catalog（metastore、第三方元信息与表事务）、frontend（协议前端）、engine（DuckDB 单机计算）、query（分布式查询）、cluster（成员、容量、派发与 Worker）和 application（产品组装与生命周期）。当前源码与构建边界见[模块参考](../reference/modules.md#模块构建声明的组织)。
 
-query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度、Shuffle 有效输出控制与 AQE；cluster 提供成员和容量权威，并承载固定任务。Worker 整体属于 cluster，是 engine 的执行宿主；它不决定全局计划或选中 Attempt。application 创建并连接服务，不拥有 AQE、查询编译或表事务状态机。catalog 负责表状态与提交确认。标准受管 Iceberg 内表由 Worker 直接写入表存储；旧自有格式经 Master 接收候选文件，再由事务层发布到 warehouse。详见[受管内表事务](managed-tables.md)及[旧格式兼容合同](compatibility/internal-tables.md#write-storage-handoff)。
+query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度、Shuffle 有效输出控制与 AQE；cluster 提供成员和容量权威，并承载固定任务。Worker 整体属于 cluster，是 engine 的执行宿主；它不决定全局计划或选中 Attempt。application 创建并连接服务，不拥有 AQE、查询编译或表事务状态机。catalog 负责表状态与提交确认。受管 Iceberg 内表由 Worker 直接写入表存储，详见[受管内表事务](managed-tables.md)。
 
 模块不一一对应进程：master 进程组合 query 与 cluster 控制服务，worker 进程组合 cluster 执行承载与 engine，metadata 服务承载 catalog。跨模块适配位于消费语义的一侧，例如 Catalyst→DuckDB 绑定归 query；公共 Task/成员合同和 Worker 的查询执行适配保留明确接缝，不为目录调整增加进程或 wire 协议。
 
@@ -54,7 +54,7 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布；标准受管内表候选文件直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
 | Catalog | 目录对象身份、受控表入口和元信息发布；Schema 的权威按表类型区分 | PG 目录是受控映射，不能成为业务元信息第二权威 |
-| 内部 transaction | 新内表复用 Iceberg 原生元信息/事务；lemo 管理选中输出、提交确认、恢复与回收 | 独立元信息进程；业务提交不由 PG 本地事务决定，旧自有格式仅兼容保留 |
+| 内部 transaction | 新内表复用 Iceberg 原生元信息/事务；lemo 管理选中输出、提交确认、恢复与回收 | 独立元信息进程；业务提交不由 PG 本地事务决定 |
 | 外部表适配 | 固定原生读取、提交交接及结果确认 | Iceberg/Hudi 等保留各自原生权威 |
 | Shuffle | Exchange 布局、块解析、数据访问和释放；有效位置与统计引用 OutputTracker | 使用调度选中输出，不另选 Attempt |
 | 入口组合层 | 注入来源解析、身份授权和表提交回调，组装角色与适配器 | 不另建关系规划、任务调度或表头权威 |
@@ -211,6 +211,5 @@ master HA、重启后查询接续、流式 Exchange、单实例 Task 固定份�
 | 元信息、内外表权威与管理 | [元信息](metadata.md) |
 | 类型、表达式和扩展 | [类型系统](types.md) |
 | 标准内表的快照、提交和回收 | [受管内表事务](managed-tables.md) |
-| 旧自有格式的事务兼容 | [兼容合同](compatibility/internal-tables.md) |
 
 实现状态见[开发进展](../development/README.md)，实际支持和限制见[能力矩阵](../development/capabilities.md)。历史决策与必要反例按需查阅[工作项](../work-items/README.md)，不作为现行架构的替代。

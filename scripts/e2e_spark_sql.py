@@ -20,7 +20,7 @@ from spark_sql_select_cases import SPARK_SQL_CASES, UNORDERED_SET_CASES, verify_
 
 
 def spark_cluster_resources(e2e_command, *, writable=False, session_sources=False, shared_info=None):
-    data_python, executable = e2e_command
+    data_python, executable = e2e_command[:2]
     binary = Path(executable).resolve()
     root = Path(tempfile.mkdtemp(prefix='spark-sql-slice-', dir=Path(__file__).resolve().parents[1] / 'runs'))
     children = []
@@ -35,7 +35,7 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
         facts = [root / f'part-{i}.parquet' for i in range(2)]
         if writable:
             shared_cases=shared_info.get('success_cases', ()) if shared_info is not None else ()
-            schemas, extra_sources = prepare_insert(binary, root, children, shared_cases=shared_cases)
+            schemas, extra_sources = prepare_insert(binary, root, children, metadata=e2e_command[2], shared_cases=shared_cases)
             extra_sources += tuple(arg for case in shared_cases for fact in facts
                                    for arg in ('--shared-table',f'shared_{case}.slice_source={fact}'))
             settings = start_cluster(binary, root, children, facts, extra_sources)

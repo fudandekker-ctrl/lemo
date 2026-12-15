@@ -243,11 +243,11 @@ Resident Catalog 的 13 项具名准入按初始、推进快照、改名、非�
 
 基础整数、时间、时间戳、BLOB 与 UUID 的普通类型 case 使用相同只读 helper；来源映射修改和单独注册的协议专项继续独立。Resident 会话组准入原 77 项 `check_session_behavior` 检查，以及逐项列出的 270 项协议、事务、参数、Explain 和 cursor 检查；每项新连接，DuckDB 固定视图只准备一次，逐项新建 cursor。生命周期 helper 区分服务真实目录与 case 证据目录，Explain 无派发检查仍读取真实 Master 日志；对象/授权修改、动态 probe 编译、取消和进程故障继续独立。
 
-Internal 在原生与兼容模式分别共享 6 项只读/拒绝检查，另加原生结果类型检查；新增 probe/Describe 与约束/trigger 拒绝沿用原断言，前后检查完整 PG、Catalog 逻辑记录和 warehouse 文件摘要。probe 的原准备命令及编译行为保留在实际 case 执行内，使用独立 case 目录；本次修改和静态核对未执行该命令。Console 9 项观察/编译/拒绝检查复用服务，外部 PG 执行关闭连接后沿用 Iceberg 终态读取历史校验，固定对象和非读取 Catalog 状态不变；每项开始记录当前已确认读取历史，原八项仍要求自身不新增读取事务。等待读取事务终结、pin 释放及 Master/Worker 排空后检查 manifest 与对象摘要。Web 查询历史、结果保留/下载租约等其余专项继续独立。
+Console 9 项观察/编译/拒绝检查复用服务，外部 PG 执行关闭连接后沿用 Iceberg 终态读取历史校验，固定对象和非读取 Catalog 状态不变；每项开始记录当前已确认读取历史，原八项仍要求自身不新增读取事务。等待读取事务终结、pin 释放及 Master/Worker 排空后检查 manifest 与对象摘要。Web 查询历史、结果保留/下载租约等其余专项继续独立。
 
 Spark INSERT 的 23 项准入拒绝及 8 项成功写入通过 [共享 writer 适配器](../../scripts/spark_sql_shared_writer.py) 使用原 pytest 资源生成器。拒绝与成功为不同环境配置，切换先关闭；只准备本次选中的成功 case。成功项各有独立命名空间、四张目标表及同输入的来源别名，每次 CLI 用正式 `USE` 切换后执行未改写的原 SQL/断言。该 case 的授权来源/写目标只包含本命名空间；重复选择同一成功 case 时重建环境，不沿用已写数据。
 
-成功写入前后仍排空 Master、双 Worker 并核对成员身份；[持久状态检查](../../scripts/spark_sql_write_state.py)保持既有 Catalog 历史和 warehouse 字节不变，只允许当前四张表推进，以及归属它们且已 committed 的新 operation 增加回执、文件和引用记录。跨 case 表头/引用、未决写入、未知表变动和不属于本次 operation 的新文件均停止共享；固定源文件另外核对摘要。记录不删除，其他成功 case 的状态不能被“清空复位”。schema/所有权依据 `modules/catalog/metastore/src/catalog.cpp`，operation 目录依据 `modules/catalog/transaction/src/internal_operations.hpp`；未改变产品提交或恢复机制。共享过程保留原 timeout、两 Worker、故障强度与单项报告；call 失败后关闭当前环境，清理未知阻止替代启动。新增成功路径只完成静态适配，未编译、运行或证明提速。
+成功写入前后排空 Master、双 Worker 和 Iceberg 读取持有，并核对成员身份；[持久状态检查](../../scripts/spark_sql_write_state.py)保持既有提交历史和 warehouse 字节不变，只允许当前四张表推进，以及归属它们且已 committed 的新 operation 增加回执和文件。`ice_rewrite_probes` 与 `ice_data_rewrite_checks` 按 `SqliteStore::record` 的提交合同同步指向本表新 head，其他 case 的记录保持不变。终态读取回执允许自然累积，归一化前必须确认没有 active transaction 或 live pin。跨 case 表头、未决写入、未知表变动及不属于当前表目录的新文件均停止共享；固定源文件另核对摘要。记录不删除，其他成功 case 的状态不能被清空复位。schema/所有权依据 `modules/catalog/metastore/src/iceberg/sqlite_store.cpp`，夹具使用受管 Iceberg，不再创建旧自有内表。共享过程保留原 timeout、两 Worker、故障强度与单项报告；call 失败后关闭当前环境，清理未知阻止替代启动。运行结果以实际 runner 报告为准，不声明性能收益。
 
 当前继续独立的边界包括：
 
@@ -301,7 +301,7 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 | 模块契约 | `native_physical_contract`、`native_query_contract`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics` / `console_ui`、`worker_task_runtime`、`worker_resource_configuration`、`scheduler_offers` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
 | 规划与局部/分布式执行交接 | `native_physical_pipeline`、`native_physical_reuse`、`native_physical_adaptive`、`native_physical_optimizations`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
 | 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry`、`task_protocol` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
-| 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
+| 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
 | 存储/表格式互操作 | `s3_scan`、`s3_write`、`hdfs_scan`、`iceberg_scan`、`external_catalog`、独立 `iceberg_store` / `metadata_runtime` | 标明真实服务、模拟服务或本机 oracle 及使用的生产链路；原生提交确认与普通文件读写分别验收 |
 | 环境专项 | `membership_remote`、`scheduler_remote`、`tpcds_remote`、`s3_cancel_remote`，以及 `pg_resident --case tpcds-local` | 显式选择并报告拓扑、规模、配置和逐项产品结果；观测完成不等于业务全部通过 |
 
@@ -362,7 +362,6 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 | foundation | RpcClient、NetworkServer | 通信、请求取消及传输资源生命周期 | transport/tests/rpc_test.cpp 及服务测试 | 已区分并补七个直接 UT，已通过本次选定验证 |
 | storage | LocalFileIO、DuckDBFileIO、S3FileIO、HdfsFileIO | 元数据和对象读写、路径及错误边界 | file_io_contract_fixture.cpp 与存储专项 | 选定契约已核对，补测和沿用入口见下文；已通过本次选定验证 |
 | catalog | CatalogStore | 写入意图、提交、引用和持久状态 | catalog_test.cpp、catalog_gc_test.cpp | 选定契约已核对，直接 UT 与真实交接证据见下文 |
-| catalog | InternalTransaction、InternalTransactionCleanup | 选中输出交接、提交确认和清理 | transaction/tests/internal_test.cpp | 已核对选定契约，直接 UT 与真实交接证据见下文 |
 | frontend | PG adapter 的 owned query 适配责任 | 字段身份、类型、作用域和错误边界 | pg_adapter_test.cpp | 已核对 ABI 断言并补三个边界 UT，已通过本次选定验证 |
 | frontend | PG gateway Session 与 Portal 生命周期责任 | 会话、请求取消和结果消费 | pg_gateway.cpp、PG 生命周期夹具 | 已补两个 Session 准入 UT；Portal 消费/取消沿用正式链路证据 |
 | engine | DuckDBExecutor、ParquetResultStream | 局部执行、错误传播、取消及有界结果读取 | executor_test.cpp、result_stream_test.cpp | 已核对选定契约并补三个生命周期 case，已通过本次选定验证 |
@@ -379,7 +378,6 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 
 LocalFileIO 的路径合同已对照生产 `local_path/canonical_uri/scan_location`。新增 [local_file_io_test.cpp](../../modules/storage/files/tests/local_file_io_test.cpp) 直接使用生产实现，五个具名 UT 为 `local_file_io_empty`、`local_file_io_embedded_nul`、`local_file_io_remote`、`local_file_io_non_normalized` 和 `local_file_io_identity`。分别检查空 URI、内嵌 NUL、远程 scheme、非规范路径以及含空格/引号的 file URI 身份；拒绝用例核对具体错误和两个公开消费者。原 file_io_contracts 保留元数据内容及 8 MiB 阈值。新增文件和注册已纳入本次统一验证。
 
-InternalTransaction 与 InternalTransactionCleanup 的现有 [internal_test.cpp](../../modules/catalog/transaction/tests/internal_test.cpp) 使用真实 Catalog RPC、仓库和 DuckDB 夹具。已核对 prepare 部分 seal 后重建、来源丢失时拒绝提交且表头不变、abort 后回收幂等、已提交输出禁止回收、后台回收失败保留 abandon 标记及重启重试。这些是现有真实交接证据；InternalTransaction 的直接准入 UT 见后文；Cleanup 的 sweep 分支仍保留直接 UT 缺口，当前不据该入口声明 UT 完整。
 
 S3FileIO 已核对 `canonical_uri/scan_location/read_metadata` 的 URI 准入调用链。新增 [s3_file_io_test.cpp](../../modules/storage/files/tests/s3_file_io_test.cpp)，具名入口为 `s3_file_io_identity`、`s3_file_io_missing_object`、`s3_file_io_unsafe_selector` 和 `s3_file_io_invalid_bucket`。合法 URI 检查身份与扫描位置原样保持；非法 URI 分别经过三个公开接口并核对具体拒绝，确保元数据读取在创建执行环境和访问存储前失败。正常网络读取、认证及返回对象大小仍需对应服务交接证据。本次新增一个文件、四个具名 UT，已纳入本次统一验证。
 
@@ -443,7 +441,6 @@ RpcClient 新增 [client_admission_test.cpp](../../modules/foundation/transport/
 
 NetworkServer 的 `artifact_registry_batch_conflict` 位于 [artifact_registry_batch_test.cpp](../../modules/foundation/transport/tests/artifact_registry_batch_test.cpp)，使用原生 GoogleTest；`artifact_registry_revoke_drain` 位于 [artifact_registry_test.cpp](../../modules/foundation/transport/tests/artifact_registry_test.cpp)，同样由原生 GoogleTest case 直接执行。直接调用生产发布/本地读租约接口，server 不 start，不创建网络监听。检查批次与既有 key 冲突时新 key 不可见、旧 key 保持且新 key 随后可正常发布；撤销后拒绝新读、已有读租约阻止完成、排空后幂等删除注册且源文件保持 caller 所有权。网络发送者及跨进程回收继续复用 transport_rpc 专项。新增两例已纳入本次统一验证。
 
-InternalTransaction 新增 [transaction_admission_test.cpp](../../modules/catalog/transaction/tests/transaction_admission_test.cpp) 三个具名 UT：`transaction_admission_identity`、`transaction_admission_mode`、`transaction_admission_revision`。分别通过 prepare 和 prepare_for_commit 调用生产前置校验，核对具体错误，并确认 operations 目录为空，非法请求没有产生 journal 或 abandonment 标记。CatalogClient 只作为未调用的具体依赖存在；用例要求在 RPC 前失败。真实提交、部分 seal 与 InternalTransactionCleanup 重试继续归原 IT。新增三例已纳入本次统一验证。
 
 SqlExecutionDomain 新增 `coordinator_shared_domain`，沿用 coordinator_admission_test.cpp。使用真实 scheduler 与空成员 hooks 创建第一个 coordinator，核对 active 域拒绝第二个 Job；两次 finish_shared_execution 后继续拒绝新 Job，拒绝均发生在目标 job 目录创建前。测试不执行计划或派发 Worker，域生命周期经其生产 owner NetworkCoordinator 验证。新增一例已纳入本次统一验证。
 
@@ -457,7 +454,6 @@ gateway 私有 Session 的构造准入已通过公开 ABI 补直接 UT：`pg_ses
 DuckDBFileIO 能力边界新增 [file_io_capability_test.cpp](../../modules/storage/files/tests/file_io_capability_test.cpp) 三个具名 UT：`file_io_capability_metadata_only`、`file_io_capability_native`、`file_io_capability_failure`。真实生产 configure_file_io_engine 接受两个窄 provider 替身及真实模块依赖 DuckDBExecutor，分别观察 metadata-only 拒绝、显式 native 配置仅调用一次且使用原 executor、配置异常保留原 exception_ptr 且不重试；三个场景最后均检查 LocalFileIO 分派与 executor 可用。原 file_io_binding_api 保留头文件依赖隔离。新增三例已纳入本次统一验证。
 
 
-InternalTransactionCleanup 的生产 sweep 直接调用具体 CatalogClient 与 InternalTransaction；其正确性取决于 durable marker、Catalog 终态和文件指纹的联合判断，当前未提供独立 Catalog 状态注入接口。已逐项读取 abandonment_cleanup：启动恢复 marker；一个 operation 回收失败不阻止 peer；失败保留 marker/文件；修复后无需 wake 的周期重试；载荷冲突不遗弃原请求；未知提交无 marker 且后台扫描不回收；已提交 operation 即便出现 marker 仍保留已提交输出。这些由 internal_transaction 的真实交接夹具承担，保持 IT 归属。直接 UT 若需验证 sweep 的 Catalog 分支，需要新增窄依赖接口，当前仅测试修改范围内保留这一明确证据缺口，不把网络失败替身当作真实提交验证。
 
 
 ParameterSpellings 私有头文件提取已获用户确认。类定义原样移至 application/src/parameter_spellings.hpp，原生产消费者引用同一实现。新增 parameter_spellings_test.cpp 的四个具名 UT：`parameter_spellings_alias_conflict`、`parameter_spellings_repeatable`、`parameter_spellings_role_isolation`、`parameter_spellings_unknown`。分别检查新旧别名双向重复拒绝、允许重复的规则参数、角色与实例隔离、未知参数透传。当前待统一构建和执行。
@@ -515,7 +511,7 @@ ParameterSpellings 私有头文件提取已获用户确认。类定义原样移�
 | DDL 回包与目录恢复 | backend UT 分别破坏 operation/mapping/source/table 坐标，验证同名而不同身份不能匹配 | `ddl.c` 的目录锁/SPI、映射事务、持久 receipt 和确认需真实 PG/TM；`pg_iceberg_sql_ddl` 覆盖失败/回复丢失与映射恢复；helper 不代表已验证提交协议 |
 | PG Python 本地策略 | `pg_frontend_contracts` 验 quoting、CIDR、密码/环境、部署 ABI、init 无创建副作用；binding 字段域/唯一性、配置/名称拒绝先于 resolver、internal/external 组合保留身份 | 仅替换外部 resolver；真实启动、目录解析和存储读取分别归正式入口及其责任模块 |
 
-backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/ParseState、缓存计划与参数缺失/错误类型须由真实 backend 消费；`pg_portal_probe.c` 在正式 PG 夹具中检查 copyObject/nodeToString 的身份保持、Executor 围栏及参数错误。`runtime.c` 的 PG_TRY/MemoryContext/Slot、DestReceiver 和 ACL 依赖 PG 的所有权与 longjmp，不通过仿造 PG runtime 测试。`pg_resident_lifecycle.py` 已有 Bind/Describe 不提交、关闭未执行 Portal 清理和类型描述一致的具体断言；`test_pg_internal.py` 已有拒绝显式写事务、PREPARE 后撤权、列级 ACL 与目标版本无变化断言。`test_pg_iceberg.py --sql-ddl-only` 的 SchemaControl 代理在真实 TM/PG 交接处注入回复丢失与确认围栏。上述边界区分源码断言与实际运行结果，运行状态见下文；依赖真实 PG 的后续修复按用户最新范围留待 E2E 专项，不纳入本轮直接 UT 验收。
+backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/ParseState、缓存计划与参数缺失/错误类型须由真实 backend 消费；`pg_portal_probe.c` 在正式 PG 夹具中检查 copyObject/nodeToString 的身份保持、Executor 围栏及参数错误。`runtime.c` 的 PG_TRY/MemoryContext/Slot、DestReceiver 和 ACL 依赖 PG 的所有权与 longjmp，不通过仿造 PG runtime 测试。`pg_resident_lifecycle.py` 已有 Bind/Describe 不提交、关闭未执行 Portal 清理和类型描述一致的具体断言；旧格式 PG 专项已退出，其显式写事务、PREPARE 后撤权及列级 ACL 断言不再作为当前覆盖证据；受管入口的对应断言需单独核对。`test_pg_iceberg.py --sql-ddl-only` 的 SchemaControl 代理在真实 TM/PG 交接处注入回复丢失与确认围栏。上述边界区分源码断言与实际运行结果，运行状态见下文；依赖真实 PG 的后续修复按用户最新范围留待 E2E 专项，不纳入本轮直接 UT 验收。
 
 `status_retry_contracts.hpp`、`result_event_contracts.hpp` 原先只有定义而无调用入口，不能作为已有 IT 证据；现已接入 `pg_gateway_transport`，两个真实 RPC case 已通过。其 HTTP/gRPC、信号和真实 backend 边界不与 UT 重复统计。
 
@@ -532,7 +528,7 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 | 责任 | 直接 UT 入口与本轮断言 |
 |---|---|
 | metadata/catalog 值模型 | `metadata_model_contract` 及模型隔离夹具，见下节 |
-| InternalMetadata、CatalogStore、catalog wire | `internal_metadata_unit`、`catalog`、`catalog_gc`、`catalog_store_contract`、三个 write intent UT、`catalog_wire_unit`，见各节 |
+| CatalogStore、catalog wire | `catalog`、`catalog_gc`、`catalog_store_contract`、三个 write intent UT、`catalog_wire_unit`，见各节 |
 | CatalogClient | `catalog_client_unit`：21 个方法的请求/响应、endpoint/timeout、必填或可选 presence、不同冲突与不重放；共用私有 Operations 模板，传输用替身 |
 | metadata wire / MetadataClient | `metadata_wire_unit` / `metadata_client_unit`：完整字段、可选零值、NULL/空/binary 分区键、旧服务围栏、54 个客户端方法家族、错误/取消/读取/写入/维护/视图、分页和计数批次；传输用替身 |
 | Catalog RPC 适配 | `catalog_rpc_unit`：具名处理器路由、8 MiB 精确请求边界、错误映射及注册/停止/等待顺序；共用私有 Service 模板，Store/Server 均为替身，不启动服务 |
@@ -541,7 +537,6 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 | provider / 外部目录 | `catalog_provider_unit`：已捕获描述的纯读取/Schema 转换使用内存 FileIO；router 使用 fakeInternal，检查挂载回执、目录/符号链接、独立 v2 JSON、Hadoop hint/后继版本、版本身份/取消和缺失 Hudi bridge。真实 provider↔Store/manager 交接不作为 UT |
 | 引用解析 | `iceberg_references_unit`：受控 DuckDB FileIO、独立 Avro OCF 样例，保守保留已删除项、递归 metadata/statistics、去重与限制；使用该模块既有 native Avro 依赖，不打开数据文件 |
 | 文件发布 | `file_publication_unit`：fake Catalog/S3 验先决条件、PUT 前/后取消、未知确认、durable receipt/intent、恢复与精确回收；无 S3 网络 |
-| 旧内部事务 | `internal_transaction_unit` 及三个 transaction_admission UT：共用 Core，Catalog 与文件验证使用替身；真实私有日志检查幂等、状态恢复、追加重试、确认丢失不重放、abandon/reclaim 围栏和清理策略，不启动 RPC 或实际 Parquet 验证 |
 | 原生事务可隔离算法 | `metadata_algorithms_unit`：类型/错误转换、取消与参数边界、seal 摘要/行数溢出、分区与覆盖范围、独立 Parquet 字段/统计/NULL 校验；不构造 Service，不贯通创建/提交/读取交接 |
 | warehouse / validation cache | `warehouse_validation_unit`：本地 Warehouse 的范围、不可变发布和 reader 行为；ValidatedFiles 使用 fakeWarehouse/fakeManifestCodec 验缺失/禁用回退、操作/选择/对象身份、私有 artifact 损坏、清理命名及符号链接保护。原生 Avro 编解码、HDFS 协议及 lease 进程交接不纳入 |
 | 视图元信息与发布 | `view_metadata_unit` / `view_publication_unit`：独立 v1 JSON、Schema/版本/属性/历史预算、流失败关闭与错误优先级；发布使用 fakeStore/fakeWarehouse 验前置条件、顺序及未知 CAS 核对 |
@@ -567,19 +562,6 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 断言依据为[元信息模型职责](../reference/modules.md#跨模块接口与实现隔离)、[元信息服务合同](../reference/metadata-service.md)、生产公开类型与版本化文本格式；固定编码样例独立于编码器输出，避免仅用对称 round-trip 证明兼容。编码器、解码器和规范化函数按各自已有合同断言，不将模型 codec 当作服务端完整校验。边界负例分别破坏目标条件，成功对照及后续新输入恢复共同检查。没有修改生产实现，不宣称远端提交、存储验证或恢复能力通过。
 
-#### Internal metadata 直接 UT
-
-状态：本轮直接 UT 补强已完成。27 个具名 UT、原有隔离夹具、文档及模块边界检查全部通过，报告为 runs/test-runner/20261213T062454Z-7cb9a1e4；独立静态复审未发现可操作问题。范围仅 `lemo_internal_metadata` 的自有快照/manifest 编解码、引用描述和校验读取，不扩展同目录的 CatalogStore、RPC、事务或 Iceberg provider，不查看或运行 IT/E2E。保留 `internal_metadata_contracts` 隔离夹具；新增 `internal_metadata_unit`，直接链接生产库并禁止 Store/RPC/完整存储/引擎/SQLite 依赖。
-
-| 生产职责 | 具名直接 UT 的主要依据与断言 |
-|---|---|
-| 版本与格式 | 独立 `LEMO_INTERNAL_TABLE 2` / `LEMO_INTERNAL_MANIFEST 1` 完整固定字节；空快照、parent/revision、字段 ID/类型/可空性、格式/尾随数据及严格无符号数字拒绝 |
-| 输入与累计限制 | 8 MiB 文档、16 KiB 字段、Schema/manifest 个数 10000 的合法上限与越界；摘要声明的百万文件上限及有符号行数/字节总量溢出；不把计数边界当成百万对象容量测试 |
-| 引用描述 | 固定 manifest 字节的 137 长度及独立 Python hashlib SHA-256 样例；文件/行数/字节汇总；引用路径、摘要大小/散列和三项统计各自参与相等判断 |
-| 固定读取 | 内存 FileIO 记录确切 URI 与顺序；元信息字节摘要、manifest 表身份和摘要统计必须匹配，跨 manifest 数据路径不能重复；首个失败即停止后续读取 |
-| Catalog 固定描述 | table ID、名称、revision、完整 Schema 分别校验；只返回 manifest 引用，不打开数据文件或隐式重写 URI；读取异常类型/消息传播及后续新读取恢复 |
-
-断言依据为[模块与自有格式职责](../reference/modules.md#内部表自有-transaction)、生产公开值合同及原固定版本编码。UT 通过只返回字符串的 FileIO 替身控制输入，不执行数据库、网络、真实文件或 Parquet 扫描；校验的是 manifest 元信息摘要及携带的数据文件描述，不宣称验证了数据文件实际内容、文件发布或提交恢复。生产实现未修改。
 
 #### CatalogStore 直接 UT
 
@@ -774,7 +756,7 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 
 清理提交已发布且满足上述保护检查的 worktree 时，先核对未提交改动、活跃进程、在用安装与尚未解决的问题，再按需要保留上述轻量证据。保留方式按实际需要选择；将整个 `runs/`、`build/` 或 `.deps/` 搬回主工作区或压缩归档，不是默认交付步骤。worktree 退役需要另存证据时，选择报告、必要日志、配置和制品身份及无法重建的必要输入，记录原路径与新位置并核验副本；可重建的成功夹具和构建不随证据打包。未解决问题仍依赖整个工作区或无法确认最小现场时，保留该工作区并说明缺口。仍在使用的部署、共享依赖、用户数据和明确要求保留的复现输入不属于临时测试现场。
 
-清理由创建现场的夹具负责，而不是 runner 扫描或备份整个目录。`pg_resident`（含共用该脚本的具名专项）、`pg_internal`、`pg_resident_catalog` 和 `console_resident` 在测试成功且进程清理完成后，通过 `test_fixture_cleanup.cleanup_frontend` 删除本次私有 frontend 的 `data/`、`modules/`，并在 `retained-config/` 保存 PG 配置、在 `fixture-cleanup.json` 标记实际移除项。存在 `postmaster.pid`、路径越界或目录为符号链接时拒绝删除；清理异常使入口失败，不能报告完整成功。正文失败、中断以及控制台 `--preview` 不删除现场。此行为不适用于普通部署或尚未接入的其他夹具，也不清理用户输入、Catalog/Worker 数据或安装目录；失败现场按实际诊断需要后续回收。聚焦边界检查入口为 `fixture_cleanup`。
+清理由创建现场的夹具负责，而不是 runner 扫描或备份整个目录。`pg_resident`（含共用该脚本的具名专项）、`pg_resident_catalog` 和 `console_resident` 在测试成功且进程清理完成后，通过 `test_fixture_cleanup.cleanup_frontend` 删除本次私有 frontend 的 `data/`、`modules/`，并在 `retained-config/` 保存 PG 配置、在 `fixture-cleanup.json` 标记实际移除项。存在 `postmaster.pid`、路径越界或目录为符号链接时拒绝删除；清理异常使入口失败，不能报告完整成功。正文失败、中断以及控制台 `--preview` 不删除现场。此行为不适用于普通部署或尚未接入的其他夹具，也不清理用户输入、Catalog/Worker 数据或安装目录；失败现场按实际诊断需要后续回收。聚焦边界检查入口为 `fixture_cleanup`。
 
 ### 常见选择示例
 
@@ -802,7 +784,7 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 | 多输入Shuffle调用线程参与 | `worker_input_budget`：文件/内存、并发通道、输入身份、取消/回调错误及额度归还；`worker_multi_fetch_cost`：回环小块成本样本 | `worker_shuffle_contract`、`worker_node`、`native_fragment_network` 承接异步预取、广播与真实交接；不等于SQL性能或整体活性证明 |
 | 多查询候选身份对齐 | `master_offer_alignment`：真实宿主、合成成员、顺序/注册/可用性/占用断言及无阈值原始时间样本 | `master_control` / `master_control_recovery` 承接共享容量、成员与失败交接；元素宽度仅说明临时表示，不能推导RSS；不等于物理万机或SQL性能验证 |
 | 远端结果发布前租约等待 | `master_result_prepublication`：真实控制链路、合成Worker元信息，固定声明总量、文件数/owner/受控延迟与原始样本 | 不执行payload/SQL或完整ResultStore生命周期，不设性能通过门槛；真实消费交接由 `consumption` 等承接 |
-| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `native_insert_contract` | `pg_internal`、`metadata_runtime`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
+| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `native_insert_contract` | `metadata_runtime`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
 | 表格式、存储、外部原生提交 | 对应 `immutable_file` / `s3_write` / `hdfs_transport` | 相关 scan/write/外部目录 IT/E2E；外部原生目录与发布交接选择 `external_catalog` |
 | Console/API 展示与服务组合 | `console_diagnostics`，对应 `console_resident` 场景 | 元信息/PG/查询生命周期变化追加其拥有模块的测试 |
 | 公共协议/类型、通用 transport/common、依赖或全局构建 | 相应 codec/组件及真实消费者；先配置和构建预检 | 消费者及兼容/拒绝/恢复边界无法可靠限定时完整 CTest；独立 metadata 按第 4 节另验 |
@@ -1270,13 +1252,13 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管加列的约束与生成规则 | [表结构专项](../../scripts/metadata_schema_cases.py) | NOT NULL、DEFAULT、存储生成列、标识列、UNIQUE 和 CHECK 分别返回 0A000，无结果、列描述或完成标签；Iceberg 元数据未变，PG 目录无新增列 |
 | ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；用原列名、未加引号的大写列名或带引号的精确列名重复加列均返回 42701；主键、外键、VARCHAR(10)、TIMESTAMP(3)、无精度 NUMERIC 、精度超限的 NUMERIC(39,2)、标度超过精度的 NUMERIC(2,3) 和负标度的 NUMERIC(4,-1) 等不支持的声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
 | INSERT SELECT 的目标表别名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INSERT INTO 表名 AS target 返回 INSERT 0 1，通过后续 SQL 和独立 Iceberg 读者核对写入行；AS TARGET 和 AS "Target" 搭配完整目标列列表和空来源时均返回 INSERT 0 0，表及元数据保持原值，三种写法均核对无结果行或列描述 |
-| 受管 INSERT 的 RETURNING 与 ON CONFLICT | [内表写入专项](../../scripts/test_pg_internal.py) | RETURNING 的星号、单列及表达式，和 ON CONFLICT 的无目标跳过、指定目标跳过及更新均返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
-| 受管 INSERT 的 OVERRIDING 子句 | [内表写入专项](../../scripts/test_pg_internal.py) | OVERRIDING SYSTEM VALUE 和 OVERRIDING USER VALUE 分别返回 0A000，表版本和独立读取的数据均保持原值 |
-| INSERT SELECT 显式目标列列表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 完整且按表顺序的显式列表成功；部分列与重排返回 0A000，重复列和不存在的列分别返回 42701、42703；每次拒绝均无完成标签，表内容与元数据位置保持原值；隐式列表由内表专项检查 |
+| 受管 INSERT 的 RETURNING 与 ON CONFLICT | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | RETURNING 的星号、单列及表达式，和 ON CONFLICT 的无目标跳过、指定目标跳过及更新均返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
+| 受管 INSERT 的 OVERRIDING 子句 | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | OVERRIDING SYSTEM VALUE 和 OVERRIDING USER VALUE 分别返回 0A000，表版本和独立读取的数据均保持原值 |
+| INSERT SELECT 显式目标列列表 | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | 完整且按表顺序的显式列表成功；部分列与重排返回 0A000，重复列和不存在的列分别返回 42701、42703；每次拒绝均无完成标签，表内容与元数据位置保持原值；隐式列表由内表专项检查 |
 | INSERT SELECT 目标列名的引号与大小写 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未加引号的大写列名与正确大小写的带引号列名均完成零行写入；带引号的大写列名返回 42703 且不改表，正确的带引号列名随后完成三行写入 |
 | INSERT SELECT 的投影列数与显式目标列数 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | SELECT 投影比目标列少一列或多一列均返回 42601，无结果行、列描述或完成标签；目标仍为空且元数据位置保持原值。同一矩阵另用 WHERE FALSE 核对零行来源不能绕过部分列、重排、重复列、缺失列及列数校验。 |
 | INSERT SELECT 的来源类型与目标列匹配 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INTEGER 来源直接写 BIGINT 目标返回 0A000，目标仍为空；在 SELECT 中显式转换为 BIGINT 后写入成功；交换两个来源列的别名，断言仍按投影位置写入并逐行对照来源结果 |
-| INSERT 的本地输入边界 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 单行或多行 VALUES、DEFAULT VALUES 和无业务来源的常量 SELECT 返回 0A000；逐项核对目标表内容及元数据 |
+| INSERT 的本地输入边界 | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | 单行或多行 VALUES、DEFAULT VALUES 和无业务来源的常量 SELECT 返回 0A000；逐项核对目标表内容及元数据 |
 | INSERT SELECT 写入受管表的六种公开列类型 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 写入普通值与可空列的类型化 NULL；通过 SQL 和独立 Iceberg 读者核对两行及已发布的元数据 |
 | INSERT SELECT 写入受管表的 SMALLINT 映射列、浮点、二进制、时间与 UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 普通值和类型化 NULL 各写入一行；通过 SQL 和独立 Iceberg 读者核对字节、微秒、时区瞬间与 UUID |
 | INSERT SELECT 的零行输入与 NOT NULL 约束 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 空表和已有数据的表分别检查零行输入返回 INSERT 0 0，表内容与元数据位置保持原值；另查后续正常写入的行数，以及向非空键写 NULL 时的拒绝 |
@@ -1289,7 +1271,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 UPDATE 的拒绝条件 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 省略 WHERE、带 RETURNING、修改谓词列、使用依赖行的表达式或同时赋值两列均返回 0A000；逐条检查快照位置和数据 |
 | 受管 UPDATE FROM、DELETE USING 与写入前的 WITH | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 附加来源的两种写法与带简单 WITH 的 UPDATE、DELETE 各自返回 0A000，无行、列描述或完成标签，逐项核对快照和数据保持原值 |
 | 受管 UPDATE 与 DELETE 的 RETURNING 和标量子查询 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | RETURNING 的单列、星号、带别名表达式及等值谓词右侧的标量子查询逐条返回 0A000，无行、列描述或完成标签，快照和数据保持原值 |
-| 零行写入的 RETURNING 边界 | [内表写入专项](../../scripts/test_pg_internal.py)与[Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | INSERT SELECT 的空来源及 UPDATE、DELETE 的无匹配谓词仍拒绝 RETURNING *，返回 0A000，无结果行、列描述或完成标签，表版本与数据保持原样 |
+| 零行写入的 RETURNING 边界 | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | INSERT SELECT 的空来源及 UPDATE、DELETE 的无匹配谓词仍拒绝 RETURNING *，返回 0A000，无结果行、列描述或完成标签，表版本与数据保持原样 |
 | 受管 UPDATE 与 DELETE 的缺失列 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | UPDATE 的缺失赋值列、UPDATE 和 DELETE 的缺失谓词列均返回 42703，无行、列描述或完成标签，且快照与独立读取的数据保持原值 |
 | 受管 UPDATE 与 DELETE 的列名大小写 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 未加引号的大写和带引号的精确列名都完成零匹配写入；带引号的大写赋值列或谓词列返回 42703，所有场景均检查快照和数据保持原值 |
 | 受管 UPDATE 与 DELETE 的目标表别名 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 两条写入分别用 AS target 限定等值谓词，核对 UPDATE / DELETE 完成标签和独立 Iceberg 读者返回的数据；指定目标别名后继续用原表名限定谓词，均返回 42P01，无完成标签且快照与数据保持原值 |
@@ -1305,8 +1287,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 UPDATE 与 DELETE 的 IN、BETWEEN 与空值安全比较 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 两种写入分别检查 IN、BETWEEN、IS NOT DISTINCT FROM 均返回 0A000，无行、列描述或完成标签，快照和数据保持原值 |
 | 受管 UPDATE 和 DELETE 的权限 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 分别切换更新列、读取谓词列和 DELETE 权限，检验 42501 与获授权的零匹配写入 |
 | 显式事务中的受管 UPDATE 与 DELETE | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通与只读事务中对同一个已存在的键执行两种写入，均返回 25006；回滚后核对快照、数据与会话读取 |
-| INSERT 权限拒绝的完成状态 | [内表写入专项](../../scripts/test_pg_internal.py) | 缺少目标表或目标列 INSERT 权限、撤销来源 SELECT 权限、预备写入后撤销权限，均返回 42501 且无命令完成标签 |
-| INSERT SELECT 的目标列与来源读取权限 | [内表写入专项](../../scripts/test_pg_internal.py) | 只授予一个目标列时拒绝，授予两个目标列后允许零行写入，撤销来源 SELECT 后再次返回 42501；核对数据和表版本 |
+| INSERT 权限拒绝的完成状态 | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | 缺少目标表或目标列 INSERT 权限、撤销来源 SELECT 权限、预备写入后撤销权限，均返回 42501 且无命令完成标签 |
+| INSERT SELECT 的目标列与来源读取权限 | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | 只授予一个目标列时拒绝，授予两个目标列后允许零行写入，撤销来源 SELECT 后再次返回 42501；核对数据和表版本 |
 | 单列 identity 分区建表与追加 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 按键类型定位 `exercise_interleaved_append`、`exercise_date`、`exercise_integer`、`exercise_text`、`exercise_boolean_decimal`、`exercise_temporal_binary_float`、`exercise_time_uuid_smallint`；核对 Iceberg 分区字段、文件中的键和行数，INTEGER 另查单项 `lemo_partition_spec` |
 | DATE 的单字段 identity 规格 | [`exercise_date`](../../scripts/metadata_partition_sql_cases.py) | 单列选项和显式 identity 规格分别建表，均核对纪元前后、重复日期及 NULL 的 SQL 行袋和文件分区值 |
 | BOOLEAN 与 NUMERIC 的单字段 identity 规格 | [`exercise_boolean_decimal`](../../scripts/metadata_partition_sql_cases.py) | 布尔键和精度 9、18、38 的定点键分别使用两种建表声明，核对精确分区值、重复键、NULL 和完整 SQL 行袋 |
@@ -1510,7 +1492,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | VALUES 作为 CTE 定义时的行列数与类型错误 | [公开类型专项](../../scripts/pg_native_query_types.py) | 分别检查较宽行在前或在后均返回 42601，同列混用 INTEGER 和 BOOLEAN 返回 42804；均无行、列描述或完成标签，随后合法 CTE 可查询 |
 | VALUES 的过长列别名列表 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 派生表、CTE 定义和 CTE 引用分别给两列指定三个别名，均返回 42P10，无结果行或列描述，随后可执行合法 VALUES |
 | VALUES 的重复列别名 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 派生表与 CTE 各将两列命名为 x；限定星号按顺序返回两列，限定引用 x 返回 42702，无结果行或列描述，随后可执行合法查询 |
-| 查询 EXPLAIN 文本及 JSON、写入 EXPLAIN | [原生查询专项](../../scripts/pg_native_query_core.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 检查原生分布式计划，写入预览另断言未发布写入及 ANALYZE 拒绝 |
+| 查询 EXPLAIN 文本及 JSON、写入 EXPLAIN | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | 检查原生分布式计划，写入预览另断言未发布写入及 ANALYZE 拒绝 |
 | 查询 EXPLAIN 的 YAML 与 XML 格式 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 解析结构，检查原生规划字段与分布式计划，确认未启动 Portal |
 | 文本 EXPLAIN ANALYZE 的实际行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别核对聚合的一行、明细的两行和空结果的零行，每条语句启动一次 Portal |
 | EXPLAIN EXECUTE 与 EXPLAIN ANALYZE EXECUTE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 含参数的同一预备查询分别预览与实际执行，核对原生计划、Portal 启动次数、实际行数及随后重绑结果 |
@@ -1737,7 +1719,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SET SESSION 与 RESET 的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个连接使用不同的 lemo.query_partitions 值，检查一侧 SET 或 RESET 后另一侧仍保留自己的设置 |
 | trace 与会话最近查询 ID | [`trace-contract`](../../scripts/test_pg_resident.py) | 检查 trace 默认关闭、SET 的连接隔离、SET LOCAL 随事务结束恢复及 RESET；最近查询 ID 在新连接为空，业务查询后各连接取得自己的 ID，本地 SELECT 保留原值 |
 | 写入操作 ID 的 SET 与 RESET | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 接受 32 位小写十六进制值；空串、长度错误、大写和非十六进制字符返回 22023 并保留旧值，RESET 恢复初始状态 |
-| SHOW lemo.session_last_write_operation | [内部表 PG 集成用例](../../scripts/test_pg_internal.py) | 初始为空，EXPLAIN 与只绑定和描述写入 Portal 后仍为空；写入后记录操作 ID，读取保留该值，下一次写入产生新 ID |
+| SHOW lemo.session_last_write_operation | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | 初始为空，EXPLAIN 与只绑定和描述写入 Portal 后仍为空；写入后记录操作 ID，读取保留该值，下一次写入产生新 ID |
 | 会话最近操作 ID 的只读属性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 最近查询、写入和 DDL 的操作 ID 均可 SHOW，分别断言 SET 赋值、SET TO DEFAULT 和 RESET 返回 55P02 并保留原值 |
 | 写入回执查询 | [Iceberg PG 集成用例](../../scripts/test_pg_iceberg.py) | NULL 返回 NULL，格式错误返回 22023，未登记 ID 返回 unknown；已有断言检查 ready、committed 和不同角色的查询结果 |
 | `lemo_compile(text)` 与 `lemo_execution_stats()` | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单条业务 SELECT 返回原生计划，NULL 返回 NULL；空输入、非业务 SELECT、多语句和非 SELECT 返回 0A000，语法错误及未知列保留各自的 SQLSTATE；统计函数返回当前连接的 backend_pid |
@@ -1853,7 +1835,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 现有 `pg_resident_values` 中的[基础查询用例](../../scripts/pg_resident_values.py)使用共享输入逐项检查常量、VALUES、投影、过滤与空结果、四则运算、比较、布尔及 NULL 判断、CAST、CASE、COALESCE 和列表成员判断。该组完成后输出 `basic-select-acceptance.json`，逐条保留用例、SQL 和断言结果。覆盖统计分别记录已定位断言、当前制品已通过和待核实项。
 
-盘点已有断言时，公开类型从[类型用例](../../scripts/pg_native_query_types.py)查起，关系运算从[关系用例](../../scripts/pg_resident_relations.py)查起，窗口函数与帧从[窗口用例](../../scripts/pg_resident_windows.py)查起。受管表和目录行为沿[表操作专项](../../scripts/test_pg_internal.py)和[目录专项](../../scripts/test_pg_resident_catalog.py)核对。登记到具体 SQL 和断言，入口名称只用于定位。
+盘点已有断言时，公开类型从[类型用例](../../scripts/pg_native_query_types.py)查起，关系运算从[关系用例](../../scripts/pg_resident_relations.py)查起，窗口函数与帧从[窗口用例](../../scripts/pg_resident_windows.py)查起。受管表和目录行为沿[受管 Iceberg 专项](../../scripts/test_pg_iceberg.py)和[目录专项](../../scripts/test_pg_resident_catalog.py)核对。登记到具体 SQL 和断言，入口名称只用于定位。
 
 `TABLESAMPLE BERNOULLI` 的[扩展评估](../../scripts/test_pg_resident.py)检查映射关系的描述导出与拒绝路径，实际 SQL 包含零比例 SYSTEM 与限定名的满比例 BERNOULLI；采样拒绝均核对 0A000、无结果行、列描述和完成标签。[采样接线合同](../reference/planning-kernel.md#samplev27-bernoulli-来源接线lp-bound-96运行未验)所述范围不能当作 SQL 采样结果覆盖。
 

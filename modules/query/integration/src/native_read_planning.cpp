@@ -1601,7 +1601,22 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto result=[&] {
                     StartupTrace timing("master", "spark_read.lower_execution");
                     range_reuse.finish_preparation();
-                    return lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher(),
+                    auto storage = storage_output_schema;
+                    if (storage) {
+                        // Bind-time column declarations are layout requests, not
+                        // non-NULL proofs for the finalized physical plan. In
+                        // particular, mapped Parquet reads may expose NULLs.
+                        const auto sql = access.cast<const e::SQLPlanningRDD>(rdd);
+                        if (!sql) throw std::logic_error("result layout requires the actual SQLExecutionRDD");
+                        const auto root = access.cast<const NativeBatchPlanningRDD>(sql->sql_rdd());
+                        if (!root) throw std::logic_error("result layout requires the actual native batch RDD");
+                        const auto output = root->region()->output();
+                        if (storage->size() != output.size())
+                            throw std::invalid_argument("result layout width differs from physical output");
+                        for (size_t i = 0; i < output.size(); ++i)
+                            (*storage)[i].nullable = (*storage)[i].nullable || output[i]->nullable();
+                    }
+                    return lower_native_rdd_execution(rdd,identity,session,storage,access.dispatcher(),
                         nullptr,{},jobs?stage_ids.get():nullptr,range_reuse.empty()?nullptr:reuse,&request);
                 }();
                 if (state->controller()) {

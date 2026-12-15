@@ -1,6 +1,6 @@
 # 受管 Iceberg 内表：事务、恢复与维护
 
-本文维护标准 Iceberg 内表的固定读取持有、写入交接、提交确认、恢复、Schema 与回收合同。对象与目录管理归[元信息设计](metadata.md)，精确 RPC 归[服务参考](../reference/metadata-service.md)，操作入口归[内部表指南](../guides/tables/internal.md)。旧自有格式有独立的[兼容合同](compatibility/internal-tables.md)，不双写表头，也不隐含自动迁移。
+本文维护标准 Iceberg 内表的固定读取持有、写入交接、提交确认、恢复、Schema 与回收合同。对象与目录管理归[元信息设计](metadata.md)，精确 RPC 归[服务参考](../reference/metadata-service.md)，操作入口归[内部表指南](../guides/tables/internal.md)。内部表仅采用受管 Iceberg；旧自有格式的入口、读取、写入与恢复已移除，不迁移旧数据或操作日志。
 
 ## 事务权威与写入交接
 
@@ -20,7 +20,7 @@ Worker 直接向表存储写数据；Master 选择完整有效 Attempt 并交接
 | 外部事务表：Iceberg、Hudi 等 | 外部表的 Catalog、快照/timeline 与原生事务系统 | 适配固定读取和原生读写；遵守原生冲突、重试、副作用和恢复机制 |
 | 外部非事务表 | 来源声明的文件及发布规则 | 固定本次输入、执行读写、说明稳定性和发布条件，不提供表事务保证 |
 
-内部表当前开放本地或 HDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表、[单列 identity](#内表单列-identity-分区) 或[单列 day](#受管表单列-day-分区)分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](compatibility/internal-tables.md)工作，不将其 revision 等同规则带入 Iceberg。
+内部表当前开放本地或 HDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表、[单列 identity](#内表单列-identity-分区) 或[单列 day](#受管表单列-day-分区)分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。
 
 ### 与前端、计算的交接
 
@@ -34,7 +34,7 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 源码依据为固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `FileFormatWriter.executeWrite/writeAndCommit`、`WriteFilesExec.doExecuteWrite` 和 `DAGScheduler` ResultTask 成功交接；实读 `FileFormatWriterSuite` 的输入 Schema、空输出和分区写入用例。采用子计划计算、完整分区回执先于最终提交、Job 退出后通知最后 listener 的约束；Worker Writer、精确 Attempt 选择及 Catalog/TM 提交是 Lemo 适配，不迁移 Hadoop committer 或 JVM 行序列化器。上游测试未运行；本项目验证范围以 runner 实际报告为准。
 
-保留差异：Spark 的 result handler 调用 `committer.onTaskCommit`，其失败会使 runJob 失败并阻止 commitJob（`DAGSchedulerSuite` 的 result handler 异常用例）；Lemo listener 只做诊断，实际验收与提交在 Catalog/TM，诊断异常不阻止已交接集合的后续提交。零分区写入按 Spark 的空 writer Task 约束，复用既有 Coalesce(1) 与 SQLExecutionRDD 形成真实单分区空输入，在同一末端 Stage 写出带 Schema 的空文件；旧 internal 事务仍能取得必需的 terminal output。普通查询的零分区不因此改变。
+保留差异：Spark 的 result handler 调用 `committer.onTaskCommit`，其失败会使 runJob 失败并阻止 commitJob（`DAGSchedulerSuite` 的 result handler 异常用例）；Lemo listener 只做诊断，实际验收与提交在 Catalog/TM，诊断异常不阻止已交接集合的后续提交。零分区写入按 Spark 的空 writer Task 约束，复用既有 Coalesce(1) 与 SQLExecutionRDD 形成真实单分区空输入，在同一末端 Stage 写出带 Schema 的空文件；普通查询的零分区不因此改变。
 
 计算完成、输出发布和表提交成功分别表达。内部表只在 Catalog 原子发布及回执持久化后成功；外部事务表取得原生提交证据后成功；无事务来源按自己的发布契约报告。Query、Task/Attempt、逻辑写入操作和表版本分开关联。相同操作身份核对完整请求，Unknown 先确认，不能换身份重写或清理。
 
@@ -42,7 +42,7 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 独立服务的 SqliteStore 拥有目录身份、metadata location 与原子操作回执，Iceberg 原生库构造并发布标准快照；同一 SQLite 事务执行表头 CAS、回执及写入终态。统一 provider 仅负责访问和描述，不把各格式的事务统一成通用提交算法。内部托管与外部连接器类别分别判定，外部来源未实现的执行/写入必须明确拒绝。
 
-单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT、显式分区覆盖和单表 COW DELETE／UPDATE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/internal.md)。旧自有路径的分层引用索引及后台放弃策略不自动套用到 Iceberg；受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
+单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT、显式分区覆盖和单表 COW DELETE／UPDATE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/internal.md)。受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
 
 行级写入设置按 DELETE、UPDATE、MERGE 各自的 Iceberg 属性键解析，沿 Iceberg 1.10.0 默认使用 copy-on-write 和 serializable。等值谓词 COW DELETE／UPDATE 的生产提交入口从请求固定的基准表元数据读取这组设置。两种隔离均校验冲突删除及被替换文件，serializable 同时校验匹配的并发新增数据。当前 COW 入口明确拒绝其他模式，包括 merge-on-read。重试仍使用同一基准元数据；发布、冲突结果和未知回执沿用原提交合同。
 

@@ -1,6 +1,6 @@
 # 元信息服务与来源描述
 
-本文维护 Catalog/Namespace/Table 对象、稳定身份、描述、目录管理和来源 provider 的职责。受管 Iceberg 内表的固定读取持有、提交、恢复和 GC 归[受管内表设计](managed-tables.md)，当前服务接口归[元信息服务参考](../reference/metadata-service.md)。旧格式事务及 Catalog 仅在[兼容设计](compatibility/internal-tables.md)中维护，不作为正常新表主线。
+本文维护 Catalog/Namespace/Table 对象、稳定身份、描述、目录管理和来源 provider 的职责。受管 Iceberg 内表的固定读取持有、提交、恢复和 GC 归[受管内表设计](managed-tables.md)，当前服务接口归[元信息服务参考](../reference/metadata-service.md)。外部表仍使用的 Catalog 接口见[Catalog 参考](../reference/compatibility/catalog.md)。
 
 ## 阅读入口
 
@@ -11,7 +11,7 @@
 <a id="6-元信息服务"></a>
 ## 元信息服务
 
-本页 Catalog 的“内部/外部”描述管理归属。新内部表由 lemo 管理，采用标准 Iceberg v2；外部表可以是第三方 Iceberg、Hudi 等，保留来源权威。元信息服务独立成进程，内部按目录管理、来源 provider 和格式事务适配分层。旧自有 Parquet 快照格式仅沿[兼容事务路径](compatibility/internal-tables.md)保留，不自动迁移。
+本页 Catalog 的“内部/外部”描述管理归属。新内部表由 lemo 管理，采用标准 Iceberg v2；外部表可以是第三方 Iceberg、Hudi 等，保留来源权威。元信息服务独立成进程，内部按目录管理、来源 provider 和格式事务适配分层。内部表不再支持旧自有 Parquet 快照格式。
 
 元信息是独立服务角色，对外采用参考 Doris 的 Catalog → Database → Table/Column 描述与管理能力。服务契约与内部保存、加载方式分离：Doris 用于目录管理和对象接口；内部 Iceberg 表的详细定义以原生元信息文件为权威，外部表代理来源系统。客户端不依赖服务内部采用 SQLite、元信息文件还是远端接口。分区、分桶描述映射 Iceberg 的 PartitionSpec / PartitionField / Transform。本文不展开数据索引或 transaction；表格式原生事务及现有 TX 封装边界仍见[内部事务表与外部表访问](managed-tables.md#内部事务表与外部表访问)。
 
@@ -140,7 +140,6 @@ Iceberg v2 路径为：固定 snapshot → 读取 manifest list → 裁剪并读
 | 来源路径 | 固定与保护依据 | 退出边界 |
 |---|---|---|
 | 普通本地/共享文件 | 注册文件集合及 Schema；执行按固定文件/范围读取，依赖来源在查询期间不可变 | 任务私有副本可清理，来源文件不能由 Query 清理删除 |
-| 自有内部表 | Catalog 固定 revision，自有元信息固定文件集合；历史快照及引用永久保留 | 当前无需逐读者租约保护历史文件，见[内部事务读取与回收](compatibility/internal-tables.md#读取与回收) |
 | Catalog/ScanPlanner Iceberg | `ScanPlanner::plan` 加载指定 CatalogSnapshot 并解析固定元信息 | 文件保留依赖该来源的不可变及保留约定 |
 | 独立元信息服务的 Iceberg | 单表只读事务原子固定 metadata，TM 内部登记私有 pin | 执行适配层确认本地与全部 Worker 读取退出后，由 TM 原子结束事务并释放保护；未知退出继续保留，不自动到期 |
 

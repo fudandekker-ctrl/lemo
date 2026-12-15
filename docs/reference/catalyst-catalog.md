@@ -397,6 +397,10 @@ CachePolicy 必须显式选择 DisabledRegistration：此 Session 不提供注�
 
 [NativeReadPlanningApplication](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp)每应用共享实际 NativePlanningRuntime/NativeSparkContext，request与Task编译各取该同一runtime的独立Connection。内部只实现真实NativeRDDPlanningServices，不携Worker executor/lease回调。显式compile消费PG已绑定NativeQuery，构造永久LP、强制read proof，再经NativeReadSession/原QueryExecution/RDD→EP；没有旧全局planner的异常回退。编译identity沿原唯一atomic allocator的窄公开声明，非新counter。
 
+结果存储布局的字段身份、名称与类型来自调用方；nullable 必须容纳最终 SQLExecutionRDD 的实际物理输出，不能把绑定时的非空声明当作执行证明。`compile` 在进入 RDD→EP 前按实际输出合并 nullable，非空证明仍成立时保留原值；底层 RDD 布局校验继续拒绝类型、宽度或非法非空证明。带 Parquet 字段 ID 映射的读取仍保留 `NativeQueryTable::columns` 的保守可空策略，表约束与实际 Writer 校验不变。`native_mapped_required_read` 检查普通非空来源、映射来源的 IS NULL 谓词与所请求存储布局，以及错误类型拒绝；真实 SQL 读回由 Spark INSERT 场景承接。
+
+源码核对为固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DataSourceV2Relation.create](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2Relation.scala)、V2ScanRelationPushDown/PushDownUtils、ParquetFileFormat，以及 [DataSourceV2Suite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/connector/DataSourceV2Suite.scala) 的 simple/advanced 投影过滤和 ParquetSchemaSuite 的 required/optional Schema 转换断言。采用 provider→关系属性→实际 scan 输出的来源约束；Spark 不存在本项目额外的 NativeQuery 存储布局接口，因此 nullable 合并是 Lemo 的边界适配，并非迁移新的 Spark 算法。取消、失败与清理继续沿原编译作用域，不新增执行、提交或恢复阶段；未运行上游测试。
+
 request未绑定时仅在调用范围内bind_root，已有ThreadContext/属性/SQLConf不重建；应用只用实际传入query SQLConf。取消检查包围绑定/规划/EP，Cancelled不改写；已知能力拒绝映射0A000，AnalysisException保原sqlstate，未知引擎/内部异常不混为能力失败。原调用方仍附MetadataReadScope/ExecutionLifecycle，应用不创建/完成read pin。
 
 BoundCatalog是明确受限角色：元信息/namespace/View/function lookup全部拒绝，默认registry仍缺失；只因strict永久bound-read域排除这些producer才可使用，不提供假database/空builtin成功。诊断真正写现日志并用QueryExecution真实ID，不伪造coordinator query ID；CallSite真正capture native stack/dladdr，有地址无symbol也保留实际来源，不承诺SQL/JVM栈格式。系统设施不可用时明确拒绝。

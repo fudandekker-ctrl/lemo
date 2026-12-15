@@ -30,7 +30,7 @@ from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, 
 from test_fixture_cleanup import cleanup_frontend
 from e2e_shared_environment import FixtureTimings, rejection_session, announce_fixture_root
 from test_pg_custom_scan import packet
-from test_pg_internal import TaggedClient, assert_native_table_handoff
+from pg_write_client import TaggedClient, assert_native_table_handoff
 from test_worker_resources import rpc
 
 ROOT = Path(__file__).resolve().parents[1]

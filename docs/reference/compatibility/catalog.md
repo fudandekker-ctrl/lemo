@@ -2,7 +2,7 @@
 
 <a id="catalog-持久化核心"></a>
 
-本页维护旧自有格式的 `CatalogStore` 接口及持久回执，不作为标准 Iceberg 内表的服务接口。正常目录与事务接口见[元信息服务](../metadata-service.md)，格式及恢复归[兼容事务设计](../../design/compatibility/internal-tables.md)。
+本页维护外部表访问及文件发布仍使用的 `CatalogStore` 接口与持久回执。旧自有内表格式已退出，Catalog 中保留的通用存储/RPC 接口不代表该格式仍可创建、查询或恢复。标准 Iceberg 内表使用[元信息服务](../metadata-service.md)。
 
 ## 当前接口
 
@@ -232,11 +232,11 @@ previous/next 必须保持 request ID、table ID、名称及完整 Schema，预�
 
 该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。gRPC ABORTED 映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。
 
-事务重试及失败边界见[内部事务设计](../../design/compatibility/internal-tables.md)；验证当前制品须按[测试规则](../../testing/README.md)选择实际场景。
+验证当前制品须按[测试规则](../../testing/README.md)选择实际场景。
 
 ## 两层引用索引（T05）
 
-完整状态与兼容约束见[内部事务设计](../../design/compatibility/internal-tables.md#catalog-两层引用索引t05)。新增不可变 `reference_groups` / `reference_group_members`，操作与快照使用 `write_reference_groups` / `snapshot_reference_groups` 关联；旧平铺表保留。Catalog 不解析 manifest，可信 transaction 负责对象内容及成员关系验证。
+新增不可变 `reference_groups` / `reference_group_members`，操作与快照使用 `write_reference_groups` / `snapshot_reference_groups` 关联；旧平铺表保留。Catalog 不解析 manifest，可信 transaction 负责对象内容及成员关系验证。
 
 C++ Store/Client 接口及类型化 `Catalog` 方法：
 
@@ -252,7 +252,7 @@ C++ Store/Client 接口及类型化 `Catalog` 方法：
 
 原有 seal 仍绑定平铺集合。新版分层 seal 对已封存旧平铺事务，只接受完整闭包相同的恢复请求，并保留原行。查询仅使用 `reference_index` / `snapshot_reference_index`，不展开 group 成员；历史 backfill 仍按完整闭包比较并受 10000 项/1 MiB 上限保护，不能改写已有分层索引。commit、rebase、文件预留与回收围栏在现有 SQLite 事务中纳入 group 关联，回收不依赖调用方传入完整文件清单。
 
-这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。分层引用和升级边界见[内部事务设计](../../design/compatibility/internal-tables.md)；旧阶段记录不作为当前制品运行证据。
+这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。旧阶段记录不作为当前制品运行证据。
 
 
 旧平铺只读查询 `references` / `snapshot_references` 及其 `References` / `SnapshotReferences` RPC 已退役，`ReferencesResponse` 不再定义。调用原 `/lemo.wire.Catalog/References` 或 `/lemo.wire.Catalog/SnapshotReferences` 路径由 gRPC 返回 `UNIMPLEMENTED`，不执行 Catalog 查询或修改索引；不保留成功回退或自定义兼容 handler。测试 fixture 也不接受旧查询动词。此退役仅移除查询接口，不删除平铺数据库表、seal、历史回填、提交或 GC。

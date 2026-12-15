@@ -1,7 +1,7 @@
 # Included from the project root; source paths remain root-relative.
 include(modules/frontend/spark_sql/runtime.cmake)
 add_library(lemo_application_commands STATIC modules/application/src/cluster.cpp
-  modules/application/src/internal_execution.cpp modules/application/src/metadata_cli.cpp)
+  modules/application/src/metadata_cli.cpp)
 add_library(lemo_application_open_table STATIC modules/application/src/open_table_execution.cpp)
 target_link_libraries(lemo_application_open_table PRIVATE lemo_common)
 target_compile_definitions(lemo_application_open_table PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}")

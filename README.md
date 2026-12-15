@@ -4,7 +4,7 @@ Lemo 是独立的分布式 OLAP SQL 引擎，采用 C++ 执行与调度、DuckDB
 
 ## 架构与当前范围
 
-PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有关系语义；C++ master 负责关系优化、分布式规划、调度、恢复和 AQE；Worker 内 DuckDB 负责局部计算。新内部表采用标准 Iceberg 与原生事务，由独立元信息服务管理；外部表保留来源权威，旧自有格式保留兼容。详见[总体设计](docs/design/README.md)。
+PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有关系语义；C++ master 负责关系优化、分布式规划、调度、恢复和 AQE；Worker 内 DuckDB 负责局部计算。新内部表采用标准 Iceberg 与原生事务，由独立元信息服务管理；外部表保留来源权威，旧自有内表格式已移除。详见[总体设计](docs/design/README.md)。
 
 当前支持范围只在[SQL 能力矩阵](docs/development/capabilities.md)维护，进展与验证边界见[开发状态](docs/development/README.md)。支持某个接口或累计查询正确，不代表完整 Spark/PG 兼容、最新制品完整回归、物理多机或生产容量证明。
 
@@ -52,7 +52,7 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 
 ## 表与元信息入口
 
-新内部表采用标准 Iceberg v2，由独立 `lemo-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。[旧格式兼容指南](docs/guides/tables/compatibility/internal-tables.md)维护旧自有格式操作，两条路径不自动迁移或双写。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
+内部表采用标准 Iceberg v2，由独立 `lemo-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
 
 ## 代理工作流程
 

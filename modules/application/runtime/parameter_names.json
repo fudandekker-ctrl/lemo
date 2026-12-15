@@ -9,7 +9,6 @@
       "--object-table": "--master-object-table",
       "--catalog-table": "--master-catalog-table",
       "--internal-table": "--master-internal-table",
-      "--internal-warehouse": "--master-internal-warehouse-directory",
       "--managed-namespace": "--master-managed-namespace",
       "--managed-iceberg-scan": "--query-iceberg-scan-planner",
       "--extensions": "--master-extension-directory",

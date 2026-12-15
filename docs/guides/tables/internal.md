@@ -4,7 +4,7 @@
 
 目标架构以[标准设计](../../design/README.md)为准。本页维护标准 Iceberg 内表的接入、恢复及限制；第三方 Iceberg/Hudi 的只读连接器见[外部目录](external-catalog.md)。管理归属与格式分开：内表由 lemo 管理生命周期，外表保留第三方权威。
 
-旧 `LEMO_INTERNAL_TABLE` 的操作仅见[兼容指南](compatibility/internal-tables.md)，不使用本页操作直接迁移旧库或替换其表头。
+旧自有内表格式不再受支持，不提供旧库、快照和操作日志的迁移或恢复入口。
 
 ## 实现范围
 
@@ -19,7 +19,7 @@ Catalog/TM 是独立 C++23 进程 `lemo-metadata`。现有 frontend、master、W
 - 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。上游 FileIO 直接删除关闭。服务对已确认放弃且内容回执吻合的自有对象执行后台回收。
 - 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
 
-标量边界为 BIGINT、INTEGER、BOOLEAN、TEXT、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME、UUID；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。旧自有格式的其他类型能力不因本路径开放而改变。
+标量边界为 BIGINT、INTEGER、BOOLEAN、TEXT、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME、UUID；其他标量、嵌套类型、MERGE、一般条件覆盖、除新增顶层可空列之外的 Schema 演进、跨表/多语句业务事务不开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。
 
 SQL 的 SMALLINT 声明按 Iceberg int 规范化，建表或新增列后 PG 映射显示为 INTEGER，并使用 32 位整数范围。INSERT SELECT 沿用输出类型与目标精确一致的约束，SMALLINT 输入使用显式 `::integer` 转换后写入规范化的列。TIME 采用微秒精度，值域为零点至 24 点之前，拒绝 24:00:00。UUID 保留标准 16 字节值。
 
@@ -77,7 +77,7 @@ Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常
 
 frontend 取得固定 Schema/head，提交时 master 按同一 Catalog revision 解析，不能静默改为 latest。PG 映射的 Schema 改变仍需要管理员同步并重新 PREPARE。
 
-`--master-metadata-endpoint` 选择独立 Iceberg 服务；`--master-internal-table` 明确允许作为受管写入目标，服务还会复核内部 Catalog、managed 归属与原生表定义。只读注册使用 `--master-catalog-table`。旧自有格式的服务与注册命令见[兼容指南](compatibility/internal-tables.md)，其快照由原服务管理。
+`--master-metadata-endpoint` 选择独立 Iceberg 服务；`--master-internal-table` 明确允许作为受管写入目标，服务还会复核内部 Catalog、managed 归属与原生表定义。只读注册使用 `--master-catalog-table`。
 
 绑定已有输入后可执行：
 

@@ -15,7 +15,6 @@ class ScopedQueryCompiler;
 class NativePlanningRuntime;
 class PlanningJobExecutor;
 struct TableOutput;
-class InternalTransactionCleanup;
 struct NativeQuery;
 struct StatementPlan;
 struct PreparedClusterWrite;
@@ -29,9 +28,7 @@ public:
     using Authorize = std::function<void(const std::string &)>;
     using Target = std::function<MetadataTable(const std::string &)>;
     QueryWritePreparer(ScopedQueryCompiler, std::shared_ptr<NativePlanningRuntime>, Authorize,
-        std::set<std::string> internal_tables, std::map<std::string, std::string> catalog_tables,
-        std::optional<Endpoint>, std::filesystem::path internal_warehouse,
-        std::shared_ptr<InternalTransactionCleanup>, bool iceberg_metadata,
+        std::optional<Endpoint>, bool iceberg_metadata,
         std::filesystem::path metadata_writes, Target);
     PreparedClusterWrite operator()(const StatementPlan &, uint32_t partitions, const std::string &principal,
         const std::string &operation, bool pg_receipt, const PlanningCheck &, PlanningJobExecutor &) const;

@@ -79,15 +79,6 @@ def shared_command(command):
                 or tuple(args[2:-2:2]) != ('--binary','--metadata','--pg-deps','--pg-module')):
             return None
         return tuple(args[:-2]), args[-1]
-    if script == Path(__file__).with_name('test_pg_internal.py').resolve():
-        from resident_shared_cases import SHARED_INTERNAL_CASES
-        if len(args) not in (7,8) or args[-2] != '--case' or args[-1] not in SHARED_INTERNAL_CASES:
-            return None
-        if args[5:-2] not in ([], ['--native-planning']):
-            return None
-        if args[-1] == 'native_read_result_types' and '--native-planning' not in args:
-            return None
-        return tuple(args[:-2]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident_catalog.py').resolve():
         from resident_shared_cases import SHARED_CATALOG_CASES, SHARED_CATALOG_SEEDS
         if len(args) != 8 or args[6] != '--case' or args[7] not in SHARED_CATALOG_CASES:
@@ -157,7 +148,6 @@ class SharedEnvironment(SharedFixtureEnvironment):
     def __init__(self, command):
         mode = {'test_pg_resident.py': '--shared-native-cases',
                 'test_pg_resident_catalog.py': '--shared-read-cases',
-                'test_pg_internal.py': '--shared-read-cases',
                 'test_console_resident.py': '--shared-read-cases'}.get(
                     Path(command[1]).name, '--shared-ddl-admission')
         if Path(command[1]).name == 'test_pg_iceberg.py' and '--shared-family' in command:
