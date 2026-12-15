@@ -7,6 +7,7 @@ import sqlite3
 import time
 from pathlib import Path
 from spark_sql_write_state import snapshot
+from iceberg_read_environment import settled_catalog_state
 
 
 class SharedSparkWriter:
@@ -47,7 +48,11 @@ class SharedSparkWriter:
             time.sleep(.02)
 
     def snapshot(self):
-        return snapshot(self.info['root']/'warehouse')
+        warehouse = self.info['root']/'warehouse'
+        # Query drain does not include asynchronous seed/commit maintenance.
+        # Keep the durable ownership fence, but observe it after probes settle.
+        settled_catalog_state(warehouse, self.drained)
+        return snapshot(warehouse)
 
     def acquire(self, case=None):
         from resident_shared_cases import SHARED_SPARK_SUCCESSES

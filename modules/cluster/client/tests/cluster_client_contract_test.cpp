@@ -7,14 +7,15 @@
 namespace lemo::client_fixture {
 std::function<void(const google::protobuf::Message &, google::protobuf::Message &, transport_detail::RpcClass)> reply;
 unsigned calls = 0;
+std::vector<int> budgets;
 }
 namespace lemo {
 // Replace only the RPC boundary. Requests and replies remain generated messages;
 // the included production client retains its validation and conversion logic.
 template<class Response, class Stub, class Request, class Method>
-Response cluster_fixture_rpc(const Endpoint &, int, const Request &request, Method,
+Response cluster_fixture_rpc(const Endpoint &, int timeout_ms, const Request &request, Method,
     transport_detail::RpcClass kind = transport_detail::RpcClass::Control, const CancellationContext &cancelled = {}) {
-    cancelled(); ++client_fixture::calls; Response response; client_fixture::reply(request, response, kind); return response;
+    cancelled(); ++client_fixture::calls; client_fixture::budgets.push_back(timeout_ms); Response response; client_fixture::reply(request, response, kind); return response;
 }
 template<class Response, class Stub, class Request, class Start, class Done>
 void cluster_fixture_rpc_async(const Endpoint &, int, Request request, Start, Done done,
@@ -34,9 +35,60 @@ namespace {
 class ClusterClientContract : public testing::Test {
 protected:
     lemo::ClusterClient client{{"127.0.0.1", 12345}, 100};
-    void SetUp() override { lemo::client_fixture::calls = 0; }
+    void SetUp() override { lemo::client_fixture::calls = 0; lemo::client_fixture::budgets.clear(); }
     void TearDown() override { lemo::client_fixture::reply = {}; }
 };
+TEST_F(ClusterClientContract, ReadOnlyMetadataRetriesBusyWithSameRequestAndShrinkingBudget) {
+    for (unsigned method = 0; method < 3; ++method) {
+        lemo::client_fixture::calls = 0;
+        lemo::client_fixture::budgets.clear();
+        std::string identity;
+        lemo::client_fixture::reply = [&](const auto &input, auto &output, auto kind) {
+            EXPECT_EQ(kind, lemo::transport_detail::RpcClass::Control);
+            if (identity.empty()) identity = input.SerializeAsString();
+            EXPECT_EQ(input.SerializeAsString(), identity);
+            if (lemo::client_fixture::calls < 3)
+                throw lemo::WorkerBusy("metadata registry busy");
+            if (auto *reply = dynamic_cast<lemo::wire::NativeDescribeResponse *>(&output)) reply->set_result("ok");
+            if (auto *reply = dynamic_cast<lemo::wire::PlanExplanationResponse *>(&output)) reply->set_description("ok");
+        };
+        if (method == 0) EXPECT_EQ(client.describe_native("principal", "analysis"), "ok");
+        if (method == 1) EXPECT_EQ(client.explain_plan("principal", 1, "plan"), "ok");
+        if (method == 2) EXPECT_TRUE(client.read_context("principal", {}).empty());
+        EXPECT_EQ(lemo::client_fixture::calls, 3u);
+        const auto &budgets = lemo::client_fixture::budgets;
+        ASSERT_EQ(budgets.size(), 3u);
+        EXPECT_EQ(budgets[0], 100);
+        EXPECT_LT(budgets[1], budgets[0]);
+        EXPECT_LT(budgets[2], budgets[1]);
+    }
+}
+TEST_F(ClusterClientContract, MetadataRetriesAreBoundedAndDoNotReplayPermanentErrors) {
+    for (auto status : {grpc::StatusCode::INVALID_ARGUMENT, grpc::StatusCode::UNAVAILABLE,
+                        grpc::StatusCode::CANCELLED, grpc::StatusCode::DEADLINE_EXCEEDED}) {
+        lemo::client_fixture::calls = 0;
+        lemo::client_fixture::reply = [status](const auto &, auto &, auto) {
+            throw lemo::RpcStatusError(grpc::Status(status, "stop"));
+        };
+        EXPECT_THROW(client.describe_native("principal", "analysis"), lemo::RpcStatusError);
+        EXPECT_EQ(lemo::client_fixture::calls, 1u);
+    }
+    lemo::client_fixture::calls = 0;
+    lemo::client_fixture::reply = [](const auto &, auto &, auto) {
+        throw lemo::WorkerBusy("busy");
+    };
+    lemo::ClusterClient roomy{{"127.0.0.1", 12345}, 1000};
+    EXPECT_THROW(roomy.describe_native("principal", "analysis"), lemo::WorkerBusy);
+    EXPECT_EQ(lemo::client_fixture::calls, 8u);
+    lemo::client_fixture::calls = 0;
+    lemo::ClusterClient short_budget{{"127.0.0.1", 12345}, 1};
+    EXPECT_THROW(short_budget.describe_native("principal", "analysis"), lemo::WorkerBusy);
+    EXPECT_EQ(lemo::client_fixture::calls, 1u);
+    lemo::client_fixture::calls = 0;
+    EXPECT_THROW(client.call<lemo::wire::QuerySubmission>(lemo::wire::SubmitPlanRequest{},
+        &lemo::wire::Cluster::Stub::SubmitPlan), lemo::WorkerBusy);
+    EXPECT_EQ(lemo::client_fixture::calls, 1u);
+}
 TEST_F(ClusterClientContract, DescriptionLimitsRejectBeforeDispatchAndKeepRequestFields) {
     EXPECT_THROW(client.describe_native("", "analysis"), std::runtime_error);
     EXPECT_THROW(client.describe_native(std::string(257, 'p'), "analysis"), std::runtime_error);

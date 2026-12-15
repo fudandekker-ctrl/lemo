@@ -1,5 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/master/query_service.hpp"
+#include "lemo/client/cluster.hpp"
 #include "lemo/plan/query_wire.hpp"
 #include "lemo/plan/source_binding.hpp"
 #include <transport.grpc.pb.h>
@@ -161,6 +162,22 @@ public:
         }
         return result;
     }
+    Reply queued_deadline(int kind) {
+        // Admission may refuse before queueing. Retry only that refusal, with
+        // a fresh gRPC context and the same absolute 80ms deadline. Queue-full
+        // remains observable in fill_queue(); cancellation assertions below
+        // still require that this request never reaches the resolver.
+        const auto deadline = std::chrono::system_clock::now() + std::chrono::milliseconds(80);
+        for (;;) {
+            grpc::ClientContext context;
+            context.set_deadline(deadline);
+            auto reply = invoke(kind, "queued", context);
+            if (reply.status.error_code() != grpc::StatusCode::RESOURCE_EXHAUSTED ||
+                reply.status.error_message() != "metadata planning registry busy; retry" ||
+                std::chrono::system_clock::now() >= deadline) return reply;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
     size_t launch(int kind, const std::string &principal, int timeout_ms = 10000) {
         auto context = std::make_shared<grpc::ClientContext>();
         context->set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(timeout_ms));
@@ -232,8 +249,7 @@ void read_context(const fs::path &root) {
     *submit.mutable_plan()=protobuf::to_wire(query());wire::QuerySubmission submitted;
     require(stub->SubmitPlan(&submit_context,submit,&submitted).ok() && !submitted.query_id().empty(),
         "ReadContext blocked independent query admission");
-    const auto queued=h.launch(2,"queued",80);
-    require(h.get(queued).status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED,"queued ReadContext ignored deadline");
+    require(h.queued_deadline(2).status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED,"queued ReadContext ignored deadline");
     h.calls[a].context->TryCancel();h.calls[b].context->TryCancel();
     h.get(a);h.get(b);
     eventually([&]{std::lock_guard<std::mutex> lock(h.mutex);return h.cancelled["hold"]==2;},
@@ -282,8 +298,7 @@ void write_receipt(const fs::path &root) {
     *request.mutable_plan()=protobuf::to_wire(query());wire::QuerySubmission submitted;
     require(stub->SubmitPlan(&context,request,&submitted).ok() && !submitted.query_id().empty(),
         "slow receipts blocked independent query admission");
-    auto queued=h.launch(3,"queued",80);
-    require(h.get(queued).status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED,"queued receipt ignored deadline");
+    require(h.queued_deadline(3).status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED,"queued receipt ignored deadline");
     h.calls[a].context->TryCancel();h.calls[b].context->TryCancel();h.get(a);h.get(b);
     eventually([&]{std::lock_guard<std::mutex> lock(h.mutex);return h.cancelled["hold"]==2;},
         "receipt cancel did not reach both resolvers");
@@ -328,8 +343,7 @@ void cancellation(const fs::path &root) {
     auto describe = h.launch(false, "hold"); h.wait_active(1);
     auto explain = h.launch(true, "hold"); h.wait_active(2);
     h.control();
-    auto queued = h.launch(false, "queued", 80);
-    require(h.get(queued).status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED,
+    require(h.queued_deadline(0).status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED,
         "queued metadata deadline was ignored");
     h.calls[describe].context->TryCancel(); h.calls[explain].context->TryCancel();
     require(!h.get(describe).status.ok() && !h.get(explain).status.ok(), "in-flight cancellation was ignored");
@@ -360,6 +374,24 @@ void saturation(const fs::path &root) {
     std::lock_guard<std::mutex> lock(h.mutex);
     require(h.entered["queued"] == 0, "cancelled full queue executed resolver work");
 }
+void client_busy_retry(const fs::path &root) {
+    Harness h(root);
+    h.launch(0, "uncancellable"); h.wait_active(1);
+    h.launch(1, "uncancellable"); h.wait_active(2);
+    h.fill_queue();
+    ClusterClient client(h.service->endpoint(), 1000);
+    auto result = std::async(std::launch::async, [&] { return client.read_context("ok", {"source"}); });
+    // With both lanes and all queue slots held, an unhandled Busy would
+    // complete immediately. The production transport must feed the retry.
+    require(result.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout,
+        "metadata client did not retry Busy from the real transport");
+    h.release();
+    require(result.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+        "metadata client did not recover after admission reopened");
+    const auto bindings = result.get();
+    require(bindings.size() == 1 && bindings[0].source_name == "source",
+        "metadata retry changed the source request");
+}
 void shutdown(const fs::path &root) {
     Harness h(root);
     auto describe = h.launch(false, "uncancellable"); h.wait_active(1);
@@ -387,6 +419,7 @@ void shutdown(const fs::path &root) {
 int main() {
     const auto root = fs::temp_directory_path() / ("lemo-metadata-planning-" + std::to_string(getpid()));
     try {
+        client_busy_retry(root/"client-retry");
         read_context(root/"read-context");read_context_shutdown(root/"read-context-stop");
         write_receipt(root/"receipt");write_receipt_shutdown(root/"receipt-stop");
         ordinary(root / "ordinary"); cancellation(root / "cancel"); saturation(root / "full"); shutdown(root / "stop");

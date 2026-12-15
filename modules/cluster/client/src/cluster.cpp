@@ -3,8 +3,31 @@
 #include "lemo/protocol/result_wire.hpp"
 #include "lemo/plan/query_wire.hpp"
 #include "lemo/common/wire_text.hpp"
+#include <algorithm>
+#include <chrono>
+#include <thread>
 namespace lemo {
 namespace {
+// Only metadata reads rejected before admission may be replayed. Each attempt
+// consumes the original call budget; never apply this to query/write submission.
+template<class Response, class Request, class Method>
+Response metadata_read(const Endpoint &endpoint, int timeout_ms, const Request &request, Method method) {
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(timeout_ms);
+    int remaining = timeout_ms;
+    for (unsigned attempt = 0;; ++attempt) {
+        try {
+            return invoke_rpc<Response,wire::Cluster::Stub>(endpoint,remaining,request,method);
+        } catch (const WorkerBusy &) {
+            if (attempt == 7) throw;
+            const auto delay = milliseconds(std::min(2u << attempt, 20u));
+            if (steady_clock::now() + delay + milliseconds(1) >= deadline) throw;
+            std::this_thread::sleep_for(delay);
+            remaining = static_cast<int>(duration_cast<milliseconds>(deadline - steady_clock::now()).count());
+            if (remaining <= 0) throw;
+        }
+    }
+}
 wire::QueryId query_id(const std::string &id) {wire::QueryId request;request.set_request_id(id);return request;}
 void accepted(const wire::Ack &ack,const char *expected) {wire_text::require(ack.state()==expected,"invalid cluster acknowledgement");}
 void validate_fetch(const wire::FetchBatchResponse &response,uint64_t sequence) {
@@ -21,7 +44,7 @@ void validate_fetch(const wire::FetchBatchResponse &response,uint64_t sequence) 
 std::string ClusterClient::describe_native(const std::string &principal,const std::string &analysis) {
     wire_text::require(!principal.empty() && principal.size()<=256 && analysis.size()<=512*1024,"invalid native description request");
     wire::NativeDescribeRequest request;request.set_principal(principal);request.set_analysis(analysis);
-    const auto response=call<wire::NativeDescribeResponse>(request,&wire::Cluster::Stub::DescribeNative);
+    const auto response=metadata_read<wire::NativeDescribeResponse>(endpoint_,timeout_ms_,request,&wire::Cluster::Stub::DescribeNative);
     if(response.has_error())throw ResultFetchError(response.error().sqlstate(),response.error().message());
     auto result=response.result();
     wire_text::require(result.size()<=512*1024,"native description response too large");return result;
@@ -29,7 +52,7 @@ std::string ClusterClient::describe_native(const std::string &principal,const st
 std::string ClusterClient::explain_plan(const std::string &principal,uint32_t partitions,const std::string &plan) {
     wire_text::require(!principal.empty() && principal.size()<=256 && partitions>0 && partitions<=10000 && plan.size()<=512*1024,"invalid plan explanation request");
     wire::PlanExplanationRequest request;request.set_principal(principal);request.set_partitions(partitions);request.set_plan(plan);
-    const auto response=call<wire::PlanExplanationResponse>(request,&wire::Cluster::Stub::ExplainPlan);
+    const auto response=metadata_read<wire::PlanExplanationResponse>(endpoint_,timeout_ms_,request,&wire::Cluster::Stub::ExplainPlan);
     if(response.has_error())throw ResultFetchError(response.error().sqlstate(),response.error().message());
     auto result=response.description();
     wire_text::require(result.size()<=512*1024,"plan explanation response too large");return result;
@@ -79,7 +102,7 @@ bool ClusterClient::cancel_query(const std::string &id) {
 void ClusterClient::release_query(const std::string &id) {accepted(call<wire::Ack>(query_id(id),&wire::Cluster::Stub::ReleaseQuery, transport_detail::RpcClass::Lifecycle),"released");}
 std::vector<SourceBinding> ClusterClient::read_context(const std::string &principal,const std::vector<std::string> &sources) {
     wire::ReadContextRequest request;request.set_principal(principal);for(const auto &source:sources)request.add_sources(source);
-    const auto response=call<wire::ReadContextResponse>(request,&wire::Cluster::Stub::ReadContext);
+    const auto response=metadata_read<wire::ReadContextResponse>(endpoint_,timeout_ms_,request,&wire::Cluster::Stub::ReadContext);
     wire_text::require(static_cast<size_t>(response.bindings_size())==sources.size(),"read context count mismatch");
     std::vector<SourceBinding> result;for(const auto &binding:response.bindings()){result.push_back(protobuf::from_wire(binding));validate_source_binding(result.back());}
     return result;

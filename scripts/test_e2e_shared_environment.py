@@ -583,6 +583,23 @@ class DurableRejectionBaseline(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'unconfirmed'):owner.close()
             with self.assertRaisesRegex(RuntimeError,'intervention'):owner.acquire()
 
+    def test_spark_snapshot_waits_for_maintenance_before_ownership_fence(self):
+        from spark_sql_shared_writer import SharedSparkWriter
+        owner = SharedSparkWriter(None)
+        owner.info = {'root': Path('/fixture')}
+        events = []
+        def settle(store, health):
+            self.assertEqual(store, Path('/fixture/warehouse'))
+            health()
+            events.append('settled')
+        def capture(store):
+            self.assertEqual(events, ['drained', 'settled'])
+            return 'fixed-state'
+        with patch.object(owner, 'drained', side_effect=lambda: events.append('drained')), \
+             patch('spark_sql_shared_writer.settled_catalog_state', side_effect=settle), \
+             patch('spark_sql_shared_writer.snapshot', side_effect=capture):
+            self.assertEqual(owner.snapshot(), 'fixed-state')
+
     def test_successful_spark_write_fence_preserves_other_cases_and_history(self):
         from spark_sql_write_state import validate_write_transition
         import copy
