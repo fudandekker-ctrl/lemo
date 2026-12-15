@@ -93,9 +93,27 @@ void mapper_locality_snapshot_contract() {
     OutputTracker::InputSnapshot selected{
         {{1,3},output(3,0,"old")},{{1,7},output(7,0,"other")}};
     const auto before = registry.publish("mapper-locality",domain,selected);
+    const auto original_digest = fingerprint_bytes(" 0 10 1 " + fingerprint_bytes("selected block").sha256).sha256;
+    const auto original_token = fingerprint_bytes(R"(shared-shuffle-v1 "mapper-locality" 1 0 4 1 )" +
+        std::to_string(unsigned(ExchangeKind::Hash)) + R"( 3 0 "old" )" + original_digest +
+        R"( 7 0 "other" )" + original_digest).sha256;
+    check(before->token == original_token && before->map_digests == std::vector<std::string>(2,original_digest),
+        "map memoization changed the original canonical token bytes");
     selected.at({1,3})=output(3,1,"replacement");
     const auto after = registry.publish("mapper-locality",domain,selected);
     check(before->token!=after->token,"repaired mapper did not bind a new selected output snapshot");
+    auto changed = output(3,2,"replacement");
+    changed->local.outputs[0].bytes = 11; changed->sources[0].bytes = 11;
+    changed->sha256[0] = fingerprint_bytes("repaired block").sha256;
+    auto repaired = selected; repaired.at({1,3}) = changed;
+    const auto changed_view = registry.publish("mapper-locality",domain,repaired);
+    const auto repaired_digest = fingerprint_bytes(" 0 11 1 " + fingerprint_bytes("repaired block").sha256).sha256;
+    check(changed_view->map_digests == std::vector<std::string>{repaired_digest,original_digest} &&
+        changed_view->token != after->token && before->token == original_token,
+        "replacement map reused stale metadata or altered a previously bound snapshot");
+    auto wider = domain; wider.buckets = 2;
+    rejects([&] { (void)registry.publish("mapper-locality",wider,selected); });
+    // Return to the previous accepted selection after the alternative snapshot.
     auto equivalent_domain = domain;
     equivalent_domain.maps = std::make_shared<const std::vector<uint32_t>>(*domain.maps);
     check(registry.publish("mapper-locality",equivalent_domain,selected) == after,

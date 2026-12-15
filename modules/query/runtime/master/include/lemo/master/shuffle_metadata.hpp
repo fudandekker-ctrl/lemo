@@ -33,6 +33,8 @@ public:
         std::string token, query;
         PlanShuffleDomains::Domain domain;
         std::vector<std::shared_ptr<const SelectedTaskOutput>> selected;
+        // Derived using the original canonical bucket text, in selected order.
+        std::vector<std::string> map_digests;
         void add_mapper_preferences(uint32_t begin, uint32_t end,
                 WorkerLocations &preferred) const {
             for (auto mapper = begin; mapper < end; ++mapper) {
@@ -71,6 +73,7 @@ public:
         const PlanShuffleDomains::Domain &domain, const OutputTracker::InputSnapshot &outputs) {
         require(bool(domain.maps),"missing map domain");
         const PublicationKey key{query,domain.stage,domain.port,domain.exchange,domain.buckets,domain.kind};
+        std::shared_ptr<const View> prior;
         {
             std::lock_guard<std::mutex> guard(mutex_);
             // Weak entries never retain selected outputs after the last reader.
@@ -85,7 +88,13 @@ public:
                     same = selected != outputs.end() && selected->second == previous->selected[i];
                 }
                 if (same) return previous;
+                prior = std::move(previous);
             }
+        }
+        std::map<const SelectedTaskOutput *,size_t> prior_maps;
+        if (prior) {
+            require(prior->map_digests.size() == prior->selected.size(),"incomplete cached map digests");
+            for (size_t i = 0; i < prior->selected.size(); ++i) prior_maps.emplace(prior->selected[i].get(),i);
         }
         auto view = std::make_shared<View>(); view->query = query; view->domain = domain;
         std::ostringstream identity;
@@ -95,9 +104,12 @@ public:
         const auto write_empty = [&](auto &stream, uint32_t bucket) {
             stream << ' ' << bucket << " 0 0 " << empty_digest;
         };
-        std::ostringstream empty_map;
-        for (uint32_t bucket = 0; bucket < domain.buckets; ++bucket) write_empty(empty_map, bucket);
-        const auto empty_map_digest = fingerprint_bytes(empty_map.str()).sha256;
+        std::string empty_map_digest;
+        const auto append_digest = [&](const auto &selected, const std::string &digest) {
+            identity << ' ' << digest;
+            view->selected.push_back(selected);
+            view->map_digests.push_back(digest);
+        };
         for (auto map : *domain.maps) {
             const auto found = outputs.find({domain.stage,map});
             require(found != outputs.end() && bool(found->second),"selected map missing at read binding");
@@ -106,6 +118,13 @@ public:
                 selected.local.identity.task_id == map,"foreign selected map identity");
             identity << ' ' << map << ' ' << selected.local.identity.attempt_id << ' '
                 << std::quoted(selected.worker.incarnation);
+            // The prior View pins immutable records while these pointer keys
+            // are compared. A replacement record must take the original hash path.
+            const auto cached = prior_maps.find(found->second.get());
+            if (cached != prior_maps.end()) {
+                append_digest(found->second,prior->map_digests[cached->second]);
+                continue;
+            }
             // Acceptance already verified the complete immutable manifest. The
             // digest binds all its bytes/coordinates, including empty proofs.
             const auto *empty = selected.empty_buckets();
@@ -113,8 +132,12 @@ public:
                 const auto port = empty->ports().find(domain.port);
                 if (port != empty->ports().end() && port->second.buckets == domain.buckets &&
                     port->second.count == domain.buckets) {
-                    identity << ' ' << empty_map_digest;
-                    view->selected.push_back(found->second);
+                    if (empty_map_digest.empty()) {
+                        std::ostringstream empty_map;
+                        for (uint32_t bucket = 0; bucket < domain.buckets; ++bucket) write_empty(empty_map, bucket);
+                        empty_map_digest = fingerprint_bytes(empty_map.str()).sha256;
+                    }
+                    append_digest(found->second,empty_map_digest);
                     continue;
                 }
             }
@@ -129,8 +152,7 @@ public:
                 map_identity << ' ' << bucket << ' ' << output.bytes << ' ' << output.rows << ' '
                     << selected.sha256.at(index);
             }
-            identity << ' ' << fingerprint_bytes(map_identity.str()).sha256;
-            view->selected.push_back(found->second);
+            append_digest(found->second,fingerprint_bytes(map_identity.str()).sha256);
         }
         view->token = fingerprint_bytes(identity.str()).sha256;
         std::lock_guard<std::mutex> guard(mutex_);

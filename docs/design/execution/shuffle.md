@@ -421,6 +421,8 @@ Attempt 的进程内取消 token 随输入准备传递；Prefetch、Window 和�
 
 `ShuffleMetadataRegistry::publish` 在逐桶摘要构造前，以 query、Stage/port/Exchange、桶数及 kind 查最近的弱快照，再比较完整有序 map 域和每个当前选中不可变记录的身份。完全相同才复用既有 View/token；替换 Attempt、记录或布局继续执行原摘要与分页路径。lookup 不持有选中输出、不裁决有效 Attempt，最后读者退出后旧 token 仍拒绝读取。命中核对随 map 数增长，未消除真实块记录或首次构造的 M×R 扫描，也不宣称 RSS 或端到端收益。`master_control` 的 mapper 快照合同补同域复用、缺失/外查询拒绝、域/Exchange 变化和最后读者释放断言；按用户要求未编译、未运行。
 
+逐 map 摘要随 View 按选中顺序保留。完整快照未命中时，仅在同一 query/Stage/port/Exchange/桶数/kind 的上一存活 View 中，以同一个不可变选中记录匹配并复用；新记录重新按原逐桶文本计算，token 编码不变。摘要不另建长期持有，随 View 释放；构造回合暂持上一 View 保证指针比较不发生地址复用。部分修复仍需扫描 map 域、构造索引和最终 token，只跳过未变化记录的逐桶摘要，增加每存活 View 约每 map 一份摘要字符串及容器开销；不是 O(M+R) 全局内存保证。全空 map 的公共摘要改为按需构造。同桶数/kind 的精确布局围栏继续来自完整 publication key，不跨布局借用摘要。`master_control` 补原 token 固定文本对照、替换记录的字节/摘要变化、旧快照不变及更宽桶域拒绝断言；未编译、未运行，未测量端到端收益。
+
 该适配参考已核读的固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ShuffleStatus.serializedMapStatus` 先查缓存及注销输出时失效、`MapOutputTrackerWorker.getStatuses/updateEpoch` 的复用与失效；另核对 `MapOutputTrackerSuite` 注销失败及 broadcast 分发、`MapStatusSuite` 非空块不编码为零的断言。这里保留 Lemo 不可变选中记录、精确字节/摘要/备用位置及有界分页，不引入 Spark 近似大小、broadcast 传输或 epoch 状态权威；上游测试未运行。
 
 以下成本来自静态核对，尚无 RSS/容量验证；当前选中输出与释放职责仍由 Master 和本页合同维护。
