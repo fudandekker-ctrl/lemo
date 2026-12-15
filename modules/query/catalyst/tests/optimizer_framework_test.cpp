@@ -54,6 +54,7 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "planner_conf_fixture.hpp"
 #include <iostream>
@@ -2065,6 +2066,107 @@ void conditional_operator_ownership(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void transpose_operator_options(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &short_name : std::vector<std::string>{"TransposeWindow"}) {
+        for (bool compatible : {false, true}) {
+            const auto name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            std::weak_ptr<duckdb::Connection> unrelated_connection;
+            auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+                using Conf = lemo::sql::internal::SQLConf;
+                Conf::ExistingScope scope(std::make_shared<Conf>());
+                auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+                unrelated_connection = connection.get();
+                using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+                OptimizerServices::Arguments args;
+                args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(connection)},
+                    [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+                args.eliminate_outer_join.evaluate = args.constant_evaluator;
+                args.scalar_subqueries.evaluator = args.constant_evaluator;
+                args.window_functions = lemo::make_native_window_functions_backend(access, connection);
+                args.alias_projection = {17, compatible};
+                OptimizerSettings settings;
+                settings.services = make<OptimizerServices>(args);
+                args.alias_projection = {99, !compatible};
+                auto probe = make<BatchProbe>(settings);
+                const auto build = [&] {
+                    OptimizerAssemblyTrace trace;
+                    return probe->operator_optimization_rule_set();
+                };
+                OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+                const auto rules = build();
+                const auto included = operator_service_record;
+                const auto conf = Conf::get();
+                conf->set_conf_string("spark.sql.optimizer.excludedRules", name);
+                const auto excluded = build();
+                const auto omitted = operator_service_record;
+                conf->unset_conf("spark.sql.optimizer.excludedRules");
+                check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                    included.values_expression.calls == omitted.values_expression.calls,
+                    "enabling window transpose consumer adds no full-service expansion");
+                const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+                check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                    std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                    "window transpose consumer honors actual construction-time exclusion");
+                return *selected;
+            });
+            heap.collect();
+            check(unrelated_connection.expired(), "window transpose options do not retain unrelated native connections");
+            heap.invoke([&](PlanningOwnerAccess &access) {
+                auto rule = access.borrow(root);
+                duckdb::Connection binding_connection(database);
+                auto function = lemo::bind_native_ranking_window(binding_connection, make<RowNumber>());
+                auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+                auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+                auto leaf = make<LocalRelation>(LogicalPlan::Attributes{a, b});
+                auto order = make<SortOrder>(b, SortDirection::ascending(), NullOrdering::nulls_last());
+                const auto named = [&](const char *name, const Expression::Children &partitions) {
+                    auto frame = make<SpecifiedWindowFrame>(RowFrame, make<UnboundedPreceding>(), make<CurrentRow>());
+                    auto spec = make<WindowSpecDefinition>(partitions, SortOrder::Ordering{order}, frame);
+                    return make<Alias>(make<WindowExpression>(function, spec), name);
+                };
+                auto lower_expression = named("lower", {a, b});
+                auto upper_expression = named("upper", {a});
+                auto lower = make<Window>(Window::WindowExpressions{lower_expression}, Expression::Children{a, b}, SortOrder::Ordering{order}, leaf);
+                for (bool project_between : {false, true}) {
+                    LogicalPlan::Ptr middle = lower;
+                    AliasProjectionOptions source_options{5, !compatible};
+                    if (project_between) {
+                        auto alias = make<Alias>(lower_expression->to_attribute(), "lower_alias");
+                        middle = make<Project>(Project::ProjectList{a, b, alias}, lower, source_options);
+                    }
+                    auto input = make<Window>(Window::WindowExpressions{upper_expression}, Expression::Children{a}, SortOrder::Ordering{order}, middle);
+                    auto result = cast<const Project>(rule->apply(input));
+                    auto outer = result ? cast<const Window>(result->child()) : PlanningBorrow<const Window>{};
+                    auto inner = outer ? cast<const Window>(outer->child()) : PlanningBorrow<const Window>{};
+                    check(inner && outer->window_expressions()[0] == lower_expression &&
+                        inner->window_expressions()[0] == upper_expression && inner->child() == leaf &&
+                        outer->partition_spec() == lower->partition_spec() && inner->partition_spec() == input->partition_spec() &&
+                        outer->order_spec() == lower->order_spec() && inner->order_spec() == input->order_spec(),
+                        "actual transpose rule swaps windows and preserves partition and ordering specs after GC");
+                    const auto actual_output = result->output(), expected_output = input->output();
+                    check(actual_output.size() == expected_output.size(), "window transpose preserves output width");
+                    for (size_t i = 0; i < actual_output.size(); ++i) {
+                        check(actual_output[i]->fast_equals(*expected_output[i]),
+                            "window transpose preserves ordered output names, qualifiers and ExprIds");
+                    }
+                    const auto expected = project_between ? source_options : AliasProjectionOptions{17, compatible};
+                    check(result->projection_options().candidate_limit == expected.candidate_limit &&
+                        result->projection_options().empty_to_null_ordering_compatible == expected.empty_to_null_ordering_compatible,
+                        "restoring Project uses captured rule options or preserves intervening Project options");
+                    check(rule->apply(result)->fast_equals(*result), "window transpose remains stable after swapping");
+                }
+                auto equal_partitions = make<Window>(Window::WindowExpressions{lower_expression}, Expression::Children{a, b}, SortOrder::Ordering{order}, lower);
+                check(rule->apply(equal_partitions) == equal_partitions, "equal partition sets remain ineligible");
+            });
+            root.reset();
+            heap.collect();
+        }
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -2090,7 +2192,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 23) {
+        if (scenario == 24) {
+            transpose_operator_options(heap);
+        } else if (scenario == 23) {
             conditional_operator_ownership(heap);
         } else if (scenario == 22) {
             column_pruning_operator_options(heap);
@@ -2293,4 +2397,8 @@ TEST(CatalystOptimizerFramework, OperatorColumnPruningSnapshotSurvivesGC) {
 
 TEST(CatalystOptimizerFramework, OperatorConditionalEqualityOwnershipAndFailure) {
     EXPECT_EQ(run_contract(23), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorWindowTransposeOptionsSurviveGC) {
+    EXPECT_EQ(run_contract(24), 0);
 }
