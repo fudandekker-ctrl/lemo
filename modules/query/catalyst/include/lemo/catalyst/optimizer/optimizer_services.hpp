@@ -285,6 +285,19 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S48>::read(access, fields_.get<48>());
     }
+    EliminateLimitsOptions eliminate_limits() const {
+        auto access = CurrentAccess::get();
+        return {FieldRead<S45>::read(access, fields_.get<45>()),
+            FieldRead<S46>::read(access, fields_.get<46>())};
+    }
+    EliminateOffsetsOptions eliminate_offsets() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S5>::read(access, fields_.get<5>());
+    }
+    LimitPushDownOptions limit_push_down() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S30>::read(access, fields_.get<30>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),

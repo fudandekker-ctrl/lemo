@@ -49,6 +49,7 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "planner_conf_fixture.hpp"
 #include <iostream>
@@ -1362,6 +1363,109 @@ void arithmetic_consumer_ownership(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void limit_consumer_ownership(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for(const auto &name:std::vector<std::string>{"EliminateLimits","EliminateOffsets","LimitPushDown"}) {
+        for(const auto mode:{EvalMode::Ansi,EvalMode::Legacy}) {
+            if(name=="EliminateLimits" && mode==EvalMode::Legacy) continue;
+            std::weak_ptr<duckdb::Connection> lifetime;
+            auto rule_root=heap.export_root([&](PlanningOwnerAccess &access) {
+                using Conf=lemo::sql::internal::SQLConf;
+                Conf::ExistingScope scope(std::make_shared<Conf>());
+                auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+                lifetime=connection.get();
+                using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+                const Captures captures{qualify_native(connection)};
+                OptimizerServices::Arguments args;
+                args.constant_evaluator=ConstantEvaluator::make(access,captures,
+                    [](PlanningOwnerAccess &,const Captures &captures,const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+                args.bind_least=EliminateLimitsOptions::LeastBinder::make(access,captures,
+                    [](PlanningOwnerAccess &,const Captures &captures,const PlanningBorrow<const Least> &request) {
+                        return lemo::bind_native_least(*std::get<0>(captures).get().get(),request);
+                    });
+                args.eliminate_offsets.evaluate=args.constant_evaluator;
+                args.eliminate_offsets.arithmetic_mode=mode;
+                args.eliminate_offsets.bind_add=EliminateOffsetsOptions::AddBinder::make(access,captures,
+                    [](PlanningOwnerAccess &access,const Captures &captures,const PlanningBorrow<const Add> &request) {
+                        return access.cast<const Add>(lemo::bind_native_binary_arithmetic(*std::get<0>(captures).get().get(),request));
+                    });
+                args.limit_push_down.bind_add=args.eliminate_offsets.bind_add;
+                args.limit_push_down.arithmetic_mode=mode;
+                args.limit_push_down.projection={7,true};
+                args.eliminate_outer_join.evaluate=args.constant_evaluator;
+                args.scalar_subqueries.evaluator=args.constant_evaluator;
+                args.window_functions=lemo::make_native_window_functions_backend(access,connection);
+                OptimizerSettings settings;settings.services=make<OptimizerServices>(std::move(args));
+                auto probe=make<BatchProbe>(std::move(settings));
+                const auto rules=probe->operator_optimization_rule_set();
+                const auto full_name="org.apache.spark.sql.catalyst.optimizer."+name;
+                auto found=std::find_if(rules.begin(),rules.end(),[&](const auto &rule){return rule->rule_name()==full_name;});
+                check(found!=rules.end(),"actual Operator assembly publishes the limit consumer");
+                const auto selected=*found;
+                Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules",full_name);
+                const auto excluded=probe->operator_optimization_rule_set();
+                check(excluded.size()+1==rules.size() && std::none_of(excluded.begin(),excluded.end(),
+                    [&](const auto &rule){return rule->rule_name()==full_name;}),"limit consumer exclusion stays before construction");
+                return selected;
+            });
+            heap.collect();
+            check(!lifetime.expired(),"selected limit consumer retains its native callbacks after optimizer collection");
+            heap.invoke([&](PlanningOwnerAccess &access) {
+                auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+                auto rows=connection.get()->Query("SELECT i::INTEGER FROM range(100)t(i)");
+                check(!rows->HasError(),"fixed limit input succeeds");
+                auto chunk=rows->Fetch();
+                auto data=lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(connection,
+                    rows->GetTypes(),std::vector<std::reference_wrapper<duckdb::DataChunk>>{*chunk}));
+                auto input=make<LocalRelation>(LogicalPlan::Attributes{make<AttributeReference>("a",duckdb::LogicalType::INTEGER)},data);
+                auto rule=access.borrow(rule_root);
+                if(name=="EliminateLimits") {
+                    auto result=cast<const LocalLimit>(rule->apply(make<LocalLimit>(literal(7),make<LocalLimit>(literal(3),input))));
+                    check(result && result->child()==input && IntegerLiteral::unapply(*result->limit_expr())==3,
+                        "retained actual limit rule invokes native Least and evaluation to choose the smaller count");
+                } else {
+                    auto outer=literal(3),inner=literal(2);
+                    Plan plan=name=="EliminateOffsets" ? Plan(make<Offset>(outer,make<Offset>(inner,input))) :
+                        Plan(make<LocalLimit>(outer,make<Offset>(inner,input)));
+                    if(mode==EvalMode::Legacy) {
+                        bool rejected=false;
+                        try {rule->apply(plan);} catch(const std::invalid_argument &error) {
+                            rejected=std::string(error.what()).find("requires native engine support")!=std::string::npos;
+                        }
+                        check(rejected,"actual limit consumer preserves unsupported Legacy rejection instead of substituting ANSI");
+                    } else {
+                        auto result=cast<const Offset>(rule->apply(plan));
+                        auto local=result ? cast<const LocalLimit>(result->child()) : PlanningBorrow<const LocalLimit>{};
+                        check(result && (name=="EliminateOffsets" || local),"actual limit rewrite preserves the expected Offset/LocalLimit structure");
+                        auto expression=name=="EliminateOffsets" ? result->offset_expr() : local->limit_expr();
+                        auto add=cast<const Add>(expression);
+                        check(add && add->left()==outer && add->right()==inner && add->eval_mode()==EvalMode::Ansi &&
+                            add->binding_matches_input(),"actual limit consumer retains original Add operands and frozen ANSI mode");
+                        auto value=lemo::CatalystExpressionCompiler(*connection.get(),AttributeSeq({})).evaluate_constant(add);
+                        check(value==duckdb::Value::INTEGER(5),"DuckDB computes the independently expected count sum");
+                        if(name=="LimitPushDown") {
+                            check(result->offset_expr()==inner && local->child()==input,
+                                "actual LimitPushDown retains the original offset and source");
+                            auto a=input->output()[0];
+                            auto aggregate=make<Aggregate>(Expression::Children{a},Aggregate::AggregateList{a},input);
+                            auto limited=cast<const GlobalLimit>(rule->apply(Limit::apply(literal(1),aggregate)));
+                            const auto pair=limited ? Limit::unapply(*limited) : std::nullopt;
+                            auto projected=pair ? cast<const Project>(pair->second) : PlanningBorrow<const Project>{};
+                            check(projected && projected->projection_options().candidate_limit==7 &&
+                                !projected->projection_options().empty_to_null_ordering_compatible,
+                                "actual LimitPushDown group-only path retains nondefault projection options and conservative ordering");
+                        }
+                    }
+                }
+            });
+            rule_root={};heap.collect();
+            check(lifetime.expired(),"final limit consumer root releases its native callback connection");
+        }
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1387,7 +1491,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 16) {
+        if (scenario == 17) {
+            limit_consumer_ownership(heap);
+        } else if (scenario == 16) {
             arithmetic_consumer_ownership(heap);
         } else if (scenario == 15) {
             project_consumer_ownership(heap);
@@ -1535,6 +1641,13 @@ TEST(CatalystOptimizerFramework, ProjectConsumersOwnershipAcrossCollection) {
 
 TEST(CatalystOptimizerFramework, ArithmeticConsumersOwnershipAcrossCollection) {
     const int status = run_contract(16);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, LimitConsumersOwnershipAcrossCollection) {
+    const int status = run_contract(17);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

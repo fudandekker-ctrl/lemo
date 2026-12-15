@@ -187,7 +187,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("PushDownLeftSemiAntiJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownLeftSemiAntiJoin>::make(access, services().semi_anti_push_down); }(); });
     append("PushLeftSemiLeftAntiThroughJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushLeftSemiLeftAntiThroughJoin>::make(access); }(); });
     append("OptimizeJoinCondition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeJoinCondition>::make(access, services().join_condition_equality); }(); });
-    append("LimitPushDown", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDown>::make(access, services().limit_push_down); }(); });
+    append("LimitPushDown", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDown>::make(access, service_context()->limit_push_down()); }(); });
     append("LimitPushDownThroughWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDownThroughWindow>::make(access, services().window_group_limit.top_k_sort_fallback_threshold); }(); });
     append("ColumnPruning", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ColumnPruning>::make(access, services().column_pruning); }(); });
     append("GenerateOptimization", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<GenerateOptimization>::make(access); }(); });
@@ -195,8 +195,8 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("CollapseProject", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseProject>::make(access, service_context()->collapse_project()); }(); });
     append("OptimizeWindowFunctions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeWindowFunctions>::make(access, services().window_functions); }(); });
     append("CollapseWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseWindow>::make(access); }(); });
-    append("EliminateOffsets", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateOffsets>::make(access, services().eliminate_offsets); }(); });
-    append("EliminateLimits", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateLimits>::make(access, EliminateLimitsOptions{services().constant_evaluator, services().bind_least}); }(); });
+    append("EliminateOffsets", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateOffsets>::make(access, service_context()->eliminate_offsets()); }(); });
+    append("EliminateLimits", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateLimits>::make(access, service_context()->eliminate_limits()); }(); });
     append("CombineUnions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CombineUnions>::make(access, service_context()->collapse_project()); }(); });
     append("OptimizeRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRepartition>::make(access); }(); });
     append("EliminateWindowPartitions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateWindowPartitions>::make(access); }(); });
