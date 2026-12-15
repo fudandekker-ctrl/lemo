@@ -37,7 +37,7 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
             shared_cases=shared_info.get('success_cases', ()) if shared_info is not None else ()
             schemas, extra_sources = prepare_insert(binary, root, children, metadata=e2e_command[2], shared_cases=shared_cases)
             extra_sources += tuple(arg for case in shared_cases for fact in facts
-                                   for arg in ('--shared-table',f'shared_{case}.slice_source={fact}'))
+                                   for arg in ('--master-shared-table',f'shared_{case}.slice_source={fact}'))
             settings = start_cluster(binary, root, children, facts, extra_sources)
             if shared_info is not None:
                 shared_info.update(settings=settings)
@@ -55,7 +55,7 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
                 timing.switch('shared_environment')
             yield insert_cli(binary, settings, schemas)
         else:
-            extra_sources = ('--shared-table', f'showdb.slice_source={facts[0]}') if session_sources else ()
+            extra_sources = ('--master-shared-table', f'showdb.slice_source={facts[0]}') if session_sources else ()
             settings = start_cluster(binary, root, children, facts, extra_sources)
             if session_sources:
                 settings['LEMO_SPARK_SQL_READ_SOURCES'] += '\nshowdb.slice_source'

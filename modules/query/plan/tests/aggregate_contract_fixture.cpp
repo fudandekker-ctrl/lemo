@@ -1,7 +1,7 @@
 #include "../../../../tests/expression_builders.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/plan/source_binding.hpp"
-#include "lemo/table/table.hpp"
+#include "lemo/table/parquet.hpp"
 #include "lemo/catalog/metadata_model.hpp"
 #include <fstream>
 #include <iostream>

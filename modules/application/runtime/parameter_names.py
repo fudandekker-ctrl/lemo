@@ -1,58 +1,52 @@
 """Public parameter spelling adapters; engine policy and defaults stay with their owners."""
 import argparse
 import json
+import math
 from pathlib import Path
 
 NAMES = json.loads(Path(__file__).with_suffix('.json').read_text())
 
 
 def normalize_arguments(role, argv):
-    """Translate public spellings before argparse, retaining its original destinations."""
+    """Reject retired options and duplicate scalar settings before argparse."""
     names = NAMES['cli'][role]
-    reverse = {new: old for old, new in names.items()}
-    repeatable = {'--allow-host'}
+    canonical = set(names.values())
+    repeatable = {'--frontend-pg-allowed-host-network'}
     result, seen = [], set()
     for token in argv:
-        option, sep, value = token.partition('=')
-        old = reverse.get(option, option)
-        if old in names:
-            if old in seen and old not in repeatable:
-                raise ValueError(f'duplicate {names[old]} setting (including deprecated aliases)')
-            seen.add(old)
-        if role == 'console' and option in ('--console-result-retention-ms', '--console-cleanup-interval-ms'):
-            # Leave conversion to argparse's type adapter, selected by spelling below.
-            old = option
-        result.append(old + (sep + value if sep else ''))
+        option = token.partition('=')[0]
+        if option in names and option != names[option]:
+            raise ValueError(f'retired parameter {option}; use {names[option]}')
+        if option in canonical:
+            if option in seen and option not in repeatable:
+                raise ValueError(f'duplicate {option} setting')
+            seen.add(option)
+        result.append(token)
     return result
 
 
 def normalize_fields(role, config):
     if not isinstance(config, dict):
         raise ValueError(f'invalid {role} configuration')
-    result = dict(config)
     for old, new in NAMES['fields'][role].items():
-        if new not in result:
-            continue
-        if old in result:
-            raise ValueError(f'duplicate {role} fields: {old} and {new}')
-        value = result.pop(new)
-        if new in ('console_result_retention_ms', 'console_cleanup_interval_ms'):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError(f'{new} requires milliseconds')
-            value /= 1000
-        result[old] = value
-    return result
+        if old != new and old in config:
+            raise ValueError(f'retired {role} field {old}; use {new}')
+    for key in ('console_result_retention_ms', 'console_cleanup_interval_ms'):
+        if key in config:
+            value = config[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'{key} requires finite positive milliseconds')
+    return dict(config)
 
 
-def canonical_fields(role, config):
-    names = NAMES['fields'][role]
-    return {names.get(key, key): value * 1000 if key in
-            ('result_retention_seconds', 'cleanup_interval_seconds') else value
-            for key, value in config.items()}
-
-
-def canonical_environment(key):
-    return 'LEMO_' + NAMES['environment'][key].upper() if key in NAMES['environment'] else key
+def validate_environment(environment):
+    for key in environment:
+        if not isinstance(key, str):
+            raise ValueError('environment setting names must be strings')
+        semantic = NAMES['environment'].get(key)
+        canonical = 'LEMO_' + semantic.upper() if semantic else key
+        if canonical != key:
+            raise ValueError(f'retired environment setting {key}; use {canonical}')
 
 
 def header():

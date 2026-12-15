@@ -30,8 +30,8 @@ def prepare_insert(binary, root, children, *, metadata, shared_cases=()):
     aliases = {} if shared_cases else {table: table for table in original_schemas}
     aliases.update({f'shared_{case}.{table}': f'shared_{case}__{table}'
                     for case in shared_cases for table in original_schemas})
-    table_args = tuple(arg for alias, table in aliases.items() for arg in ('--internal-table', f'{alias}=local.default.{table}'))
-    extra_sources = ('--metadata', catalog, *table_args)
+    table_args = tuple(arg for alias, table in aliases.items() for arg in ('--master-internal-table', f'{alias}=local.default.{table}'))
+    extra_sources = ('--master-metadata-endpoint', catalog, *table_args)
     return table_schemas, extra_sources
 
 

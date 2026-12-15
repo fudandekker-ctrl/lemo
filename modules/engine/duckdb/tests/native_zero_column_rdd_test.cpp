@@ -8,7 +8,8 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
-#include "lemo/native_planning/fragment.hpp"
+#include <duckdb.hpp>
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/task.hpp"

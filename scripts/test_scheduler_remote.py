@@ -146,7 +146,7 @@ class RemoteScheduler(unittest.TestCase):
                 cli('cluster-drain', address, member['id'])
             ids = [label + '-q' + str(i) for i in range(queries)]
             for query in ids:
-                cli('cluster-submit', address, query, '--native-query','/state/fixture.native','--principal','many', '--partitions', tasks)
+                cli('cluster-submit', address, query, '--query-native-plan-file','/state/fixture.native','--query-principal','many', '--query-partitions', tasks)
             wait(lambda: all(ready_counts().get(query) == tasks for query in ids))
             queued_sample = capture(label + '-queued')
             start_time = time.monotonic()
@@ -290,7 +290,7 @@ class RemoteScheduler(unittest.TestCase):
             docker(master,['exec',names['master'],'/release/fixture','--query-plan','/state/fixture.native'])
             for host in workers:
                 start(host,names[host],config['images'][host],
-                      ['nice','-n','19','/release/lemo','worker',address,host+':0','/state/worker','--heartbeat-ms','250'],
+                      ['nice','-n','19','/release/lemo','worker',address,host+':0','/state/worker','--worker-heartbeat-interval-ms','250'],
                       .25 if host.endswith('.192') else .5,'512m',mounts(host),
                       env=['LD_LIBRARY_PATH=/release','LEMO_WORKER_SLOTS=1','LEMO_WORKER_ENGINE_THREADS=1',
                            'LEMO_WORKER_ENGINE_MEMORY_BYTES=64000000','LEMO_WORKER_ENGINE_MAX_TEMP_BYTES=64000000'])
@@ -301,7 +301,7 @@ class RemoteScheduler(unittest.TestCase):
             for label, queries, tasks in config.get('cases', [('warmup',1,16),('single-128',1,128),('single-512',1,512),
                                           ('single-2048',1,2048),('multi-4x128',4,128)]):
                 run_batch(label,queries,tasks)
-            cli('cluster-submit',address,'cancel-inflight','--native-query','/state/fixture.native','--principal','slow')
+            cli('cluster-submit',address,'cancel-inflight','--query-native-plan-file','/state/fixture.native','--query-principal','slow')
             wait(lambda: any(member['reserved'] for member in members()))
             cli('cluster-cancel',address,'cancel-inflight')
             finish('cancel-inflight','cancelled')

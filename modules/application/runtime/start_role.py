@@ -8,19 +8,13 @@ from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 
-from parameter_names import NAMES, normalize_fields, canonical_environment
+from parameter_names import NAMES, normalize_fields, validate_environment
 
 
 RELEASE = Path(__file__).resolve().parents[3]
 
 
-ROLE_FIELDS = {
-    'master': {'listen', 'advertise_host', 'state_directory', 'frontend_roles', 'metadata', 'shared_tables'},
-    'worker': {'master', 'listen', 'advertise_host', 'state_directory', 'slots', 'threads', 'memory_bytes'},
-    'metadata': {'listen', 'state_directory'},
-    'console': {'master', 'metadata', 'frontend_directory', 'port', 'workspace_directory', 'deployment_info',
-                'result_retention_seconds', 'cleanup_interval_seconds'},
-}
+ROLE_FIELDS = {role: set(fields.values()) for role, fields in NAMES['fields'].items()}
 
 
 def launch_spec(role, config, release=RELEASE):
@@ -32,52 +26,47 @@ def launch_spec(role, config, release=RELEASE):
     env = {}
     binary = str(release / 'bin/lemo')
     if role == 'master':
-        args = [binary, 'master', config['listen'], config['state_directory'],
-                '--advertise-host', config['advertise_host']]
-        for user in config['frontend_roles']:
-            args += ['--frontend-role', user]
-        if config['metadata']:
-            args += ['--metadata', config['metadata']]
-        for name, paths in config['shared_tables'].items():
+        args = [binary, 'master', config['master_listen_endpoint'], config['master_state_directory'],
+                '--master-advertise-host', config['master_advertise_host']]
+        for user in config['master_frontend_roles']:
+            args += ['--master-frontend-role', user]
+        if config['master_metadata_endpoint']:
+            args += ['--master-metadata-endpoint', config['master_metadata_endpoint']]
+        for name, paths in config['master_shared_tables'].items():
             for path in paths:
-                args += ['--shared-table', f'{name}={path}']
+                args += ['--master-shared-table', f'{name}={path}']
     elif role == 'worker':
-        args = [binary, 'worker', config['master'], config['listen'], config['state_directory'],
-                '--advertise-host', config['advertise_host']]
-        for key in ('slots', 'threads', 'memory_bytes'):
-            env[canonical_environment('LEMO_WORKER_' + key.upper())] = str(config[key])
+        args = [binary, 'worker', config['worker_master_endpoint'], config['worker_listen_endpoint'], config['worker_state_directory'],
+                '--worker-advertise-host', config['worker_advertise_host']]
+        for key in ('worker_slots', 'worker_engine_threads', 'worker_engine_memory_bytes'):
+            env['LEMO_' + key.upper()] = str(config[key])
     elif role == 'metadata':
-        args = [str(release / 'bin/lemo-metadata'), config['listen'], config['state_directory']]
+        args = [str(release / 'bin/lemo-metadata'), config['metadata_listen_endpoint'], config['metadata_state_directory']]
         env['LD_LIBRARY_PATH'] = str(release / 'metadata/lib')
     else:
-        args = [sys.executable, str(release / 'modules/application/console/server.py'), '--master', config['master'],
-                '--frontend-dir', config['frontend_directory'], '--port', str(config['port']),
-                '--workspace-root', config['workspace_directory'], '--deployment-info', config['deployment_info'],
-                '--result-retention-seconds', str(config['result_retention_seconds']),
-                '--cleanup-interval-seconds', str(config['cleanup_interval_seconds'])]
-        if config['metadata']:
-            args += ['--catalog', config['metadata']]
+        args = [sys.executable, str(release / 'modules/application/console/server.py'), '--console-master-endpoint', config['console_master_endpoint'],
+                '--console-frontend-directory', config['console_frontend_directory'], '--console-port', str(config['console_port']),
+                '--console-workspace-directory', config['console_workspace_directory'], '--console-deployment-info-file', config['console_deployment_info_file'],
+                '--console-result-retention-ms', str(config['console_result_retention_ms']),
+                '--console-cleanup-interval-ms', str(config['console_cleanup_interval_ms'])]
+        if config['console_metadata_endpoint']:
+            args += ['--console-metadata-endpoint', config['console_metadata_endpoint']]
         env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = str(release / 'generated')
-    env = {canonical_environment(key): value for key, value in env.items()}
     if role in ('master', 'worker'):
         for option, values in config.get('options', {}).items():
             canonical = NAMES['cli'][role].get(option, option)
+            if canonical != option:
+                raise ValueError(f'retired parameter {option}; use {canonical}')
             used = {NAMES['cli'][role].get(arg, arg) for arg in args}
             if not option.startswith('--') or canonical in used or canonical == '--master-metadata-endpoint':
                 raise ValueError(f'invalid or duplicate {role} option {option!r}')
             for value in values if isinstance(values, list) else [values]:
                 args += [option, str(value).lower() if isinstance(value, bool) else str(value)]
+        validate_environment(config.get('environment', {}))
         for key, value in config.get('environment', {}).items():
-            canonical = canonical_environment(key)
-            if not canonical.startswith('LEMO_') or canonical in {canonical_environment(name) for name in env}:
+            if not key.startswith('LEMO_') or key in env:
                 raise ValueError(f'invalid or duplicate {role} environment key {key!r}')
             env[key] = str(value).lower() if isinstance(value, bool) else str(value)
-    if role in NAMES['cli']:
-        mapping = NAMES['cli'][role]
-        for index in range({'master':4, 'worker':5, 'console':2}[role], len(args), 2):
-            if args[index] in ('--result-retention-seconds', '--cleanup-interval-seconds'):
-                args[index+1] = str(float(args[index+1])*1000)
-            args[index] = mapping.get(args[index], args[index])
     return args, env
 
 
@@ -101,6 +90,7 @@ def main():
                 temporary.replace(snapshot)
             finally:
                 temporary.unlink(missing_ok=True)
+        validate_environment(os.environ)
         os.execve(argv[0], argv, {**os.environ, **environment})
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(1, f'{path}: {error}\n')

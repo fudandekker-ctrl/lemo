@@ -11,7 +11,7 @@
 
 - 新增 `lemo_duckdb_planning`，源码
   [fragment.cpp](../../modules/query/native_fragment/src/fragment.cpp)，入口
-  [fragment.hpp](../../modules/query/native_planning/include/lemo/native_planning/fragment.hpp)。无生产调用方，
+  [fragment_compilation.hpp](../../modules/query/native_fragment/include/lemo/native_planning/fragment_compilation.hpp)。无生产调用方，
   与 PG、master、Worker、Catalog、存储和 executor 实现库隔离。
 - `plan_native_query` 接受原生 SQLStatement，调用 Planner::CreatePlan / Optimize，
   保留原生 ColumnBinding，不走 ExtractPlan 或 ColumnBindingResolver。

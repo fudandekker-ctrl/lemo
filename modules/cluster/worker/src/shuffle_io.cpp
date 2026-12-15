@@ -41,74 +41,51 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     check_cancelled();
     if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
         throw std::invalid_argument("invalid Shuffle storage mode");
-    if(!written_blocks.empty()) {
-        if(written_blocks.size()!=manifest.outputs.size() || written_hashes.size()!=written_blocks.size())
-            throw std::runtime_error("incomplete direct Shuffle receipts");
-        std::map<std::filesystem::path,std::vector<FileSegment>> spans;
-        for(size_t i=0;i<written_blocks.size();++i) {
-            check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
-            if(empty_shuffle_output(spec,output)) {
-                if(!block.file.empty() || block.offset || block.bytes || block.segmented || block.segments ||
-                    block.sha256!=fingerprint_bytes("").sha256 || block.sha256!=written_hashes[i])
-                    throw std::runtime_error("invalid empty Shuffle receipt");
-                continue;
-            }
-            if(block.buffer) {
-                if(!block.file.empty() || block.offset || block.segmented || block.segments ||
-                    block.bytes!=output.bytes || block.buffer->size()!=block.bytes ||
-                    block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
-                    block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos)
-                    throw std::runtime_error("invalid managed Shuffle receipt");
-                continue;
-            }
-            if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
+    if(written_blocks.size()!=manifest.outputs.size() || written_hashes.size()!=written_blocks.size())
+        throw std::runtime_error("incomplete direct Shuffle receipts");
+    std::map<std::filesystem::path,std::vector<FileSegment>> spans;
+    for(size_t i=0;i<written_blocks.size();++i) {
+        check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
+        if(empty_shuffle_output(spec,output)) {
+            if(!block.file.empty() || block.offset || block.bytes || block.segmented || block.segments ||
+                block.sha256!=fingerprint_bytes("").sha256 || block.sha256!=written_hashes[i])
+                throw std::runtime_error("invalid empty Shuffle receipt");
+            continue;
+        }
+        if(block.buffer) {
+            if(!block.file.empty() || block.offset || block.segmented || block.segments ||
+                block.bytes!=output.bytes || block.buffer->size()!=block.bytes ||
                 block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
-                block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||
-                !std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) ||
-                block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
-                throw std::runtime_error("invalid direct Shuffle receipt");
-            if(block.segments) {
-                if(!block.segmented || block.offset || validate_file_segments(*block.segments,std::filesystem::file_size(block.file))!=block.bytes)
-                    throw std::runtime_error("invalid scattered Shuffle receipt");
-                auto &parts=spans[block.file];parts.insert(parts.end(),block.segments->begin(),block.segments->end());
-            } else spans[block.file].push_back({0,block.offset,block.bytes});
-            if(!block.segmented && (block.offset || block.file!=output.path))
-                throw std::runtime_error("invalid direct Shuffle file");
-            if(block.segmented && mode!=MaterializedShuffleMode::Consolidated)
-                throw std::runtime_error("unexpected Shuffle container receipt");
+                block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos)
+                throw std::runtime_error("invalid managed Shuffle receipt");
+            continue;
         }
-        for(auto &file:spans) {
-            auto &parts=file.second;std::sort(parts.begin(),parts.end(),[](const auto &a,const auto &b){return a.offset<b.offset;});
-            uint64_t end=0;
-            for(const auto &part:parts) {
-                if(part.offset!=end || part.bytes>uint64_t(INT64_MAX)-end)throw std::runtime_error("Shuffle segments overlap or have gaps");
-                end+=part.bytes;
-            }
-            if(std::filesystem::file_size(file.first)!=end)throw std::runtime_error("direct Shuffle output missing or resized");
+        if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
+            block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
+            block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+            !std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) ||
+            block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
+            throw std::runtime_error("invalid direct Shuffle receipt");
+        if(block.segments) {
+            if(!block.segmented || block.offset || validate_file_segments(*block.segments,std::filesystem::file_size(block.file))!=block.bytes)
+                throw std::runtime_error("invalid scattered Shuffle receipt");
+            auto &parts=spans[block.file];parts.insert(parts.end(),block.segments->begin(),block.segments->end());
+        } else spans[block.file].push_back({0,block.offset,block.bytes});
+        if(!block.segmented && (block.offset || block.file!=output.path))
+            throw std::runtime_error("invalid direct Shuffle file");
+        if(block.segmented && mode!=MaterializedShuffleMode::Consolidated)
+            throw std::runtime_error("unexpected Shuffle container receipt");
+    }
+    for(auto &file:spans) {
+        auto &parts=file.second;std::sort(parts.begin(),parts.end(),[](const auto &a,const auto &b){return a.offset<b.offset;});
+        uint64_t end=0;
+        for(const auto &part:parts) {
+            if(part.offset!=end || part.bytes>uint64_t(INT64_MAX)-end)throw std::runtime_error("Shuffle segments overlap or have gaps");
+            end+=part.bytes;
         }
-        return written_blocks;
+        if(std::filesystem::file_size(file.first)!=end)throw std::runtime_error("direct Shuffle output missing or resized");
     }
-    // Legacy callers may still provide ordinary closed files. Consolidation is
-    // performed only by the writer, never by copying completed Parquet payloads.
-    if(mode==MaterializedShuffleMode::Consolidated && !is_table_output(manifest) &&
-        std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &port) {
-            return partitioned_output(port.layout) && port.buckets>1;
-        }))throw std::runtime_error("Consolidated Shuffle requires writer segment receipts");
-    std::vector<MaterializedShuffleBlock> blocks;
-    if (!written_hashes.empty() && written_hashes.size() != manifest.outputs.size())
-        throw std::runtime_error("Shuffle output digest count differs from manifest");
-    for(const auto &output : manifest.outputs) {
-        check_cancelled();
-        if(output.path.parent_path()!=spec.output_directory ||
-            !std::filesystem::is_regular_file(std::filesystem::symlink_status(output.path)) ||
-            std::filesystem::file_size(output.path)!=output.bytes)
-            throw std::runtime_error("materialized output missing or resized");
-        const auto hash=written_hashes.empty()?fingerprint_local_file(output.path,check_cancelled).sha256:written_hashes.at(blocks.size());
-        if(hash.size()!=64 || hash.find_first_not_of("0123456789abcdef")!=std::string::npos)
-            throw std::runtime_error("invalid written output fingerprint");
-        blocks.push_back({output.path,0,output.bytes,false,hash});
-    }
-    return blocks;
+    return written_blocks;
 }
 
 namespace {

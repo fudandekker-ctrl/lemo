@@ -6,10 +6,8 @@ template<class T> struct Complete<T, std::void_t<decltype(sizeof(T))>> : std::tr
 static_assert(!Complete<lemo::NativeSourceShuffleStageRegistry>::value && !Complete<lemo::NetworkCoordinator>::value,
     "ordinary observer API cannot expose source registry or Master runtime");
 int main() {
-    using Plain = lemo::NativeMaterializationObserverFactory (*)(std::vector<lemo::NativeShuffleQueryStageBinding>);
-    using Owned = lemo::NativeMaterializationObserverFactory (*)(std::vector<lemo::NativeShuffleQueryStageBinding>,
-        lemo::execution::PlanningDispatcher);
-    auto volatile plain = static_cast<Plain>(&lemo::make_native_shuffle_query_stage_observer);
-    auto volatile owned = static_cast<Owned>(&lemo::make_native_shuffle_query_stage_observer);
-    return plain && owned ? 0 : 1;
+    using Factory = lemo::NativeMaterializationObserverFactory (*)(std::vector<lemo::NativeShuffleQueryStageBinding>,
+        lemo::execution::PlanningDispatcher, const lemo::PlanningRequestContext *);
+    auto volatile factory = static_cast<Factory>(&lemo::make_native_shuffle_query_stage_observer);
+    return factory ? 0 : 1;
 }

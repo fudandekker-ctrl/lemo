@@ -146,7 +146,7 @@ class DeploymentContracts(unittest.TestCase):
                     init, = events
                     self.assertIn('init', init)
                     self.assertEqual(init[init.index('--listen')+1], config['control'])
-                    self.assertEqual(init[-4:], ['--allow-host', 'samehost', '--allow-host', 'samenet'])
+                    self.assertEqual(init[-4:], ['--frontend-pg-allowed-host-network', 'samehost', '--frontend-pg-allowed-host-network', 'samenet'])
                     events.clear()
                     deploy.node_action(config, config['nodes'][0], 'start', 'a')
                 endpoint = f'{config["control"]}:{deploy.catalog_port(config)}'
@@ -169,7 +169,7 @@ class DeploymentContracts(unittest.TestCase):
                 self.assertEqual(read('metadata')['metadata_listen_endpoint'], endpoint)
                 self.assertEqual(master[-2:], ['/release/modules/application/runtime/start_role.py', 'master'])
                 self.assertEqual(read('master')['master_metadata_endpoint'], endpoint)
-                self.assertEqual(pg[-3:], ['start', '/state/frontend', '--runtime-only'])
+                self.assertEqual(pg[-3:], ['start', '/state/frontend', '--frontend-pg-runtime-only-enabled'])
                 self.assertEqual(worker[-2:], ['/release/modules/application/runtime/start_role.py', 'worker'])
                 self.assertEqual(read('worker')['worker_slots'], config['nodes'][0]['slots'])
 
@@ -190,7 +190,7 @@ class DeploymentContracts(unittest.TestCase):
             shutil.copy2(ROOT/'modules/application/runtime/parameter_names.json',release/'modules/application/runtime/parameter_names.json')
             driver=release/'deploy_cluster.py';shutil.copy2(ROOT/'modules/application/deployment/deploy_cluster.py',driver)
             payload=("import runpy; ns=runpy.run_path("+repr(str(driver))+"); "
-                     "assert ns['parameter_field_names']()['worker']['threads']=='worker_engine_threads'")
+                     "assert ns['role_configuration']({'control': 'master', 'master_port': 1},{'host': 'worker', 'slots': 1, 'threads': 2, 'memory_bytes': 3},'worker',None)['worker_engine_threads']==2")
             run=subprocess.run([sys.executable,'-I','-c',payload],cwd=directory,
                                text=True,capture_output=True,timeout=15)
             self.assertEqual(run.returncode,0,run.stderr)
@@ -201,16 +201,16 @@ class DeploymentContracts(unittest.TestCase):
         worker=deploy.role_configuration(config, config['nodes'][0], 'worker', None)
         legacy=normalize_fields('worker', worker)
         self.assertEqual(launch_spec('worker', legacy), launch_spec('worker', worker))
-        with self.assertRaisesRegex(ValueError, 'duplicate'):
+        with self.assertRaisesRegex(ValueError, 'retired'):
             launch_spec('worker', {**worker, 'slots': 3})
         with self.assertRaisesRegex(ValueError, 'duplicate'):
-            launch_spec('worker', {**worker, 'environment': {'LEMO_WORKER_THREADS': '3'}})
+            launch_spec('worker', {**worker, 'environment': {'LEMO_WORKER_ENGINE_THREADS': '3'}})
         console=deploy.role_configuration(config, config['nodes'][0], 'console', None)
         self.assertEqual(console['console_result_retention_ms'],3600000)
         argv,_=launch_spec('console',console)
         self.assertEqual(float(argv[argv.index('--console-result-retention-ms')+1]),3600000)
         self.assertEqual(float(argv[argv.index('--console-cleanup-interval-ms')+1]),30000)
-        with self.assertRaisesRegex(ValueError, 'duplicate'):
+        with self.assertRaisesRegex(ValueError, 'retired'):
             launch_spec('console', {**console, 'result_retention_seconds':3600})
 
     def test_workers_launch_from_independent_role_settings(self):
@@ -218,7 +218,7 @@ class DeploymentContracts(unittest.TestCase):
         node_a, node_b = config['nodes'][:2]
         node_b.update(slots=4, threads=6, memory_bytes=4 * 1024**3)
         worker_a, worker_b = [deploy.role_configuration(config, node, 'worker', None) for node in (node_a, node_b)]
-        worker_b['options'] = {'--heartbeat-ms': 5000}
+        worker_b['options'] = {'--worker-heartbeat-interval-ms': 5000}
         args_a, env_a = launch_spec('worker', worker_a, Path('/release'))
         args_b, env_b = launch_spec('worker', worker_b, Path('/release'))
         self.assertIn(worker_a['worker_listen_endpoint'], args_a)
@@ -228,7 +228,7 @@ class DeploymentContracts(unittest.TestCase):
         self.assertEqual(env_b, {'LEMO_WORKER_SLOTS': '4', 'LEMO_WORKER_ENGINE_THREADS': '6',
                                  'LEMO_WORKER_ENGINE_MEMORY_BYTES': str(4 * 1024**3)})
         with self.assertRaisesRegex(ValueError, 'duplicate'):
-            launch_spec('worker', {**worker_b, 'options': {'--advertise-host': 'other'}})
+            launch_spec('worker', {**worker_b, 'options': {'--worker-advertise-host': 'other'}})
 
     def test_launcher_reads_explicit_instance_directory_without_changing_cwd(self):
         import start_role

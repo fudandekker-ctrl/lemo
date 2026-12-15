@@ -20,13 +20,9 @@ class DiagnosticContracts(unittest.TestCase):
         current=options(['--console-master-endpoint','localhost:1234',
                          '--console-result-retention-ms','1250','--console-cleanup-interval-ms','500'])
         self.assertEqual((current.result_retention_seconds,current.cleanup_interval_seconds),(1.25,0.5))
-        old=options(['--master','localhost:1234','--result-retention-seconds','1.25'])
-        self.assertEqual(old.result_retention_seconds,current.result_retention_seconds)
-        with self.assertRaises(SystemExit):
-            options(['--master','localhost:1234','--console-master-endpoint','localhost:1234'])
-        with self.assertRaises(SystemExit):
-            options(['--master','localhost:1234','--result-retention-seconds','1',
-                     '--console-result-retention-ms','1000'])
+        for flag in ('--master', '--result-retention-seconds', '--cleanup-interval-seconds'):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit):
+                options(['--console-master-endpoint','localhost:1234',flag,'1'])
 
     def query_console(self, directory):
         console=Console.__new__(Console)

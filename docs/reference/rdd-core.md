@@ -875,7 +875,7 @@ Final候选作为Window父级的重绑定源码已按实际父级分支补齐；
 
 当前兼容实现已接入正式源码，**最终产品构建通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。该已验证首批以Window为实际根；后继确定性P/F消费者按[独立增量](#native-window-consumers)记录当前状态，Hash兼容增量按[后继合同](#native-hash-window-rdd)记录状态，WindowGroupLimit或其它父族仍拒绝。零行正分区域沿原真实输入，不以零partition或假Single替代。
 
-[NativeWindowRDD/Binding](../../modules/query/spark_task/include/lemo/spark_task/native_window_rdd.hpp)保存actual Window clone及完整actual Sort-parent输出layout，重证同context/services、Single一分区、原Shuffle handle与正source域、真实OneToOne依赖和父分区。WindowExec.do_execute沿原typedbackend返回该RDD；函数、frame、order和native builtin snapshot在实际compile连接重证，input/result ExprIds须唯一、排序键是actual直接属性。普通metadata clone不拷回执行缓存；binding不保存窗口计数或另建任务/输出状态。
+[NativeWindowRDD/Binding](../../modules/query/spark_task/include/lemo/spark_task/native_rdd.hpp)保存actual Window clone及完整actual Sort-parent输出layout，重证同context/services、Single一分区、原Shuffle handle与正source域、真实OneToOne依赖和父分区。WindowExec.do_execute沿原typedbackend返回该RDD；函数、frame、order和native builtin snapshot在实际compile连接重证，input/result ExprIds须唯一、排序键是actual直接属性。普通metadata clone不拷回执行缓存；binding不保存窗口计数或另建任务/输出状态。
 
 已native-bound typed LP仍走原Analyzer/Optimizer/Planner/必要准备。Analyzer的同一read verifier在原规则前后运行，允许原UnspecifiedFrame与Rank内部尚为空的ORDER；通过现bind_native_ranking_window重新绑定，再由新private Definition的equals核原provider/snapshot。它不修改LP、不造probe、不重复运行规则；真正ResolveWindowFrame/Order/CheckAnalysis保持原权威。Optimizer对actual完整spec调用现窗口bridge，QE只作execution层结构/分布检查，backend再在actual连接严格恢复。未绑定raw函数和伪definition拒绝；未解析函数名的registry安装留后继，不把空definition当resolved。当前返回native BIGINT，保留既有[类型差异](catalyst-expressions.md#ranking-window-functions)，不压窄伪装Spark INTEGER。
 

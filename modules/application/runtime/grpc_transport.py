@@ -20,12 +20,9 @@ OPTIONS = (('grpc.enable_retries', 0), ('grpc.max_receive_message_length', 8 * 1
 
 
 def environment_module_directory(default):
-    from parameter_names import canonical_environment
-    values = {value for key, value in os.environ.items()
-              if canonical_environment(key) == 'LEMO_RPC_PYTHON_MODULE_DIRECTORY'}
-    if len(values) > 1:
-        raise ValueError('conflicting environment settings: RPC Python module directory')
-    return next(iter(values), str(default))
+    from parameter_names import validate_environment
+    validate_environment(os.environ)
+    return os.environ.get('LEMO_RPC_PYTHON_MODULE_DIRECTORY', str(default))
 
 
 def channel(endpoint):

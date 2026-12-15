@@ -88,21 +88,21 @@ TEST_F(FoundationLogFiles, AsyncFileDrainTailAndRetirementPreserveAcceptedWrites
 
 TEST(FoundationEnvironment, CanonicalAndLegacyNormalizationConflictsAndPassthrough) {
     lemo::test::FoundationEnvironment environment;
-    environment.set("LEMO_QUERY_TRACE", nullptr); environment.set("LEMO_QUERY_TRACE_ENABLED", "true");
-    EXPECT_STREQ(lemo::get_environment("LEMO_QUERY_TRACE"), "1");
-    environment.set("LEMO_QUERY_TRACE", "1");
+    environment.set("LEMO_QUERY_TRACE_ENABLED", nullptr); environment.set("LEMO_QUERY_TRACE_ENABLED", "true");
     EXPECT_STREQ(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), "1");
-    environment.set("LEMO_QUERY_TRACE", "0");
+    environment.set("LEMO_QUERY_TRACE_ENABLED", "1");
+    EXPECT_STREQ(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), "1");
+    environment.set("LEMO_QUERY_TRACE_ENABLED", "0");
     EXPECT_THROW(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), std::invalid_argument);
-    environment.set("LEMO_QUERY_TRACE", nullptr); environment.set("LEMO_QUERY_TRACE_ENABLED", "maybe");
+    environment.set("LEMO_QUERY_TRACE_ENABLED", nullptr); environment.set("LEMO_QUERY_TRACE_ENABLED", "maybe");
     EXPECT_THROW(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), std::invalid_argument);
     environment.set("LEMO_QUERY_TRACE_ENABLED", "off");
-    EXPECT_STREQ(lemo::get_environment("LEMO_QUERY_TRACE"), "0");
+    EXPECT_STREQ(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), "0");
     environment.set("FOUNDATION_UT_VALUE", "raw");
     EXPECT_STREQ(lemo::get_environment("FOUNDATION_UT_VALUE"), "raw");
 }
 TEST(FoundationTrace, NestedRpcContextsRestoreThreadDecisionAndParent) {
-    lemo::test::FoundationEnvironment environment; environment.set("LEMO_QUERY_TRACE_ENABLED", "0"); environment.set("LEMO_QUERY_TRACE", nullptr);
+    lemo::test::FoundationEnvironment environment; environment.set("LEMO_QUERY_TRACE_ENABLED", "0"); environment.set("LEMO_QUERY_TRACE_ENABLED", nullptr);
     const auto previous = lemo_query_trace_exchange(-1);
     struct Restore { int value; ~Restore() { lemo_query_trace_exchange(value); } } restore{previous};
     const std::string parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";

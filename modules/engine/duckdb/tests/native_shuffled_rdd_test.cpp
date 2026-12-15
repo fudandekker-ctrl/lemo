@@ -12,7 +12,7 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"

@@ -26,7 +26,7 @@ from nightly_resources import cpu_list, memory_bytes
 
 from nightly_report import preview, read, write, validate_config
 from nightly_compare import assemble
-from parameter_names import canonical_environment
+from parameter_names import validate_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SITE = ROOT / 'scripts/nightly/site.json'
@@ -711,9 +711,9 @@ class Deployment:
             command += ['--optimization', config['optimization']]
         source = self.site.get('object_source', {})
         environment = source.get('environment', {})
-        backend = environment.get('LEMO_HDFS_READ_BACKEND', '')
+        backend = environment.get('LEMO_STORAGE_HDFS_READ_BACKEND', '')
         hdfs_read = any(uri.startswith('hdfs://') for uri in
-                        (source.get('prefix', ''), environment.get('LEMO_RESULT_ROOT', '')))
+                        (source.get('prefix', ''), environment.get('LEMO_STORAGE_RESULT_ROOT_URI', '')))
         # Site configuration supplies locations and requested features only.
         # prepare_dev/run_tests owns all reuse, provenance and build decisions.
         for configured_path, option, mounted_path in (
@@ -732,7 +732,7 @@ class Deployment:
             self.compiler_cache_version = self.docker('exec', build, 'ccache', '--version').strip()
             self.docker('exec', build, 'python3', '-c',
                         'from pathlib import Path; Path("/work/ccache-stats.log").touch(exist_ok=False)')
-        if environment.get('LEMO_HDFS_RESULT_WRITE') == 'native':
+        if environment.get('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND') == 'native':
             command += ['--with-hdfs-writer']
         if self.site.get('hdfs_writer_git_bundle'):
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
@@ -780,36 +780,37 @@ class Deployment:
         resources = site['resources']
         host = site['host']
         master = f'{host}:{site["ports"]["master"]}'
-        native_env = {canonical_environment(key): value for key, value in env.items()
+        validate_environment(env)
+        native_env = {key: value for key, value in env.items()
                       if key.startswith(('LEMO_',))}
         container_env = {key: value for key, value in env.items()
                          if not key.startswith(('LEMO_',))}
         runtime_filter = config.get('runtime_filter')
-        options = {'--aqe': 'off' if runtime_filter is not None else 'on',
-                   '--task-timeout-ms': 300000, '--admission-timeout-ms': 300000}
+        options = {'--query-aqe-enabled': 'off' if runtime_filter is not None else 'on',
+                   '--task-execution-timeout-ms': 300000, '--task-admission-timeout-ms': 300000}
         if runtime_filter is not None:
-            options['--native-optimizer-rule'] = 'runtime-filter=' + runtime_filter
+            options['--query-optimizer-rule'] = 'runtime-filter=' + runtime_filter
         tables = read(self.directory/'run.json')['manifest']['tables']
         shared_tables = {}
         if source:
-            options['--object-table'] = [f'{table["name"]}={source["prefix"]}{file["file"]}'
+            options['--master-object-table'] = [f'{table["name"]}={source["prefix"]}{file["file"]}'
                                          for table in tables for file in table['files']]
             if site.get('extensions'):
-                options['--extensions'] = '/extensions'
+                options['--master-extension-directory'] = '/extensions'
         else:
             shared_tables = {table['name']: ['/work/dataset/' + file['file'] for file in table['files']]
                              for table in tables}
-        master_config = dict(listen=master, advertise_host=host, state_directory='/work/results/master',
-                             frontend_roles=['bench'], metadata=None, shared_tables=shared_tables,
+        master_config = dict(master_listen_endpoint=master, master_advertise_host=host, master_state_directory='/work/results/master',
+                             master_frontend_roles=['bench'], master_metadata_endpoint=None, master_shared_tables=shared_tables,
                              options=options, environment=native_env)
         instances = [('control', 'master', master_config, resources['control_cpus'],
                       resources['control_memory'], mounts)]
         for index in range(len(resources['worker_cpus'])):
             name = f'worker{index}'
-            worker_config = dict(master=master, listen=f'{host}:{site["ports"][name]}', advertise_host=host,
-                                 state_directory=f'/work/worker/state{index}', slots=resources['slots'],
-                                 threads=resources['threads'], memory_bytes=resources['worker_execution_bytes'],
-                                 options={'--heartbeat-ms': 1000},
+            worker_config = dict(worker_master_endpoint=master, worker_listen_endpoint=f'{host}:{site["ports"][name]}', worker_advertise_host=host,
+                                 worker_state_directory=f'/work/worker/state{index}', worker_slots=resources['slots'],
+                                 worker_engine_threads=resources['threads'], worker_engine_memory_bytes=resources['worker_execution_bytes'],
+                                 options={'--worker-heartbeat-interval-ms': 1000},
                                  environment={**native_env, 'LEMO_WORKER_RESOURCE_MODE': 'shared'})
             instances.append((name, 'worker', worker_config, resources['worker_cpus'][index],
                               resources['worker_memory'],
@@ -839,15 +840,16 @@ class Deployment:
         if getattr(self, 'prepared_base', None):
             mounts += [(self.prepared_base+'/release','/work/release',True),
                        (self.prepared_base+'/source','/work/source',True)]
-        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','LEMO_PG_RPC_TIMEOUT_MS':'360000','TMPDIR':'/work/worker'}
+        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','LEMO_FRONTEND_PG_RPC_TIMEOUT_MS':'360000','TMPDIR':'/work/worker'}
         source = s.get('object_source')
         if source:
             if config.get('mode') != 'lemo-trace':raise ValueError('object source requires selected-query observation')
             prefix = source['prefix']
             if not prefix.startswith(('s3://','hdfs://')) or not prefix.endswith('/') or any(c in prefix for c in '?#[*\\\r\n'):
                 raise ValueError('invalid exact object source prefix')
-            allowed={'LEMO_S3_ENDPOINT','LEMO_S3_URL_STYLE','LEMO_S3_USE_SSL','AWS_REGION','LEMO_HDFS_ENDPOINT','LEMO_HDFS_AUTHORITY','LEMO_HDFS_USER',
-                     'LEMO_HDFS_READ_BACKEND','LEMO_HDFS_RPC_ENDPOINT','LEMO_HDFS_RESULT_WRITE','HADOOP_CONF_DIR','LEMO_STORAGE_MODE','LEMO_RESULT_ROOT'}
+            allowed={'LEMO_STORAGE_S3_ENDPOINT','LEMO_STORAGE_S3_URL_STYLE','LEMO_STORAGE_S3_SSL_ENABLED','AWS_REGION','LEMO_STORAGE_HDFS_WEB_ENDPOINT','LEMO_STORAGE_HDFS_AUTHORITY','LEMO_STORAGE_HDFS_USER',
+                     'LEMO_STORAGE_HDFS_READ_BACKEND','LEMO_STORAGE_HDFS_RPC_ENDPOINT','LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND','HADOOP_CONF_DIR','LEMO_STORAGE_RESULT_MODE','LEMO_STORAGE_RESULT_ROOT_URI'}
+            validate_environment(source.get('environment', {}))
             if not set(source.get('environment',{})) <= allowed:raise ValueError('unsupported object source environment')
             env.update(source.get('environment',{}))
             if not s.get('extensions'):raise ValueError('object source requires a verified extensions directory')
@@ -855,16 +857,16 @@ class Deployment:
         elif s.get('hdfs_dataset'):
             prefix = s['hdfs_dataset']['prefix']
             source = {'prefix': prefix}
-            env.update(LEMO_HDFS_READ_BACKEND='libhdfspp',
-                       LEMO_HDFS_AUTHORITY=urlsplit(prefix).netloc,
-                       LEMO_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
+            env.update(LEMO_STORAGE_HDFS_READ_BACKEND='libhdfspp',
+                       LEMO_STORAGE_HDFS_AUTHORITY=urlsplit(prefix).netloc,
+                       LEMO_STORAGE_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
         if source:
             env['LEMO_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'lemo-trace':
-            env['LEMO_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
+            env['LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
-                env['LEMO_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
-        env = {canonical_environment(key): value for key, value in env.items()}
+                env['LEMO_WORKER_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
+        validate_environment(env)
         workload=self.start_compute(config,mounts,env,source)
         control=workload[0]
         # The client waits for two registered idle Workers before signalling ready.

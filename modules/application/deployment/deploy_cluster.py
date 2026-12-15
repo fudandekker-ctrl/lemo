@@ -390,47 +390,24 @@ def list_catalogs(config, endpoint, role, wait=False):
 INSTANCE_ROLES = {'control': 'master', 'catalog': 'metadata', 'worker': 'worker', 'console': 'console'}
 
 
-def parameter_field_names():
-    # Remote python -c receives this small public schema with its source.
-    # A packaged deployment driver lives one directory above scripts/.
-    if '_PARAMETER_FIELDS' in globals():
-        return _PARAMETER_FIELDS
-    directory = Path(__file__).resolve().parent
-    candidates = (directory / 'parameter_names.json',
-                  directory.parent / 'runtime/parameter_names.json',
-                  directory / 'modules/application/runtime/parameter_names.json')
-    schema = next((path for path in candidates if path.is_file()), candidates[-1])
-    return json.loads(schema.read_text())['fields']
-
-
 def role_configuration(config, node, role, metadata_endpoint):
-    fields = parameter_field_names()[role]
-    old = _legacy_role_configuration(config, node, role, metadata_endpoint)
-    result = {}
-    for key, value in old.items():
-        name = fields.get(key, key)
-        if name in ('console_result_retention_ms', 'console_cleanup_interval_ms'):
-            value *= 1000
-        result[name] = value
-    return result
-
-
-def _legacy_role_configuration(config, node, role, metadata_endpoint):
     master = f'{config["control"]}:{config["master_port"]}'
     if role == 'master':
-        return dict(listen=master, advertise_host=node['host'], state_directory='/state/master',
-                    metadata=metadata_endpoint, frontend_roles=[config['pg_user']],
-                    shared_tables={name: [item['path'] for item in files] for name, files in config['tables'].items()})
+        return dict(master_listen_endpoint=master, master_advertise_host=node['host'],
+                    master_state_directory='/state/master', master_metadata_endpoint=metadata_endpoint,
+                    master_frontend_roles=[config['pg_user']],
+                    master_shared_tables={name: [item['path'] for item in files] for name, files in config['tables'].items()})
     if role == 'worker':
-        return dict(master=master, listen=f'{node["host"]}:{config["worker_port"]}',
-                    advertise_host=node['host'], state_directory='/state/worker',
-                    **{key: node[key] for key in ('slots', 'threads', 'memory_bytes')})
+        return dict(worker_master_endpoint=master, worker_listen_endpoint=f'{node["host"]}:{config["worker_port"]}',
+                    worker_advertise_host=node['host'], worker_state_directory='/state/worker',
+                    worker_slots=node['slots'], worker_engine_threads=node['threads'],
+                    worker_engine_memory_bytes=node['memory_bytes'])
     if role == 'metadata':
-        return dict(listen=metadata_endpoint, state_directory='/state/catalog')
-    return dict(master=master, metadata=metadata_endpoint, frontend_directory='/state/frontend',
-                port=config.get('console_port', DEFAULT_CONSOLE_PORT), workspace_directory='/state/console',
-                deployment_info='/state/console-deployment.json', result_retention_seconds=3600,
-                cleanup_interval_seconds=30)
+        return dict(metadata_listen_endpoint=metadata_endpoint, metadata_state_directory='/state/catalog')
+    return dict(console_master_endpoint=master, console_metadata_endpoint=metadata_endpoint,
+                console_frontend_directory='/state/frontend', console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),
+                console_workspace_directory='/state/console', console_deployment_info_file='/state/console-deployment.json',
+                console_result_retention_ms=3600000, console_cleanup_interval_ms=30000)
 
 
 def runtime_mounts(release_path, state, uid):
@@ -445,14 +422,14 @@ def initialize_frontend(config, node, release_path, state):
         stream.write(os.urandom(32).hex() + '\n')
         os.fchown(stream.fileno(), config['uid'], config['uid'])
     networks = dict.fromkeys(['samehost', *config.get('pg_client_networks', ['samenet'])])
-    access = [arg for network in networks for arg in ('--allow-host', network)]
+    access = [arg for network in networks for arg in ('--frontend-pg-allowed-host-network', network)]
     command(['docker', 'run', '--rm', '--network', 'none',
              *runtime_mounts(release_path, state, config['uid']), node['image'],
              'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py', 'init', '/state/frontend',
-             '--deps', '/release/pg', '--module', '/release/lib/lemo_pg.so',
-             '--master', f'{config["control"]}:{config["master_port"]}', '--port', str(config['pg_port']),
-             '--socket-dir', '/state/socket', '--listen', config['control'], '--user', config['pg_user'],
-             '--password-file', '/state/pg-password', '--auth-local', 'peer', *access])
+             '--frontend-pg-dependency-directory', '/release/pg', '--frontend-pg-module-path', '/release/lib/lemo_pg.so',
+             '--frontend-pg-master-endpoint', f'{config["control"]}:{config["master_port"]}', '--frontend-pg-port', str(config['pg_port']),
+             '--frontend-pg-socket-directory', '/state/socket', '--frontend-pg-listen-address', config['control'], '--frontend-pg-user', config['pg_user'],
+             '--frontend-pg-password-file', '/state/pg-password', '--frontend-pg-local-auth-method', 'peer', *access])
 
 
 def pg_sql(config, statement, tcp_host=None):
@@ -603,7 +580,7 @@ except Exception as error:
                     list_catalogs(config, metadata_endpoint, 'catalog', wait=True)
                 if role == 'control':
                     command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
-                                   'start', '/state/frontend', '--runtime-only'))
+                                   'start', '/state/frontend', '--frontend-pg-runtime-only-enabled'))
             except (ValueError, OSError, subprocess.CalledProcessError):
                 if role != 'console' and console_port is not None:
                     write_console_status(config, release, manifest, 'start', node['host'], failed=True, check_name=role)
@@ -711,7 +688,7 @@ with tempfile.TemporaryDirectory(prefix='.incoming-',dir=releases) as tmp:
 
 def remote(config, node, action, release, progress=None):
     # Use stdin source rather than writing helper files into a remote test directory.
-    script = '_PARAMETER_FIELDS = ' + repr(parameter_field_names()) + '\n' + Path(__file__).read_text()
+    script = Path(__file__).read_text()
     args = ['python3', '-c', script, '_node', '--config-json', json.dumps(config), '--host', node['host'], '--action', action, '--release', release]
     if progress is not None:
         args += ['--progress-json', json.dumps(progress)]

@@ -1006,9 +1006,9 @@ class Runner:
             receipt = self.report['spark_sql_regression_manifest']
             env['LEMO_SPARK_SQL_REGRESSION_MANIFEST'] = receipt['path']
             env['LEMO_SPARK_SQL_REGRESSION_INPUT'] = receipt['input']
-        env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['LEMO_GRPC_PYTHON'] = str(self.build / 'generated')
+        env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
-            env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['LEMO_HUDI_BRIDGE'] = str(environment.hudi / 'run')
+            env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = str(environment.hudi / 'run')
         if 'pytest' in self.report['features']:
             env['LEMO_PYTEST_REPORT_DIR'] = str(self.output / 'pytest')
         unknown_layers = {self.report['layers'][name]

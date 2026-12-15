@@ -169,7 +169,9 @@ class Console:
         directory=self.opts.deployment_info.parent/'instances'/role
         try:
             data=json.loads((directory/(role+'.startup.json')).read_text())
-            return {**data,'config_file':str(directory/'conf'/(role+'.conf'))}
+            # Keep the Console's diagnostic response contract separate from instance input names.
+            fields = {old: data[new] for old, new in NAMES['fields'][role].items() if new in data}
+            return {**fields,'config_file':str(directory/'conf'/(role+'.conf'))}
         except (OSError, ValueError, TypeError):
             return {}
 
@@ -536,29 +538,28 @@ def positive_seconds(value):
 
 import sys
 sys.path.insert(0, str(ROOT/'scripts'))
-from parameter_names import normalize_arguments
+from parameter_names import NAMES, normalize_arguments, validate_environment
 
 
 def options(argv=None):
     parser=argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--console-frontend-directory', '--frontend-dir', dest='frontend_dir',type=Path,help='Resident frontend deployment')
-    parser.add_argument('--console-metadata-endpoint', '--catalog', dest='catalog',help='Existing metadata Catalog service HOST:PORT')
-    parser.add_argument('--console-master-endpoint', '--master', dest='master',help='Required without a ready frontend; must match the frontend when present')
-    parser.add_argument('--console-deployment-info-file', '--deployment-info', dest='deployment_info',type=Path,help='Deployment status written by deploy_cluster.py')
-    parser.add_argument('--console-port', '--port', dest='port',type=int,default=18765)
-    parser.add_argument('--console-ready-file', '--ready-file', dest='ready_file',type=Path)
-    parser.add_argument('--console-workspace-directory', '--workspace-root', dest='workspace_root',type=Path,default=ROOT/'runs/console')
-    parser.add_argument('--result-retention-seconds',type=positive_seconds,default=3600)
-    parser.add_argument('--cleanup-interval-seconds',type=positive_seconds,default=30)
-    parser.add_argument('--console-result-retention-ms', dest='result_retention_seconds', type=lambda value: positive_seconds(value)/1000, default=argparse.SUPPRESS)
-    parser.add_argument('--console-cleanup-interval-ms', dest='cleanup_interval_seconds', type=lambda value: positive_seconds(value)/1000, default=argparse.SUPPRESS)
+    parser.add_argument('--console-frontend-directory', dest='frontend_dir',type=Path,help='Resident frontend deployment')
+    parser.add_argument('--console-metadata-endpoint', dest='catalog',help='Existing metadata Catalog service HOST:PORT')
+    parser.add_argument('--console-master-endpoint', dest='master',help='Required without a ready frontend; must match the frontend when present')
+    parser.add_argument('--console-deployment-info-file', dest='deployment_info',type=Path,help='Deployment status written by deploy_cluster.py')
+    parser.add_argument('--console-port', dest='port',type=int,default=18765)
+    parser.add_argument('--console-ready-file', dest='ready_file',type=Path)
+    parser.add_argument('--console-workspace-directory', dest='workspace_root',type=Path,default=ROOT/'runs/console')
+    parser.add_argument('--console-result-retention-ms', dest='result_retention_seconds', type=lambda value: positive_seconds(value)/1000, default=3600)
+    parser.add_argument('--console-cleanup-interval-ms', dest='cleanup_interval_seconds', type=lambda value: positive_seconds(value)/1000, default=30)
     try:
+        validate_environment(os.environ)
         inputs=normalize_arguments('console', sys.argv[1:] if argv is None else argv)
     except ValueError as error:
         parser.error(str(error))
     opts=parser.parse_args(inputs)
     if not opts.master and (not opts.frontend_dir or opts.deployment_info):
-        parser.error('--master is required without an existing frontend or with --deployment-info')
+        parser.error('--console-master-endpoint is required without an existing frontend or with --console-deployment-info-file')
     return opts
 
 

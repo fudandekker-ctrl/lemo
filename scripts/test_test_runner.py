@@ -236,7 +236,7 @@ class Contracts(unittest.TestCase):
         import pg_frontend
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'frontend'
-            argv = ['pg_frontend.py', 'init', str(root), '--master', 'localhost:1', '--password-file', '/absent']
+            argv = ['pg_frontend.py', 'init', str(root), '--frontend-pg-master-endpoint', 'localhost:1', '--frontend-pg-password-file', '/absent']
             with patch.object(sys, 'argv', argv), patch.object(pg_frontend.os, 'geteuid', return_value=0), \
                     patch.object(pg_frontend, 'command') as command:
                 with self.assertRaisesRegex(ValueError, 'non-root OS user'):
@@ -503,11 +503,11 @@ class Contracts(unittest.TestCase):
             deployment.site.pop('hdfs_dataset', None)  # Exercise explicit source selection below.
             for source, expected in [
                 ({'prefix': 'hdfs://cluster/data/'}, True),
-                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_HDFS_READ_BACKEND': ''}}, True),
-                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_HDFS_READ_BACKEND': 'webhdfs'}}, False),
-                ({'prefix': 's3://bucket/data/', 'environment': {'LEMO_RESULT_ROOT': 'hdfs://cluster/results'}}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_STORAGE_HDFS_READ_BACKEND': ''}}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_STORAGE_HDFS_READ_BACKEND': 'webhdfs'}}, False),
+                ({'prefix': 's3://bucket/data/', 'environment': {'LEMO_STORAGE_RESULT_ROOT_URI': 'hdfs://cluster/results'}}, True),
                 ({'prefix': 's3://bucket/data/'}, False),
-                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_HDFS_READ_BACKEND': 'libhdfspp'}}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_STORAGE_HDFS_READ_BACKEND': 'libhdfspp'}}, True),
             ]:
                 with self.subTest(source=source):
                     deployment.site['object_source'] = source

@@ -6,7 +6,8 @@
 #include <duckdb/planner/operator/logical_window.hpp>
 #include "lemo/native_planning/offset.hpp"
 #include "lemo/native_planning/rank.hpp"
-#include "lemo/native_planning/fragment.hpp"
+#include <duckdb.hpp>
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/native_planning/distribution.hpp"

@@ -4396,7 +4396,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         bool rebalance_only=false, AqeFixturePart part=AqeFixturePart::Replay) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
-    rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
+    rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner, nullptr); });
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     write_aqe_sources(directory, oracle);
@@ -5075,7 +5075,7 @@ void run_shared_source_cases() {
         const auto fixed=discover_parquet_table({a,b,a}); \
         const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"; \
         e::PlanningHeapHost heap; \
-        rejects([&] { make_native_shuffle_query_stage_observer({},heap.dispatcher()); }); \
+        rejects([&] { make_native_shuffle_query_stage_observer({},heap.dispatcher(),nullptr); }); \
         const std::string mode(selector); \
         if(mode!="--source-drivers" && mode!="--extended-source-chains")throw std::invalid_argument("unknown shared AQE case"); \
         run_source_cases(work,fixed,source,fixture.oracle(),fixture.endpoints(),heap, \

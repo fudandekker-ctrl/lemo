@@ -20,7 +20,7 @@
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include <set>
-#include "lemo/table/table.hpp"
+#include "lemo/table/parquet.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include "lemo/catalog/catalog_client.hpp"
 #include "lemo/catalog/catalog_rpc_service.hpp"

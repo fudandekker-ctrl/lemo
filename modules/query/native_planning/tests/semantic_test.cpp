@@ -1,4 +1,4 @@
-#include "lemo/native_planning/semantic.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/duckdb/planning_connection.hpp"
 #include <duckdb/execution/expression_executor.hpp>

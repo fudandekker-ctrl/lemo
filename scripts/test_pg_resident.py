@@ -252,7 +252,7 @@ def main():
     # These plans can exceed the default 500 ms synchronous ExplainPlan budget.
     # Preserve user overrides and each suite's total timeout.
     if args.case in SPARK_READ_CASES or args.case == 'native-query-grouping-sets':
-        os.environ.setdefault('LEMO_PG_RPC_TIMEOUT_MS', '5000')
+        os.environ.setdefault('LEMO_FRONTEND_PG_RPC_TIMEOUT_MS', '5000')
     # These scenarios assert advisory records; request them explicitly.
     if args.case in (None, 'resident-aqe', 'optimizer-next', 'uint64-boundary') or args.case in SPARK_READ_CASES:
         os.environ['LEMO_QUERY_TRACE_ENABLED']='1'
@@ -585,9 +585,9 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'master','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','lemo_reader','--frontend-role','native_window_reader','--frontend-role','lemo_generator_reader','--frontend-role','lemo_slice_reader','--consumer-lease-ms','2500']
+        master_args=[binary,'master','127.0.0.1:0',root/'master','--master-shared-table','orders='+str(file),'--master-shared-table','items='+str(typed),'--master-shared-table','money='+str(money),'--master-shared-table','money_overflow='+str(money_overflow),'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
         if args.case == 'extension-assessment':
-            master_args.extend(['--frontend-role', 'lemo_lateral_reader'])
+            master_args.extend(['--master-frontend-role', 'lemo_lateral_reader'])
         spark_source_files=[]
         if args.case in SPARK_READ_CASES:
             first=root/'spark-read-first.parquet';second=root/'spark-read-second.parquet'
@@ -595,7 +595,7 @@ def main():
             db.execute("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(3,30),(3,NULL)) t(user_id,amount)) TO "+literal(second)+" (FORMAT PARQUET)")
             spark_source_files=[first,second,first]  # Three fixed occurrences, including a repeated real file.
             master_args[master_args.index('orders='+str(file))]='orders='+str(first)
-            for part in spark_source_files[1:]:master_args.extend(['--shared-table','orders='+str(part)])
+            for part in spark_source_files[1:]:master_args.extend(['--master-shared-table','orders='+str(part)])
             if args.case == 'spark-shared-grouping':
                 master_args.extend(['--query-exchange-reuse-enabled','on'])
             if args.case == 'spark-shared-branches-reuse-off':
@@ -611,40 +611,40 @@ def main():
                 parts.append(part)
             # Same fixed relation and row bag, separate real map input files.
             master_args[master_args.index('items='+str(typed))]='items='+str(parts[0])
-            for part in parts[1:]:master_args.extend(['--shared-table','items='+str(part)])
+            for part in parts[1:]:master_args.extend(['--master-shared-table','items='+str(part)])
 
         if args.case in ('native-query-ordering', 'native-query-window-values'):
             for partition in range(2):
                 part = root / f'window-cte-{partition}.parquet'
                 db.execute('COPY (SELECT * FROM read_parquet(' + literal(typed) + ') WHERE id%2=' +
                            str(partition) + ') TO ' + literal(part) + ' (FORMAT PARQUET)')
-                master_args.extend(['--shared-table', 'window_cte_split=' + str(part)])
-        master_args.extend(['--shared-table','floating='+str(floating_file),'--shared-table','small_numbers='+str(small_file),'--shared-table','real_numbers='+str(real_file),'--shared-table','date_values='+str(dates_file),'--shared-table','date_infinite='+str(date_inf_file)])
-        for name,path in statistics_tables:master_args.extend(['--shared-table',name+'='+str(path)])
-        for name,path in optimizer_tables:master_args.extend(['--shared-table',name+'='+str(path)])
+                master_args.extend(['--master-shared-table', 'window_cte_split=' + str(part)])
+        master_args.extend(['--master-shared-table','floating='+str(floating_file),'--master-shared-table','small_numbers='+str(small_file),'--master-shared-table','real_numbers='+str(real_file),'--master-shared-table','date_values='+str(dates_file),'--master-shared-table','date_infinite='+str(date_inf_file)])
+        for name,path in statistics_tables:master_args.extend(['--master-shared-table',name+'='+str(path)])
+        for name,path in optimizer_tables:master_args.extend(['--master-shared-table',name+'='+str(path)])
         if args.case=='integer-types':
-            for name,path in integer_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
+            for name,path in integer_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
         if args.case=='uint64-boundary':
             for path in uint64_parts:
-                master_args.extend(['--shared-table', 'uint64_boundary='+str(path)])
-            master_args.extend(['--shared-table', 'uint64_rejection='+str(unsigned_rejection_path),
-                                '--query-aqe-enabled', 'off', '--join-strategy', 'shuffle'])
+                master_args.extend(['--master-shared-table', 'uint64_boundary='+str(path)])
+            master_args.extend(['--master-shared-table', 'uint64_rejection='+str(unsigned_rejection_path),
+                                '--query-aqe-enabled', 'off', '--query-join-strategy', 'shuffle'])
         if args.case=='temporal':
-            for name,path in temporal_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
-        if args.case=='timestamp':master_args.extend(['--shared-table','timestamp_values='+str(timestamp_file)])
-        if args.case=='blob':master_args.extend(['--shared-table','blob_values='+str(blob_file)])
-        if args.case=='uuid':master_args.extend(['--shared-table','uuid_values='+str(uuid_file)])
+            for name,path in temporal_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
+        if args.case=='timestamp':master_args.extend(['--master-shared-table','timestamp_values='+str(timestamp_file)])
+        if args.case=='blob':master_args.extend(['--master-shared-table','blob_values='+str(blob_file)])
+        if args.case=='uuid':master_args.extend(['--master-shared-table','uuid_values='+str(uuid_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
-            master_args.extend(['--shared-table',name+'='+str(path)])
-        for name,path in using_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
-        if args.case=='optimizer':master_args.extend(['--native-optimizer-rule','join-order=on'])
-        if args.case=='optimizer-next':master_args.extend(['--native-optimizer-rule','join-order=on'])
-        if args.case=='physical-input-reads':master_args.extend(['--join-strategy','broadcast-right'])
-        for name,path in native_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
+            master_args.extend(['--master-shared-table',name+'='+str(path)])
+        for name,path in using_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
+        if args.case=='optimizer':master_args.extend(['--query-optimizer-rule','join-order=on'])
+        if args.case=='optimizer-next':master_args.extend(['--query-optimizer-rule','join-order=on'])
+        if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
+        for name,path in native_files.items():master_args.extend(['--master-shared-table',name+'='+str(path)])
         # The lifecycle and AQE checks need a Shuffle -> broadcast transition.
         if args.case in (None, 'resident-lifecycle', 'resident-windows', 'resident-aqe'):
-            master_args.extend(['--join-strategy','shuffle'])
+            master_args.extend(['--query-join-strategy','shuffle'])
         (root/'fixture-manifest.json').write_text(json.dumps({
             'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
             'common_checks_owner':'pg_resident',
@@ -841,7 +841,7 @@ def main():
             assert len(options)%2==0,options
             saved=None;partitions=2;policy=[]
             registered={str(master_args[i+1]).split('=',1)[0]:str(master_args[i+1]).split('=',1)[1]
-                        for i,key in enumerate(master_args) if key=='--shared-table'}
+                        for i,key in enumerate(master_args) if key=='--master-shared-table'}
             for key,value in zip(options[::2],options[1::2]):
                 if key=='--native-query':assert saved is None; saved=Path(value)
                 elif key=='--partitions':partitions=int(value)
@@ -853,6 +853,8 @@ def main():
             assert saved is not None and 1<=partitions<=10000,options
             return saved,partitions,policy
         def policy_master(policy,execute=False):
+            from parameter_names import NAMES
+            names = NAMES['cli']['master']
             key=tuple(policy)+(os.environ.get('LEMO_QUERY_TRACE_ENABLED',''),)
             if key not in policy_masters:
                 directory=active_case_root/('policy-master-'+str(len(policy_masters)))
@@ -860,9 +862,12 @@ def main():
                 # starts from production policy defaults, then its explicit options.
                 arguments=list(master_args[:4]);arguments[3]=directory
                 policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning','--state-aggregates'}
+                canonical_policy_keys = {names[key] for key in policy_keys}
                 for option,value in zip(master_args[4::2],master_args[5::2]):
-                    if option not in policy_keys:arguments.extend([option,value])
-                arguments.extend(policy)
+                    if option not in canonical_policy_keys:
+                        arguments.extend([option,value])
+                arguments.extend(names.get(value, value) if index % 2 == 0 else value
+                                 for index, value in enumerate(policy))
                 address=start(arguments,'coordinator-policy-'+str(len(policy_masters)))
                 policy_masters[key]=[address,directory,False]
             entry=policy_masters[key]
@@ -904,8 +909,8 @@ def main():
             return response.description
         def execute_native(job,options):
             saved,partitions,policy=native_request(options);address,directory=policy_master(policy,execute=True)
-            output=run([binary,'cluster-sql',address,job,'--native-query',saved,'--principal',getpass.getuser(),
-                        '--partitions',str(partitions)])
+            output=run([binary,'cluster-sql',address,job,'--query-native-plan-file',saved,'--query-principal',getpass.getuser(),
+                        '--query-partitions',str(partitions)])
             identity=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
             if args.shared_native_cases:
                 shared_cli_queries.append((address, identity))

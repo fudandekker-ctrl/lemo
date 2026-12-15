@@ -4,7 +4,8 @@
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/spark_task/empty_relation.hpp"
 #include "lemo/spark_task/region.hpp"
-#include "lemo/native_planning/fragment.hpp"
+#include <duckdb.hpp>
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/limit.hpp"
