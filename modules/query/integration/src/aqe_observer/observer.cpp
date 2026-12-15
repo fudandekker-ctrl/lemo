@@ -248,13 +248,6 @@ private:
 };
 } // namespace lemo::native_aqe_detail
 namespace lemo {
-NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(std::vector<NativeShuffleQueryStageBinding> bindings) {
-    return make_native_shuffle_query_stage_observer(std::move(bindings), execution::CurrentAccess::get().dispatcher());
-}
-NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
-        std::vector<NativeShuffleQueryStageBinding> bindings, execution::PlanningDispatcher owner) {
-    return make_native_shuffle_query_stage_observer(std::move(bindings), std::move(owner), nullptr);
-}
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
         std::vector<NativeShuffleQueryStageBinding> bindings, execution::PlanningDispatcher owner,
         const PlanningRequestContext *request) {
