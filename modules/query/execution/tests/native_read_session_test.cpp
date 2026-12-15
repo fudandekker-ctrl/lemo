@@ -33,6 +33,7 @@
 #include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/resolve_describe_function.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -1122,6 +1123,72 @@ void actual_query_execution(const Directory &directory) {
     check(owner.catalog->namespace_calls == 0, "fully bound read never fabricates or requests namespace metadata");
     check(!NativeReadSession::active_session(), "all QueryExecution activation scopes restored no active Session");
 }
+// Fixed Spark QueryExecution stage clones and TreeNodeSuite clone/tag cases:
+// relational nodes isolate phase-local state; non-child expressions stay shared.
+void project_filter_stage_contract(const Directory &directory) {
+    Owner owner(directory.path / "stage-contract");
+    auto session = owner.session();
+    auto access = e::CurrentAccess::get();
+    const auto active = session->activate_query();
+    auto range = make<c::Range>(0, 3, 1, std::optional<int32_t>{1});
+    auto key = range->output().at(0);
+    CatalystExpressionCompiler compiler(*owner.connection.get(), c::AttributeSeq({key}));
+    auto condition = compiler.bind_comparison(make<c::GreaterThan>(key, make<c::Literal>(d::Value::BIGINT(0))));
+    auto logical = make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(key, "first"), make<c::Alias>(key, "second")}, make<c::Filter>(condition, range));
+    auto query = session->execute_plan(logical);
+    auto optimized = access.cast<const c::Project>(query->optimized_plan());
+    auto logical_filter = optimized ? access.cast<const c::Filter>(optimized->child()) : Borrow<c::Filter>{};
+    check(optimized && logical_filter, "ordinary optimization retains the selected Project/Filter shape");
+    const c::TreeNodeTag<std::string> node_tag{"stage-contract-node"};
+    const c::TreeNodeTag<std::string> expression_tag{"stage-contract-expression"};
+    optimized->set_tag_value(node_tag, std::string("logical"));
+    logical_filter->set_tag_value(node_tag, std::string("logical-filter"));
+    optimized->project_list()[0]->set_tag_value(expression_tag, std::string("shared-description"));
+    // clone rebuilds relation children and their lazy slots, not every reachable object.
+    auto logical_copy = access.cast<const c::Project>(optimized->clone());
+    auto copied_filter = access.cast<const c::Filter>(logical_copy->child());
+    check(logical_copy != optimized && copied_filter != logical_filter && logical_copy->analyzed() &&
+        logical_copy->project_list()[0] == optimized->project_list()[0] && copied_filter->condition() == logical_filter->condition(),
+        "logical clone isolates relation identities and preserves analyzed state and expression identities");
+    logical_copy->set_tag_value(node_tag, std::string("copy"));
+    check(optimized->get_tag_value(node_tag) == std::optional<std::string>("logical"), "logical clone tag writes do not modify source node");
+    auto candidate = access.cast<const e::ProjectExec>(query->spark_plan());
+    auto candidate_filter = candidate ? access.cast<const e::FilterExec>(candidate->child()) : Borrow<e::FilterExec>{};
+    check(candidate && candidate_filter && candidate->project_list()[0] == optimized->project_list()[0] &&
+        candidate_filter->condition() == logical_filter->condition(), "real planner retains the stable expression descriptions");
+    candidate->set_tag_value(node_tag, std::string("candidate"));
+    candidate_filter->set_tag_value(node_tag, std::string("candidate-filter"));
+    auto prepared = access.cast<const e::ProjectExec>(query->executed_plan());
+    auto prepared_filter = prepared ? access.cast<const e::FilterExec>(prepared->child()) : Borrow<e::FilterExec>{};
+    check(prepared && prepared_filter && prepared != candidate && prepared_filter != candidate_filter &&
+        prepared->id() != candidate->id() && prepared_filter->id() != candidate_filter->id(), "physical preparation owns fresh Project/Filter nodes and plan ids");
+    check(prepared->get_tag_value(node_tag) == std::optional<std::string>("candidate") &&
+        prepared_filter->get_tag_value(node_tag) == std::optional<std::string>("candidate-filter"), "physical clone carries existing node tags");
+    prepared->set_tag_value(node_tag, std::string("prepared"));
+    prepared_filter->unset_tag_value(node_tag);
+    check(candidate->get_tag_value(node_tag) == std::optional<std::string>("candidate") &&
+        candidate_filter->get_tag_value(node_tag) == std::optional<std::string>("candidate-filter") &&
+        optimized->get_tag_value(node_tag) == std::optional<std::string>("logical"), "physical tag update/removal stays within its owning node");
+    check(prepared->project_list()[0] == candidate->project_list()[0] && prepared_filter->condition() == candidate_filter->condition() &&
+        prepared->project_list()[0]->get_tag_value(expression_tag) == std::optional<std::string>("shared-description"), "shared expression tags are not a separate per-stage namespace");
+    auto canonical = prepared->canonicalized();
+    auto original_rdd = query->to_rdd();
+    auto original_core = prepared->execute();
+    check(query->to_rdd() == original_rdd && prepared->execute() == original_core, "each original stage reuses its own completed result");
+    auto physical_copy = access.cast<const e::ProjectExec>(prepared->clone());
+    auto physical_filter_copy = access.cast<const e::FilterExec>(physical_copy->child());
+    check(physical_copy->id() != prepared->id() && physical_filter_copy->id() != prepared_filter->id() &&
+        !physical_copy->is_canonicalized_plan() && physical_copy->canonicalized() != canonical,
+        "physical clone recomputes canonical state and has independent node ids");
+    physical_copy->bind_rdd_backend(owner.backend);
+    auto copied_rdd = physical_copy->execute();
+    check(copied_rdd != original_core && copied_rdd == physical_copy->execute(), "physical copy initializes its own execution result rather than inheriting the original cache");
+    auto filter_metric = prepared_filter->metrics().at("numOutputRows");
+    auto copied_metric = physical_filter_copy->metrics().at("numOutputRows");
+    check(filter_metric != copied_metric, "actual FilterExec metrics are initialized independently on the clone");
+    check(owner.trace->compilations == 0, "stage isolation inspection does not seal a Task program");
+}
 void cbo_physical_preparation(const Directory &directory) {
     for (const auto &[rows_known, reorder] : {std::pair{true, true}, std::pair{false, true}, std::pair{true, false}}) {
         Owner owner(directory.path / "cbo-tasks");
@@ -1429,6 +1496,19 @@ TEST(NativeReadSession, NativeReadSessionDependenciesAndExecution) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(NativeReadSession, ProjectFilterStageIsolationAndSharing) {
+    try {
+        Directory directory;
+        e::PlanningHeapHost heap;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+            project_filter_stage_contract(directory);
+        });
+        heap.close();
+        directory.success = true;
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what(); }
 }
 
 TEST(NativeReadSession, AdaptiveInputsOwnershipAcrossCollection) {
