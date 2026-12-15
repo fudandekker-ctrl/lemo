@@ -361,6 +361,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S41>::read(access, fields_.get<41>());
     }
+    decltype(NormalizeFloatingNumbersBindings::default_literal) default_literal_factory() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S17>::default_literal(access, fields_.get<17>());
+    }
     decltype(NormalizeFloatingNumbersBindings::bind_named_struct) named_struct_binder() const {
         auto access = CurrentAccess::get();
         return FieldRead<S17>::named_struct(access, fields_.get<17>());

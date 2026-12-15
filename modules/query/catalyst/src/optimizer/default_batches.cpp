@@ -17,7 +17,6 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/object_rules.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
-#include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
 #include "lemo/catalyst/optimizer/finish_analysis.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "lemo/catalyst/optimizer/replace_operators.hpp"
@@ -92,12 +91,6 @@
 #include "lemo/catalyst/optimizer/unwrap_cast_in_binary_comparison.hpp"
 
 namespace lemo::catalyst {
-OptimizerServices::Arguments Optimizer::services() const {
-    return OptimizerAssemblyTrace::services([&] {
-        if (!configuration().services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
-        return OptimizerAssemblyTrace::values_expression([&] { return configuration().services->values(); });
-    });
-}
 // Optimizer.scala:98-275. Fully assemble before RuleExecutor executes any rule.
 std::vector<Optimizer::Batch> Optimizer::default_batches() const {
     auto operators = operator_optimization_batches();

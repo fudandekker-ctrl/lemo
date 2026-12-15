@@ -187,7 +187,6 @@ protected:
     Batch replace_update_fields_expression_batch() const;
     RuleList operator_optimization_rule_set() const;
     std::vector<Batch> operator_optimization_batches() const;
-    OptimizerServices::Arguments services() const;
     PlanningBorrow<const OptimizerServices> service_context() const {
         auto access = CurrentAccess::get();
         auto services = access.local(fields_.get<1>().fields_.get<0>());

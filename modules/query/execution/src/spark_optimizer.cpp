@@ -77,7 +77,7 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
         catalyst::NodeFactory<datasources::v2::V2Writes>::make(access,
             session ? session->write_distribution_resolution() : datasources::v2::DistributionAndOrderingResolution::Ptr{}),
         catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
-            service_context()->collapse_project(), services().statistics),
+            service_context()->collapse_project(), service_context()->statistics()),
         catalyst::NodeFactory<datasources::PushVariantIntoScan>::make(access, service_context()->collapse_project(),
             session ? session->variant_scan_host() : datasources::VariantScanHost::Ptr{})};
 }
@@ -130,10 +130,10 @@ SparkOptimizer::Batch SparkOptimizer::partition_pruning_batch() const {
     auto access = catalyst::CurrentAccess::get();
     return {"PartitionPruning", once, {
         catalyst::NodeFactory<dynamicpruning::PartitionPruning>::make(access,
-            services().statistics, services().normalize_floating_numbers.default_literal),
+            service_context()->statistics(), service_context()->default_literal_factory()),
         catalyst::NodeFactory<dynamicpruning::RowLevelOperationRuntimeGroupFiltering>::make(access,
             catalyst::NodeFactory<catalyst::Optimizer::OptimizeSubqueries>::make(access, *this),
-            services().predicate_subqueries)}};
+            service_context()->predicate_subqueries())}};
 }
 SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
     auto access = catalyst::CurrentAccess::get();
@@ -141,7 +141,7 @@ SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
     return {"InjectRuntimeFilter", fixed_point(1), {
         catalyst::NodeFactory<catalyst::InjectRuntimeFilter>::make(access,
             session ? session->runtime_filter_backend() : catalyst::RuntimeFilterBackend::Ptr{},
-            services().statistics, services().normalize_floating_numbers.default_literal,
+            service_context()->statistics(), service_context()->default_literal_factory(),
             service_context()->column_pruning(), service_context()->constant_evaluator())}};
 }
 SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
@@ -149,9 +149,9 @@ SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
     const auto session = QueryExecutionSession::active_session();
     return {"MergeScalarSubqueries", once, {
         catalyst::NodeFactory<catalyst::MergeScalarSubqueries>::make(access,
-            services().normalize_floating_numbers.bind_named_struct,
+            service_context()->named_struct_binder(),
             session ? session->scalar_subquery_aggregate_support() : catalyst::ScalarSubqueryAggregateSupport::Ptr{}),
-        catalyst::NodeFactory<catalyst::RewriteDistinctAggregates>::make(access, services().distinct_aggregates)}};
+        catalyst::NodeFactory<catalyst::RewriteDistinctAggregates>::make(access, service_context()->distinct_aggregates())}};
 }
 SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch() const {
     auto access = catalyst::CurrentAccess::get();

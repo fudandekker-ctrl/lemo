@@ -173,8 +173,8 @@ void original_pushdown_and_guards() {
         ep+"dynamicpruning.RowLevelOperationRuntimeGroupFiltering"});
     c::OptimizerAssemblyTrace::Scope observer(record_shared_batch);
     const auto runtime = [&] { c::OptimizerAssemblyTrace trace; return full->inject_runtime_filter_batch(); }();
-    check(shared_batch_trace.completed && shared_batch_trace.services.calls == 2 && shared_batch_trace.values_expression.calls == 2,
-        "runtime filter retains full reads only for statistics and default-literal binder");
+    check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 && shared_batch_trace.values_expression.calls == 0,
+        "runtime filter reads only its statistics and default-literal dependencies");
     check(runtime.rules[0]->apply(one) == one, "runtime filter retains legal noncandidate path without active backend");
     assert_names(runtime.rules, {cp+"InjectRuntimeFilter"});
     check(runtime.strategy.kind == Host::Strategy::Kind::FixedPoint && runtime.strategy.max_iterations == 1,
@@ -447,6 +447,45 @@ void cleanup_callback_across_collection() {
     host.collect();
     host.close();
 }
+// SparkOptimizer.scala:32-60 fixes these groups' arity and order. Export
+// each actual rule independently so its stored dependencies outlive assembly.
+void supplemental_batches_across_collection() {
+    e::PlanningHeapHost heap;
+    for (size_t group = 0; group < 4; ++group) {
+        const size_t counts[] = {8, 2, 1, 2};
+        for (size_t index = 0; index < counts[group]; ++index) {
+            auto root = heap.export_root([&](e::PlanningOwnerAccess &) {
+                c::OptimizerServices::Arguments args;
+                args.collapse_project.always_inline = true;
+                c::OptimizerSettings settings;
+                settings.services = make<c::OptimizerServices>(args);
+                auto optimizer = make<Host>(make<s::ExperimentalMethods>(), settings);
+                c::OptimizerAssemblyTrace::Scope observer(record_shared_batch);
+                auto rules = [&] {
+                    c::OptimizerAssemblyTrace trace;
+                    if (group == 0) return optimizer->early_scan_push_down_rules();
+                    if (group == 1) return optimizer->partition_pruning_batch().rules;
+                    if (group == 2) return optimizer->inject_runtime_filter_batch().rules;
+                    return optimizer->merge_scalar_subqueries_batch().rules;
+                }();
+                check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 &&
+                    shared_batch_trace.values_expression.calls == 0,
+                    "all supplemental groups avoid full-service expansion");
+                check(rules.size() == counts[group], "supplemental group preserves source arity");
+                return rules.at(index);
+            });
+            heap.collect();
+            heap.invoke([&](e::PlanningOwnerAccess &access) {
+                auto input = make<c::OneRowRelation>();
+                check(access.borrow(root)->apply(input) == input,
+                    "independent supplemental rule retains legal noncandidate path after collection");
+            });
+            root.reset();
+            heap.collect();
+        }
+    }
+    heap.close();
+}
 void publication() {
     e::PlanningHeapHost host;
     auto methods = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<s::ExperimentalMethods>::make(access); });
@@ -548,4 +587,35 @@ int main(int argc, char **argv) {
 TEST(SparkOptimizer, SimpleConfigurationConsumersAcrossCollection) {
     lemo::test::initialize_planner_conf();
     EXPECT_NO_THROW(simple_configuration_across_collection());
+}
+
+TEST(SparkOptimizer, SupplementalBatchesAcrossCollection) {
+    lemo::test::initialize_planner_conf();
+    s::internal::SQLConf::with_existing_conf(s::internal::SQLConf::create_native_safe(),
+        supplemental_batches_across_collection);
+}
+
+TEST(SparkOptimizer, DefaultLiteralFieldAcrossCollection) {
+    lemo::test::initialize_planner_conf();
+    e::PlanningHeapHost heap;
+    auto root = heap.export_root([](e::PlanningOwnerAccess &access) {
+        c::OptimizerServices::Arguments args;
+        auto marker = make<c::Literal>(duckdb::Value::INTEGER(41));
+        args.normalize_floating_numbers.default_literal = c::DefaultLiteralFactory::make(access,
+            std::tuple<e::PlanningBorrow<const c::Literal>>{marker},
+            [](e::PlanningOwnerAccess &, const std::tuple<e::PlanningBorrow<const c::Literal>> &stored,
+                const c::Expression::Ptr &) { return std::get<0>(stored); });
+        auto services = make<c::OptimizerServices>(args);
+        return services->default_literal_factory().state();
+    });
+    heap.collect();
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        c::DefaultLiteralFactory factory(access.borrow(root));
+        auto result = cast<const c::Literal>(factory(make<c::Literal>(duckdb::Value::INTEGER(7))));
+        check(result && result->value().GetValue<int32_t>() == 41,
+            "narrow default-literal field preserves captured callback after service collection");
+    });
+    root.reset();
+    heap.collect();
+    heap.close();
 }
