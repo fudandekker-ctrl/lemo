@@ -531,6 +531,7 @@ void inherited_configuration_scope() {
     check(optimizer->conf() == fallback, "outer scope exit restores the prior SQLConf");
     // The process host remains installed; SQLConf rejects a null runtime.
 }
+void project_consumer_behavior(const PlanningBorrow<const Rule<LogicalPlan>> &, const std::string &);
 void native_batch_assembly() {
     auto unconfigured=make<BatchProbe>();
     bool missing_services = false;
@@ -553,6 +554,8 @@ void native_batch_assembly() {
     service_args.cross_join_enabled=false;
     service_args.with_expression.use_common_expr_id_for_alias=false;
     service_args.with_expression.testing=true;
+    service_args.collapse_project.always_inline=true;
+    service_args.limit_push_down.projection={7,true};
     service_args.set_operations=make<lemo::NativeSetOperationBackend>(connection);
     auto services=make<OptimizerServices>(service_args);
     lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "9");
@@ -588,6 +591,18 @@ void native_batch_assembly() {
         make<Alias>(with_expr,"x"),make<Alias>(wrong_expr,"y")},with_input)); }
     catch(const std::logic_error &) { with_rejected=true; }
     check(with_rejected,"actual batch preserves the testing check for conflicting common definitions");
+
+    project_consumer_behavior(groups.at(3).rules.at(1),"CombineUnions");
+    project_consumer_behavior(groups.at(16).rules.at(4),"CollapseProject");
+    auto group_key=make<AttributeReference>("key",duckdb::LogicalType::INTEGER);
+    auto group_input=make<LocalRelation>(LogicalPlan::Attributes{group_key});
+    auto group_only=make<Aggregate>(Expression::Children{group_key},Aggregate::AggregateList{group_key},group_input);
+    auto rewritten_limit=cast<const GlobalLimit>(groups.at(16).rules.at(2)->apply(Limit::apply(literal(1),group_only)));
+    const auto rewritten_pair=rewritten_limit ? Limit::unapply(*rewritten_limit) : std::nullopt;
+    auto limit_projection=rewritten_pair ? cast<const Project>(rewritten_pair->second) : PlanningBorrow<const Project>{};
+    check(limit_projection && limit_projection->projection_options().candidate_limit==7 &&
+        !limit_projection->projection_options().empty_to_null_ordering_compatible,
+        "RewriteSubquery LimitPushDown preserves supplied projection options and conservative ordering");
 
     const std::vector<std::string> names{"Rewrite With expression", "Eliminate Distinct", "Inline CTE",
         "Union", "LocalRelation early", "Pullup Correlated Expressions", "Subquery", "Aggregate", "Clean Up Temporary CTE Info",

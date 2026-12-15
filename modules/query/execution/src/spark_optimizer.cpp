@@ -67,18 +67,18 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
     // Optional native adapters decide qualification inside their own boundary;
     // this list is not conditional on the earlier conservative read proof.
     return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
-        catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, services().collapse_project,
+        catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, service_context()->collapse_project(),
             session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
         catalyst::NodeFactory<datasources::V1Writes>::make(access),
-        catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access, services().collapse_project,
+        catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access, service_context()->collapse_project(),
             session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{},
             session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
         catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
         catalyst::NodeFactory<datasources::v2::V2Writes>::make(access,
             session ? session->write_distribution_resolution() : datasources::v2::DistributionAndOrderingResolution::Ptr{}),
         catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
-            services().collapse_project, services().statistics),
-        catalyst::NodeFactory<datasources::PushVariantIntoScan>::make(access, services().collapse_project,
+            service_context()->collapse_project(), services().statistics),
+        catalyst::NodeFactory<datasources::PushVariantIntoScan>::make(access, service_context()->collapse_project(),
             session ? session->variant_scan_host() : datasources::VariantScanHost::Ptr{})};
 }
 SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
@@ -142,7 +142,7 @@ SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
         catalyst::NodeFactory<catalyst::InjectRuntimeFilter>::make(access,
             session ? session->runtime_filter_backend() : catalyst::RuntimeFilterBackend::Ptr{},
             services().statistics, services().normalize_floating_numbers.default_literal,
-            services().column_pruning, services().constant_evaluator)}};
+            services().column_pruning, service_context()->constant_evaluator())}};
 }
 SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
     auto access = catalyst::CurrentAccess::get();
@@ -177,7 +177,7 @@ SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
             session ? session->python_udf_type_support() : PlanningBorrow<const python::PythonUDFTypeSupport>{}),
         catalyst::NodeFactory<python::ExtractPythonUDTFs>::make(access),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, services().column_pruning),
-        catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, services().limit_push_down),
+        catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, service_context()->limit_push_down()),
         catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, services().predicate_comparisons),
         catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),
         catalyst::NodeFactory<catalyst::RemoveNoopOperators>::make(access)}};

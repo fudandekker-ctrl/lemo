@@ -104,7 +104,10 @@ void clone_and_live_consumer() {
 }
 void original_pushdown_and_guards() {
     auto methods = make<s::ExperimentalMethods>();
-    c::OptimizerSettings settings; settings.services = make<c::OptimizerServices>(c::OptimizerServices::Arguments{});
+    c::OptimizerServices::Arguments args;
+    args.collapse_project.always_inline=true;
+    args.limit_push_down.projection={7,true};
+    c::OptimizerSettings settings; settings.services = make<c::OptimizerServices>(std::move(args));
     auto pushdown = make<Host>(methods, settings, Host::Selection::Pushdown);
     auto one = make<c::OneRowRelation>();
     auto project = make<c::Project>(c::Project::ProjectList{}, one);
@@ -142,10 +145,16 @@ void original_pushdown_and_guards() {
     // Fixed SparkOptimizer.scala:39-110 specifies assembly independently of
     // native execution qualification. Old blanket-unavailable assertions are
     // obsolete: these constructors now preserve the complete source groups.
-    assert_names(full->early_scan_push_down_rules(), {ep+"datasources.SchemaPruning",
+    const auto scan_rules=full->early_scan_push_down_rules();
+    assert_names(scan_rules, {ep+"datasources.SchemaPruning",
         ep+"datasources.v2.GroupBasedRowLevelOperationScanPlanning", ep+"datasources.V1Writes",
         ep+"datasources.v2.V2ScanRelationPushDown", ep+"datasources.v2.V2ScanPartitioningAndOrdering",
         ep+"datasources.v2.V2Writes", ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
+    for(const size_t index:{1u,3u,6u,7u}) {
+        auto unrelated=make<c::OneRowRelation>();
+        check(scan_rules.at(index)->apply(unrelated)==unrelated,
+            "scan-preparation consumers retain their legal no-provider, inapplicable path");
+    }
     assert_names(full->pre_cbo_rules(), {ep+"datasources.v2.OptimizeMetadataOnlyDeleteFromTable"});
     assert_names(full->optimize_metadata_only_query_batch().rules, {ep+"OptimizeMetadataOnlyQuery"});
     assert_names(full->partition_pruning_batch().rules, {ep+"dynamicpruning.PartitionPruning",
@@ -157,10 +166,21 @@ void original_pushdown_and_guards() {
     assert_names(full->merge_scalar_subqueries_batch().rules, {cp+"MergeScalarSubqueries",cp+"RewriteDistinctAggregates"});
     assert_names(full->cleanup_partition_pruning_filters_batch().rules, {ep+"dynamicpruning.CleanupDynamicPruningFilters",
         cp+"BooleanSimplification",cp+"PruneFilters"});
-    assert_names(full->extract_python_udfs_batch().rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
+    const auto python_batch=full->extract_python_udfs_batch();
+    assert_names(python_batch.rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
         ep+"python.ExtractPythonUDFFromAggregate",ep+"python.ExtractGroupingPythonUDFFromAggregate",
         ep+"python.ExtractPythonUDFs",ep+"python.ExtractPythonUDTFs",cp+"ColumnPruning",cp+"LimitPushDown",
         cp+"PushPredicateThroughNonJoin",cp+"PushProjectionThroughLimit",cp+"RemoveNoopOperators"});
+    auto key=make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
+    auto leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{key});
+    auto aggregate=make<c::Aggregate>(c::Expression::Children{key},c::Aggregate::AggregateList{key},leaf);
+    auto count=make<c::Literal>(duckdb::Value::INTEGER(1));
+    auto limited=cast<c::GlobalLimit>(python_batch.rules.at(7)->apply(c::Limit::apply(count,aggregate)));
+    const auto pair=limited ? c::Limit::unapply(*limited) : std::nullopt;
+    auto projection=pair ? cast<c::Project>(pair->second) : e::PlanningBorrow<const c::Project>{};
+    check(projection && projection->projection_options().candidate_limit==7 &&
+        !projection->projection_options().empty_to_null_ordering_compatible,
+        "post-Python LimitPushDown uses supplied options without changing its group-only rewrite");
     rejects([&] { full->infer_window_group_limit_batch(); }, "requires native constant evaluation");
     auto cte_batch = full->replace_cte_with_repartition_batch();
     check(cte_batch.name == "Replace CTE with Repartition" && cte_batch.rules.size() == 1 && cte_batch.strategy.kind == Host::Strategy::Kind::Once, "source final CTE batch is fully assembled");
