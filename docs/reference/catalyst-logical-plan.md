@@ -1646,23 +1646,9 @@ ReturnAnswer/Distinct 保原 output/maxRows，Subquery 保 correlated 与 compan
 不能因此记为 1:1 完成；清单保留这一已确认合同缺口，后续仍需沿既有 DuckDB 表达式
 求值边界补齐或明确拒绝对应入口，不在 LP 新写第二个表达式解释器。
 
-### 批处理 Python group/cogroup 描述
+### 批处理 Python group/cogroup 描述（范围外）
 
-新增 [FlatMapGroupsInArrow、FlatMapCoGroupsInPandas、FlatMapCoGroupsInArrow](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/python_group_descriptions.hpp)，
-并复核既有 FlatMapGroupsInPandas。实读固定 pythonLogicalOperators.scala:31–132/232–255、
-SparkStrategies PythonEvals 的对应消费，以及本地既有 Python 描述与准入检查。
-上游 test_arrow_grouped_map.py 的 applyInArrow、test_arrow_cogrouped_map.py 的左右表及
-key/schema、test_pandas_cogrouped_map.py 的空侧/不同 schema 用例作源码取证，未执行 Python。
-
-保全部 grouping/function/output/child 或两个 groupingLen/function/output/left/right 字段，
-不要求 function 在构造时已是某种具体 PythonUDF。group map producedAttributes 只取输出；
-cogroup references 按左右 grouping 前缀加函数引用，再减输出。Seq.take 对负值取空、
-超长截断，保留源构造域，不额外发明 count 校验。复制、字段替换、Attribute 类型约束、
-相等/hash/Trace 及引用边界均扩展聚焦测试；本四项已通过独立审查及聚焦合同/真实准入运行。
-后续逐项复核确认两个 group 节点 code 仅打印函数，遗漏源 Product 的 grouping/output/child，Pandas JSON 也为空；本批按固定 TreeNode.asCode:1089–1097 补齐，保短显示函数原有 maxFields 限制。新增相同函数逐字段变化、27属性及 clone 完整诊断断言，独立审查完成，`runs/test-runner/20261201T180746Z-d4e46fb3/report.json` 的完整诊断/实例、真实准入、模块与文档通过；早先实例/准入通过不证明这处诊断合同。
-
-Python 进程、Arrow/Pandas 批数据、PP 与 streaming/stateful 节点均未新增；真实 read
-Analyzer/Optimizer 准入应继续拒绝。MapInPandas/MapInArrow 的后续受管描述与未接执行范围见下节，未因本组完成而把整个 Python 家族记为已支持。
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 定义、策略分派及专属描述测试已删除；本次未编译、未运行测试。
 
 ### 既有 Python UDF、UDTF 与序列描述逐项复核
 
@@ -2628,14 +2614,9 @@ ScanRelation 构造按源只保存描述，不调用 readSchema；output 仍要�
 
 新聚焦入口 native_optimizer_scan_description 复用原 optimizer_read fixture 的实际固定来源、两个 ANSI 配置和60秒/resource_1，验证普通 scan 接纳、非空 key/order 与不匹配 schema 拒绝、外来/过期 scan 身份拒绝且 splits=0；原 default 入口仍调用此函数。旧实例中 schema 负例改为直接验证实际边界 helper，构造不再提前调用 provider。新增输出27列、完整字段和无 readSchema 构造/clone 的反例。测试目标只补同类既有 PRIVATE DuckDB planning/transport 链接，产品依赖不变。首轮 `runs/test-runner/20261201T182719Z-916bbde3/report.json` 的两个 relation 实例、现有 scan consumer、模块与文档已通过，新增门禁断言误用 UnsupportedOptimizerPath 而实际 require 分支为 invalid_argument，断言已据现有源分支修正；门禁未放松。独立审查指出 scan stats 仍提前读取/耦合 schema，已按源 computeStats 只转报告与当前 output 名称，不读取 scan schema；新补空输出、schema 不可读、有/无 columnStats 及名称不匹配的反例。该修订已独立复审，`runs/test-runner/20261201T183400Z-a23a8341/report.json` 的 scan stats/描述、实际门禁、scan consumer、文档全部通过，raw relation/模块沿前份不变源码复用。真实扫描/七阶段 consumer 不外推完整 PP 矩阵。上游 DataSourceV2Suite 的 canonical output/列裁剪/不同 pushed filters 与 CatalogV2UtilSuite loadRelation 标识保留场景已实读，未运行 Spark。
 
-### MapInPandas / MapInArrow 批处理描述
+### MapInPandas / MapInArrow 批处理描述（范围外）
 
-按固定 pythonLogicalOperators.scala:77–105 在[批处理描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp)保留 functionExpr/output/child/isBarrier/profile 五字段。child 为唯一普通 child，function/output 按源顺序参与 expressions，producedAttributes 为输出集合；不在构造时强制 function 为 PythonUDF，保 source unresolved 元描述域。复制与 clone 保 profile 引用、输出身份及树元信息，完整 code/JSON 不截断27输出；Source ResourceProfile.equals/hash 的类/ID/资源请求语义由受管只读 view 的 same_profile/profile_hash 合同承接，不能用 view 指针或 hash 碰撞替代等价性。
-
-ResourceProfileDescription 只有 LP 元信息比较合同，没有 ID 分配、资源快照、调度状态或 native RDD profile 桥接；已有 ResourceProfile 状态权威不变。LP 能保 Some/None 的受管引用，诊断使用不透明 view 身份，不宣称 JVM toString 格式。Python/Arrow执行、barrier Task、跨语言数据和真实 ResourceProfile producer/PP 接线均未新增，三个正式 LP 门禁对两节点仍先拒绝且不调用 profile metadata。
-
-已实读固定两类、ResourceProfile.scala:254–274 的 equality/hash、SparkStrategies PythonEvals 消费分支，以及 test_pandas_map.py/test_arrow_map.py 的 barrier/non-barrier TaskContext 案例；未运行 Python/Spark。新增五字段、27输出、函数替换/引用、profile 同值不同 view、hash 碰撞、clone/tag、未解析 child 及实际拒绝断言。独立快照107审查无 findings，`runs/test-runner/20261201T183839Z-dfd472c9/report.json` 四项聚焦通过。
-
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 定义、策略分派及专属描述测试已删除；本次未编译、未运行测试。
 
 <a id="object-mapping-description"></a>
 ### MapPartitions / MapElements 对象映射描述
@@ -2658,16 +2639,9 @@ CatalystSerde 和两个 companion 的逻辑组合保留为 DeserializeToObject �
 CoGroup companion 保左右 grouping schema 精确相等前置（名称、native 类型、nullable、metadata、annotations；不比较 ExprId），各 UnresolvedDeserializer 分别绑定 key 的 leftGroup、leftAttr、rightAttr，再组合 SerializeFromObject。Encoder 仍为显式 AST metadata，未添加对象求值或迭代器执行。实读 AnalysisSuite SPARK-38591 的左右排序独立解析案例以及 SparkStrategies MapGroups/CoGroup 分支；正式三个 LP 门禁仍拒绝。本批增加27列完整字段、左右排序和属性域、复制/clone/tag、表达式重写、工厂图与名称不匹配拒绝的断言。快照110独立审查无 findings，`runs/test-runner/20261201T185957Z-c927eac2/report.json` 四项聚焦通过。未运行上游 Spark Analyzer/执行案例。
 
 
-### 四个 R 对象 LP 描述与工厂选择
+### 四个 R 对象 LP 描述与工厂选择（范围外）
 
-逐项读取固定 object.scala:127–203/662–751 的 MapPartitionsInR、MapPartitionsInRWithArrow、FlatMapGroupsInR、FlatMapGroupsInRWithArrow。对应[四个 R 描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/r_object_descriptions.hpp)分别保留7、6、11、8个 Product 字段；字节数组和广播数组为受管引用对象，保 source 引用相等/hash、clone 共享及数组元素可变性，不改成 std::vector 值相等。广播仅保受管引用，无 broadcast value 读取、RPC、ID 分配或 runtime 状态。
-
-非 Arrow 两节点按源覆写 schema=outputSchema：QueryPlan 的内部 compute_schema 改为 virtual，默认字段推导、现有公共 schema 缓存及 native qualification 不变；覆写对通用 LogicalPlan 引用生效。MapPartitionsInR 保 ObjectConsumer 单列前置，FlatMapGroupsInR 的普通 child 不强制单列。两个 Arrow 节点 references 恒为 child.outputSet、produced 为声明输出；其余 expressions 按 Product 顺序收集，code/JSON 保完整字段及不透明数组身份，stringArgs 隐去 func/package/broadcast。
-
-两个 companion 读取既有 SQLConf 权威的新注册 `spark.sql.execution.arrow.sparkr.enabled` 布尔键（固定 SQLConf.scala:3364–3377/6337，默认 false）。true 构造 Arrow 描述及 schema 的新属性；false 保 DeserializeToObject/Map/Serialize 或 key/value UnresolvedDeserializer 组合。Spark ExpressionEncoder(schema) 的构造适配为显式、schema 精确匹配的 output encoder AST；Arrow 分支不要求未用的 output/value encoder。这只是描述图选择，未增加 R、Arrow、广播或对象执行，三个正式 LP 门禁对四个节点继续拒绝。
-
-输入域差异沿 native 计算类型/PlanSchema/GC 合同：非空数组容器/描述引用受构造校验，数组元素允许空广播引用；schema 诊断对非有限浮点 metadata 明确拒绝，不宣称 JVM 字节格式一致。已实读固定 R test_sparkSQL_arrow.R 的 dapply/gapply 两种配置对照和 SparkStrategies 四个分支；本批验证数组身份/共享、27列字段、基类 schema、重写/clone/tag、两个工厂配置选择和真实拒绝，不运行 R/Spark。快照112独立审查无 findings，`runs/test-runner/20261201T194114Z-e43ccac8/report.json` 六项聚焦通过；前轮中断编译及 R 头 SQLConf include 缺失均有原报告，已补直接依赖并完成最终制品验证。
-
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 定义、策略分派及专属描述测试已删除；本次未编译、未运行测试。
 
 ### ResolvedProcedure / Call 描述
 

@@ -44,6 +44,10 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 
 普通算子、类型、函数及兼容 converter 扩展沿现有职责落实。真正违反职责或不变量的变更，应提供调用链、固定源码或复现证据、影响和最小兼容方案，再讨论。不能从当前 converter 的拒绝推断架构不可能支持，也不能由历史任务的临时范围推断永久限制。
 
+## 函数执行范围
+
+DuckDB 承担局部原生函数计算。未接通的 Pandas/Arrow 批处理 Map、group/cogroup、Pandas 聚合/窗口和 R 算子不属于当前迁移目标；不为这些节点引入跨语言 runner 或运行环境。既有逻辑函数描述仅用于原生绑定或明确拒绝，不能据其 Python 命名宣称支持 Python 用户代码。NativeScalarEvalExec 沿既有窄 RDD 与封闭 Task 投影执行真实 NativeScalarFunction，保留类型、参数、求值顺序和输出身份校验；本次改动未编译或运行验收。
+
 ## 数据源 Read / Write 边界
 
 Lemo 数据源采用一套 Read / Write 能力合同，不承担 Spark V1/V2 连接器兼容。Read 固定来源身份、Schema 和分片，支持的下推由明确能力协商；Write 准备写入模式与输入要求，Worker 生成候选输出，Catalog/事务层继续拥有提交、中止及恢复权威。

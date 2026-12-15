@@ -123,6 +123,8 @@ INTEGER/BIGINT generate_series、FROM ordinality 与受控单目标 ProjectSet �
 
 ### 函数扩展
 
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 这不删除普通 SQL 聚合、窗口或存储批次中的 Arrow 表示。
+
 受控 SQL scalar UDF 只有在 PG 安全内联并保留原 ACL/缓存依赖后才能进入普通表达式门禁；不能把任意 FuncExpr 当作可执行函数。一般原生 UDF loader、Python UDF、UDAF 注册/分发与外部副作用尚未开放。前置条件见[函数扩展设计](../design/types.md#函数扩展的前置契约目标尚未实现)。
 
 ## Shuffle 受管输出块

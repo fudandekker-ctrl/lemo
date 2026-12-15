@@ -5,7 +5,6 @@
 #include "lemo/catalyst/plans/logical/planning_native_relations.hpp"
 #include "lemo/catalyst/util/row_level_projections.hpp"
 #include "lemo/catalyst/table_identifier.hpp"
-#include "lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 
@@ -34,13 +33,7 @@ inline size_t hash(const catalyst::TableIdentifier &value) {
     if (value.catalog) result = result * 31U + std::hash<std::string>{}(*value.catalog);
     return result;
 }
-inline bool same(PlanningBorrow<const catalyst::ResourceProfileDescription> a,
-                 PlanningBorrow<const catalyst::ResourceProfileDescription> b) {
-    return bool(a) == bool(b) && (!a || a->same_profile(*b));
-}
-inline size_t hash(PlanningBorrow<const catalyst::ResourceProfileDescription> value) {
-    return value ? value->profile_hash() : 0U;
-}
+
 inline bool same(const std::shared_ptr<const catalyst::Identifier> &a, const std::shared_ptr<const catalyst::Identifier> &b) {
     return a == b || (a && b && a->equals(*b));
 }

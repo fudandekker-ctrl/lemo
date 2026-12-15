@@ -28,10 +28,8 @@
 #include "lemo/execution/existing_rdd_descriptions.hpp"
 #include "lemo/execution/datasources/save_into_data_source_command.hpp"
 #include "lemo/execution/hive/hive_write_descriptions.hpp"
-#include "lemo/catalyst/plans/logical/r_object_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/object_group_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
-#include "lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/catalyst/plans/logical/as_of_join.hpp"
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
@@ -82,7 +80,6 @@
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
-#include "lemo/catalyst/plans/logical/python_group_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -1583,77 +1580,7 @@ void basic_boundary_description_contracts() {
     }
 }
 
-void python_group_description_contracts() {
-    const auto a = make<c::AttributeReference>("left_key", d::LogicalType::INTEGER, false);
-    const auto b = make<c::AttributeReference>("function_input", d::LogicalType::INTEGER, false);
-    const auto x = make<c::AttributeReference>("right_key", d::LogicalType::INTEGER, false);
-    const auto y = make<c::AttributeReference>("right_value", d::LogicalType::INTEGER, false);
-    const auto out = make<c::AttributeReference>("result", d::LogicalType::INTEGER, true);
-    const auto left = make<TestLeaf>(401, Attrs{a, b}, Attrs{}, c::Statistics(8, 1));
-    const auto right = make<TestLeaf>(402, Attrs{x, y}, Attrs{}, c::Statistics(8, 1));
-    const auto replacement = make<c::OneRowRelation>();
-    const auto literal = make<c::Literal>(d::Value(1));
-    const auto pandas = make<c::FlatMapGroupsInPandas>(Attrs{a, a}, b, Attrs{out, out}, left);
-    const auto arrow = make<c::FlatMapGroupsInArrow>(Attrs{a, a}, b, Attrs{out, out}, left);
-    check(pandas->grouping_attributes() == Attrs({a, a}) && arrow->grouping_attributes() == Attrs({a, a}) &&
-        pandas->function_expr() == b && arrow->function_expr() == b && pandas->output() == Attrs({out, out}) &&
-        arrow->output() == Attrs({out, out}), "group maps retain grouping/function/output order and duplicate declaration attributes");
-    for (const Ptr &plan : {Ptr(pandas), Ptr(arrow)}) {
-        check(plan->expressions().to_vector() == Exprs({a, a, b, out, out}) && plan->children()[0] == left && plan->resolved() &&
-            plan->produced_attributes() == c::AttributeSet::from_expressions({out}) &&
-            plan->references() == c::AttributeSet::from_expressions({a, b}),
-            "group maps expose grouping then function then output, producing only declared result attributes");
-        const auto rewritten = plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-            if (expr == b) return literal;
-            return {};
-        });
-        check(rewritten->expressions()[2] == literal && rewritten->output() == plan->output(),
-            "group function expression replacement preserves typed grouping/output field boundaries");
-    }
-    const auto cogroup_pandas = make<c::FlatMapCoGroupsInPandas>(1, 20, b, Attrs{x, out, out}, left, right);
-    const auto cogroup_arrow = make<c::FlatMapCoGroupsInArrow>(1, 20, b, Attrs{x, out, out}, left, right);
-    check(cogroup_pandas->left_grouping_len() == 1 && cogroup_pandas->right_grouping_len() == 20 &&
-        cogroup_arrow->left_grouping_len() == 1 && cogroup_arrow->right_grouping_len() == 20 &&
-        cogroup_pandas->left_attributes() == Attrs({a}) && cogroup_arrow->left_attributes() == Attrs({a}) &&
-        cogroup_pandas->right_attributes() == Attrs({x, y}) && cogroup_arrow->right_attributes() == Attrs({x, y}),
-        "cogroup helper takes source prefixes with overlength clamped rather than inventing grouping-count validation");
-    check(make<c::FlatMapCoGroupsInPandas>(-1, 0, b, Attrs{}, left, right)->left_attributes().empty() &&
-        make<c::FlatMapCoGroupsInArrow>(0, -1, b, Attrs{}, left, right)->right_attributes().empty(),
-        "Scala Seq.take nonpositive counts produce empty grouping attributes");
-    for (const Ptr &plan : {Ptr(cogroup_pandas), Ptr(cogroup_arrow)}) {
-        check(plan->children()[0] == left && plan->children()[1] == right && plan->expressions().to_vector() == Exprs({b, x, out, out}) &&
-            plan->references() == c::AttributeSet::from_expressions({a, b, y}) &&
-            plan->produced_attributes() == c::AttributeSet::from_expressions({x, out}) && plan->resolved(),
-            "cogroup references use both grouping prefixes plus function references minus produced output, not all child attributes");
-        const auto rewritten = plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-            if (expr == b) return literal;
-            return {};
-        });
-        check(rewritten->expressions()[0] == literal && rewritten->references() == c::AttributeSet::from_expressions({a, y}),
-            "cogroup reference contract follows rewritten function without executing it");
-    }
-    const c::TreeNodeTag<std::string> tag{"python-group-description-copy"};
-    for (const Ptr &plan : {Ptr(pandas), Ptr(arrow), Ptr(cogroup_pandas), Ptr(cogroup_arrow)}) {
-        const auto produced = plan->output().back();
-        rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-            if (expr == produced) return literal;
-            return {};
-        }); }, "Attribute");
-        plan->set_tag_value(tag, std::string("saved"));
-        const auto clone = plan->clone();
-        check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->get_tag_value(tag) == "saved",
-            "Python group description clone retains complete fields, grouping lengths, output identity, hash and tags");
-        if (plan->children().size() == 1) {
-            const auto copied = plan->with_new_children({replacement});
-            check(copied->children()[0] == replacement && copied->with_new_children({left})->fast_equals(*plan),
-                "unary group child replacement preserves fields");
-        } else {
-            const auto copied = plan->with_new_children({right, left});
-            check(copied->children()[0] == right && copied->children()[1] == left &&
-                copied->with_new_children({left, right})->fast_equals(*plan), "cogroup binary replacement preserves left/right roles and fields");
-        }
-    }
-}
+
 
 void python_evaluation_description_contracts() {
     const auto a = make<c::AttributeReference>("input", d::LogicalType::INTEGER, false);
@@ -4064,35 +3991,7 @@ void write_v2_description_contracts() {
         "LP descriptions never create writers, invoke metrics, access provider columns or commit/abort");
 }
 
-void python_group_diagnostic_contracts() {
-    const auto function = make<c::AttributeReference>("diagnostic_function", d::LogicalType::INTEGER);
-    Attrs groups, output;
-    for (int i = 0; i < 27; ++i) {
-        groups.push_back(make<c::AttributeReference>("diagnostic_group_" + std::to_string(i), d::LogicalType::INTEGER));
-        output.push_back(make<c::AttributeReference>("diagnostic_output_" + std::to_string(i), d::LogicalType::INTEGER));
-    }
-    const auto child = make<TestLeaf>(801, groups, Attrs{}, c::Statistics(8, 1));
-    const auto other_child = make<TestLeaf>(802, groups, Attrs{}, c::Statistics(8, 1));
-    const auto verify = [&](auto sample) {
-        using Node = std::remove_const_t<std::remove_reference_t<decltype(*sample)>>;
-        const auto node = sample;
-        auto changed_groups = groups; changed_groups.back() = groups.back()->with_name("different_group");
-        auto changed_output = output; changed_output.back() = output.back()->with_name("different_output");
-        const auto code = node->as_code();
-        check(code.find("diagnostic_group_26") != std::string::npos && code.find("diagnostic_output_26") != std::string::npos &&
-            code.find("diagnostic_function") != std::string::npos && code.find(child->as_code()) != std::string::npos,
-            "source Product code retains all four fields, including grouping/output beyond25");
-        check(code != make<Node>(changed_groups, function, output, child)->as_code() &&
-            code != make<Node>(groups, function, changed_output, child)->as_code() &&
-            code != make<Node>(groups, function, output, other_child)->as_code(),
-            "same function cannot erase grouping/output/query Product differences in code");
-        check(code == node->clone()->as_code() && node->to_json().find("diagnostic_group_26") != std::string::npos &&
-            node->to_json().find("diagnostic_output_26") != std::string::npos && node->to_json().find("functionExpr") != std::string::npos &&
-            node->to_json().find("child") != std::string::npos, "clone preserves full code and native JSON includes all four fields");
-    };
-    verify(make<c::FlatMapGroupsInPandas>(groups, function, output, child));
-    verify(make<c::FlatMapGroupsInArrow>(groups, function, output, child));
-}
+
 
 void inline_tvf_transpose_diagnostic_contracts() {
     std::vector<std::string> names;
@@ -4136,57 +4035,8 @@ void inline_tvf_transpose_diagnostic_contracts() {
     check(empty_rows->as_code() != one_empty_row->as_code() && empty_rows->to_json() != one_empty_row->to_json(), "empty row collection and one empty expression row remain distinct");
 }
 
-class DescriptionResourceProfile final : public c::ResourceProfileDescription {
-    struct GCArgs { std::tuple<int> fields; };
-    friend struct c::NodeFactory<DescriptionResourceProfile>;
-    static GCArgs prepare(c::PlanningOwnerAccess &, int identity) { return {{identity}}; }
-public:
-    DescriptionResourceProfile(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : ResourceProfileDescription(access), fields_(std::move(args.fields)) {}
-    void Trace(cppgc::Visitor *visitor) const override { ResourceProfileDescription::Trace(visitor); fields_.Trace(visitor); }
-    mutable int metadata_calls = 0;
-    bool same_profile(const c::ResourceProfileDescription &other) const override {
-        ++metadata_calls;
-        const auto *profile = dynamic_cast<const DescriptionResourceProfile *>(&other);
-        return profile && fields_.get<0>() == profile->fields_.get<0>();
-    }
-    size_t profile_hash() const override { ++metadata_calls; return 0; }
-private:
-    c::PlanningFields<int> fields_;
-};
-void python_batch_map_contracts() {
-    const auto input = make<c::AttributeReference>("batch_input", d::LogicalType::INTEGER);
-    const auto child = make<TestLeaf>(1001, Attrs{input}, Attrs{}, c::Statistics(8, 1));
-    const auto function = input;
-    Attrs output;
-    for (int i = 0; i < 27; ++i) output.push_back(make<c::AttributeReference>("batch_output_" + std::to_string(i), d::LogicalType::INTEGER));
-    const auto profile = make<DescriptionResourceProfile>(1), equivalent = make<DescriptionResourceProfile>(1), different = make<DescriptionResourceProfile>(2);
-    const auto verify = [&](auto sample) {
-        using Node = std::remove_const_t<std::remove_reference_t<decltype(*sample)>>;
-        const auto plan = make<Node>(function, output, child, true, profile);
-        check(plan->function_expr() == function && plan->output() == output && plan->child() == child && plan->is_barrier() && plan->profile() == profile &&
-            plan->expressions().size() == 28 && plan->expressions().front() == function && plan->produced_attributes() == c::AttributeSet::from_expressions(Exprs(output.begin(), output.end())) &&
-            plan->references() == c::AttributeSet::from_expressions({input}), "batch map retains five source fields, function/output expression order and produced/reference contracts");
-        const c::TreeNodeTag<std::string> tag{"batch-map-tag"}; plan->set_tag_value(tag, std::string("kept"));
-        const auto clone = cast<const Node>(plan->clone());
-        check(clone && clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->profile() == profile && clone->get_tag_value(tag) == "kept" &&
-            clone->as_code() == plan->as_code(), "clone preserves profile view identity and complete source Product with tree metadata");
-        const auto equal = make<Node>(function, output, child, true, equivalent);
-        const auto unequal = make<Node>(function, output, child, true, different);
-        check(plan->fast_equals(*equal) && plan->hash_code() == equal->hash_code() && !plan->fast_equals(*unequal) && plan->hash_code() == unequal->hash_code(),
-            "profile metadata equality delegates source class/id/resources semantics, not view identity or hash-only comparison");
-        const auto none = make<Node>(function, output, child, true, c::PlanningBorrow<const c::ResourceProfileDescription>{});
-        check(!none->profile() && !plan->fast_equals(*none) && !plan->fast_equals(*make<Node>(function, output, child, false, profile)), "barrier and profile absence remain independent Product fields");
-        const auto literal = make<c::Literal>(d::Value::INTEGER(3));
-        const auto rewritten = cast<const Node>(plan->map_expressions([&](const Expr &expression) { return expression == function ? Expr(literal) : expression; }));
-        check(rewritten && rewritten->function_expr() == literal && rewritten->output() == output && rewritten->profile() == profile && rewritten->references().empty(), "function rewrite preserves declared outputs and profile, without UDF evaluation");
-        const auto unresolved = make<c::UnresolvedRelation>(std::vector<std::string>{"batch_unresolved"});
-        check(!plan->with_new_children({unresolved})->resolved(), "batch map resolution follows actual child and expression metadata");
-        check(plan->as_code().find("batch_output_26") != std::string::npos && plan->to_json().find("batch_output_26") != std::string::npos &&
-            plan->to_json().find("isBarrier") != std::string::npos && plan->to_json().find("profile") != std::string::npos, "native diagnostics retain complete output and five fields");
-    };
-    verify(make<c::MapInPandas>(function, output, child, false, c::PlanningBorrow<const c::ResourceProfileDescription>{}));
-    verify(make<c::MapInArrow>(function, output, child, false, c::PlanningBorrow<const c::ResourceProfileDescription>{}));
-}
+
+
 
 template<class Role> class DescriptionObjectFunction final : public Role {
     struct GCArgs {};
@@ -4334,92 +4184,7 @@ void object_group_description_contracts() {
     check(rejected, "CoGroup source schema equality includes field names rather than only types/count or expression IDs");
 }
 
-void r_object_description_contracts() {
-    auto access = c::CurrentAccess::get();
-    const auto a = make<c::AttributeReference>("r_input", d::LogicalType::INTEGER, true);
-    const auto other = make<c::AttributeReference>("r_other", d::LogicalType::INTEGER, false);
-    const auto object = make<c::AttributeReference>("r_object", d::LogicalType::INTEGER, true);
-    const auto foreign = make<c::AttributeReference>("r_foreign", d::LogicalType::INTEGER, true);
-    const auto one = make<TestLeaf>(1030, Attrs{a}, Attrs{}, c::Statistics(8, 1));
-    const auto two = make<TestLeaf>(1031, Attrs{a, other}, Attrs{}, c::Statistics(8, 1));
-    const auto function = make<c::RByteArrayDescription>(std::vector<int8_t>{1, 2, 3});
-    const auto same_bytes = make<c::RByteArrayDescription>(std::vector<int8_t>{1, 2, 3});
-    const auto packages = make<c::RByteArrayDescription>(std::vector<int8_t>{});
-    const auto broadcast = make<DescriptionObjectFunction<c::RBroadcastDescription>>();
-    const auto broadcasts = make<c::RBroadcastArrayDescription>(std::vector<c::PlanningBorrow<const c::RBroadcastDescription>>{broadcast});
-    c::PlanSchema input_schema; input_schema.fields.push_back({"input_field", d::LogicalType::INTEGER, true, {}});
-    c::PlanSchema output_schema;
-    Attrs arrow_output; std::vector<c::NamedExpressionPtr> serializers;
-    for (int i = 0; i < 27; ++i) {
-        output_schema.fields.push_back({"r_output_" + std::to_string(i), d::LogicalType::VARCHAR, true, {}});
-        const auto field = make<c::AttributeReference>("r_output_" + std::to_string(i), d::LogicalType::VARCHAR, true);
-        arrow_output.push_back(field); serializers.push_back(field);
-    }
-    const auto map = make<c::MapPartitionsInR>(function, packages, broadcasts, input_schema, output_schema, object, one);
-    const auto arrow_map = make<c::MapPartitionsInRWithArrow>(function, packages, broadcasts, input_schema, arrow_output, two);
-    const auto group = make<c::FlatMapGroupsInR>(function, packages, broadcasts, input_schema, output_schema, a, other, Attrs{a}, Attrs{other}, object, two);
-    const auto arrow_group = make<c::FlatMapGroupsInRWithArrow>(function, packages, broadcasts, input_schema, arrow_output, foreign, Attrs{a}, two);
-    for (const Ptr &plan : {Ptr(map), Ptr(group)}) {
-        check(plan->schema().fields == output_schema.fields && plan->output() == Attrs{object}, "generic LogicalPlan schema dispatch retains R outputSchema rather than deriving the singleton object output");
-        check(plan->schema().fields == output_schema.fields, "R outputSchema is cached consistently through generic LP metadata API");
-        check(plan->produced_attributes() == c::AttributeSet(object), "R ObjectProducer output contributes the object attribute");
-    }
-    for (const Ptr &plan : {Ptr(arrow_map), Ptr(arrow_group)}) {
-        check(plan->output() == arrow_output && plan->schema().fields == output_schema.fields && plan->references() == c::AttributeSet::from_expressions({a, other}) &&
-            plan->produced_attributes() == c::AttributeSet::from_expressions(Exprs(arrow_output.begin(), arrow_output.end())), "R Arrow descriptions declare output fields and reference all child columns independent of hidden function/key metadata");
-    }
-    const auto map_clone = cast<const c::MapPartitionsInR>(map->clone());
-    const auto hash_before = map->hash_code();
-    function->set(0, 9); broadcasts->set(0, {});
-    check(map_clone->func() == function && map_clone->func()->bytes()[0] == 9 && !map_clone->broadcast_vars()->values()[0] && map->hash_code() == hash_before && map_clone->fast_equals(*map),
-        "source Array clone shares mutable reference identity; byte payload changes do not become Product value equality/hash");
-    check(!map->fast_equals(*make<c::MapPartitionsInR>(same_bytes, packages, broadcasts, input_schema, output_schema, object, one)), "distinct arrays with equal bytes remain different LP Product references");
-    for (const Ptr &plan : {Ptr(map), Ptr(arrow_map), Ptr(group), Ptr(arrow_group)}) {
-        const c::TreeNodeTag<std::string> tag{"r-map-tag"}; plan->set_tag_value(tag, std::string("kept"));
-        const auto clone = plan->clone();
-        check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code() && clone->get_tag_value(tag) == "kept", "R clone preserves all fields, shared arrays and tags");
-        check(plan->as_code().find("r_output_26") != std::string::npos && plan->to_json().find("r_output_26") != std::string::npos && plan->to_json().find("broadcastVars") != std::string::npos,
-            "R code and JSON preserve full schema/output and opaque payload fields");
-        const auto replacement = make<c::AttributeReference>("r_rewritten", d::LogicalType::INTEGER, true);
-        const auto target = (plan == Ptr(map) || plan == Ptr(group)) ? object : arrow_output.back();
-        const auto rewritten = plan->map_expressions([&](const Expr &expression) { return expression == target ? Expr(replacement) : expression; });
-        auto expected_output = plan->output();
-        expected_output.back() = replacement;
-        check(same_attrs(rewritten->output(), expected_output), "R typed output rewriting preserves every unaffected output slot");
-    }
-    bool invalid_width = false; try { map->with_new_children({two}); } catch (const std::invalid_argument &) { invalid_width = true; }
-    check(invalid_width && group->children().size() == 1 && group->child() == two, "only source R MapPartitions ObjectConsumer enforces one object field");
-    const auto cls = make<DescriptionObjectClass>(false);
-    const auto input_encoder = make<DescriptionEncoderPlan>(a, std::vector<c::NamedExpressionPtr>{a}, cls, input_schema);
-    const auto output_encoder = make<DescriptionEncoderPlan>(object, serializers, cls, output_schema);
-    const auto original_conf = lemo::sql::internal::SQLConf::get();
-    const auto conf = original_conf->clone();
-    const std::string key = "spark.sql.execution.arrow.sparkr.enabled";
-    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
-        conf->unset_conf(key); check(!conf->arrow_spark_r_enabled(), "SparkR Arrow LP selection defaults false");
-        const auto serialized_map = cast<const c::SerializeFromObject>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, output_encoder, two));
-        const auto selected_map = cast<const c::MapPartitionsInR>(serialized_map->child());
-        check(selected_map && cast<const c::DeserializeToObject>(selected_map->child())->child() == two && serialized_map->output() == arrow_output && !serialized_map->resolved(),
-            "R nonArrow companion composes deserializer, object mapping and serializer ASTs");
-        const auto serialized_group = cast<const c::SerializeFromObject>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, other, input_schema, Attrs{a}, Attrs{other}, two, output_encoder));
-        const auto selected_group = cast<const c::FlatMapGroupsInR>(serialized_group->child());
-        check(selected_group && cast<const c::UnresolvedDeserializer>(selected_group->key_deserializer())->input_attributes() == Attrs{a} &&
-            cast<const c::UnresolvedDeserializer>(selected_group->value_deserializer())->input_attributes() == Attrs{other}, "R nonArrow group factory binds key and value domains separately");
-        conf->set_conf_string(key, "true");
-        const auto selected_arrow = cast<const c::MapPartitionsInRWithArrow>(c::MapPartitionsInR::apply(access, function, packages, broadcasts, output_schema, input_encoder, {}, two));
-        const auto selected_arrow_group = cast<const c::FlatMapGroupsInRWithArrow>(c::FlatMapGroupsInR::apply(access, function, packages, broadcasts, output_schema, a, {}, input_schema, Attrs{a}, {}, two, {}));
-        check(selected_arrow && selected_arrow_group && selected_arrow->child() == two && selected_arrow_group->child() == two && selected_arrow->schema().fields == output_schema.fields &&
-            !selected_arrow_group->resolved() && cast<const c::UnresolvedDeserializer>(selected_arrow_group->key_deserializer())->input_attributes() == Attrs{a}, "R Arrow factories avoid unused value/output encoder AST and retain schema fields with fresh attribute IDs");
-        conf->set_conf_string(key, "false");
-        bool mismatched = false;
-        try { c::MapPartitionsInR::apply(access, function, packages, broadcasts, input_schema, input_encoder, output_encoder, two); } catch (const std::invalid_argument &) { mismatched = true; }
-        check(mismatched, "explicit native output Encoder AST must match source-created output schema");
-        bool invalid_boolean = false; try { conf->set_conf_string(key, "invalid"); } catch (const std::invalid_argument &) { invalid_boolean = true; }
-        check(invalid_boolean, "R Arrow LP configuration retains existing typed SQLConf validation");
-    });
-    check(lemo::sql::internal::SQLConf::get() == original_conf,
-        "R Arrow selection scope restores the original SQLConf identity");
-}
+
 
 class DescriptionProcedureCatalog final : public c::ProcedureCatalogDescription {
     struct GCArgs { std::tuple<std::string> fields; }; friend struct c::NodeFactory<DescriptionProcedureCatalog>;
@@ -7643,5 +7408,5 @@ void hive_relation_description_contracts() {
         "Hive configuration scope restores the original SQLConf identity");
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_group_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();python_group_diagnostic_contracts();inline_tvf_transpose_diagnostic_contracts();python_batch_map_contracts();object_mapping_description_contracts();object_group_description_contracts();r_object_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();append_columns_source_contracts();append_with_object_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();object_mapping_description_contracts();object_group_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();append_columns_source_contracts();append_with_object_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -2,8 +2,6 @@
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/python/python_sql_metrics.hpp"
-#include "lemo/execution/python/window_in_pandas_exec.hpp"
-#include "lemo/execution/python/aggregate_in_pandas_exec.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "lemo/execution/aggregate/object_hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/merging_sessions_exec.hpp"
@@ -276,192 +274,10 @@ void python_metrics_definition() {
     verify_aggregate_copy_context(plan, first);
 }
 
-class PythonAggregateDefinition final : public c::NativeFunctionDefinition {
-    using GCArgs = std::tuple<c::ExprId>;
-    friend struct c::NodeFactory<PythonAggregateDefinition>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, c::ExprId id = c::ExprId::new_expr_id()) { return {id}; }
-public:
-    PythonAggregateDefinition(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : NativeFunctionDefinition(access), fields_(std::move(args)) {}
-    bool equals(const c::NativeFunctionDefinition &other) const override {
-        auto value = dynamic_cast<const PythonAggregateDefinition *>(&other); return value && fields_.get<0>() == value->fields_.get<0>();
-    }
-    size_t hash_code() const override { return fields_.get<0>().hash_code(); }
-    void Trace(cppgc::Visitor *visitor) const override { NativeFunctionDefinition::Trace(visitor); fields_.Trace(visitor); }
-private:
-    c::PlanningFields<c::ExprId> fields_;
-};
-void aggregate_in_pandas_definition() {
-    using Pandas = e::python::AggregateInPandasExec;
-    using UDAF = c::PythonUDAF;
-    static_assert(std::is_base_of_v<c::UnevaluableAggregateFunc, UDAF> && std::is_base_of_v<c::PythonFuncExpression, UDAF>);
-    static_assert(std::is_base_of_v<c::NonSQLExpression<c::UnevaluableAggregateFunc>, UDAF> && !std::is_base_of_v<c::PythonUDF, UDAF>);
-    static_assert(std::is_base_of_v<e::UnaryExecNode, Pandas> && std::is_base_of_v<e::python::PythonSQLMetrics, Pandas> && std::is_convertible_v<const Pandas *, const e::SparkPlan *>);
-    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
-    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
-    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "false");
-    auto key = attr("key"), value = attr("value"), unused = attr("unused");
-    auto function = make<PythonAggregateDefinition>();
-    auto udf = make<UDAF>("agg_udf", function, c::AnnotatedType(d::LogicalType::BIGINT), c::Expression::Children{value, value}, true);
-    check(udf->name() == "agg_udf" && udf->function() == function && udf->data_type() == d::LogicalType::BIGINT &&
-        udf->children().size() == 2 && udf->children()[0] == value && udf->children()[1] == value && udf->eval_type() == 202 && udf->nullable() &&
-        udf->deterministic() && !udf->foldable(), "PythonUDAF retains six source fields, duplicate arguments and fixed grouped-agg eval type");
-    auto id = udf->result_id();
-    auto copied_udf = cast<UDAF>(udf->clone());
-    auto new_id = make<UDAF>("agg_udf", function, udf->result_type(), c::Expression::Children{value, value}, true);
-    check(copied_udf && copied_udf->fast_equals(*udf) && copied_udf->result_id() == id && !new_id->fast_equals(*udf) &&
-        new_id->canonicalized()->fast_equals(*udf->canonicalized()) && cast<UDAF>(udf->canonicalized())->result_id().id == -1,
-        "copy keeps resultId; canonicalization removes only cosmetic resultId while retaining function and children");
-    auto nondeterministic = make<UDAF>("agg_udf", function, udf->result_type(), c::Expression::Children{value}, false);
-    auto random = make<c::Rand>(make<c::Literal>(d::Value::BIGINT(1)));
-    auto random_udf = make<UDAF>("agg_udf", function, udf->result_type(), c::Expression::Children{random}, true);
-    check(!nondeterministic->deterministic() && !random_udf->deterministic() &&
-        !make<UDAF>("agg_udf", make<PythonAggregateDefinition>(), udf->result_type(), c::Expression::Children{value, value}, true, id)->fast_equals(*udf) &&
-        !make<UDAF>("agg_udf", function, c::AnnotatedType(d::LogicalType::INTEGER), c::Expression::Children{value, value}, true, id)->fast_equals(*udf),
-        "determinism combines explicit flag/children and function/type remain independent keys");
-    rejects([&] { udf->agg_buffer_schema(); }, "aggBufferSchema should not be called");
-    rejects([&] { udf->agg_buffer_attributes(); }, "aggBufferAttributes should not be called");
-    rejects([&] { udf->input_agg_buffer_attributes(); }, "inputAggBufferAttributes should not be called");
-    check(udf->sql() == "agg_udf(value, value)" && udf->sql(true).find("agg_udf(DISTINCT ") == 0 &&
-        udf->to_agg_string(true).find("agg_udf(distinct ") == 0 && udf->simple_string().find('#' + std::to_string(id.id) + "L") != std::string::npos,
-        "NonSQL uses real PrettyPythonUDF placeholder; aggregate variants retain distinct/resultId/Long suffix diagnostics");
-    auto nested = make<UDAF>("outer", function, udf->result_type(), c::Expression::Children{udf}, true);
-    check(nested->sql() == "outer(agg_udf(value, value))", "nested NonSQL function rendering removes every result identity");
-    auto pretty = make<c::PrettyPythonUDF>("agg_udf", udf->result_type(), c::Expression::Children{value});
-    check(pretty->children().size() == 1 && pretty->nullable() && pretty->sql() == "agg_udf(value)" &&
-        !dynamic_cast<const c::PythonFuncExpression *>(&*pretty), "pretty placeholder retains three fields without a callable or runtime function identity");
-    auto agg = udf->to_aggregate_expression();
-    auto result = alias(agg, "result");
-    auto session_key = key->with_metadata(c::MetadataBuilder{}.put("spark.sessionWindow", false).build());
-    auto same_session = key->with_name("same_identity");
-    auto second_marker = value->with_metadata(c::MetadataBuilder{}.put("spark.sessionWindow", true).build());
-    auto input_order = make<c::SortOrder>(unused, c::SortDirection::descending());
-    auto input = make<Input>(Attrs{key, value, unused}, make<c::SinglePartition>(), c::SortOrder::Ordering{input_order});
-    auto first = make<ObjectAggregateSession>(), other = make<ObjectAggregateSession>();
-    e::PlanningBorrow<const Pandas> plan;
-    { auto active = first->activate_query(); plan = make<Pandas>(Names{session_key, second_marker, same_session, session_key}, AExprs{agg, agg}, Names{result, result}, input); }
-    check(plan->grouping_expressions().size() == 4 && plan->agg_expressions() == AExprs{agg, agg} && plan->result_expressions() == Names{result, result} &&
-        plan->child() == input && first->context_calls == 1 && plan->session_window_option() == std::optional<Named>(session_key) &&
-        plan->grouping_without_session_expressions() == Names{second_marker} && plan->udf_expressions() == Pandas::Functions{udf, udf},
-        "eager fields preserve ordered duplicates, first marker by presence (even false), semantic filter and typed PythonUDAF cast");
-    auto output = plan->output();
-    check(output.size() == 2 && output[0] == plan->output()[0] && output[0]->expr_id() == result->expr_id() && output[1]->expr_id() == result->expr_id() &&
-        plan->produced_attributes() == c::AttributeSet::from_expressions({output.begin(), output.end()}) && plan->references() == c::AttributeSet(key).added(value) &&
-        plan->output_partitioning() == input->output_partitioning() && plan->output_ordering().empty(),
-        "output is eager resultExpression attributes including duplicates; partitioning forwards but ordering uses SparkPlan empty default");
-    auto ordering = plan->required_child_ordering()[0];
-    auto distribution = cast<c::ClusteredDistribution>(plan->required_child_distribution()[0]);
-    check(ordering.size() == 2 && ordering[0]->child() == second_marker && ordering[1]->child() == session_key &&
-        ordering[0]->direction().is_ascending() && ordering[0]->null_ordering().is_nulls_first() &&
-        distribution && distribution->clustering().size() == 4 && !distribution->require_all_cluster_keys(),
-        "session key is ordered last once; distribution retains the full original group tuple");
-    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
-    check(cast<c::ClusteredDistribution>(plan->required_child_distribution()[0])->require_all_cluster_keys(), "distribution default reads current SQLConf");
-    auto metrics = plan->metrics();
-    check(metrics.size() == 6 && metrics == plan->metrics() && metrics.count("pythonNumRowsReceived") && !metrics.count("spillSize"), "uses source PythonSQLMetrics six eager stable cells without window spill metric");
-    e::PlanningBorrow<const Pandas> copied;
-    { auto active = other->activate_query(); copied = cast<Pandas>(plan->make_copy({plan->child()})); }
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && first->context_calls == 2 && other->context_calls == 0 &&
-        copied->metrics().at("pythonDataSent") != metrics.at("pythonDataSent"), "copy recaptures fresh metric cells in original Session");
-    auto changed = cast<Pandas>(plan->map_expressions([&](const Expr &expression) -> Expr { return expression == result ? Expr(value) : expression; }));
-    check(changed && changed->result_expressions() == Names{value, value} && changed->output() == Attrs{value, value} && changed->agg_expressions() == plan->agg_expressions(),
-        "typed result rewrite rebuilds eager output while retaining separate aggregate field");
-    rejects([&] { plan->map_expressions([&](const Expr &expression) -> Expr { return expression == agg ? Expr(value) : expression; }); }, "incompatible type");
-    { auto active = first->activate_query();
-      auto global = make<Pandas>(Names{}, AExprs{}, Names{}, input);
-      check(bool(cast<c::AllTuples>(global->required_child_distribution()[0])) && global->required_child_ordering()[0].empty() && global->output().empty() && !global->session_window_option(), "empty source sequences remain legal and require AllTuples");
-      auto grouped = make<Pandas>(Names{key, key}, AExprs{agg}, Names{result}, input);
-      check(grouped->required_child_ordering()[0].size() == 2 && grouped->grouping_without_session_expressions() == Names{key, key}, "unmarked grouping retains duplicate ordering slots");
-      auto ordinary = make<Function>(value, c::AggregateFunction::BufferAttributes{}, c::AggregateFunction::BufferAttributes{})->to_aggregate_expression();
-      rejects([&] { make<Pandas>(Names{}, AExprs{ordinary}, Names{}, input); }, "aggregateFunction must be PythonUDAF");
-    }
-    auto replacement = make<Input>(Attrs{key, value}, make<c::UnknownPartitioning>(5));
-    rejects([&] { plan->with_new_children({replacement}); }, "construction requires its actual Session");
-    e::PlanningBorrow<const Pandas> replaced;
-    { auto active = other->activate_query(); replaced = cast<Pandas>(plan->with_new_children({replacement})); }
-    check(replaced && replaced->child() == replacement && replaced->grouping_expressions() == plan->grouping_expressions() &&
-        replaced->output_partitioning() == replacement->output_partitioning() && replaced->output().size() == 2, "child replacement retains four-field contract and derives new partitioning");
-    for (int attempt = 0; attempt < 2; ++attempt) rejects([&] { plan->execute(); }, "AggregateInPandasExec execution is not implemented (definition-only translation)");
-    verify_aggregate_copy_context(plan, first);
-}
 
-void window_in_pandas_definition() {
-    using Window = e::python::WindowInPandasExec;
-    using Ordering = c::SortOrder::Ordering;
-    static_assert(std::is_base_of_v<e::window::WindowExecBase, Window> && std::is_base_of_v<e::python::PythonSQLMetrics, Window>);
-    static_assert(std::is_convertible_v<const Window *, const e::SparkPlan *>);
-    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
-    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
-    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "false");
-    auto key = attr("pandas_key"), value = attr("pandas_value"), unused = attr("unused");
-    auto window = alias(value, "pandas_result");
-    auto order = make<c::SortOrder>(value, c::SortDirection::descending());
-    auto input = make<Input>(Attrs{key, value, unused}, make<c::SinglePartition>(), Ordering{order});
-    rejects([&] { make<Window>(Names{window}, c::Expression::Children{key}, Ordering{order}, input); }, "construction requires its actual Session");
-    auto first = make<ObjectAggregateSession>(), other = make<ObjectAggregateSession>();
-    e::PlanningBorrow<const Window> plan;
-    { auto active = first->activate_query(); plan = make<Window>(Names{window, window}, c::Expression::Children{key, key}, Ordering{order, order}, input); }
-    check(first->context_calls == 1 && plan->window_expressions() == Names{window, window} &&
-        plan->partition_spec() == c::Expression::Children{key, key} && plan->order_spec() == Ordering{order, order} && plan->child() == input,
-        "WindowInPandas retains four fields and eagerly registers only its Python metric group");
-    auto output = plan->output();
-    check(output.size() == 5 && output[0] == key && output[2] == unused && output[3]->expr_id() == window->expr_id() &&
-        output[4]->expr_id() == window->expr_id() && plan->produced_attributes().empty() && plan->references() == c::AttributeSet(key).added(value) &&
-        bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering() == Ordering{order},
-        "WindowExecBase appends window slots including duplicates, preserves child properties and source reference/produced defaults");
-    auto distribution = cast<c::ClusteredDistribution>(plan->required_child_distribution()[0]);
-    auto required = plan->required_child_ordering()[0];
-    check(distribution && distribution->clustering().size() == 2 && !distribution->require_all_cluster_keys() &&
-        !distribution->required_num_partitions() && required.size() == 4 && required[0]->child() == key && required[1]->child() == key &&
-        required[0]->direction().is_ascending() && required[0]->null_ordering().is_nulls_first() && required[2] == order && required[3] == order,
-        "window partition keys prefix original ordering and retain the default ClusteredDistribution contract");
-    const auto hash = plan->hash_code();
-    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
-    check(cast<c::ClusteredDistribution>(plan->required_child_distribution()[0])->require_all_cluster_keys() && plan->hash_code() == hash,
-        "ClusteredDistribution reads current SQLConf without inventing a fifth source field");
-    first->fail_context = true;
-    rejects([&] { plan->metrics(); }, "fixture context failure");
-    first->fail_context = false;
-    e::metric::SQLMetricMap metrics;
-    { auto active = other->activate_query(); metrics = plan->metrics(); }
-    check(metrics.size() == 7 && metrics.count("pythonDataSent") && metrics.count("pythonDataReceived") && metrics.count("pythonBootTime") &&
-        metrics.count("pythonInitTime") && metrics.count("pythonTotalTime") && metrics.count("pythonNumRowsReceived") && metrics.count("spillSize") &&
-        metrics.at("spillSize")->name() == std::optional<std::string>("spill size") && metrics.at("spillSize")->metric_type() == "size" &&
-        std::any_cast<int64_t>(*metrics.at("spillSize")->to_info_update().update) == -1 && first->context_calls == 3 && other->context_calls == 0,
-        "spill metric is lazy, retries provider failure and uses original actual Session alongside six Python metrics");
-    check(plan->metrics() == metrics && first->context_calls == 3 && plan->hash_code() == hash, "seven-cell lazy map is stable and outside structural identity");
-    e::PlanningBorrow<const Window> copied;
-    { auto active = other->activate_query(); copied = cast<Window>(plan->make_copy({plan->child()})); }
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == hash && first->context_calls == 4 && other->context_calls == 0,
-        "copy eagerly makes six new Python metrics in the original Session and leaves spill cold");
-    auto copy_metrics = copied->metrics();
-    check(first->context_calls == 5 && copy_metrics.at("spillSize") != metrics.at("spillSize") &&
-        copy_metrics.at("pythonDataSent") != metrics.at("pythonDataSent"), "clone owns seven independent metric cells after its first spill accessor");
-    auto regrouped = cast<Window>(plan->with_new_children({input}));
-    check(regrouped && regrouped->window_expressions() == plan->window_expressions(), "child-preserving traversal keeps window definitions");
-    auto replacement = make<Input>(Attrs{key}, make<c::UnknownPartitioning>(3));
-    rejects([&] { plan->with_new_children({replacement}); }, "construction requires its actual Session");
-    e::PlanningBorrow<const Window> replaced;
-    { auto active = other->activate_query(); replaced = cast<Window>(plan->with_new_children({replacement})); }
-    check(replaced && replaced->child() == replacement && replaced->output().size() == 3 && replaced->output_ordering().empty() &&
-        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child replacement preserves raw fields and delegates new child properties");
-    auto changed = cast<Window>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
-        return expression == window ? c::Expression::Ptr(unused) : expression;
-    }));
-    check(changed && changed->window_expressions() == Names{unused, unused} && changed->partition_spec() == plan->partition_spec(),
-        "typed NamedExpression rewrite rebuilds both duplicate slots while preserving other field groups");
-    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
-        return expression == window ? c::Expression::Ptr(c::Literal::true_literal()) : expression;
-    }); }, "incompatible type");
-    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
-        return expression == order ? c::Expression::Ptr(value) : expression;
-    }); }, "incompatible type");
-    e::PlanningBorrow<const Window> global;
-    { auto active = first->activate_query(); global = make<Window>(Names{}, c::Expression::Children{}, Ordering{}, input); }
-    check(bool(cast<c::AllTuples>(global->required_child_distribution()[0])) && global->required_child_ordering()[0].empty() && global->output() == input->output(),
-        "empty partition spec requires AllTuples while empty window/output lists remain legal source fields");
-    rejects([&] { global->execute(); }, "WindowInPandasExec execution is not implemented (definition-only translation)");
-    verify_aggregate_copy_context(plan, first);
-}
+
+
+
 void object_hash_definition() {
     using Object = agg::ObjectHashAggregateExec;
     static_assert(std::is_base_of_v<agg::BaseAggregateExec<>, Object>);
@@ -673,8 +489,8 @@ void updating_sessions_definition() {
 }
 void run() {
     python_metrics_definition();
-    aggregate_in_pandas_definition();
-    window_in_pandas_definition();
+
+
     object_hash_definition();
     merging_sessions_definition();
     updating_sessions_definition();

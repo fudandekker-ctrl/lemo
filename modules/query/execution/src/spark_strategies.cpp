@@ -4,15 +4,11 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/execution/external_rdd_scan_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
-#include "lemo/execution/r_object_execs.hpp"
-#include "lemo/execution/python/batch_python_execs.hpp"
+#include "lemo/execution/map_elements_exec.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
-#include "lemo/execution/python/aggregate_in_pandas_exec.hpp"
 #include "lemo/catalyst/expressions/python_udaf.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
-#include "lemo/catalyst/plans/logical/python_group_descriptions.hpp"
-#include "lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
 
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -51,7 +47,6 @@
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
-#include "lemo/execution/python/window_in_pandas_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -143,13 +138,8 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
         [&](const auto &expression) {
             return bool(access.cast<const c::PythonUDAF>(expression->aggregate_function()));
         });
-    if (python_count != 0) {
-        if (static_cast<size_t>(python_count) != expressions.size())
-            throw std::invalid_argument("Grouped Pandas UDAFs cannot be mixed with SQL aggregates");
-        return {c::NodeFactory<python::AggregateInPandasExec>::make(access,
-            extracted->grouping_expressions, extracted->aggregate_expressions,
-            extracted->result_expressions, plan_later(extracted->child))};
-    }
+    if (python_count != 0)
+        throw UnsupportedQueryExecutionPath("Pandas aggregate execution is outside native SQL computation");
     // Match the source PhysicalAggregation branch before demanding its native
     // collaborators. An unrelated read strategy must not need aggregate code.
     auto provider = backend();
@@ -346,36 +336,6 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     }
     if (auto external = access.cast<const ExternalRDD>(plan))
         return {c::NodeFactory<ExternalRDDScanExec>::make(access, external->output_obj_attr(), external->rdd())};
-    if (auto batch = access.cast<const c::MapInPandas>(plan))
-        return {c::NodeFactory<python::MapInPandasExec>::make(access, batch->function_expr(), batch->output(),
-            batch->is_barrier(), batch->profile(), plan_later(batch->child()))};
-    if (auto batch = access.cast<const c::MapInArrow>(plan))
-        return {c::NodeFactory<python::MapInArrowExec>::make(access, batch->function_expr(), batch->output(),
-            batch->is_barrier(), batch->profile(), plan_later(batch->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInPandas>(plan))
-        return {c::NodeFactory<python::FlatMapGroupsInPandasExec>::make(access, grouped->grouping_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInArrow>(plan))
-        return {c::NodeFactory<python::FlatMapGroupsInArrowExec>::make(access, grouped->grouping_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->child()))};
-    if (auto grouped = access.cast<const c::FlatMapCoGroupsInPandas>(plan))
-        return {c::NodeFactory<python::FlatMapCoGroupsInPandasExec>::make(access, grouped->left_attributes(), grouped->right_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->left()), plan_later(grouped->right()))};
-    if (auto grouped = access.cast<const c::FlatMapCoGroupsInArrow>(plan))
-        return {c::NodeFactory<python::FlatMapCoGroupsInArrowExec>::make(access, grouped->left_attributes(), grouped->right_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->left()), plan_later(grouped->right()))};
-    if (auto batch = access.cast<const c::MapPartitionsInRWithArrow>(plan))
-        return {c::NodeFactory<MapPartitionsInRWithArrowExec>::make(access, batch->func(), batch->package_names(),
-            batch->broadcast_vars(), batch->input_schema(), batch->output(), plan_later(batch->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInR>(plan))
-        return {c::NodeFactory<FlatMapGroupsInRExec>::make(access, grouped->func(), grouped->package_names(),
-            grouped->broadcast_vars(), grouped->input_schema(), grouped->output_schema(), grouped->key_deserializer(),
-            grouped->value_deserializer(), grouped->grouping_attributes(), grouped->data_attributes(),
-            grouped->output_obj_attr(), plan_later(grouped->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInRWithArrow>(plan))
-        return {c::NodeFactory<FlatMapGroupsInRWithArrowExec>::make(access, grouped->func(), grouped->package_names(),
-            grouped->broadcast_vars(), grouped->input_schema(), grouped->output(), grouped->key_deserializer(),
-            grouped->grouping_attributes(), plan_later(grouped->child()))};
     if (auto sequence = access.cast<const c::AttachDistributedSequence>(plan)) {
         return {c::NodeFactory<python::AttachDistributedSequenceExec>::make(access,
             sequence->sequence_attr(), plan_later(sequence->child()))};
@@ -532,11 +492,8 @@ Window::Candidates Window::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     const auto extracted = catalyst::PhysicalWindow::unapply(plan);
     if (!extracted) return {};
-    if (extracted->window_function_type == catalyst::WindowFunctionType::Python) {
-        return {catalyst::NodeFactory<python::WindowInPandasExec>::make(access,
-            extracted->window_expressions, extracted->partition_spec, extracted->order_spec,
-            plan_later(extracted->child))};
-    }
+    if (extracted->window_function_type == catalyst::WindowFunctionType::Python)
+        throw UnsupportedQueryExecutionPath("Pandas window execution is outside native SQL computation");
     return {catalyst::NodeFactory<window::WindowExec>::make(access, extracted->window_expressions, extracted->partition_spec,
                                                 extracted->order_spec, plan_later(extracted->child), require_all_)};
 }

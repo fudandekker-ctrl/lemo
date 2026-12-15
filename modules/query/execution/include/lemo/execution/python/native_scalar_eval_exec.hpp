@@ -16,7 +16,7 @@ struct EvalInputLayout {
     std::vector<std::vector<ArgumentMetadata>> arguments;
     std::vector<FunctionChain> chains;
 };
-class EvalPythonExec : public UnaryExecNode {
+class NativeScalarEvalExec : public UnaryExecNode {
 public:
     using UDFs = std::vector<PlanningBorrow<const catalyst::PythonUDF>>;
     UDFs udfs() const;
@@ -34,7 +34,7 @@ protected:
         std::vector<cppgc::Member<const catalyst::Attribute>>>;
     struct EvalArgs { GCBase base; Fields fields; };
     static EvalArgs prepare_eval(PlanningOwnerAccess &, UDFs, Attributes, Ptr);
-    EvalPythonExec(PlanningOwnerAccess &access, EvalArgs &&args) noexcept
+    NativeScalarEvalExec(PlanningOwnerAccess &access, EvalArgs &&args) noexcept
         : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -46,37 +46,37 @@ protected:
 private:
     const Fields fields_;
 };
-class BatchEvalPythonExec final : public EvalPythonExec {
+class NativeBatchScalarEvalExec final : public NativeScalarEvalExec {
     struct GCArgs { EvalArgs base; };
-    friend struct catalyst::NodeFactory<BatchEvalPythonExec>;
+    friend struct catalyst::NodeFactory<NativeBatchScalarEvalExec>;
     static GCArgs prepare(PlanningOwnerAccess &access, UDFs udfs, Attributes results, Ptr child) {
         return {prepare_eval(access, std::move(udfs), std::move(results), child)};
     }
 public:
-    BatchEvalPythonExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept : EvalPythonExec(access, std::move(args.base)) {}
+    NativeBatchScalarEvalExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept : NativeScalarEvalExec(access, std::move(args.base)) {}
     int32_t eval_type() const override { return 100; }
-    std::string node_name() const override { return "BatchEvalPython"; }
+    std::string node_name() const override { return "NativeBatchScalarEval"; }
 protected:
     Ptr rebuild(UDFs udfs, Attributes results, Ptr child) const override {
         auto access = catalyst::CurrentAccess::get();
-        return catalyst::NodeFactory<BatchEvalPythonExec>::make(access, std::move(udfs), std::move(results), child);
+        return catalyst::NodeFactory<NativeBatchScalarEvalExec>::make(access, std::move(udfs), std::move(results), child);
     }
 };
-class ArrowEvalPythonExec final : public EvalPythonExec {
+class NativeArrowScalarEvalExec final : public NativeScalarEvalExec {
     struct GCArgs { EvalArgs base; int32_t eval_type; };
-    friend struct catalyst::NodeFactory<ArrowEvalPythonExec>;
+    friend struct catalyst::NodeFactory<NativeArrowScalarEvalExec>;
     static GCArgs prepare(PlanningOwnerAccess &access, UDFs udfs, Attributes results, Ptr child, int32_t eval_type) {
         return {prepare_eval(access, std::move(udfs), std::move(results), child), eval_type};
     }
 public:
-    ArrowEvalPythonExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : EvalPythonExec(access, std::move(args.base)), eval_type_(args.eval_type) {}
+    NativeArrowScalarEvalExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeScalarEvalExec(access, std::move(args.base)), eval_type_(args.eval_type) {}
     int32_t eval_type() const override { return eval_type_; }
-    std::string node_name() const override { return "ArrowEvalPython"; }
+    std::string node_name() const override { return "NativeArrowScalarEval"; }
 protected:
     Ptr rebuild(UDFs udfs, Attributes results, Ptr child) const override {
         auto access = catalyst::CurrentAccess::get();
-        return catalyst::NodeFactory<ArrowEvalPythonExec>::make(access, std::move(udfs), std::move(results), child, eval_type());
+        return catalyst::NodeFactory<NativeArrowScalarEvalExec>::make(access, std::move(udfs), std::move(results), child, eval_type());
     }
 private:
     const int32_t eval_type_;

@@ -54,12 +54,12 @@ protected:
     explicit SparkStrategy(PlanningOwnerAccess &access) noexcept : GenericStrategy(access) {}
     PhysicalPtr plan_later(const catalyst::LogicalPlan::Ptr &) const override;
 };
-class PythonEvals final : public SparkStrategy {
+class NativeFunctionEvals final : public SparkStrategy {
     struct GCArgs {};
-    friend struct catalyst::NodeFactory<PythonEvals>;
+    friend struct catalyst::NodeFactory<NativeFunctionEvals>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
 public:
-    PythonEvals(PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
+    NativeFunctionEvals(PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
     Candidates apply(const catalyst::LogicalPlan::Ptr &) const override;
 };
 // SparkStrategies.Aggregation's batch relational branch. Key normalization is

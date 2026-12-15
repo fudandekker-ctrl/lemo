@@ -16,10 +16,8 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/whole_stage_codegen_exec.cpp
   modules/query/execution/src/sample_exec.cpp
   modules/query/execution/src/python/python_sql_metrics.cpp
-  modules/query/execution/src/python/aggregate_in_pandas_exec.cpp
-  modules/query/execution/src/python/window_in_pandas_exec.cpp
-  modules/query/execution/src/python/eval_python_exec.cpp
-  modules/query/execution/src/python/python_evals.cpp
+  modules/query/execution/src/python/native_scalar_eval_exec.cpp
+  modules/query/execution/src/python/native_function_evals.cpp
   modules/query/execution/src/cache_manager.cpp
   modules/query/execution/src/optimize_metadata_only_query.cpp
   modules/query/execution/src/columnar/cached_batch_serializer.cpp

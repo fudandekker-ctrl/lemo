@@ -108,26 +108,6 @@ void optimizer_source_branches() {
     auto projection=make<c::Project>(c::Project::ProjectList{a},update);
     check(make<c::ColumnPruning>()->apply(projection)==projection,
         "Project cannot prune the input of UpdateEventTimeWatermarkColumn");
-    auto produced=make<c::AttributeReference>("result",d::LogicalType::BOOLEAN);
-    auto pandas=make<c::FlatMapGroupsInPandas>(Attrs{a},make<c::IsNotNull>(a),Attrs{produced},source);
-    check(pandas->produced_attributes().contains(*produced) && !pandas->references().contains(*produced) && pandas->missing_input().empty(),
-        "Pandas output attributes are produced, not child input references");
-    auto pruned=cast<const c::FlatMapGroupsInPandas>(make<c::ColumnPruning>()->apply(pandas));
-    check(pruned && pruned->child()->output()==Attrs{a} && pruned->output()==Attrs{produced} && pruned->clone()->fast_equals(*pruned),
-        "Pandas child pruning preserves grouping/function/result fields through copies");
-    auto other_function=make<c::FlatMapGroupsInPandas>(Attrs{a},make<c::IsNull>(a),Attrs{produced},source);
-    auto other_group=make<c::FlatMapGroupsInPandas>(Attrs{event},pandas->function_expr(),Attrs{produced},source);
-    auto other_output=make<c::FlatMapGroupsInPandas>(Attrs{a},pandas->function_expr(),Attrs{a},source);
-    check(!pandas->fast_equals(*other_function) && !pandas->fast_equals(*other_group) && !pandas->fast_equals(*other_output),
-        "Pandas identity compares actual grouping/function/output fields, not their counts");
-    auto replaced=cast<const c::FlatMapGroupsInPandas>(pandas->map_expressions([&](const Expr &e)->Expr {
-        return e==pandas->function_expr()?other_function->function_expr():e;
-    }));
-    check(replaced && replaced->function_expr()==other_function->function_expr(),
-        "Pandas expression copy retains a same-arity function replacement");
-    auto distinct_pandas=make<c::Distinct>(make<c::Union>(pandas,other_function));
-    check(make<c::RemoveNoopUnion>()->apply(distinct_pandas)->fast_equals(*distinct_pandas),
-        "Union canonical deduplication must preserve distinct Pandas functions");
     auto rule=make<c::PushPredicateThroughNonJoin>();
     auto independent=make<c::IsNotNull>(a),touching=make<c::IsNotNull>(marked);
     auto filter=make<c::Filter>(make<c::And>(independent,touching),watermark);

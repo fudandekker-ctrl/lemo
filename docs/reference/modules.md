@@ -73,7 +73,6 @@ V2 connector 聚合描述、对象比较及 SupportsPushDownAggregates 归 `lemo
 
 WriteToDataSourceV2 的纯 LP 描述同样归既有 `lemo_spark_execution`，仅组合 plans 与现有 BatchWrite/CustomMetric，未增模块依赖或写入阶段。
 
-MapInPandas/MapInArrow 与 ResourceProfileDescription 的纯受管元描述归 `lemo_catalyst_plans`；该 view 不导入 RDD 运行时 profile、不复制其 ID/调度状态，也无 native bridge 或 PP 执行接线，未新增模块依赖。
 MapPartitions/MapElements/MapGroups/CoGroup、四个 R 对象描述、UnresolvedDeserializer 及其函数/Class/Encoder AST 元描述归 Catalyst；仅复用既有对象计划组合，无对象 runtime、行编解码、新 PP 或跨模块依赖。R 非 Arrow 的 outputSchema 覆写通过 QueryPlan 内部 virtual compute_schema 保留；SparkR Arrow 描述选择键仍归原 lemo_sql_configuration 注册与验证。
 ResolvedProcedure/Call 的 provider metadata 归 Catalyst plans；ExternalRDD/LogicalRDD、SaveIntoDataSourceCommand 与 Hive 三个写入/SaveAsHiveFile 描述归 lemo_spark_execution，复用实际 QueryExecutionSession、V1WriteCommand 与元描述 provider，不新增 RDD/Session/暂存目录/提交状态权威或模块边。
 
@@ -1353,7 +1352,7 @@ BaseEvalPython/BatchEvalPython/ArrowEvalPython 的永久逻辑描述归 `lemo_ca
 NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunction 描述及 trait 组合归表达式模块；BaseEvalPythonUDTF/BatchEvalPythonUDTF/ArrowEvalPythonUDTF 复用既有 BaseEvalUDTF，归逻辑计划模块；ExtractPythonUDTFs 及完整 Once 批次归 Spark execution。新身份基类不引入执行库、计算器、元信息权威或协议；已解析描述/未接的分析和物理计算边界见[UDTF owner](optimizer-framework.md#python-udtf-extraction)。
 
 
-`execution/python/eval_python_exec.hpp/.cpp` 与 `python_evals.cpp` 归 Spark execution：前者拥有四类 PP 描述及 frame-local 参数/函数链布局，后者仅做 logical→physical 策略映射。SparkPlanRDDBackend 增加两个 typed 原生接缝，不依赖 Spark Task 实现或导入 Python runner。实际 native provider/Task lowering 仍属原 Spark Task/原生编译模块且未接，见[物理 owner](spark-plan.md#python-evals)。
+`execution/python/native_scalar_eval_exec.hpp/.cpp` 与 `native_function_evals.cpp` 归 Spark execution：前者拥有四类 PP 描述及 frame-local 参数/函数链布局，后者仅做 logical→physical 策略映射。SparkPlanRDDBackend 增加两个 typed 原生接缝，不依赖 Spark Task 实现或导入 Python runner。实际 native provider/Task lowering 仍属原 Spark Task/原生编译模块且未接，见[物理 owner](spark-plan.md#python-evals)。
 
 
 `spark_task/scalar_eval.hpp/.cpp` 拥有 scalar Eval 的原生投影视图与参数/函数链/最终输出编译，归 Spark Task；既有 native_planning/catalyst_callable 只核对真实 scalar 定义的类型/确定性/实参资格。执行模块不反向依赖 Spark Task；Scalar NativeRDD→Task 仍封存原物理 Eval，CLI 只消费既有 Task/列来源边界，不生成第二份计算或状态 authority。边界和未验收范围归[原生 scalar owner](spark-plan.md#native-scalar-eval)。
@@ -1426,7 +1425,7 @@ Catalyst/Execution 只允许引用该头，不依赖 common 日志后端。边�
 common/compilation_diagnostic.hpp 在原生适配与角色组装层连接已有 JSON 日志。
 跨线程只交接 LogContext 的原有值身份，范围与限制见[运行诊断](runtime-observability.md#查询编译失败诊断)。
 
-PythonUDAF 所需 `catalyst/expressions/python_udaf.hpp/.cpp`、UnevaluableAggregateFunc/PrettyPythonUDF 和 NonSQL 诊断分派归既有 `lemo_catalyst_expressions`；具体 PP `execution/python/aggregate_in_pandas_exec.hpp/.cpp` 归 `lemo_spark_execution`，仅依赖既有 Catalyst/SQLConf/PythonSQLMetrics。没有新模块或反向依赖；定义、mock 与验证边界见 [表达式 owner](catalyst-expressions.md#python-udaf-definition) 和 [PP owner](spark-plan.md#aggregate-in-pandas-definition)。
+PythonUDAF 表达式仍用于既有逻辑分类及明确拒绝；未接通的 Pandas 聚合/窗口 PP、批处理 Map/group/cogroup 与 R 描述及专属策略已移除，不再作为必做迁移目标。原生标量 PP 与后端接缝使用 NativeScalarEvalExec / eval_native_scalar，不导入 Python runner。
 
 V1 fallback 所需 `catalyst/connector/write/v1_write.hpp` 与 `connector/metric/custom_metric.hpp`、`custom_task_metric.hpp` 归 Catalyst 既有描述层；具体 `execution/datasources/v2/v1_fallback_writers`、`append_data_exec_v1`、`overwrite_by_expression_exec_v1` 和 SQLMetrics 的显式 custom factory mock 归 `lemo_spark_execution`。仅沿原 Catalyst/Accumulator/Session 依赖，无新模块、数据 codec 或提交权威；见 [接口 owner](catalyst-catalog.md#v1-write-definition) 和 [PP owner](spark-plan.md#append-data-v1-definition)。
 
