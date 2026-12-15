@@ -70,6 +70,9 @@ public:
         emit(before->fast_equals(*after) ? "Batch " + name + " has no effect." :
             "=== Result of Batch " + name + " ===\n" + side_by_side(before, after));
     }
+    void log_warning(const std::string &message) const {
+        if (settings_.sink) settings_.sink(PlanChangeLogLevel::Warn, message);
+    }
     void log_metrics(const std::string &name, const QueryExecutionMetrics &metrics) const {
         if (!settings_.sink) return;
         std::ostringstream out;
@@ -155,8 +158,8 @@ public:
         require_plan(plan);
         auto current = plan;
         auto &meter = QueryExecutionMetering::global();
-        const auto configuration = settings();
-        const PlanChangeLogger<TreeType> logger(configuration.plan_change_log);
+        auto configuration = settings();
+        const PlanChangeLogger<TreeType> logger(std::move(configuration.plan_change_log));
         auto *tracker = QueryPlanningTracker::get();
         const auto before_metrics = get_current_metrics();
         const bool full = configuration.full_validation.value_or(configuration.testing);
@@ -215,7 +218,7 @@ public:
                         message += batch.strategy.max_iterations_setting ?
                             ", please set '" + *batch.strategy.max_iterations_setting + "' to a larger value." : ".";
                         if (configuration.testing || batch.strategy.error_on_exceed) throw std::runtime_error(message);
-                        if (configuration.plan_change_log.sink) configuration.plan_change_log.sink(PlanChangeLogLevel::Warn, message);
+                        logger.log_warning(message);
                     }
                     if (batch.strategy.kind == Strategy::Kind::Once && configuration.testing && !excluded_once_batches().count(batch.name))
                         check_batch_idempotence(batch, current, trace);
