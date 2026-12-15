@@ -163,7 +163,7 @@ SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() 
     return {"Cleanup filters that cannot be pushed down", once, {
         catalyst::NodeFactory<dynamicpruning::CleanupDynamicPruningFilters>::make(access),
         catalyst::NodeFactory<catalyst::BooleanSimplification>::make(access, service_context()->predicate_comparisons()),
-        catalyst::NodeFactory<catalyst::PruneFilters>::make(access, services().prune_filters)}};
+        catalyst::NodeFactory<catalyst::PruneFilters>::make(access, service_context()->prune_filters())}};
 }
 SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
     auto access = catalyst::CurrentAccess::get();

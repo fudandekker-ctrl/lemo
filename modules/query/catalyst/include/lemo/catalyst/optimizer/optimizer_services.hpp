@@ -298,6 +298,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S30>::read(access, fields_.get<30>());
     }
+    PruneFiltersOptions prune_filters() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S11>::read(access, fields_.get<11>());
+    }
     CommutativeOptions predicate_comparisons() const {
         auto access = CurrentAccess::get();
         return FieldRead<S32>::read(access, fields_.get<32>());

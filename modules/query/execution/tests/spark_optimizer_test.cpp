@@ -5,6 +5,8 @@
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include <atomic>
 #include <iostream>
@@ -34,7 +36,7 @@ public:
 };
 class Host final : public e::SparkOptimizer {
 public:
-    enum class Selection { Full, User, Pushdown };
+    enum class Selection { Full, User, Pushdown, Cleanup };
 private:
     struct GCArgs { GCBase base; std::tuple<Selection> fields; };
     friend struct c::NodeFactory<Host>;
@@ -48,8 +50,10 @@ public:
     std::vector<Batch> default_batches() const override {
         if (fields_.get<0>() == Selection::User) return {user_provided_optimizers_batch()};
         if (fields_.get<0>() == Selection::Pushdown) return {pushdown_partition_pruning_filters_batch()};
+        if (fields_.get<0>() == Selection::Cleanup) return {cleanup_partition_pruning_filters_batch()};
         return SparkOptimizer::default_batches();
     }
+    using c::Optimizer::batches;
     using SparkOptimizer::optimize_metadata_only_query_batch;
     using SparkOptimizer::partition_pruning_batch;
     using SparkOptimizer::pushdown_partition_pruning_filters_batch;
@@ -266,6 +270,100 @@ void predicate_options_across_collection(int threshold, size_t selection) {
     host.collect();
     host.close();
 }
+auto cleanup_optimizer(c::PruneFiltersOptions options = {}) {
+    c::OptimizerServices::Arguments args;
+    args.prune_filters = std::move(options);
+    c::OptimizerSettings settings;
+    settings.services = make<c::OptimizerServices>(std::move(args));
+    return make<Host>(make<s::ExperimentalMethods>(), settings, Host::Selection::Cleanup);
+}
+// Expected cases follow Spark 4.0.1 PruneFilters and PruneFiltersSuite.
+void cleanup_literals(bool allow_streaming) {
+    c::PruneFiltersOptions options;
+    options.can_prune_streaming_subplan = allow_streaming;
+    auto optimizer = cleanup_optimizer(options);
+    auto a = make<c::AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+    for (bool streaming : {false, true}) {
+        for (int value : {0, 1, 2}) {
+            auto child = make<c::LocalRelation>(c::LogicalPlan::Attributes{a}, nullptr, streaming);
+            auto predicate = make<c::Literal>(value == 2 ? duckdb::Value(duckdb::LogicalType::BOOLEAN) : duckdb::Value::BOOLEAN(value == 1));
+            auto input = make<c::Filter>(predicate, child);
+            auto result = optimizer->execute(input);
+            if (value == 1) check(result == child, "TRUE removes Filter including streaming input");
+            else if (streaming && !allow_streaming) check(result == input, "streaming FALSE/NULL keeps original Filter by default");
+            else {
+                auto empty = cast<c::LocalRelation>(result);
+                check(empty && result != child && empty->is_streaming() == streaming && empty->output() == child->output() && empty->max_rows() == 0,
+                    "FALSE/NULL replaces input with empty relation preserving streaming and output identity");
+            }
+        }
+    }
+    auto child = make<c::OneRowRelation>();
+    auto input = make<c::Filter>(c::Literal::true_literal(), child);
+    auto conf = s::internal::SQLConf::get();
+    conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.PruneFilters");
+    check(optimizer->execute(input) == input, "central exclusion disables cleanup pruning");
+    conf->unset_conf("spark.sql.optimizer.excludedRules");
+    check(optimizer->execute(input) == child, "clearing exclusion restores cleanup pruning");
+}
+void cleanup_constraints(bool enabled, int threshold) {
+    c::PruneFiltersOptions options;
+    options.constraints.constraint_propagation_enabled = enabled;
+    options.conjunction.multi_commutative_op_threshold = threshold;
+    auto optimizer = cleanup_optimizer(options);
+    auto a = make<c::AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+    auto b = make<c::AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
+    auto d = make<c::AttributeReference>("d", duckdb::LogicalType::BOOLEAN);
+    auto leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{a, b, d});
+    auto child = make<c::Filter>(a, leaf);
+    auto input = make<c::Filter>(make<c::And>(a, make<c::And>(b, d)), child);
+    auto result = optimizer->execute(input);
+    if (!enabled) {
+        check(result == input, "disabled constraint propagation preserves redundant filter");
+        return;
+    }
+    auto filter = cast<c::Filter>(result);
+    auto remaining = filter ? cast<c::And>(filter->condition()) : e::PlanningBorrow<const c::And>{};
+    check(remaining && filter->child() == child && remaining->left() == b && remaining->right() == d,
+        "partial pruning removes only the predicate guaranteed by the child");
+    check(bool(cast<c::MultiCommutativeOp>(remaining->canonicalized())) == (threshold == 2),
+        "rebuilt remainder uses the supplied conjunction threshold");
+    check(optimizer->execute(make<c::Filter>(a, child)) == child, "all implied predicates remove the outer Filter");
+    auto untouched = make<c::Filter>(b, child);
+    check(optimizer->execute(untouched) == untouched, "unproven predicate stays intact");
+}
+void cleanup_callback_across_collection() {
+    e::PlanningHeapHost host;
+    auto rule = host.export_root([&](e::PlanningOwnerAccess &access) {
+        c::PruneFiltersOptions options;
+        auto marker = make<c::Literal>(duckdb::Value("retained constraint binder failure"));
+        options.constraints.null_safe_equality = c::ConstraintOptions::EqualityFactory::make(access,
+            std::tuple<c::Expression::Ptr>{marker},
+            [](e::PlanningOwnerAccess &access, const std::tuple<c::Expression::Ptr> &stored,
+                const c::Expression::Ptr &, const c::Expression::Ptr &) -> e::PlanningBorrow<const c::EqualNullSafe> {
+                auto retained = access.cast<const c::Literal>(std::get<0>(stored));
+                throw std::runtime_error(retained->value().GetValue<std::string>());
+            });
+        auto optimizer = cleanup_optimizer(options);
+        return optimizer->batches().at(0).rules.at(2);
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto literal = make<c::Alias>(make<c::Literal>(duckdb::Value::BOOLEAN(true)), "constant");
+        auto child = make<c::Aggregate>(c::Expression::Children{}, c::Aggregate::AggregateList{literal}, make<c::OneRowRelation>());
+        auto nondeterministic = make<c::IsNull>(c::Rand::from_seed(10));
+        auto input = make<c::Filter>(nondeterministic, child);
+        check(access.borrow(rule)->apply(input) == input,
+            "nondeterministic predicate short-circuits child constraint inference and its failing binder");
+        bool rejected = false;
+        try { (void)access.borrow(rule)->apply(make<c::Filter>(make<c::IsNull>(literal->to_attribute()), child)); }
+        catch (const std::runtime_error &error) { rejected = std::string(error.what()) == "retained constraint binder failure"; }
+        check(rejected, "deterministic predicate invokes retained binder after GC and preserves its failure");
+    });
+    rule.reset();
+    host.collect();
+    host.close();
+}
 void publication() {
     e::PlanningHeapHost host;
     auto methods = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<s::ExperimentalMethods>::make(access); });
@@ -307,6 +405,31 @@ static int run_contract() {
     catch (const std::exception &error) { ADD_FAILURE() << error.what() << '\n'; return 1; }
     return 0;
     return 0;
+}
+
+TEST(SparkOptimizer, CleanupStreamingProtected) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] { s::internal::SQLConf::with_existing_conf(s::internal::SQLConf::create_native_safe(), [] { cleanup_literals(false); }); });
+}
+TEST(SparkOptimizer, CleanupStreamingAllowed) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] { s::internal::SQLConf::with_existing_conf(s::internal::SQLConf::create_native_safe(), [] { cleanup_literals(true); }); });
+}
+TEST(SparkOptimizer, CleanupConstraintsDisabled) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] { s::internal::SQLConf::with_existing_conf(s::internal::SQLConf::create_native_safe(), [] { cleanup_constraints(false, 2); }); });
+}
+TEST(SparkOptimizer, CleanupConstraintsThreshold2) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] { s::internal::SQLConf::with_existing_conf(s::internal::SQLConf::create_native_safe(), [] { cleanup_constraints(true, 2); }); });
+}
+TEST(SparkOptimizer, CleanupConstraintsThreshold99) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] { s::internal::SQLConf::with_existing_conf(s::internal::SQLConf::create_native_safe(), [] { cleanup_constraints(true, 99); }); });
+}
+TEST(SparkOptimizer, CleanupCallbackAcrossCollection) {
+    lemo::test::initialize_planner_conf();
+    s::internal::SQLConf::with_existing_conf(s::internal::SQLConf::create_native_safe(), cleanup_callback_across_collection);
 }
 
 class SparkPredicateOptions : public testing::TestWithParam<std::pair<int, size_t>> {};
