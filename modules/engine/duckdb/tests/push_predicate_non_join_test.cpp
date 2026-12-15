@@ -140,11 +140,10 @@ void generic_unary(Fixture &f) {
     auto expand=planning_node<c::Expand>(c::Expand::Projections{{f.a,f.b},{f.a,planning_node<c::Literal>(d::Value::INTEGER(1))}},Attrs{f.a,generated},f.leaf);
     auto order=planning_node<c::SortOrder>(f.a,c::SortDirection::ascending(),c::NullOrdering::nulls_first());
     auto callable=lemo::bind_native_callable(f.connection,"main","setseed",c::AnnotatedType(d::LogicalType::DOUBLE));
-    auto append=planning_node<c::AppendColumns>(callable,d::LogicalType::DOUBLE,f.leaf->schema(),f.a,c::AppendColumns::Serializer{},f.leaf);
     check(!append->deterministic(),"opaque native callable makes node nondeterministic but is not an ordinary expression");
     auto generator=planning_node<c::Generate>(planning_node<GeneratorMetadata>(f.b),std::vector<int32_t>{},false,std::nullopt,Attrs{generated},f.leaf);
     auto pivot=planning_node<c::Pivot>(c::Pivot::NamedList{f.a},f.b,c::Expression::Children{planning_node<c::Literal>(d::Value::INTEGER(1))},c::Expression::Children{f.b},f.leaf);
-    std::vector<Plan> nodes{append,generator,pivot,
+    std::vector<Plan> nodes{generator,pivot,
         planning_node<c::Distinct>(f.leaf),
         planning_node<c::Repartition>(3,true,f.leaf),
         planning_node<c::RepartitionByExpression>(c::Expression::Children{f.a},f.leaf,3),

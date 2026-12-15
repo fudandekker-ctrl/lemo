@@ -16,7 +16,6 @@
  * limitations under the License.
  */
 // Spark 4.0.1, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "lemo/execution/external_rdd_scan_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/execution/datasources/v2/partition_execs.hpp"

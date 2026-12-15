@@ -44,7 +44,7 @@ bool PushPredicateThroughNonJoin::can_push_through_condition(const LogicalPlan &
     });
 }
 bool PushPredicateThroughNonJoin::can_push_through(const UnaryNode &plan) {
-    return dynamic_cast<const AppendColumns *>(&plan) || dynamic_cast<const Distinct *>(&plan) ||
+    return dynamic_cast<const Distinct *>(&plan) ||
         dynamic_cast<const Generate *>(&plan) || dynamic_cast<const Pivot *>(&plan) ||
         dynamic_cast<const RepartitionByExpression *>(&plan) || dynamic_cast<const Repartition *>(&plan) ||
         dynamic_cast<const RebalancePartitions *>(&plan) ||

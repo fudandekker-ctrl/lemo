@@ -2,7 +2,6 @@
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
-#include "lemo/execution/external_rdd_scan_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
@@ -303,8 +302,6 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         return {c::NodeFactory<RDDScanExec>::make(access, existing->output(), existing->rdd(), "ExistingRDD",
             existing->output_partitioning(), existing->output_ordering(), existing->get_stream())};
     }
-    if (auto external = access.cast<const ExternalRDD>(plan))
-        return {c::NodeFactory<ExternalRDDScanExec>::make(access, external->output_obj_attr(), external->rdd())};
     if (auto sequence = access.cast<const c::AttachDistributedSequence>(plan)) {
         return {c::NodeFactory<python::AttachDistributedSequenceExec>::make(access,
             sequence->sequence_attr(), plan_later(sequence->child()))};

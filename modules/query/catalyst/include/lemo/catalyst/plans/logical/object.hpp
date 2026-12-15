@@ -115,48 +115,7 @@ protected:
 private:
     PlanningFields<StoredSerializer> fields_;
 };
-class AppendColumns final : public UnaryNode {
-public:
-    using Serializer = std::vector<Named>;
-private:
-    using StoredSerializer = std::vector<cppgc::Member<const NamedExpression>>;
-    struct GCArgs {
-        PreparedOrigin origin;
-        UnaryLike<LogicalPlan>::PreparedChildren children;
-        std::tuple<cppgc::Member<const NativeFunctionDefinition>, cppgc::Member<const ObjectClassDescription>, QualifiedNative<PlanSchema>,
-            cppgc::Member<const Expression>, StoredSerializer> fields;
-    };
-    friend struct NodeFactory<AppendColumns>;
-    static GCArgs prepare(PlanningOwnerAccess &, ObjectFunctionPtr, ObjectArgumentClassPtr, PlanSchema, Expression::Ptr, Serializer, Ptr);
-    static GCArgs prepare(PlanningOwnerAccess &, NativeCallablePtr, duckdb::LogicalType, PlanSchema, Expression::Ptr, Serializer, Ptr);
-public:
-    AppendColumns(PlanningOwnerAccess &, GCArgs &&) noexcept;
-    static PlanningBorrow<const AppendColumns> from_encoders(PlanningOwnerAccess &, ObjectFunctionPtr, PlanningBorrow<const ObjectEncoderPlan> input_encoder,
-        PlanningBorrow<const ObjectEncoderPlan> output_encoder, Ptr, Attributes input_attributes = {});
-    ObjectFunctionPtr func() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
-    ObjectArgumentClassPtr argument_class() const { return CurrentAccess::get().local(fields_.get<1>()); }
-    const PlanSchema &argument_schema() const { return fields_.get<2>().get(); }
-    Expression::Ptr deserializer() const { auto access = CurrentAccess::get(); return access.local(fields_.get<3>()); }
-    Serializer serializer() const { auto access = CurrentAccess::get(); return FieldRead<StoredSerializer>::read(access, fields_.get<4>()); }
-    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
-    Attributes new_columns() const;
-    Attributes output() const override;
-    bool deterministic() const override;
-    std::string node_name() const override { return "AppendColumns"; }
-    std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override;
-    JsonFields json_fields() const override;
-protected:
-    Expressions expression_arguments() const override;
-    Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &) const override;
-    size_t parameter_hash() const override;
-    std::vector<TreePattern> node_patterns() const override { return {TreePattern::APPEND_COLUMNS}; }
-private:
-    PlanningFields<cppgc::Member<const NativeFunctionDefinition>, cppgc::Member<const ObjectClassDescription>, QualifiedNative<PlanSchema>,
-        cppgc::Member<const Expression>, StoredSerializer> fields_;
-};
+
 class TypedFilter final : public UnaryNode {
     using Fields = PlanningFields<cppgc::Member<const NativeFunctionDefinition>, cppgc::Member<const ObjectClassDescription>,
         QualifiedNative<PlanSchema>, cppgc::Member<const Expression>>;
@@ -192,35 +151,4 @@ private:
     const Fields fields_;
 };
 
-class AppendColumnsWithObject final : public ObjectConsumer {
-public:
-    using Serializer = SerializeFromObject::Serializer;
-private:
-    using StoredSerializer = std::vector<cppgc::Member<const NamedExpression>>;
-    using Fields = PlanningFields<cppgc::Member<const NativeFunctionDefinition>, StoredSerializer, StoredSerializer>;
-    struct GCArgs { PreparedOrigin origin; ObjectConsumer::PreparedChildren children; Fields fields; };
-    friend struct NodeFactory<AppendColumnsWithObject>;
-    static GCArgs prepare(PlanningOwnerAccess &, ObjectFunctionPtr, Serializer, Serializer, Ptr);
-public:
-    AppendColumnsWithObject(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : ObjectConsumer(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    ObjectFunctionPtr func() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
-    Serializer child_serializer() const { auto access = CurrentAccess::get(); return FieldRead<StoredSerializer>::read(access, fields_.get<1>()); }
-    Serializer new_columns_serializer() const { auto access = CurrentAccess::get(); return FieldRead<StoredSerializer>::read(access, fields_.get<2>()); }
-    Attributes output() const override;
-    bool deterministic() const override;
-    std::string node_name() const override { return "AppendColumnsWithObject"; }
-    std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override;
-    JsonFields json_fields() const override;
-    void Trace(cppgc::Visitor *v) const override { ObjectConsumer::Trace(v); fields_.Trace(v); }
-protected:
-    Expressions expression_arguments() const override;
-    Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &) const override;
-    size_t parameter_hash() const override;
-private:
-    const Fields fields_;
-};
 } // namespace lemo::catalyst

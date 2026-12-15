@@ -73,8 +73,8 @@ V2 connector 聚合描述、对象比较及 SupportsPushDownAggregates 归 `lemo
 
 WriteToDataSourceV2 的纯 LP 描述同样归既有 `lemo_spark_execution`，仅组合 plans 与现有 BatchWrite/CustomMetric，未增模块依赖或写入阶段。
 
-MapPartitions/MapElements/MapGroups/CoGroup、四个 R 对象描述、UnresolvedDeserializer 及其函数/Class/Encoder AST 元描述归 Catalyst；仅复用既有对象计划组合，无对象 runtime、行编解码、新 PP 或跨模块依赖。R 非 Arrow 的 outputSchema 覆写通过 QueryPlan 内部 virtual compute_schema 保留；SparkR Arrow 描述选择键仍归原 lemo_sql_configuration 注册与验证。
-ResolvedProcedure/Call 的 provider metadata 归 Catalyst plans；ExternalRDD/LogicalRDD、SaveIntoDataSourceCommand 与 Hive 三个写入/SaveAsHiveFile 描述归 lemo_spark_execution，复用实际 QueryExecutionSession、V1WriteCommand 与元描述 provider，不新增 RDD/Session/暂存目录/提交状态权威或模块边。
+TypedFilter、UnresolvedDeserializer 和 serde 所需 Class/Encoder AST 描述仍归 Catalyst；对象 Map/Group/Append 及 R 描述已移除，不增加对象 runtime、行编解码或新模块依赖。
+ResolvedProcedure/Call 的 provider metadata 归 Catalyst plans；LogicalRDD、SaveIntoDataSourceCommand 与 Hive 三个写入/SaveAsHiveFile 描述归 lemo_spark_execution，复用实际 QueryExecutionSession、FileWriteCommand 与元描述 provider，不新增 RDD/Session/暂存目录/提交状态权威或模块边。
 
 LocalRelation 的显式 SQL 诊断助手 `catalyst_local_relation_sql.hpp`/原 `catalyst_local_relation.cpp` 归既有 `lemo_catalyst_duckdb`，只消费已认证原生集合与 DuckDB literal 格式化；纯 plans 不增加引擎依赖或新传输协议。
 

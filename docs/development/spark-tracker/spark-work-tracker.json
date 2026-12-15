@@ -7692,10 +7692,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应BasicOperators LP→PP选择已接。V1/Hive reader、通用对象RDD和Generator的实际原生执行仍未安装；outer/terminate/分区初始化不能由ReplicateRows专项替代。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "status": "范围外",
+        "next": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+        "acceptance": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+        "note": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -7707,21 +7707,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala:64",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp",
-          "modules/query/execution/include/lemo/execution/external_rdd_scan_exec.hpp",
-          "modules/query/execution/src/batch_pp_definitions.cpp",
-          "modules/query/execution/src/spark_strategies.cpp"
-        ],
-        "completed_scope": "本具体PP源码定义及必要依赖；对应LP→PP选择。",
-        "goal": "核对 ExternalRDDScanExec 在当前批处理产品范围内的必要职责及唯一承接者，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+        "goal": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "V1/Hive reader、通用对象RDD和Generator的实际原生执行仍未安装；outer/terminate/分区初始化不能由ReplicateRows专项替代。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
         ],
@@ -7773,7 +7763,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -7783,10 +7773,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "定义已翻译，原生执行未闭合",
-          "at": "2026-12-03",
-          "basis": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应BasicOperators LP→PP选择已接。V1/Hive reader、通用对象RDD和Generator的实际原生执行仍未安装；outer/terminate/分区初始化不能由ReplicateRows专项替代。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
-          "scope": "仅源码定义、必要元描述及已明确的LP选择；不是完整执行或验收。"
+          "classification": "范围外",
+          "basis": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -33138,10 +33126,10 @@
           "source_blob": "1ac7aa00d98c6eb936e71ae098b5fa087c842623",
           "group": "关系/执行节点",
           "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+          "execution": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+          "verification": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+          "remaining": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
           "issue": "OPERATOR-ExternalRDDScanExec",
           "parents": [
             "LeafExecNode",
@@ -33149,13 +33137,11 @@
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
           "basic_implementation": {
-            "classification": "确认当前主链缺少承接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。"
           },
           "followup_kind": "确认当前主链缺少承接"
         },

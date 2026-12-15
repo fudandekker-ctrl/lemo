@@ -28,8 +28,7 @@
 #include "lemo/execution/existing_rdd_descriptions.hpp"
 #include "lemo/execution/datasources/save_into_data_source_command.hpp"
 #include "lemo/execution/hive/hive_write_descriptions.hpp"
-#include "lemo/catalyst/plans/logical/object_group_descriptions.hpp"
-#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/catalyst/plans/logical/as_of_join.hpp"
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
@@ -1578,8 +1577,6 @@ void basic_boundary_description_contracts() {
             "basic description clones preserve identity/hash/tags including the source zero-argument copy case");
     }
 }
-
-
 
 void python_evaluation_description_contracts() {
     const auto a = make<c::AttributeReference>("input", d::LogicalType::INTEGER, false);
@@ -3976,8 +3973,6 @@ void write_v2_description_contracts() {
         "LP descriptions never create writers, invoke metrics, access provider columns or commit/abort");
 }
 
-
-
 void inline_tvf_transpose_diagnostic_contracts() {
     std::vector<std::string> names;
     Attrs output;
@@ -4020,9 +4015,6 @@ void inline_tvf_transpose_diagnostic_contracts() {
     check(empty_rows->as_code() != one_empty_row->as_code() && empty_rows->to_json() != one_empty_row->to_json(), "empty row collection and one empty expression row remain distinct");
 }
 
-
-
-
 template<class Role> class DescriptionObjectFunction final : public Role {
     struct GCArgs {};
     friend struct c::NodeFactory<DescriptionObjectFunction>;
@@ -4055,121 +4047,6 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { ObjectEncoderPlan::Trace(visitor); fields_.Trace(visitor); }
 private: Fields fields_;
 };
-void object_mapping_description_contracts() {
-    auto access = c::CurrentAccess::get();
-    const auto a = make<c::AttributeReference>("object_input", d::LogicalType::INTEGER, true);
-    const auto b = make<c::AttributeReference>("other", d::LogicalType::INTEGER, false);
-    const auto child = make<TestLeaf>(1010, Attrs{a}, Attrs{}, c::Statistics(8, 1));
-    const auto wide = make<TestLeaf>(1011, Attrs{a, b}, Attrs{}, c::Statistics(8, 1));
-    const auto iterator = make<DescriptionObjectFunction<c::IteratorMappingFunctionDescription>>();
-    const auto element = make<DescriptionObjectFunction<c::ElementMappingFunctionDescription>>();
-    const auto primitive = make<DescriptionObjectClass>(true), boxed = make<DescriptionObjectClass>(false);
-    c::PlanSchema schema; schema.fields.push_back({"input", d::LogicalType::INTEGER, true, c::MetadataBuilder().put("note", std::string("retained")).build()});
-    const auto in = make<DescriptionEncoderPlan>(a, std::vector<c::NamedExpressionPtr>{a}, primitive, schema);
-    const auto out = make<DescriptionEncoderPlan>(b, std::vector<c::NamedExpressionPtr>{b}, boxed, schema);
-    const auto generated = c::object_plan_description::generate_object_attribute(access, out);
-    const auto generated_again = c::object_plan_description::generate_object_attribute(access, out);
-    check(generated->name() == "obj" && generated->nullable() && generated->data_type() == b->data_type() && generated->expr_id() != generated_again->expr_id() &&
-        !c::object_plan_description::generate_object_attribute(access, in)->nullable(), "CatalystSerde creates fresh object IDs and uses primitive class metadata for nullability");
-    const auto partitions = make<c::MapPartitions>(iterator, generated, child);
-    const auto elements = make<c::MapElements>(element, boxed, schema, generated, child);
-    for (const Ptr &plan : {Ptr(partitions), Ptr(elements)}) {
-        check(plan->output() == Attrs{generated} && plan->produced_attributes() == c::AttributeSet(generated) && plan->references() == c::AttributeSet(a) &&
-            plan->expressions().to_vector() == Exprs{generated}, "object consumer references all input columns and producer contributes exactly its declared object output");
-        const c::TreeNodeTag<std::string> tag{"object-map-tag"}; plan->set_tag_value(tag, std::string("kept"));
-        const auto clone = plan->clone();
-        check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code() && clone->get_tag_value(tag) == "kept", "object mapping clone preserves fields, reference identity and tags");
-        bool rejected = false; try { plan->with_new_children({wide}); } catch (const std::invalid_argument &) { rejected = true; }
-        check(rejected, "source ObjectConsumer requires exactly one child output");
-        const auto rewritten = plan->map_expressions([&](const Expr &expr) { return expr == generated ? Expr(b) : expr; });
-        check(rewritten->output() == Attrs{b}, "object output expression rewrite retains typed attribute contract");
-        check(plan->to_json().find("outputObjAttr") != std::string::npos && plan->as_code().find(child->as_code()) != std::string::npos, "mapping diagnostics include output and child");
-    }
-    check(!partitions->fast_equals(*make<c::MapPartitions>(make<DescriptionObjectFunction<c::IteratorMappingFunctionDescription>>(), generated, child)), "iterator function equality is reference identity");
-    check(!elements->fast_equals(*make<c::MapElements>(element, primitive, schema, generated, child)), "argument class equality is reference identity");
-    check(elements->argument_schema().fields == schema.fields && elements->to_json().find("retained") != std::string::npos, "MapElements keeps full schema annotations in Product diagnostics");
-    for (const Ptr &serialized : {c::MapPartitions::apply(access, iterator, wide, in, out), c::MapElements::apply(access, element, wide, in, out)}) {
-        const auto serializer = cast<const c::SerializeFromObject>(serialized);
-        const auto mapping = cast<const c::UnaryNode>(serializer->child());
-        const auto deserializer = cast<const c::DeserializeToObject>(mapping->child());
-        const auto unresolved = cast<const c::UnresolvedDeserializer>(deserializer->deserializer());
-        check(serializer->serializer() == std::vector<c::NamedExpressionPtr>{b} && deserializer->child() == wide && unresolved && unresolved->child() == a &&
-            unresolved->input_attributes().empty() && !serialized->resolved(), "source companion composes DeserializeToObject, mapping and SerializeFromObject without evaluation");
-    }
-    auto non_finite_schema = schema;
-    non_finite_schema.fields[0].metadata = c::MetadataBuilder().put("infinity", std::numeric_limits<double>::infinity()).build();
-    const auto non_finite = make<c::MapElements>(element, boxed, non_finite_schema, generated, child);
-    const auto non_finite_clone = non_finite->clone();
-    check(non_finite_clone->fast_equals(*non_finite) && non_finite_clone->hash_code() == non_finite->hash_code(), "schema equality/hash/clone do not evaluate the restricted diagnostic formatter");
-    const auto unresolved = make<c::UnresolvedDeserializer>(a, Attrs{a, b});
-    check(!unresolved->resolved() && !unresolved->foldable() && unresolved->children().to_vector() == Exprs{a} && unresolved->references() == c::AttributeSet(a) &&
-        unresolved->tree_pattern_bits().contains_pattern(c::TreePattern::UNRESOLVED_DESERIALIZER), "UnresolvedDeserializer hides input binding attributes from ordinary expression traversal");
-    const auto cloned = cast<const c::UnresolvedDeserializer>(unresolved->clone());
-    check(cloned->input_attributes()[0] != a && cloned->input_attributes()[0]->fast_equals(*a) && cloned->input_attributes()[1] == b, "source Product clone clones hidden attributes only when structurally contained in children");
-    bool type_rejected = false, nullable_rejected = false, attrs_rejected = false;
-    try { unresolved->data_type(); } catch (const std::logic_error &) { type_rejected = true; }
-    try { unresolved->nullable(); } catch (const std::logic_error &) { nullable_rejected = true; }
-    try { make<c::UnresolvedDeserializer>(a, Attrs{make<c::UnresolvedAttribute>(std::vector<std::string>{"unresolved"})}); } catch (const std::invalid_argument &) { attrs_rejected = true; }
-    check(type_rejected && nullable_rejected && attrs_rejected, "unresolved deserializer rejects type/nullability access and unresolved binding attributes");
-}
-
-void object_group_description_contracts() {
-    auto access = c::CurrentAccess::get();
-    Attrs left_fields, right_fields;
-    for (int i = 0; i < 27; ++i) {
-        left_fields.push_back(make<c::AttributeReference>("group_field_" + std::to_string(i), d::LogicalType::INTEGER, true));
-        right_fields.push_back(make<c::AttributeReference>("group_field_" + std::to_string(i), d::LogicalType::INTEGER, true));
-    }
-    const auto left = make<TestLeaf>(1021, left_fields, Attrs{}, c::Statistics(8, 1));
-    const auto right = make<TestLeaf>(1022, right_fields, Attrs{}, c::Statistics(8, 1));
-    const auto output = make<c::AttributeReference>("group_obj", d::LogicalType::INTEGER, true);
-    const auto group_function = make<DescriptionObjectFunction<c::GroupMappingFunctionDescription>>();
-    const auto co_function = make<DescriptionObjectFunction<c::CoGroupMappingFunctionDescription>>();
-    const auto left_order = make<c::SortOrder>(left_fields.back(), c::SortDirection::ascending(), c::NullOrdering::nulls_first());
-    const auto right_order = make<c::SortOrder>(right_fields.back(), c::SortDirection::descending(), c::NullOrdering::nulls_last());
-    const auto group = make<c::MapGroups>(group_function, left_fields[0], left_fields[1], left_fields, Attrs{left_fields[1]}, c::SortOrder::Ordering{left_order}, output, left);
-    const auto cogroup = make<c::CoGroup>(co_function, left_fields[0], left_fields[1], right_fields[1], left_fields, right_fields, Attrs{left_fields[1]}, Attrs{right_fields[1]},
-        c::SortOrder::Ordering{left_order}, c::SortOrder::Ordering{right_order}, output, left, right);
-    check(group->expressions().size() == 32 && group->expressions()[0] == left_fields[0] && group->expressions()[1] == left_fields[1] && group->expressions()[29] == left_fields[1] && group->expressions()[30] == left_order && group->expressions()[31] == output,
-        "MapGroups eight fields preserve complete source expression traversal order");
-    check(cogroup->expressions().size() == 62 && cogroup->expressions()[0] == left_fields[0] && cogroup->expressions()[1] == left_fields[1] && cogroup->expressions()[2] == right_fields[1] && cogroup->expressions()[59] == left_order && cogroup->expressions()[60] == right_order && cogroup->expressions()[61] == output,
-        "CoGroup thirteen fields preserve left/right grouping/data/order boundaries");
-    for (const Ptr &plan : {Ptr(group), Ptr(cogroup)}) {
-        check(plan->output() == Attrs{output} && plan->produced_attributes() == c::AttributeSet(output), "group object producer output and produced attributes");
-        const c::TreeNodeTag<std::string> tag{"object-group-tag"}; plan->set_tag_value(tag, std::string("kept"));
-        const auto clone = plan->clone();
-        check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code() && clone->get_tag_value(tag) == "kept", "group clone retains opaque function identity and all Product fields/tags");
-        check(plan->as_code().find("group_field_26") != std::string::npos && plan->to_json().find("group_field_26") != std::string::npos, "group diagnostics do not truncate attributes");
-        const auto replacement = make<c::AttributeReference>("new_group_obj", d::LogicalType::INTEGER, true);
-        const auto rewritten = plan->map_expressions([&](const Expr &expression) { return expression == output ? Expr(replacement) : expression; });
-        auto expected_expressions = plan->expressions().to_vector();
-        expected_expressions.back() = replacement;
-        check(rewritten->output() == Attrs{replacement} && rewritten->expressions().to_vector() == expected_expressions,
-            "group expression rewrite preserves every grouping/data/order slot and replaces only output");
-    }
-    const auto swapped_group = make<c::MapGroups>(group_function, left_fields[0], left_fields[1], Attrs{left_fields[0]}, left_fields, c::SortOrder::Ordering{left_order}, output, left);
-    check(!group->fast_equals(*swapped_group), "same flattened expression kinds do not collapse distinct grouping/data sequence boundaries");
-    const auto replaced_right = cast<const c::CoGroup>(cogroup->with_new_children({left, left}));
-    check(replaced_right->right() == left && replaced_right->right_order() == c::SortOrder::Ordering{right_order}, "binary child replacement preserves distinct order descriptors");
-    check(cogroup->references().contains(*left_fields.back()) && cogroup->references().contains(*right_fields.back()), "CoGroup references both actual attribute domains");
-    const auto cls = make<DescriptionObjectClass>(false);
-    const auto key_encoder = make<DescriptionEncoderPlan>(left_fields[0], std::vector<c::NamedExpressionPtr>{left_fields[0]}, cls, c::PlanSchema{});
-    const auto left_encoder = make<DescriptionEncoderPlan>(left_fields[1], std::vector<c::NamedExpressionPtr>{left_fields[1]}, cls, c::PlanSchema{});
-    const auto right_encoder = make<DescriptionEncoderPlan>(right_fields[1], std::vector<c::NamedExpressionPtr>{right_fields[1]}, cls, c::PlanSchema{});
-    const auto out_encoder = make<DescriptionEncoderPlan>(output, std::vector<c::NamedExpressionPtr>{output}, cls, c::PlanSchema{});
-    const auto serialized = cast<const c::SerializeFromObject>(c::CoGroup::apply(access, co_function, left_fields, right_fields, Attrs{left_fields[1]}, Attrs{right_fields[1]},
-        c::SortOrder::Ordering{left_order}, c::SortOrder::Ordering{right_order}, left, right, key_encoder, left_encoder, right_encoder, out_encoder));
-    const auto unresolved = cast<const c::CoGroup>(serialized->child());
-    check(unresolved && !serialized->resolved() && cast<const c::UnresolvedDeserializer>(unresolved->key_deserializer())->input_attributes() == left_fields &&
-        cast<const c::UnresolvedDeserializer>(unresolved->right_deserializer())->input_attributes() == Attrs{right_fields[1]} && serialized->output() == Attrs{output}, "source CoGroup factory wraps each deserializer with its own binding attributes");
-    auto mismatched = right_fields; mismatched[0] = make<c::AttributeReference>("different_group_name", d::LogicalType::INTEGER, true);
-    bool rejected = false;
-    try { c::CoGroup::apply(access, co_function, left_fields, mismatched, Attrs{}, Attrs{}, {}, {}, left, right, key_encoder, left_encoder, right_encoder, out_encoder); }
-    catch (const std::invalid_argument &) { rejected = true; }
-    check(rejected, "CoGroup source schema equality includes field names rather than only types/count or expression IDs");
-}
-
-
 
 class DescriptionProcedureCatalog final : public c::ProcedureCatalogDescription {
     struct GCArgs { std::tuple<std::string> fields; }; friend struct c::NodeFactory<DescriptionProcedureCatalog>;
@@ -4311,9 +4188,7 @@ void existing_rdd_description_contracts() {
     const auto a = make<c::AttributeReference>("rdd_key", d::LogicalType::INTEGER, true);
     const auto b = make<c::AttributeReference>("rdd_data", d::LogicalType::INTEGER, false);
     const auto outside = make<c::AttributeReference>("outside", d::LogicalType::INTEGER, true);
-    const auto object = make<c::AttributeReference>("rdd_object", d::LogicalType::INTEGER, true);
     const auto rdd = make<DescriptionObjectFunction<e::InternalRowRDDDescription>>();
-    const auto external = make<DescriptionObjectFunction<e::ExternalObjectRDDDescription>>();
     const auto session = make<DescriptionRDDSession>(123), different_session = make<DescriptionRDDSession>(999);
     const auto partitioning = make<c::HashPartitioning>(Exprs{a}, 4);
     const auto order = make<c::SortOrder>(a, c::SortDirection::ascending());
@@ -4348,14 +4223,7 @@ void existing_rdd_description_contracts() {
         std::optional<c::Statistics>{}, std::optional<c::ExpressionSet>{});
     check(other_context->fast_equals(*logical) && other_context->hash_code() == logical->hash_code() && other_context->as_code() == logical->as_code() &&
         other_context->compute_stats(c::StatisticsOptions{}).size_in_bytes == 999, "source secondary copy args are retained but excluded from Product equality/hash/code");
-    const auto object_scan = make<e::ExternalRDD>(object, external, session);
-    const auto object_fresh = cast<const e::ExternalRDD>(object_scan->new_instance());
-    check(object_scan->output() == Attrs{object} && object_scan->produced_attributes() == c::AttributeSet(object) && object_fresh->output_obj_attr()->expr_id() != object->expr_id() &&
-        object_fresh->rdd() == external && object_scan->compute_stats(c::StatisticsOptions{}).size_in_bytes == 123, "ExternalRDD object producer/newInstance/default-size contract");
-    const auto cls = make<DescriptionObjectClass>(false);
-    const auto encoder = make<DescriptionEncoderPlan>(object, std::vector<c::NamedExpressionPtr>{a}, cls, c::PlanSchema{});
-    const auto serialized = cast<const c::SerializeFromObject>(e::ExternalRDD::apply(access, external, session, encoder));
-    check(serialized && cast<const e::ExternalRDD>(serialized->child()) && serialized->output() == Attrs{a}, "ExternalRDD source companion composes object attribute and serializer AST only");
+
     const auto destination = make<c::AttributeReference>("rdd_key", d::LogicalType::INTEGER, false, c::MetadataBuilder().put("changed", std::string("yes")).build());
     const auto assoc = e::LogicalRDD::build_output_assoc_for_rewrite({a}, {destination});
     check(assoc && assoc->size() == 1 && !e::LogicalRDD::build_output_assoc_for_rewrite({a}, {b}) && !e::LogicalRDD::build_output_assoc_for_rewrite({a, a}, {destination, destination}), "output association compares name/type but ignores top-level nullability/metadata/ExprId, and rejects collapsed duplicate structural source keys");
@@ -4371,7 +4239,7 @@ void existing_rdd_description_contracts() {
         from_dataset->origin_constraints()->iterator()[0]->references().contains(*destination), "LogicalRDD fromDataset uses actual supplied plan trio and first partitioning leaf, rewriting inherited statistics and constraints");
     const auto missing = e::LogicalRDD::rewrite_stats_and_constraints(make<TestLeaf>(1042, Attrs{b}, Attrs{}, c::Statistics(8, 1)), optimized);
     check(!missing.first && !missing.second, "source incompatible origin output gives no inherited stats or constraints");
-    for (const Ptr &plan : {Ptr(logical), Ptr(object_scan)}) {
+    for (const Ptr &plan : {Ptr(logical)}) {
         const c::TreeNodeTag<std::string> tag{"rdd-description-tag"}; plan->set_tag_value(tag, std::string("kept")); const auto clone = plan->clone();
         check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code() && clone->get_tag_value(tag) == "kept", "RDD LP clone retains source/session identities and tags without allocating runtime RDD state");
     }
@@ -5227,35 +5095,11 @@ public:
 private:
     mutable Fields fields_;
 };
-class DescriptionAppendOutputEncoder final : public c::ObjectEncoderPlan {
-    using Stored = std::vector<cppgc::Member<const c::NamedExpression>>;
-    using Fields = c::PlanningFields<cppgc::Member<const DescriptionTypedFilterEncoder>, Stored, bool, int>;
-    struct GCArgs { Fields fields; }; friend struct c::NodeFactory<DescriptionAppendOutputEncoder>;
-    static GCArgs prepare(c::PlanningOwnerAccess &access, c::PlanningBorrow<const DescriptionTypedFilterEncoder> input,
-                          std::vector<c::NamedExpressionPtr> expressions, bool fail = false) {
-        Stored stored; for (const auto &expression : expressions) stored.push_back(access.member(expression));
-        return {Fields(std::make_tuple(access.member(input), std::move(stored), fail, 0))};
-    }
-public:
-    DescriptionAppendOutputEncoder(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : ObjectEncoderPlan(access), fields_(std::move(args.fields)) {}
-    std::vector<c::NamedExpressionPtr> named_expressions() const override {
-        ++fields_.get<3>(); auto access = c::CurrentAccess::get();
-        if (access.local(fields_.get<0>())->calls() != std::vector<std::string>{"class", "schema", "deserializer"})
-            throw std::runtime_error("output serializer observed before input metadata");
-        if (fields_.get<2>()) throw std::runtime_error("append output serializer unavailable");
-        return c::FieldRead<Stored>::read(access, fields_.get<1>());
-    }
-    Expr deserializer() const override { throw std::runtime_error("AppendColumns must not request output deserializer"); }
-    c::ObjectArgumentClassPtr runtime_class() const override { throw std::runtime_error("AppendColumns must not request output class"); }
-    const c::PlanSchema &schema() const override { throw std::runtime_error("AppendColumns must not request output schema"); }
-    int reads() const { return fields_.get<3>(); }
-    void Trace(cppgc::Visitor *v) const override { ObjectEncoderPlan::Trace(v); fields_.Trace(v); }
-private: mutable Fields fields_;
-};
+
 void object_tail_description_contracts() {
     auto access = c::CurrentAccess::get();
     const auto function = make<DescriptionOpaqueObjectFunction>();
-    const auto cls = make<DescriptionObjectClass>(false), other_cls = make<DescriptionObjectClass>(false);
+    const auto cls = make<DescriptionObjectClass>(false);
     const auto input = make<c::AttributeReference>("object_input", d::LogicalType::INTEGER, false);
     const auto object = make<c::AttributeReference>("object_output", d::LogicalType::INTEGER, true);
     const auto child = make<c::LocalRelation>(Attrs{input});
@@ -5265,31 +5109,15 @@ void object_tail_description_contracts() {
         serializer.push_back(make<c::Alias>(input, "object_serialized_" + std::to_string(i)));
     }
     const auto input_encoder = make<DescriptionEncoderPlan>(input, std::vector<c::NamedExpressionPtr>{input}, cls, schema);
-    const auto output_encoder = make<DescriptionEncoderPlan>(input, serializer, cls, schema);
     const auto typed = c::TypedFilter::from_encoder(access, function, input_encoder, child);
     const auto unbound = cast<const c::UnresolvedDeserializer>(typed->deserializer());
     check(typed->func() == function && typed->argument_class() == cls && unbound && unbound->input_attributes().empty() && !typed->resolved() && typed->output() == child->output(),
         "TypedFilter source factory stores opaque function/Class and unresolved encoder AST without querying a native binding");
     rejects([&] { typed->typed_condition(input); }, "has no native callable binding");
-    const auto append = c::AppendColumns::from_encoders(access, function, input_encoder, output_encoder, child, Attrs{input});
-    const auto append_deserializer = cast<const c::UnresolvedDeserializer>(append->deserializer());
-    check(append->func() == function && append->argument_class() == cls && append_deserializer->input_attributes() == Attrs{input} && append->output().size() == 28 &&
-        append->new_columns().back()->expr_id() == serializer.back()->expr_id() && !append->resolved(), "AppendColumns companion preserves explicit input bindings and all output serializer ASTs");
-    const auto append_default = c::AppendColumns::from_encoders(access, function, input_encoder, output_encoder, child);
-    check(cast<const c::UnresolvedDeserializer>(append_default->deserializer())->input_attributes().empty(), "AppendColumns no-input-attributes factory keeps source default empty binding list");
-    const auto direct = make<c::AppendColumns>(function, cls, schema, input, serializer, child);
-    const auto class_changed = make<c::AppendColumns>(function, other_cls, schema, input, serializer, child);
-    check(!direct->fast_equals(*class_changed) && direct->output()[0] == input && direct->new_columns().size() == 27 && direct->produced_attributes().empty(), "AppendColumns source class identity, inherited production and original-then-new output remain separate");
     const auto deserialized = make<c::DeserializeToObject>(input, object, child);
-    const auto with_object = make<c::AppendColumnsWithObject>(function, std::vector<c::NamedExpressionPtr>{input}, serializer, deserialized);
-    check(with_object->output().size() == 28 && with_object->output()[0] == input && with_object->input_obj_attr() == object && with_object->references().contains(*object), "AppendColumnsWithObject exposes both serializer groups and retains object-consumer references");
     const auto serialized = make<c::SerializeFromObject>(serializer, deserialized);
     check(serialized->as_code().find("object_serialized_26") != std::string::npos && serialized->as_code().find(deserialized->as_code()) != std::string::npos &&
         deserialized->as_code().find(child->as_code()) != std::string::npos, "object serde asCode preserves full child Product fields beyond display truncation");
-    check(typed->to_json().find("object_schema_26") != std::string::npos && typed->as_code().find(child->as_code()) != std::string::npos &&
-        direct->as_code().find("object_serialized_26") != std::string::npos && direct->to_json().find("object_schema_26") != std::string::npos &&
-        with_object->to_json().find("newColumnsSerializer") != std::string::npos && with_object->as_code().find("object_serialized_26") != std::string::npos,
-        "all object Product fields preserve complete schemas, serializer groups and actual child plans");
     const auto native = make<DescriptionTypedObjectFunction>(c::AnnotatedType(d::LogicalType::INTEGER), c::AnnotatedType(d::LogicalType::BOOLEAN));
     const auto native_unresolved = make<c::TypedFilter>(native, d::LogicalType::INTEGER, schema, typed->deserializer(), child);
     check(native->type_reads == 0 && !native_unresolved->resolved(), "qualified native overload no longer reads unresolved deserializer or function types during LP construction");
@@ -5310,12 +5138,11 @@ void object_tail_description_contracts() {
         "unresolved deserializer is not an eligible native filter-composition candidate");
     const auto combined = cast<const c::TypedFilter>(combine->apply(make<c::TypedFilter>(native, d::LogicalType::INTEGER, schema, input, inner)));
     check(combined->child() == child && cast<const c::OrderedFilterCallable>(combined->func()), "eligible existing native functions preserve ordered filter composition");
-    for (const Ptr &plan : {Ptr(typed), Ptr(append), Ptr(direct), Ptr(with_object), Ptr(serialized), Ptr(native_filter)}) {
+    for (const Ptr &plan : {Ptr(typed), Ptr(serialized), Ptr(native_filter)}) {
         const auto clone = plan->clone(); check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code(), "object cloning preserves generic functions/Class roles and complete Product diagnostics");
     }
-    check(!direct->deterministic() && !typed->deterministic(), "unknown object-function volatility retains native conservative optimizer qualification");
+    check(!typed->deterministic(), "unknown object-function volatility retains native conservative optimizer qualification");
 }
-
 
 void typed_filter_source_contracts() {
     auto access = c::CurrentAccess::get();
@@ -5404,139 +5231,6 @@ void typed_filter_source_contracts() {
     rejects([&] { (void)native_filter->with_object_producer_child(child); }, "one object output");
     rejects([&] { (void)native_filter->with_object_producer_child(empty_child); }, "one object output");
 }
-
-
-void append_columns_source_contracts() {
-    auto access = c::CurrentAccess::get();
-    const auto function = make<DescriptionOpaqueObjectFunction>();
-    const auto cls = make<DescriptionObjectClass>(false);
-    const auto a = make<c::AttributeReference>("append_a", d::LogicalType::INTEGER, false);
-    const auto b = make<c::AttributeReference>("append_b", d::LogicalType::INTEGER, true);
-    const auto child = make<c::LocalRelation>(Attrs{a, b});
-    const auto metadata = c::MetadataBuilder{}.put("append_metadata", std::string("preserved")).build();
-    const c::PlanSchema schema{{{"append_schema", d::LogicalType::INTEGER, true, metadata}}};
-    const auto alias = make<c::Alias>(b, "appended", c::ExprId::new_expr_id(), std::vector<std::string>{"append_qualifier"}, std::optional<c::Metadata>(metadata));
-    const c::AppendColumns::Serializer serializer{alias, alias};
-    const auto input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
-    const auto output = make<DescriptionAppendOutputEncoder>(input, serializer);
-    const auto append = c::AppendColumns::from_encoders(access, function, input, output, child);
-    const auto unresolved = cast<const c::UnresolvedDeserializer>(append->deserializer());
-    check(input->calls() == std::vector<std::string>{"class", "schema", "deserializer"} && output->reads() == 1 &&
-        append->func() == function && append->argument_class() == cls && append->argument_schema().fields == schema.fields && unresolved &&
-        unresolved->deserializer() == a && unresolved->input_attributes().empty() && !append->resolved(),
-        "AppendColumns source companion reads input class/schema/AST before output namedExpressions, without eager native type binding");
-    const auto actual = append->output(); const auto added = append->new_columns();
-    check(actual.size() == 4 && actual[0] == a && actual[1] == b && actual[2]->expr_id() == alias->expr_id() && actual[3]->expr_id() == alias->expr_id() &&
-        added.size() == 2 && added[0]->metadata() == metadata && added[0]->qualifier() == alias->qualifier() && added[0]->nullable() &&
-        append->expressions().to_vector() == Exprs({unresolved, alias, alias}) && append->produced_attributes().empty(),
-        "source appends ordered duplicate serializer attributes after original columns and retains expression field boundaries/default production");
-    const auto explicit_input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
-    const auto explicit_output = make<DescriptionAppendOutputEncoder>(explicit_input, serializer);
-    const auto explicit_plan = c::AppendColumns::from_encoders(access, function, explicit_input, explicit_output, child, Attrs{b, a});
-    check(cast<const c::UnresolvedDeserializer>(explicit_plan->deserializer())->input_attributes() == Attrs({b, a}), "explicit input attribute order survives the companion without derivation from child output");
-    for (const auto &failure : std::vector<std::string>{"class", "schema", "deserializer"}) {
-        const auto failing = make<DescriptionTypedFilterEncoder>(a, cls, schema, failure);
-        const auto unused_output = make<DescriptionAppendOutputEncoder>(failing, serializer);
-        rejects([&] { (void)c::AppendColumns::from_encoders(access, function, failing, unused_output, child); }, "typed encoder failed: " + failure);
-        check(unused_output->reads() == 0, "input encoder failure never observes output serializer metadata");
-    }
-    const auto failed_input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
-    const auto failed_output = make<DescriptionAppendOutputEncoder>(failed_input, serializer, true);
-    rejects([&] { (void)c::AppendColumns::from_encoders(access, function, failed_input, failed_output, child); }, "append output serializer unavailable");
-    check(failed_output->reads() == 1, "real output encoder failure propagates after the complete input observation sequence");
-    const auto invalid_input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
-    const auto unused_output = make<DescriptionAppendOutputEncoder>(invalid_input, serializer);
-    const auto pending = make<c::UnresolvedAttribute>(std::vector<std::string>{"pending_input"});
-    rejects([&] { (void)c::AppendColumns::from_encoders(access, function, invalid_input, unused_output, child, Attrs{pending}); }, "Input attributes must all be resolved");
-    check(unused_output->reads() == 0, "UnresolvedDeserializer validates explicit bindings before output encoder metadata is requested");
-    const auto direct = make<c::AppendColumns>(function, cls, schema, a, serializer, child);
-    check(direct->resolved() && direct->references().contains(*a) && direct->references().contains(*b) && !direct->deterministic() && !direct->max_rows(),
-        "source expression references and structural resolved do not certify opaque function volatility or execution");
-    const auto rewritten = cast<const c::AppendColumns>(direct->map_expressions([&](const Expr &expression) { return expression == a ? Expr(b) : expression; }));
-    check(rewritten->deserializer() == b && rewritten->serializer() == serializer && rewritten->func() == function && rewritten->argument_class() == cls,
-        "deserializer rewrite keeps serializer sequence and nonexpression Product roles");
-    rejects([&] { (void)direct->map_expressions([&](const Expr &expression) { return expression == alias ? Expr(make<c::Literal>(d::Value::INTEGER(1))) : expression; }); }, "serializer requires NamedExpression");
-    const auto replacement = make<c::OneRowRelation>();
-    const auto copied = cast<const c::AppendColumns>(direct->with_new_children({replacement}));
-    check(copied->output().size() == 2 && copied->serializer() == serializer && copied->deserializer() == a && copied->argument_schema().fields == schema.fields,
-        "source child replacement recomputes original-plus-new output without a single-object input restriction");
-    check(!direct->fast_equals(*make<c::AppendColumns>(function, cls, schema, a, c::AppendColumns::Serializer{alias}, child)) &&
-        direct->fast_equals(*make<c::AppendColumns>(function, cls, schema, a, serializer, child)), "serializer multiplicity is part of AppendColumns Product equality");
-    const c::TreeNodeTag<std::string> tag{"append-source-contract"}; direct->set_tag_value(tag, std::string("kept"));
-    const auto clone = direct->clone();
-    check(clone->fast_equals(*direct) && clone->hash_code() == direct->hash_code() && clone->get_tag_value(tag) == "kept" &&
-        direct->arg_string(1).find("append_schema") != std::string::npos && direct->arg_string(0).find("[... 1 more fields]") != std::string::npos && direct->arg_string(0).find("[... 2 more fields]") != std::string::npos &&
-        direct->arg_string(1).find(alias->simple_string(1) + ", ... 1 more fields]") != std::string::npos && direct->as_code().find(child->as_code()) != std::string::npos &&
-        direct->to_json().find("append_metadata") != std::string::npos, "AppendColumns diagnostics retain schema and bounded serializer separately from full Product fields");
-    const auto empty = make<c::AppendColumns>(function, cls, schema, a, c::AppendColumns::Serializer{}, child);
-    check(empty->output() == child->output() && empty->new_columns().empty() && empty->arg_string(1).find("more fields") == std::string::npos &&
-        empty->arg_string(1).find("[StructField(\"append_schema\",INTEGER,true)]") != std::string::npos,
-        "empty serializer leaves original output and is omitted from source human argument sequence");
-    const auto no_schema = make<c::AppendColumns>(function, cls, c::PlanSchema{}, a, c::AppendColumns::Serializer{}, child);
-    check(no_schema->arg_string(0) == "{\"identity\":" + std::to_string(access.identity_hash(function)) + "}, {\"identity\":" +
-        std::to_string(access.identity_hash(cls)) + "}, " + a->simple_string(0), "both empty source sequences are omitted independently in AppendColumns diagnostics");
-    rejects([&] { (void)c::AppendColumns::from_encoders(access, function, {}, output, child); }, "input/output encoder AST");
-}
-
-
-void append_with_object_source_contracts() {
-    const auto function = make<DescriptionOpaqueObjectFunction>();
-    const auto input = make<c::AttributeReference>("object_slot", d::LogicalType::INTEGER, false);
-    const auto child = make<c::LocalRelation>(Attrs{input});
-    const auto metadata = c::MetadataBuilder{}.put("object_append_metadata", std::string("retained")).build();
-    const auto a = make<c::Alias>(input, "old_column", c::ExprId::new_expr_id(), std::vector<std::string>{"object_scope"}, std::optional<c::Metadata>(metadata));
-    const auto b = make<c::Alias>(make<c::Literal>(d::Value(d::LogicalType::INTEGER)), "new_column");
-    using Serializer = c::AppendColumnsWithObject::Serializer;
-    const auto node = make<c::AppendColumnsWithObject>(function, Serializer{a, a}, Serializer{b}, child);
-    const auto output = node->output();
-    check(node->func() == function && node->child_serializer() == Serializer({a, a}) && node->new_columns_serializer() == Serializer{b} &&
-        output.size() == 3 && output[0]->expr_id() == a->expr_id() && output[1]->expr_id() == a->expr_id() && output[2]->expr_id() == b->expr_id() &&
-        output[0]->metadata() == metadata && output[0]->qualifier() == a->qualifier() && !output[0]->nullable() && output[2]->nullable(),
-        "two ordered serializer groups determine output identity, duplicates, metadata, qualifier and actual NULL facts");
-    check(node->expressions().to_vector() == Exprs({a, a, b}) && node->input_obj_attr() == input && node->references() == child->output_set() &&
-        node->produced_attributes().empty() && dynamic_cast<const c::ObjectConsumer *>(node.operator->()) && !dynamic_cast<const c::ObjectProducer *>(node.operator->()) &&
-        !node->has_own_pattern(c::TreePattern::APPEND_COLUMNS) && !node->max_rows() && !node->max_rows_per_partition(),
-        "source object append keeps ObjectConsumer references and no invented producer, APPEND_COLUMNS intrinsic pattern or row bounds");
-    const auto left_only = make<c::AppendColumnsWithObject>(function, Serializer{a}, Serializer{}, child);
-    const auto right_only = make<c::AppendColumnsWithObject>(function, Serializer{}, Serializer{a}, child);
-    check(left_only->output()[0]->expr_id() == right_only->output()[0]->expr_id() && left_only->expressions().to_vector() == right_only->expressions().to_vector() &&
-        !left_only->fast_equals(*right_only), "equal flattened output/expressions must not erase the Product boundary between old and new serializers");
-    const auto changed = make<c::Alias>(input, "changed");
-    const auto rewritten = cast<const c::AppendColumnsWithObject>(node->map_expressions([&](const Expr &e) { return e == a ? Expr(changed) : e; }));
-    check(rewritten->child_serializer() == Serializer({changed, changed}) && rewritten->new_columns_serializer() == Serializer{b} && rewritten->func() == function,
-        "expression rewrite restores both named groups at the original boundary");
-    rejects([&] { (void)node->map_expressions([&](const Expr &e) { return e == b ? Expr(make<c::Literal>(d::Value::INTEGER(1))) : e; }); }, "requires named serializers");
-    const auto replacement_attr = make<c::AttributeReference>("replacement_object", d::LogicalType::INTEGER, true);
-    const auto replacement = make<c::LocalRelation>(Attrs{replacement_attr});
-    const auto copied = cast<const c::AppendColumnsWithObject>(node->with_new_children({replacement}));
-    check(copied->child_serializer() == node->child_serializer() && copied->new_columns_serializer() == node->new_columns_serializer() && copied->input_obj_attr() == replacement_attr &&
-        copied->references() == replacement->output_set() && !copied->references().contains(*input), "child replacement preserves both lists and rebuilds all-column references");
-    rejects([&] { (void)node->with_new_children({make<c::OneRowRelation>()}); }, "exactly one object field");
-    rejects([&] { (void)make<c::AppendColumnsWithObject>(function, Serializer{}, Serializer{}, make<c::LocalRelation>(Attrs{input, replacement_attr})); }, "exactly one object field");
-    const auto pending = make<c::UnresolvedAttribute>(std::vector<std::string>{"unresolved_serializer"});
-    const auto unresolved = make<c::AppendColumnsWithObject>(function, Serializer{pending}, Serializer{}, child);
-    check(!unresolved->resolved() && unresolved->child_serializer()[0] == pending && unresolved->references() == child->output_set(),
-        "unresolved named serializer is retained without reading its type and references still belong to child");
-    const auto empty = make<c::AppendColumnsWithObject>(function, Serializer{}, Serializer{}, child);
-    check(empty->output().empty() && empty->expressions().empty() && empty->references() == child->output_set() && empty->input_obj_attr() == input,
-        "two empty serializers remain legal but do not remove mandatory input object or its references");
-    auto access = c::CurrentAccess::get();
-    const auto function_text = "{\"identity\":" + std::to_string(access.identity_hash(function)) + '}';
-    check(node->arg_string(0) == function_text + ", [... 2 more fields], [... 1 more fields]" && node->arg_string(-1) == node->arg_string(0) &&
-        node->arg_string(1) == function_text + ", [" + a->simple_string(1) + ", ... 1 more fields], [" + b->simple_string(1) + ']' &&
-        left_only->arg_string(0) == function_text + ", [... 1 more fields]" && right_only->arg_string(0) == left_only->arg_string(0) && empty->arg_string(0) == function_text,
-        "source human diagnostics independently truncate and omit each serializer sequence without collapsing its Product identity");
-    const c::TreeNodeTag<std::string> tag{"append-with-object-source"}; node->set_tag_value(tag, std::string("saved"));
-    const auto clone = node->clone();
-    check(clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && clone->get_tag_value(tag) == "saved" &&
-        !node->fast_equals(*make<c::AppendColumnsWithObject>(make<DescriptionOpaqueObjectFunction>(), Serializer{a, a}, Serializer{b}, child)) &&
-        node->as_code() == "AppendColumnsWithObject(" + function_text + ",[" + a->as_code() + ',' + a->as_code() + "],[" + b->as_code() + "]," + child->as_code() + ')' &&
-        node->to_json().find("\"childSerializer\":[" + a->to_json() + ',' + a->to_json() + ']') != std::string::npos &&
-        node->to_json().find("\"newColumnsSerializer\":[" + b->to_json() + ']') != std::string::npos,
-        "complete four-field code/JSON, distinct function identity and clone/hash/tags are separate from bounded human display");
-    check(!node->deterministic(), "opaque native function volatility remains conservatively unknown");
-}
-
 
 void project_schema_description_contracts() {
     auto access = c::CurrentAccess::get();
@@ -7393,5 +7087,5 @@ void hive_relation_description_contracts() {
         "Hive configuration scope restores the original SQLConf identity");
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();object_mapping_description_contracts();object_group_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();append_columns_source_contracts();append_with_object_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

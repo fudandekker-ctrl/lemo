@@ -3,20 +3,9 @@
 #pragma once
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 namespace lemo::catalyst {
-// These are graph-owned source references, not executable scalar functions,
-// JVM Class objects, object rows or a second resource/runtime owner.
-class IteratorMappingFunctionDescription : public execution::PlanningHeapObject {
-protected: explicit IteratorMappingFunctionDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
-};
-class ElementMappingFunctionDescription : public execution::PlanningHeapObject {
-protected: explicit ElementMappingFunctionDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
-};
-class GroupMappingFunctionDescription : public execution::PlanningHeapObject {
-protected: explicit GroupMappingFunctionDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
-};
-class CoGroupMappingFunctionDescription : public execution::PlanningHeapObject {
-protected: explicit CoGroupMappingFunctionDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
-};
+// Shared metadata for native typed-filter and serde AST adaptation.
+// No arbitrary object function, JVM class loader or row runtime is provided.
+
 class ObjectClassDescription : public execution::PlanningHeapObject {
 protected: explicit ObjectClassDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:

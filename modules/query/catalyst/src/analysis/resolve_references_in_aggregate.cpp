@@ -24,7 +24,7 @@
 namespace lemo::catalyst {
 PlanningBorrow<const Aggregate> ResolveReferencesInAggregate::apply(const PlanningBorrow<const Aggregate> &a) const {
     if (!a) throw std::invalid_argument("null ResolveReferencesInAggregate input");
-    const auto plan = dynamic_cast<const AppendColumns *>([&] { const auto planning_checked_borrow = a->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? a->child() : a;
+    const auto plan = a;
     Expressions grouping_basic, select_basic;
     for (const auto &e : a->grouping_expressions()) grouping_basic.push_back(resolve_expression_by_plan_children(e, plan));
     for (const auto &e : a->aggregate_expressions()) select_basic.push_back(resolve_expression_by_plan_children(e, plan));

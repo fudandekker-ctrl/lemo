@@ -1002,10 +1002,6 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             unsupported("native read DeleteFromTable requires qualified delete-command lowering and a physical consumer");
         if (c::CurrentAccess::get().cast<const c::V2WriteCommand>(node))
             unsupported("native read V2WriteCommand requires a qualified write physical consumer");
-        if (exact<c::AppendColumnsWithObject>(*node))
-            unsupported("native read AppendColumnsWithObject requires a qualified native object-append physical consumer");
-        if (exact<c::AppendColumns>(*node))
-            unsupported("native read AppendColumns requires a qualified object-append physical consumer");
         if (exact<c::TypedFilter>(*node))
             unsupported("native read TypedFilter requires qualified object-filter lowering and a physical consumer");
         if (exact<c::SerializeFromObject>(*node))

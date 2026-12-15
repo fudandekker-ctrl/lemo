@@ -2,7 +2,7 @@
 #pragma once
 #include "lemo/catalyst/analysis/field_name.hpp"
 #include "lemo/catalyst/analysis/field_position.hpp"
-#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 namespace lemo::catalyst {
 // ResolveDefaultColumns' native consumer boundary. No SQL parser/evaluator is
 // installed by LP descriptors. A missing analysis provider explicitly refuses.

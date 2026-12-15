@@ -1,7 +1,7 @@
 #include "lemo/catalyst/catalog/cluster_by_spec.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
-#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 #include <yyjson.hpp>
 namespace lemo::catalyst {
 std::string ClusterBySpec::to_json() const {
