@@ -19,39 +19,39 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'modules/application/console'))
 import resident
 import server
-from parameter_names import normalize_arguments, normalize_fields, canonical_fields, canonical_environment
+from parameter_names import NAMES, normalize_arguments, normalize_fields
 from start_role import launch_spec
 import start_role
 
 
 class ApplicationParameters(unittest.TestCase):
-    def test_argument_equal_form_alias_conflict_and_repeatable_hosts(self):
+    def test_canonical_options_and_retired_names(self):
         self.assertEqual(normalize_arguments('console', ['--console-port=123', '--unknown=x']),
-                         ['--port=123', '--unknown=x'])
-        for arguments in (['--console-port=123', '--port', '456'], ['--port=123', '--port=456']):
-            with self.subTest(arguments=arguments), self.assertRaisesRegex(ValueError, 'duplicate'):
-                normalize_arguments('console', arguments)
-        self.assertEqual(normalize_arguments('frontend', ['--allow-host=a', '--allow-host=b']),
-                         ['--allow-host=a', '--allow-host=b'])
+                         ['--console-port=123', '--unknown=x'])
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            normalize_arguments('console', ['--console-port=123', '--console-port=456'])
+        for role, names in NAMES['cli'].items():
+            for old, new in names.items():
+                with self.subTest(role=role, old=old), self.assertRaisesRegex(ValueError, 'use ' + new):
+                    normalize_arguments(role, [old + '=value'])
+        self.assertEqual(normalize_arguments('frontend', ['--frontend-pg-allowed-host-network=a', '--frontend-pg-allowed-host-network=b']),
+                         ['--frontend-pg-allowed-host-network=a', '--frontend-pg-allowed-host-network=b'])
 
-    def test_field_conversion_is_nonmutating_and_milliseconds_roundtrip(self):
+    def test_canonical_fields_are_nonmutating_and_retired_names_rejected(self):
         canonical = {'console_result_retention_ms': 1250, 'console_cleanup_interval_ms': 250}
         original = copy.deepcopy(canonical)
-        normalized = normalize_fields('console', canonical)
-        self.assertEqual(normalized, {'result_retention_seconds': 1.25, 'cleanup_interval_seconds': .25})
+        self.assertEqual(normalize_fields('console', canonical), canonical)
         self.assertEqual(canonical, original)
-        self.assertEqual(canonical_fields('console', normalized), canonical)
-        for value in (True, '1000', None, []):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                normalize_fields('console', {'console_result_retention_ms': value})
-        self.assertEqual(canonical_environment('LEMO_WORKER_THREADS'), 'LEMO_WORKER_ENGINE_THREADS')
-        self.assertEqual(canonical_environment('UNRELATED'), 'UNRELATED')
+        for role, names in NAMES['fields'].items():
+            for old, new in names.items():
+                with self.subTest(role=role, old=old), self.assertRaisesRegex(ValueError, 'use ' + new):
+                    normalize_fields(role, {old: 1, new: 1})
 
     def test_launch_spec_master_preserves_literal_paths_roles_and_environment(self):
-        config = {'listen': '127.0.0.1:1', 'advertise_host': 'master', 'state_directory': '/state dir',
-                  'frontend_roles': ['reader', 'writer'], 'metadata': 'meta:2',
-                  'shared_tables': {'orders': ['/data/one file', '/data/two']},
-                  'options': {'--aqe': True}, 'environment': {'LEMO_TEST_SETTING': False}}
+        config = {'master_listen_endpoint': '127.0.0.1:1', 'master_advertise_host': 'master', 'master_state_directory': '/state dir',
+                  'master_frontend_roles': ['reader', 'writer'], 'master_metadata_endpoint': 'meta:2',
+                  'master_shared_tables': {'orders': ['/data/one file', '/data/two']},
+                  'options': {'--query-aqe-enabled': True}, 'environment': {'LEMO_TEST_SETTING': False}}
         original = copy.deepcopy(config)
         args, env = launch_spec('master', config, Path('/release dir'))
         self.assertEqual(args[:4], ['/release dir/bin/lemo', 'master', '127.0.0.1:1', '/state dir'])
@@ -63,18 +63,18 @@ class ApplicationParameters(unittest.TestCase):
         self.assertEqual(config, original)
 
     def test_launch_spec_metadata_console_and_unknown_fields(self):
-        args, env = launch_spec('metadata', {'listen': 'meta:2', 'state_directory': '/state'}, Path('/release'))
+        args, env = launch_spec('metadata', {'metadata_listen_endpoint': 'meta:2', 'metadata_state_directory': '/state'}, Path('/release'))
         self.assertEqual(args, ['/release/bin/lemo-metadata', 'meta:2', '/state'])
         self.assertEqual(env, {'LD_LIBRARY_PATH': '/release/metadata/lib'})
         with self.assertRaisesRegex(ValueError, 'invalid metadata fields'):
-            launch_spec('metadata', {'listen': 'meta:2', 'state_directory': '/state', 'environment': {}})
+            launch_spec('metadata', {'metadata_listen_endpoint': 'meta:2', 'metadata_state_directory': '/state', 'environment': {}})
         for value in (None, [], 'not an object'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_fields('master', value)
 
     def test_failed_exec_publishes_only_owned_startup_fields_and_cleans_temporary(self):
-        config = {'master': 'master:1', 'listen': 'worker:2', 'advertise_host': 'worker',
-                  'state_directory': '/state', 'slots': 2, 'threads': 4, 'memory_bytes': 1024,
+        config = {'worker_master_endpoint': 'master:1', 'worker_listen_endpoint': 'worker:2', 'worker_advertise_host': 'worker',
+                  'worker_state_directory': '/state', 'worker_slots': 2, 'worker_engine_threads': 4, 'worker_engine_memory_bytes': 1024,
                   'environment': {'LEMO_TEST_SECRET': 'not-in-snapshot'}}
         with tempfile.TemporaryDirectory() as directory:
             instance = Path(directory); (instance / 'conf').mkdir()
@@ -111,12 +111,10 @@ class ApplicationGrpc(unittest.TestCase):
         subject = self.subject()
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(subject.environment_module_directory(Path('/default')), '/default')
-            os.environ['LEMO_GRPC_PYTHON'] = '/generated'
-            self.assertEqual(subject.environment_module_directory('/default'), '/generated')
             os.environ['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = '/generated'
             self.assertEqual(subject.environment_module_directory('/default'), '/generated')
-            os.environ['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = '/other'
-            with self.assertRaisesRegex(ValueError, 'conflicting'):
+            os.environ['LEMO_GRPC_PYTHON'] = '/generated'
+            with self.assertRaisesRegex(ValueError, 'use LEMO_RPC_PYTHON_MODULE_DIRECTORY'):
                 subject.environment_module_directory('/default')
 
     def test_typed_call_preserves_method_serializers_timeout_and_no_retry_options(self):

@@ -18,7 +18,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
-#include "lemo/native_planning/semantic.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include "native_rdd_fixture.hpp"
 #include <cstdlib>
 #include <unistd.h>

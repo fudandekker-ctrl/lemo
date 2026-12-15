@@ -20,7 +20,7 @@
 #include <duckdb/planner/operator/logical_window.hpp>
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
-#include "lemo/spark_task/native_window_rdd.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/cli/planning_runtime_bootstrap.hpp"

@@ -56,13 +56,13 @@ class RetentionContracts(unittest.TestCase):
         else:console.workspace.remove()
 
     def test_default_duration_and_invalid_options(self):
-        base=['--frontend-dir','unused','--catalog','localhost:1']
+        base=['--console-frontend-directory','unused','--console-metadata-endpoint','localhost:1']
         opts=options(base)
         self.assertEqual(opts.result_retention_seconds,3600)
         self.assertEqual(opts.cleanup_interval_seconds,30)
         for value in ('0','-1','nan','inf'):
             with self.subTest(value=value),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
-                options(base+['--result-retention-seconds',value])
+                options(base+['--console-result-retention-ms',value])
 
     def test_terminal_states_expire_but_active_queries_do_not(self):
         with tempfile.TemporaryDirectory() as directory:

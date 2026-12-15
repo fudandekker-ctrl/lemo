@@ -77,7 +77,7 @@ def configure_metadata(build, compiler, build_type, hudi_bridge, compiler_launch
                 'CMAKE_CXX_COMPILER_LAUNCHER': compiler_launcher,
                 'LEMO_METADATA_PREFIX': str(dependency_prefix)}
     if hudi_bridge:
-        expected['LEMO_HUDI_BRIDGE'] = str(hudi_bridge.resolve())
+        expected['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = str(hudi_bridge.resolve())
     command = ['cmake', '-S', str(ROOT / 'modules/catalog/service'), '-B', str(build), '-G', 'Ninja',
                *['-D' + name + '=' + value for name, value in expected.items()]]
     cache = build / 'CMakeCache.txt'

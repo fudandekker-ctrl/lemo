@@ -1,6 +1,6 @@
 # 单机 Worker：DuckDB 管理与任务执行
 
-参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。仅接受规范名称；旧 CLI、环境和实例字段须按迁移表更新，PG 同样不接受旧名称。
 
 功能契约见[Task 到达后的行为](../../design/worker.md#task-execution-contract)，组件、实例模型与 engine 边界见[节点内执行架构](../../design/worker.md#task-execution-architecture)。本页维护资源配置和操作方法，运行结论以实际 runner 报告为准。
 

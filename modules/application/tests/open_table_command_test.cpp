@@ -25,7 +25,7 @@ protected:
     fs::path root;
     std::unique_ptr<Environment> legacy;
     void SetUp() override {
-        legacy = std::make_unique<Environment>("LEMO_HUDI_BRIDGE", "", true);
+        legacy = std::make_unique<Environment>("LEMO_STORAGE_HUDI_BRIDGE_PATH", "", true);
         auto pattern = (fs::temp_directory_path() / "lemo-application-ut-XXXXXX").string();
         const auto made = mkdtemp(pattern.data()); ASSERT_NE(made, nullptr); root = made;
     }

@@ -1,6 +1,6 @@
 # 常驻集群 Web 控制台
 
-参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。仅接受规范名称；旧 CLI、环境和实例字段须按迁移表更新，PG 同样不接受旧名称。
 
 Web 是已部署 lemo 服务的客户端，支持查看状态和配置、浏览表、提交 SQL 及查看计算执行。它不启动、停止或替代 frontend、catalog、master、worker。页面不把网页 HTTP 进程作为集群角色。
 

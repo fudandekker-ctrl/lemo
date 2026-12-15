@@ -268,7 +268,7 @@
       ],
       "contract_to_preserve": "类型、函数/CAST、NULL/错误/稳定性、聚合/窗口定义、排序比较",
       "lemo_candidates": [
-        "include/lemo/native_planning/semantic.hpp",
+        "modules/engine/duckdb/include/lemo/duckdb/expression_definition.hpp",
         "modules/query/native_planning/src/query.cpp",
         "modules/engine/duckdb/src/types.cpp"
       ],

@@ -221,8 +221,8 @@ def main():
 
     def run(argv):
         result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40,
-                                env=dict(os.environ, LEMO_QUERY_TRACE='1' if args.telemetry else '0',
-                                         LEMO_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
+                                env=dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1' if args.telemetry else '0',
+                                         LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
         return result.stdout
@@ -232,7 +232,7 @@ def main():
         log = path.open('w'); logs.append(log)
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
                                    env=dict(os.environ, LEMO_WORKER_SLOTS='1',
-                                            LEMO_QUERY_TRACE='1' if args.telemetry else '0'))
+                                            LEMO_QUERY_TRACE_ENABLED='1' if args.telemetry else '0'))
         children.append(process)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -252,19 +252,19 @@ def main():
     save()
     try:
         command = [binary, 'master', '127.0.0.1:0', output / 'master',
-                   '--frontend-role', getpass.getuser(), '--aqe', args.aqe]
+                   '--master-frontend-role', getpass.getuser(), '--query-aqe-enabled', args.aqe]
         for rule in args.native_optimizer_rule:
-            command += ['--native-optimizer-rule', rule]
-        command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
+            command += ['--query-optimizer-rule', rule]
+        command += ['--task-execution-timeout-ms', str(args.coordinator_timeout_ms), '--task-admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:
-            command += ['--shared-table', table['name'] + '=' + str(dataset / table['file'])]
+            command += ['--master-shared-table', table['name'] + '=' + str(dataset / table['file'])]
         endpoint = start(command, 'coordinator')
         workers = [start([binary, 'worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
                          f'worker-{i}') for i in range(2)]
         password = output / 'password'; password.write_text('tpcds-local-fixture\n'); password.chmod(0o600)
-        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--deps', args.deps,
-             '--module', module, '--master', endpoint, '--socket-dir', sockets, '--port', '55443',
-             '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--frontend-pg-dependency-directory', args.deps,
+             '--frontend-pg-module-path', module, '--frontend-pg-master-endpoint', endpoint, '--frontend-pg-socket-directory', sockets, '--frontend-pg-port', '55443',
+             '--frontend-pg-listen-address', '', '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust'])
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend]); started = True
         client = Client(sockets / '.s.PGSQL.55443'); client.socket.settimeout(args.timeout + 10)
         query('SET statement_timeout=' + literal(str(args.timeout * 1000)))

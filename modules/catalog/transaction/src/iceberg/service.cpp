@@ -138,7 +138,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             [this](std::shared_ptr<SqliteStore> source) {
                 return std::make_shared<OwnedIO>(root, warehouse->independent_reader(), std::move(source));
             }, warehouse->location());
-        router = std::make_unique<CatalogRouter>(*provider, root, hudi_bridge.empty()?LEMO_HUDI_BRIDGE:std::move(hudi_bridge));
+        router = std::make_unique<CatalogRouter>(*provider, root, hudi_bridge.empty()?LEMO_STORAGE_HUDI_BRIDGE_PATH:std::move(hudi_bridge));
         maintenance_thread=std::thread([this] {maintenance_loop();});
     }
     ~Impl() {

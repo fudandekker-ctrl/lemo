@@ -1,7 +1,8 @@
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
 #include "../src/query/evaluation_demand.hpp"
-#include "lemo/native_planning/fragment.hpp"
+#include <duckdb.hpp>
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/main/client_context.hpp>

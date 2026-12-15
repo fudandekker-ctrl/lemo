@@ -1,6 +1,6 @@
 # 独立集群部署脚本
 
-参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。仅接受规范名称；旧 CLI、环境和实例字段须按迁移表更新，PG 同样不接受旧名称。
 
 `modules/application/deployment/deploy_cluster.py` 为已准备的 Linux/Docker 环境提供统一入口：构建运行制品、打包依赖闭包、检查节点、分发版本、启动及验证。使用 Python 标准库与系统 SSH，不安装 Python 测试依赖，不生成或复制查询数据。
 
@@ -117,7 +117,7 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 | Web | `instances/console/conf/console.conf` |
 | PostgreSQL | `frontend/data/postgresql.conf`、`frontend/data/pg_hba.conf` |
 
-四份 lemo `.conf` 使用 JSON。Master 和 Worker 可在文件的 `options` 对象中添加现有进程选项，例如 `"--heartbeat-ms": 5000`。支持重复的选项可以用数组。已有的 `LEMO_*` 进程设置可用 `environment` 对象填写。Worker 若已有在线资源调整的持久记录，槽位、线程和内存的生效值按 [Worker 资源配置](worker.md) 的恢复规则确定。必填字段以 `initialize` 生成的实例文件为准。容器镜像、CPU 集、容器内存等由 `cluster.json` 负责。
+四份 lemo `.conf` 使用 JSON。Master 和 Worker 可在文件的 `options` 对象中添加现有进程选项，例如 `"--worker-heartbeat-interval-ms": 5000`。支持重复的选项可以用数组。已有的 `LEMO_*` 进程设置可用 `environment` 对象填写。Worker 若已有在线资源调整的持久记录，槽位、线程和内存的生效值按 [Worker 资源配置](worker.md) 的恢复规则确定。必填字段以 `initialize` 生成的实例文件为准。容器镜像、CPU 集、容器内存等由 `cluster.json` 负责。
 
 容器以自己的实例目录为工作目录，执行 `python3 /release/modules/application/runtime/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。若单独重启 Master 容器，随后要启动同一容器里的 PG，使用 `python3 /release/modules/frontend/postgres/runtime/pg_frontend.py start /state/frontend --runtime-only`。首次部署由 `deploy` 调用这些入口并处理后续 SQL 初始化和表绑定。
 

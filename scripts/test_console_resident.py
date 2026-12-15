@@ -67,9 +67,9 @@ class Fixture:
         self.run([Path(a.binary).parent/'metadata_seed_fixture',self.catalog,data,'3000'])
         self.seed_reads=self.read_transactions()
         self.master=self.start([a.binary,'master','127.0.0.1:0',self.root/'master',
-                                '--metadata',self.catalog,'--catalog-table','orders=local.default.orders',
-                                '--managed-namespace','monitor=local.default','--master-auto-rewrite-interval-ms','1000',
-                                '--frontend-role',getpass.getuser()],'coordinator')
+                                '--master-metadata-endpoint',self.catalog,'--master-catalog-table','orders=local.default.orders',
+                                '--master-managed-namespace','monitor=local.default','--master-auto-rewrite-interval-ms','1000',
+                                '--master-frontend-role',getpass.getuser()],'coordinator')
         self.workers=[self.start([a.binary,'worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
 
     def start_frontend(self):
@@ -77,13 +77,13 @@ class Fixture:
         password=self.root/'password';password.write_text('fixture-only-password\n');password.chmod(0o600)
         with socket.socket() as frontend_port:
             frontend_port.bind(('127.0.0.1',0));port=frontend_port.getsockname()[1]
-        self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',self.frontend,'--deps',a.pg_deps,'--module',a.pg_module,
-                  '--master',self.master,'--socket-dir',self.socket,'--port',str(port),'--listen','127.0.0.1','--auth-local','trust','--password-file',password,
-                  '--allow-host','samenet','--allow-host','192.0.2.0/24'])
+        self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',self.frontend,'--frontend-pg-dependency-directory',a.pg_deps,'--frontend-pg-module-path',a.pg_module,
+                  '--frontend-pg-master-endpoint',self.master,'--frontend-pg-socket-directory',self.socket,'--frontend-pg-port',str(port),'--frontend-pg-listen-address','127.0.0.1','--frontend-pg-local-auth-method','trust','--frontend-pg-password-file',password,
+                  '--frontend-pg-allowed-host-network','samenet','--frontend-pg-allowed-host-network','192.0.2.0/24'])
         hba=(self.frontend/'data/pg_hba.conf').read_text()
         assert 'host all all samenet scram-sha-256' in hba and 'host all all 192.0.2.0/24 scram-sha-256' in hba
         self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',self.frontend]);self.pg_started=True
-        self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
+        self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',self.frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','orders','--frontend-pg-binding-source','orders'])
         assert self.read_transactions()==self.seed_reads,'frontend binding created a read transaction'
         self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
 
@@ -99,11 +99,11 @@ class Fixture:
     def start_web(self,retention_seconds=3600,deployment_info=None):
         ready=self.root/'web-ready.json';ready.unlink(missing_ok=True)
         log=(self.root/('web-'+str(len(self.logs))+'.log')).open('w');self.logs.append(log)
-        connection=['--master',self.master,'--deployment-info',str(deployment_info)] if deployment_info else ['--catalog',self.catalog]
-        self.server=subprocess.Popen([sys.executable,str(ROOT/'modules/application/console/server.py'),'--frontend-dir',str(self.frontend),
-                                      *connection,'--port','0','--ready-file',str(ready),
-                                      '--workspace-root',str(self.root/'console-workspaces'),
-                                      '--result-retention-seconds',str(retention_seconds),'--cleanup-interval-seconds','0.05'],
+        connection=['--console-master-endpoint',self.master,'--console-deployment-info-file',str(deployment_info)] if deployment_info else ['--console-metadata-endpoint',self.catalog]
+        self.server=subprocess.Popen([sys.executable,str(ROOT/'modules/application/console/server.py'),'--console-frontend-directory',str(self.frontend),
+                                      *connection,'--console-port','0','--console-ready-file',str(ready),
+                                      '--console-workspace-directory',str(self.root/'console-workspaces'),
+                                      '--console-result-retention-ms',str(retention_seconds*1000),'--console-cleanup-interval-ms','50'],
                                      env=self.environment,stdout=log,stderr=log)
         deadline=time.monotonic()+15
         while not ready.exists():

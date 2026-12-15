@@ -230,7 +230,7 @@ def prepare_add_column_environment(binary, endpoint, store, root, schema, run, q
     quoted = '"local" "default" "schema_orders"'
     run([binary, 'metadata-create', endpoint, table, 'schema-create', schema])
     run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-         '--schema', 'business', '--relation', 'schema_orders', '--source', 'schema_orders'])
+         '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'schema_orders', '--frontend-pg-binding-source', 'schema_orders'])
     query('INSERT INTO business.schema_orders SELECT user_id,amount FROM business.input')
     query('PREPARE schema_prepared AS SELECT COUNT(*) FROM business.schema_orders')
     reads_drained()
@@ -408,7 +408,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     # Add inheritance after the remote commit but before recovery. Both normal
     # execution and recovery must retain the single-table boundary.
     run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-         '--schema', 'business', '--relation', 'ddl_child', '--source', 'schema_orders'])
+         '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'ddl_child', '--frontend-pg-binding-source', 'schema_orders'])
     query('ALTER FOREIGN TABLE business.ddl_child INHERIT business.schema_orders')
     inherited_head = head()
     with sqlite3.connect(store / 'catalog.db') as db:
@@ -431,7 +431,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     query('DROP FOREIGN TABLE business.ddl_child')
     query('DROP FOREIGN TABLE business.schema_orders')
     run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-         '--schema', 'business', '--relation', 'schema_orders', '--source', 'schema_orders'])
+         '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'schema_orders', '--frontend-pg-binding-source', 'schema_orders'])
     faults['ddl_block_recover'] = False
     deadline = time.monotonic() + 10
     while True:

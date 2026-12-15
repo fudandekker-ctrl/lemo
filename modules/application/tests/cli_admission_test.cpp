@@ -33,7 +33,7 @@ TEST_P(ApplicationMasterAdmission, RefusesBeforeStartingServicesOrCreatingRoleSt
     struct LocalResults {
         std::map<std::string, std::optional<std::string>> saved;
         LocalResults() {
-            for (const auto *name : {"LEMO_STORAGE_MODE", "LEMO_STORAGE_RESULT_MODE", "LEMO_RESULT_ROOT", "LEMO_STORAGE_RESULT_ROOT_URI"}) {
+            for (const auto *name : {"LEMO_STORAGE_RESULT_MODE", "LEMO_STORAGE_RESULT_MODE", "LEMO_STORAGE_RESULT_ROOT_URI", "LEMO_STORAGE_RESULT_ROOT_URI"}) {
                 const auto old = getenv(name); saved[name] = old ? std::optional<std::string>(old) : std::nullopt;
                 unsetenv(name);
             }

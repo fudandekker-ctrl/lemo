@@ -47,10 +47,10 @@ def prepare_facts(db, root):
 
 def start_cluster(binary, root, children, facts, extra_sources=()):
     master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root/'master',
-                   '--frontend-role', 'fixture', '--shared-table', f'slice_source={facts[0]}',
-                   '--shared-table', f'slice_source={facts[1]}', *extra_sources)
+                   '--master-frontend-role', 'fixture', '--master-shared-table', f'slice_source={facts[0]}',
+                   '--master-shared-table', f'slice_source={facts[1]}', *extra_sources)
     for i in range(2):
-        start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root/f'worker-{i}', '--heartbeat-ms', '250')
+        start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root/f'worker-{i}', '--worker-heartbeat-interval-ms', '250')
 
     def members_ready():
         result = subprocess.run([str(binary), 'cluster-members', master], capture_output=True,

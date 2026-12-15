@@ -56,9 +56,9 @@ def main():
     password.write_text(secrets.token_urlsafe(24) + '\n')
     password.chmod(0o600)
     script = P / 'release/modules/frontend/postgres/runtime/pg_frontend.py'
-    command(['python3', script, 'init', front, '--master', MASTER, '--deps', P / 'release/pg',
-             '--module', P / 'release/lib/lemo_pg.so', '--socket-dir', sock,
-             '--port', '56058', '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+    command(['python3', script, 'init', front, '--frontend-pg-master-endpoint', MASTER, '--frontend-pg-dependency-directory', P / 'release/pg',
+             '--frontend-pg-module-path', P / 'release/lib/lemo_pg.so', '--frontend-pg-socket-directory', sock,
+             '--frontend-pg-port', '56058', '--frontend-pg-listen-address', '', '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust'])
     started = False
     try:
         command(['python3', script, 'start', front])

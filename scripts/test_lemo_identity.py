@@ -113,12 +113,12 @@ class Identity(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_scoped_cli_spellings_and_duplicate_rejection(self):
-        for flag in ('--task-execution-timeout-ms', '--task-timeout-ms'):
-            result = self.run_cli('master', '127.0.0.1:0', 'unused', flag, '-1')
-            self.assertIn('timeout', result.stderr)
-            self.assertNotIn('unknown', result.stderr)
+        result = self.run_cli('master', '127.0.0.1:0', 'unused', '--task-execution-timeout-ms', '-1')
+        self.assertIn('timeout', result.stderr)
+        result = self.run_cli('master', '127.0.0.1:0', 'unused', '--task-timeout-ms', '-1')
+        self.assertIn('retired parameter --task-timeout-ms; use --task-execution-timeout-ms', result.stderr)
         result = self.run_cli('master', '127.0.0.1:0', 'unused',
-                              '--task-execution-timeout-ms', '0', '--task-timeout-ms', '1')
+                              '--task-execution-timeout-ms', '0', '--task-execution-timeout-ms', '1')
         self.assertIn('duplicate parameter', result.stderr)
         result = self.run_cli('worker', '127.0.0.1:1', '127.0.0.1:0', 'unused',
                               '--worker-heartbeat-interval-ms', '1')
@@ -134,14 +134,14 @@ class Identity(unittest.TestCase):
         self.assertEqual((root/'modules/foundation/common/include/lemo/common/parameter_names.h').read_text(), header())
 
     def test_environment_configuration_and_conflict(self):
-        arguments = ('master', '127.0.0.1:0', 'unused', '--shared-table', 't=unused')
+        arguments = ('master', '127.0.0.1:0', 'unused', '--master-shared-table', 't=unused')
         result = self.run_cli(*arguments, settings={'LEMO_STORAGE_RESULT_MODE': 'invalid'})
         self.assertEqual(result.returncode, 1)
         self.assertIn('STORAGE_RESULT_MODE', result.stderr)
         result = self.run_cli(*arguments, settings={
             'LEMO_STORAGE_RESULT_MODE': 'local', 'LEMO_STORAGE_MODE': 'cluster'})
         self.assertEqual(result.returncode, 1)
-        self.assertIn('conflicting environment settings', result.stderr)
+        self.assertIn('retired environment setting LEMO_STORAGE_MODE; use LEMO_STORAGE_RESULT_MODE', result.stderr)
 
 
 if __name__ == '__main__':

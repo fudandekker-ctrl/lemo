@@ -589,7 +589,7 @@ class NightlyReport(unittest.TestCase):
                     deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
                 config = {'runtime_filter': 'on'} if has_extensions else {}
-                env = {'HOME': '/home/bench', 'LEMO_PG_RPC_TIMEOUT_MS': '360000'}
+                env = {'HOME': '/home/bench', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS': '360000'}
                 names = deployment.start_compute(config, mounts, env, object_source)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
                 self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 3 + ['launch'] * 3)
@@ -612,7 +612,7 @@ class NightlyReport(unittest.TestCase):
                     if not index:
                         self.assertNotIn('--planning-engine', args)
                     if index:
-                        self.assertEqual(args[-2:], [NAMES['cli']['worker']['--heartbeat-ms'], '1000'])
+                        self.assertEqual(args[-2:], ['--worker-heartbeat-interval-ms', '1000'])
                         self.assertIn(f'/work/worker/state{index - 1}', args)
                         self.assertEqual(native_env['LEMO_WORKER_SLOTS'], '3')
                         self.assertEqual(native_env['LEMO_WORKER_ENGINE_THREADS'], '5')

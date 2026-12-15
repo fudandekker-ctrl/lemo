@@ -18,7 +18,7 @@
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/storage/immutable_file.hpp"
-#include "lemo/table/table.hpp"
+#include "lemo/table/parquet.hpp"
 
 #include <arpa/inet.h>
 #include <algorithm>

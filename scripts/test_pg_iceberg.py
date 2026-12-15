@@ -1038,75 +1038,75 @@ def main():
         proxy = ProxyServer(endpoint, handle)
         proxy.start()
         coordinator_args = [binary, 'master', '127.0.0.1:0', root / 'master',
-                            '--metadata', proxy.endpoint, '--internal-table', 'orders=local.default.orders',
-                            '--internal-table', 'gc_orders=local.default.gc_orders',
-                            '--internal-table', 'cancel_orders=local.default.cancel_orders',
-                            '--internal-table', 'concurrent_orders=local.default.concurrent_orders',
-                            '--internal-table', 'schema_orders=local.default.schema_orders',
-                            '--shared-table', 'input=' + str(source), '--frontend-role', getpass.getuser(), '--frontend-role', 'ddl_owner']
+                            '--master-metadata-endpoint', proxy.endpoint, '--master-internal-table', 'orders=local.default.orders',
+                            '--master-internal-table', 'gc_orders=local.default.gc_orders',
+                            '--master-internal-table', 'cancel_orders=local.default.cancel_orders',
+                            '--master-internal-table', 'concurrent_orders=local.default.concurrent_orders',
+                            '--master-internal-table', 'schema_orders=local.default.schema_orders',
+                            '--master-shared-table', 'input=' + str(source), '--master-frontend-role', getpass.getuser(), '--master-frontend-role', 'ddl_owner']
         use_default_auto_budget = (auto_rewrite_case and not
                                    (worker_restart_proof or auto_begin_recovery or auto_rewrite_unsealed))
         if use_default_auto_budget:
-            coordinator_args += ['--managed-namespace', 'aaa_missing=local.missing_namespace',
-                                 '--managed-namespace', 'auto=local.default']
+            coordinator_args += ['--master-managed-namespace', 'aaa_missing=local.missing_namespace',
+                                 '--master-managed-namespace', 'auto=local.default']
         elif small_case and (not rewrite_case or partition_rewrite):
-            coordinator_args += ['--internal-table', 'native_crash=local.default.native_crash']
+            coordinator_args += ['--master-internal-table', 'native_crash=local.default.native_crash']
         if auto_rewrite_case:
-            coordinator_args += ['--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3']
+            coordinator_args += ['--master-auto-rewrite-interval-ms', '1000', '--master-auto-rewrite-min-files', '3']
             if not use_default_auto_budget:
                 rewrite_source = 'native_crash,1' if worker_restart_proof else 'native_crash'
-                coordinator_args += ['--auto-rewrite', f'{rewrite_source},{getpass.getuser()}',
-                                     '--auto-rewrite-resource-percent', '100']
+                coordinator_args += ['--master-auto-rewrite-target', f'{rewrite_source},{getpass.getuser()}',
+                                     '--master-auto-rewrite-resource-percent', '100']
         if worker_restart_proof:
-            coordinator_args += ['--member-lease-ms', '2000']
+            coordinator_args += ['--master-worker-lease-ms', '2000']
         if overwrite_case:
-            coordinator_args += ['--frontend-role', 'overwrite_insert_only']
+            coordinator_args += ['--master-frontend-role', 'overwrite_insert_only']
         if not hdfs_mode and not sql_only:
-            coordinator_args += ['--frontend-role', 'basic_cow_writer']
+            coordinator_args += ['--master-frontend-role', 'basic_cow_writer']
         if sql_only:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
-            coordinator_args += ['--managed-namespace', 'created=local.sql_created']
+            coordinator_args += ['--master-managed-namespace', 'created=local.sql_created']
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created_peer',
                  'sql-created-peer-namespace'])
-            coordinator_args += ['--managed-namespace', 'created_peer=local.sql_created_peer']
+            coordinator_args += ['--master-managed-namespace', 'created_peer=local.sql_created_peer']
         if tpcds_partition:
             if not compact_source and (not pruning_suite or not experiment['previous']):
                 run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'tpcds', 'tpcds-namespace'])
-            coordinator_args += ['--managed-namespace', 'bench=local.tpcds']
+            coordinator_args += ['--master-managed-namespace', 'bench=local.tpcds']
             for name, paths in experiment['sources'].items():
                 for path in paths:
-                    coordinator_args += ['--shared-table', f'{name}={path}']
+                    coordinator_args += ['--master-shared-table', f'{name}={path}']
         if tpcds_nightly:
-            coordinator_args += ['--aqe', 'on', '--task-timeout-ms', '300000', '--admission-timeout-ms', '300000']
+            coordinator_args += ['--query-aqe-enabled', 'on', '--task-execution-timeout-ms', '300000', '--task-admission-timeout-ms', '300000']
         if pruning_suite:
-            coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
+            coordinator_args += ['--query-iceberg-partition-pruning-enabled', experiment['mode']]
         master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
         if sql_only or master_scan_contract or typed_overwrite_case or typed_rewrite_case or local_auto_rewrite:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'dates', 'date-partition-namespace'])
-            coordinator_args += ['--managed-namespace', 'dates=local.dates']
+            coordinator_args += ['--master-managed-namespace', 'dates=local.dates']
         if local_auto_rewrite:
-            coordinator_args += ['--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3',
-                                 '--auto-rewrite-resource-percent', '100']
+            coordinator_args += ['--master-auto-rewrite-interval-ms', '1000', '--master-auto-rewrite-min-files', '3',
+                                 '--master-auto-rewrite-resource-percent', '100']
             if embedded_auto_rewrite:
                 coordinator_args += ['--master-auto-rewrite-mode', 'embedded']
         elif typed_rewrite_case:
-            coordinator_args += ['--auto-rewrite-enabled', 'off']
+            coordinator_args += ['--master-auto-rewrite-enabled', 'off']
         if timestamptz_hash_join_only:
             # Verify native hash bucket routing before adaptive reducer coalescing.
             coordinator_args += ['--query-aqe-rule', 'coalesce=off']
         if master_scan_contract:
             # Isolate static pruning from broadcast file pruning in the on/off comparison.
-            coordinator_args += ['--join-strategy', 'shuffle']
+            coordinator_args += ['--query-join-strategy', 'shuffle']
             if not real_hdfs:
                 # Keep the matching row and grow only the two eliminated partitions.
                 dpp_probe = root / 'dpp-probe.parquet'
                 pq.write_table(pa.table({'part_key': pa.array([-1] * 128 + [2] + [None] * 128, pa.int64()),
                                          'v': pa.array([1] * 128 + [2] + [None] * 128, pa.int64())}), dpp_probe)
-                coordinator_args += ['--shared-table', f'dpp_probe={dpp_probe}']
+                coordinator_args += ['--master-shared-table', f'dpp_probe={dpp_probe}']
         if master_scan:
-            coordinator_args += ['--managed-iceberg-scan', 'master', '--extensions', master_scan]
+            coordinator_args += ['--query-iceberg-scan-planner', 'master', '--master-extension-directory', master_scan]
             if not benchmark_source and not tpcds_nightly:
-                coordinator_args += ['--managed-namespace', 'prune=local.default']
+                coordinator_args += ['--master-managed-namespace', 'prune=local.default']
         if benchmark_source:
             from metadata_master_scan_cases import DAILY_QUERIES, prepare_daily, prepare_q55_daily
             daily_case = DAILY_QUERIES[os.environ.get('LEMO_MASTER_SCAN_DAILY_QUERY', 'q56')] if daily_source else None
@@ -1119,13 +1119,13 @@ def main():
                     prepare_q55_daily(ROOT, root, benchmark_dataset)
                     sources = {'q55_sales': root / 'q55-sales.parquet'}
                 for name, path in sources.items():
-                    coordinator_args += ['--shared-table', f'{name}={path}']
-            coordinator_args += ['--iceberg-partition-pruning', os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']]
-            coordinator_args += ['--managed-namespace', 'bench=local.tpcds', '--aqe', 'on',
-                                 '--task-timeout-ms', '300000', '--admission-timeout-ms', '300000']
+                    coordinator_args += ['--master-shared-table', f'{name}={path}']
+            coordinator_args += ['--query-iceberg-partition-pruning-enabled', os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']]
+            coordinator_args += ['--master-managed-namespace', 'bench=local.tpcds', '--query-aqe-enabled', 'on',
+                                 '--task-execution-timeout-ms', '300000', '--task-admission-timeout-ms', '300000']
             for dimension in dimensions:
                 for path in sorted((benchmark_dataset / dimension).glob('*.parquet')):
-                    coordinator_args += ['--shared-table', f'{dimension}={path}']
+                    coordinator_args += ['--master-shared-table', f'{dimension}={path}']
         coordinator_env = dict(child_env, LEMO_QUERY_TRACE_ENABLED='1') if master_scan else child_env
         timings.switch('master_start')
         master, master_ep = start(coordinator_args, 'coordinator', coordinator_env)
@@ -1152,9 +1152,9 @@ def main():
         password = root / 'password'
         password.write_text('iceberg-test\n')
         password.chmod(0o600)
-        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--deps', deps,
-             '--module', module, '--master', master_ep, '--port', '55442', '--socket-dir', sockets,
-             '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--frontend-pg-dependency-directory', deps,
+             '--frontend-pg-module-path', module, '--frontend-pg-master-endpoint', master_ep, '--frontend-pg-port', '55442', '--frontend-pg-socket-directory', sockets,
+             '--frontend-pg-listen-address', '', '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust'])
         timings.switch('frontend_start_bootstrap')
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend])
         pg_started = True
@@ -1249,7 +1249,7 @@ def main():
             if daily_source:
                 def bind(name, schema_name, source_name):
                     run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                         '--schema', schema_name, '--relation', name, '--source', source_name])
+                         '--frontend-pg-binding-schema', schema_name, '--frontend-pg-binding-relation', name, '--frontend-pg-binding-source', source_name])
                 for dimension in dimensions:
                     bind(dimension, 'business', dimension)
                 if benchmark_prepare:
@@ -1264,14 +1264,14 @@ def main():
                 if benchmark_prepare:
                     from metadata_master_scan_cases import load_q55_daily
                     run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                         '--schema', 'business', '--relation', 'q55_sales', '--source', 'q55_sales'])
+                         '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'q55_sales', '--frontend-pg-binding-source', 'q55_sales'])
                     load_q55_daily(ROOT, root, query, reads_drained, location)
                 bindings = [('date_dim', 'business', 'date_dim'), ('item', 'business', 'item')]
                 if not benchmark_prepare:
                     bindings.append(('store_sales', 'bench', 'managed:bench:store_sales'))
                 for name, schema_name, source_name in bindings:
                     run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                         '--schema', schema_name, '--relation', name, '--source', source_name])
+                         '--frontend-pg-binding-schema', schema_name, '--frontend-pg-binding-relation', name, '--frontend-pg-binding-source', source_name])
                 if (benchmark_source / 'q55-daily-fixture.json').is_file():
                     q55_daily(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
                 else:
@@ -1345,7 +1345,7 @@ def main():
 
                 if not real_hdfs and scan_case in (None, 'independent_dynamic_pruning'):
                     run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                         '--schema', 'business', '--relation', 'dpp_probe', '--source', 'dpp_probe'])
+                         '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'dpp_probe', '--frontend-pg-binding-source', 'dpp_probe'])
                     query("CREATE TABLE prune.dpp_events (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
                     query('INSERT INTO prune.dpp_events SELECT part_key, v FROM business.dpp_probe')
                     dpp_metadata = location('dpp_events')
@@ -1356,8 +1356,8 @@ def main():
                     for enabled in (False, True):
                         mode = 'on' if enabled else 'off'
                         coordinator_log = restart_scan_master('independent-dpp-' + mode,
-                            ['--aqe', 'on', '--exchange-reuse', 'off',
-                             '--query-dpp-reuse-broadcast-only', 'off', '--iceberg-join-partition-pruning', mode])
+                            ['--query-aqe-enabled', 'on', '--query-exchange-reuse-enabled', 'off',
+                             '--query-dpp-reuse-broadcast-only', 'off', '--query-iceberg-join-partition-pruning-enabled', mode])
                         assert location('dpp_events') == dpp_metadata
                         results.append(independent_partition_case(
                             root, coordinator_log, query, reads_drained, dpp_metadata, enabled))
@@ -1373,7 +1373,7 @@ def main():
                     coordinator_log = restart_scan_master('pruning-on', [])
 
                 join_partition_cases(root, coordinator_log, query, reads_drained, events_metadata, enabled=True, case=join_case)
-                coordinator_log = restart_scan_master('pruning-off', ['--iceberg-join-partition-pruning', 'off'])
+                coordinator_log = restart_scan_master('pruning-off', ['--query-iceberg-join-partition-pruning-enabled', 'off'])
                 join_partition_cases(root, coordinator_log, query, reads_drained, events_metadata, enabled=False, case=join_case)
                 if real_hdfs and not webhdfs_read:
                     assert not any(q.get('user.name') == ['metadata-user'] for _, _, q in fixture.requests), (
@@ -1390,11 +1390,11 @@ def main():
             client.socket.settimeout(180)
             for name in experiment['sources']:
                 run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                     '--schema', 'business', '--relation', name, '--source', name])
+                     '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', name, '--frontend-pg-binding-source', name])
             if compact_source:
                 for name in TABLES:
                     run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                         '--schema', 'bench', '--relation', name, '--source', 'managed:bench:' + name])
+                         '--frontend-pg-binding-schema', 'bench', '--frontend-pg-binding-relation', name, '--frontend-pg-binding-source', 'managed:bench:' + name])
                 compact_and_compare(root, experiment, query, reads_drained, faults['tpcds_reads'],
                                     location, run, binary, master_ep, getpass.getuser())
             else:
@@ -1452,7 +1452,7 @@ def main():
 
                 def restart_worker(directory, listen):
                     process, reported = start([binary, 'worker', master_ep, listen, directory,
-                                               '--heartbeat-ms', '500'], 'worker', worker_env)
+                                               '--worker-heartbeat-interval-ms', '500'], 'worker', worker_env)
                     return process, reported, identity(logs[-1])
 
                 def old_instance_rejected(address):
@@ -1530,7 +1530,7 @@ def main():
                     blocked.listen()
                     unreachable = f'127.0.0.1:{blocked.getsockname()[1]}'
                     middle, middle_endpoint = start([binary, 'worker', unreachable, '127.0.0.1:0',
-                                                      worker_root, '--heartbeat-ms', '500'], 'worker', worker_env)
+                                                      worker_root, '--worker-heartbeat-interval-ms', '500'], 'worker', worker_env)
                     middle_id, middle_incarnation = identity(logs[-1])
                     middle_inventory = inventory(middle_endpoint, middle_incarnation)
                     assert middle_id == old_id and lock_is_held(worker_root)
@@ -2708,7 +2708,7 @@ def main():
             run([binary, 'metadata-create', endpoint, 'local.default.concurrent_orders',
                  'create-concurrent-orders', schema])
             run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                 '--schema', 'business', '--relation', 'concurrent_orders', '--source', 'concurrent_orders'])
+                 '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'concurrent_orders', '--frontend-pg-binding-source', 'concurrent_orders'])
             pending = []
             for statement in (insert, insert.replace('business.orders', 'business.concurrent_orders')):
                 faults['fail'] = 'CommitWrite'
@@ -2939,7 +2939,7 @@ def main():
             # still held. Worker execution must drain before the gate is opened.
             run([binary, 'metadata-create', endpoint, 'local.default.cancel_orders', 'create-cancel-orders', schema])
             run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                 '--schema', 'business', '--relation', 'cancel_orders', '--source', 'cancel_orders'])
+                 '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'cancel_orders', '--frontend-pg-binding-source', 'cancel_orders'])
             cancel_insert = insert.replace('business.orders', 'business.cancel_orders')
             faults['lose_abort_reply'] = True
             fixture.pause_create = True
@@ -3234,7 +3234,7 @@ def main():
             )
             def bind_gc_orders():
                 run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
-                     '--schema', 'business', '--relation', 'gc_orders', '--source', 'gc_orders'])
+                     '--frontend-pg-binding-schema', 'business', '--frontend-pg-binding-relation', 'gc_orders', '--frontend-pg-binding-source', 'gc_orders'])
             def read_recovery(**scenario):
                 from metadata_read_gc_case import exercise as exercise_read_recovery
 

@@ -4,7 +4,7 @@
 #include "lemo/table/scan.hpp"
 #include "lemo/common/floating_point.hpp"
 #include "lemo/storage/storage.hpp"
-#include "lemo/table/table.hpp"
+#include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include <algorithm>

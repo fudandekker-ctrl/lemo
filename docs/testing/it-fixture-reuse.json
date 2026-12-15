@@ -26325,7 +26325,7 @@
           {
             "id": "network_cluster/registration_fixture_and_oracle",
             "location": "modules/query/tests/registration/main.cmake:2406-2417; modules/query/runtime/master/tests/network_test.cpp:105-160,160-246,556-590; tests/registered_cluster_fixture.hpp:1-170",
-            "conclusion": "Exact memory branch runs memory_state plus sparse_worker_loss; two recovery commands --dag-recovery differ onlyenv0file/1managed. LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES canonical mapping to legacyWORKER via parameter_names/environment_lookup verified, not mismatch. Fixed fixture topology, production bound native computation; whole bag bidirectionalEXCEPT ALL against singleDuckDB groupedSUM independent SQL. Worker posix_spawn argv worker_server_fixture at executable parent, ephemeral endpoint/10shealth, RAII SIGKILL/waitpid. RegisteredWorkers real Registry+shared scheduler,100msheartbeat polling-only status capability; Coordinator typedshuffle metadata private endpoint, shutdown cancels/stops/joins. PIDquoted freshroot, success removal/failure retained.",
+            "conclusion": "Exact memory branch runs memory_state plus sparse_worker_loss; two recovery commands --dag-recovery differ onlyenv0file/1managed. LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES canonical mapping to legacyWORKER via parameter_names/environment_lookup verified, not mismatch. Fixed fixture topology, production bound native computation; whole bag bidirectionalEXCEPT ALL against singleDuckDB groupedSUM independent SQL. Worker posix_spawn argv worker_server_fixture at executable parent, ephemeral endpoint/10shealth, RAII SIGKILL/waitpid. RegisteredWorkers real Registry+shared scheduler,100msheartbeat polling-only status capability; Coordinator typedshuffle metadata private endpoint, shutdown cancels/stops/joins. PIDquoted freshroot, success removal/failure retained.",
             "review": {
               "method": "static_only_no_build_or_tests",
               "independent_review": "completed",
@@ -26371,7 +26371,7 @@
       "validation": "not_run_by_user_instruction",
       "name": "network_concurrent_recovery",
       "namespace": "main",
-      "command": "lemo_it_scenario_test network_concurrent_recovery -1 -- \"${CMAKE_COMMAND}\" -E env LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES=0 $<TARGET_FILE:network_test> --dag-recovery $<TARGET_FILE:lemo>",
+      "command": "lemo_it_scenario_test network_concurrent_recovery -1 -- \"${CMAKE_COMMAND}\" -E env LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0 $<TARGET_FILE:network_test> --dag-recovery $<TARGET_FILE:lemo>",
       "sources": [
         "modules/application/src/cluster.cpp",
         "modules/application/src/internal_execution.cpp",
@@ -26401,7 +26401,7 @@
           {
             "id": "network_concurrent_recovery/registration_fixture_and_oracle",
             "location": "modules/query/tests/registration/main.cmake:2406-2417; modules/query/runtime/master/tests/network_test.cpp:105-160,160-246,556-590; tests/registered_cluster_fixture.hpp:1-170",
-            "conclusion": "Exact memory branch runs memory_state plus sparse_worker_loss; two recovery commands --dag-recovery differ onlyenv0file/1managed. LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES canonical mapping to legacyWORKER via parameter_names/environment_lookup verified, not mismatch. Fixed fixture topology, production bound native computation; whole bag bidirectionalEXCEPT ALL against singleDuckDB groupedSUM independent SQL. Worker posix_spawn argv worker_server_fixture at executable parent, ephemeral endpoint/10shealth, RAII SIGKILL/waitpid. RegisteredWorkers real Registry+shared scheduler,100msheartbeat polling-only status capability; Coordinator typedshuffle metadata private endpoint, shutdown cancels/stops/joins. PIDquoted freshroot, success removal/failure retained.",
+            "conclusion": "Exact memory branch runs memory_state plus sparse_worker_loss; two recovery commands --dag-recovery differ onlyenv0file/1managed. LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES canonical mapping to legacyWORKER via parameter_names/environment_lookup verified, not mismatch. Fixed fixture topology, production bound native computation; whole bag bidirectionalEXCEPT ALL against singleDuckDB groupedSUM independent SQL. Worker posix_spawn argv worker_server_fixture at executable parent, ephemeral endpoint/10shealth, RAII SIGKILL/waitpid. RegisteredWorkers real Registry+shared scheduler,100msheartbeat polling-only status capability; Coordinator typedshuffle metadata private endpoint, shutdown cancels/stops/joins. PIDquoted freshroot, success removal/failure retained.",
             "review": {
               "method": "static_only_no_build_or_tests",
               "independent_review": "completed",
@@ -26523,7 +26523,7 @@
       "validation": "not_run_by_user_instruction",
       "name": "network_managed_recovery",
       "namespace": "main",
-      "command": "lemo_it_scenario_test network_managed_recovery -1 -- \"${CMAKE_COMMAND}\" -E env LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES=1 $<TARGET_FILE:network_test> --dag-recovery $<TARGET_FILE:lemo>",
+      "command": "lemo_it_scenario_test network_managed_recovery -1 -- \"${CMAKE_COMMAND}\" -E env LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=1 $<TARGET_FILE:network_test> --dag-recovery $<TARGET_FILE:lemo>",
       "sources": [
         "modules/application/src/cluster.cpp",
         "modules/application/src/internal_execution.cpp",
@@ -26553,7 +26553,7 @@
           {
             "id": "network_managed_recovery/registration_fixture_and_oracle",
             "location": "modules/query/tests/registration/main.cmake:2406-2417; modules/query/runtime/master/tests/network_test.cpp:105-160,160-246,556-590; tests/registered_cluster_fixture.hpp:1-170",
-            "conclusion": "Exact memory branch runs memory_state plus sparse_worker_loss; two recovery commands --dag-recovery differ onlyenv0file/1managed. LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES canonical mapping to legacyWORKER via parameter_names/environment_lookup verified, not mismatch. Fixed fixture topology, production bound native computation; whole bag bidirectionalEXCEPT ALL against singleDuckDB groupedSUM independent SQL. Worker posix_spawn argv worker_server_fixture at executable parent, ephemeral endpoint/10shealth, RAII SIGKILL/waitpid. RegisteredWorkers real Registry+shared scheduler,100msheartbeat polling-only status capability; Coordinator typedshuffle metadata private endpoint, shutdown cancels/stops/joins. PIDquoted freshroot, success removal/failure retained.",
+            "conclusion": "Exact memory branch runs memory_state plus sparse_worker_loss; two recovery commands --dag-recovery differ onlyenv0file/1managed. LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES canonical mapping to legacyWORKER via parameter_names/environment_lookup verified, not mismatch. Fixed fixture topology, production bound native computation; whole bag bidirectionalEXCEPT ALL against singleDuckDB groupedSUM independent SQL. Worker posix_spawn argv worker_server_fixture at executable parent, ephemeral endpoint/10shealth, RAII SIGKILL/waitpid. RegisteredWorkers real Registry+shared scheduler,100msheartbeat polling-only status capability; Coordinator typedshuffle metadata private endpoint, shutdown cancels/stops/joins. PIDquoted freshroot, success removal/failure retained.",
             "review": {
               "method": "static_only_no_build_or_tests",
               "independent_review": "completed",

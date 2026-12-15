@@ -94,7 +94,7 @@ def finish(endpoint,id,expected='succeeded'):
     assert terminal==expected,cli('cluster-status',endpoint,id)
 
 def worker(coordinator,name):
-    return start([binary,'worker',coordinator,'127.0.0.1:0',root/name,'--heartbeat-ms','250'],root/name,'worker')
+    return start([binary,'worker',coordinator,'127.0.0.1:0',root/name,'--worker-heartbeat-interval-ms','250'],root/name,'worker')
 
 def stop(proc):
     if proc.poll() is None:
@@ -120,23 +120,23 @@ def verify_scheduler():
     cli('cluster-release',address,'.query-logs',ok=False)
     assert next((root/'fixture').glob('session-*/.query-logs')).is_dir()
     # Query may wait for a node to join; clients never send a Worker list.
-    cli('cluster-submit',address,'before-join','--native-query',fixture_query,'--principal','fast')
+    cli('cluster-submit',address,'before-join','--query-native-plan-file',fixture_query,'--query-principal','fast')
     assert state(address,'before-join')=='running'
     w1,e1,_=worker(address,'w1');w2,e2,_=worker(address,'w2')
     wait(lambda: len([m for m in members(address) if m['state']=='alive'])==2)
     finish(address,'before-join')
     initial_job=next((root/'fixture').glob('session-*/'+query_id(address,'before-join')))
     previous=query_id(address,'before-join')
-    cli('cluster-submit',address,'new-submission','--native-query',fixture_query,'--principal','fast')
+    cli('cluster-submit',address,'new-submission','--query-native-plan-file',fixture_query,'--query-principal','fast')
     assert query_id(address,'new-submission')!=previous
     finish(address,'new-submission')
     # Admission order alone does not block capacity while an earlier resolver waits.
-    cli('cluster-submit',address,'gated','--native-query',fixture_query,'--principal','gated')
-    cli('cluster-submit',address,'gated-second','--native-query',fixture_query,'--principal','gated')
+    cli('cluster-submit',address,'gated','--query-native-plan-file',fixture_query,'--query-principal','gated')
+    cli('cluster-submit',address,'gated-second','--query-native-plan-file',fixture_query,'--query-principal','gated')
     wait(lambda: state(address,'gated')=='running' and state(address,'gated-second')=='running')
     # Both earlier callers are blocked in the real fixture resolver. A third
     # query must finish before either gate opens, not just eventually converge.
-    cli('cluster-submit',address,'bypass-idle','--native-query',fixture_query,'--principal','fast')
+    cli('cluster-submit',address,'bypass-idle','--query-native-plan-file',fixture_query,'--query-principal','fast')
     finish(address,'bypass-idle')
     assert state(address,'gated')=='running' and state(address,'gated-second')=='running'
     (root/'release-gate').touch()
@@ -145,8 +145,8 @@ def verify_scheduler():
     # checks ordered ready work when eligibility changes between scheduler polls.
     initial=members(address)
     for m in initial: cli('cluster-drain',address,m['id'])
-    cli('cluster-submit',address,'fifo-first','--native-query',fixture_query,'--principal','slow-many')
-    cli('cluster-submit',address,'fifo-second','--native-query',fixture_query,'--principal','fast')
+    cli('cluster-submit',address,'fifo-first','--query-native-plan-file',fixture_query,'--query-principal','slow-many')
+    cli('cluster-submit',address,'fifo-second','--query-native-plan-file',fixture_query,'--query-principal','fast')
     def queued():
         text=cli('cluster-diagnostics',address)
         rows=[shlex.split(line) for line in text.splitlines() if '"fifo-' in line and line.split()[0].isdigit()]
@@ -195,12 +195,12 @@ def verify_scheduler():
         assert not (job/'stages.log').exists() and not (job/'stage-rounds').exists()
     wait(lambda: all(m['reserved']==0 for m in members(address)))
     # Cancel a waiting query and verify the next query can use the released queue.
-    cli('cluster-submit',address,'queue-head','--native-query',fixture_query,'--principal','slow-many')
-    cli('cluster-submit',address,'queue-cancel','--native-query',fixture_query,'--principal','fast')
+    cli('cluster-submit',address,'queue-head','--query-native-plan-file',fixture_query,'--query-principal','slow-many')
+    cli('cluster-submit',address,'queue-cancel','--query-native-plan-file',fixture_query,'--query-principal','fast')
     wait(lambda: '"queue-cancel"' in cli('cluster-diagnostics',address))
     cli('cluster-cancel',address,'queue-cancel');finish(address,'queue-cancel','cancelled')
     cli('cluster-cancel',address,'queue-head');finish(address,'queue-head','cancelled')
-    cli('cluster-submit',address,'after-queue-cancel','--native-query',fixture_query,'--principal','fast');finish(address,'after-queue-cancel')
+    cli('cluster-submit',address,'after-queue-cancel','--query-native-plan-file',fixture_query,'--query-principal','fast');finish(address,'after-queue-cancel')
     for m in initial: cli('cluster-resume',address,m['id'])
     # Reuse one typed connection so CLI process startup cannot hide the brief
     # four-reservation overlap. The typed slow workload and kill boundary stay intact.
@@ -289,14 +289,14 @@ def verify_scheduler():
     # existing failure scenario, task counts and timeout settings above.
     survivor=next(member for member in members(address) if member['id']!=old['id'])
     cli('cluster-drain',address,survivor['id'])
-    cli('cluster-submit',address,'after-restart','--native-query',fixture_query,'--principal','fast')
+    cli('cluster-submit',address,'after-restart','--query-native-plan-file',fixture_query,'--query-principal','fast')
     finish(address,'after-restart')
     replacement_job=next((root/'fixture').glob('session-*/'+query_id(address,'after-restart')))
     replacement_events=[json.loads(line) for line in (replacement_job/'events.log').read_text().splitlines()]
     assert replacement_events and all(row['request_id']==query_id(address,'after-restart') and row['worker_id']==old['id'] and
         row['incarnation']==restarted['inc'] and row['registration']==restarted['registration'] for row in replacement_events),replacement_events
     cli('cluster-resume',address,survivor['id'])
-    cli('cluster-submit',address,'healthy','--native-query',fixture_query,'--principal','fast');finish(address,'healthy')
+    cli('cluster-submit',address,'healthy','--query-native-plan-file',fixture_query,'--query-principal','fast');finish(address,'healthy')
     cli('cluster-result',address,'healthy',root/'healthy.parquet')
     assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
     cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
@@ -309,10 +309,10 @@ def verify_scheduler():
     assert not healthy_job.exists()
     cli('cluster-status',address,'healthy',ok=False)
     cli('cluster-result',address,'healthy',root/'released-result.parquet',ok=False)
-    cli('cluster-submit',address,'healthy-again','--native-query',fixture_query,'--principal','fast');finish(address,'healthy-again')
+    cli('cluster-submit',address,'healthy-again','--query-native-plan-file',fixture_query,'--query-principal','fast');finish(address,'healthy-again')
     assert data.exists(), 'release deleted source data'
     # An invalid query fails explicitly and leaves healthy capacity reusable.
-    cli('cluster-submit',address,'bad','--native-query',fixture_query,'--principal','unknown');finish(address,'bad','failed')
+    cli('cluster-submit',address,'bad','--query-native-plan-file',fixture_query,'--query-principal','unknown');finish(address,'bad','failed')
     stop(w1);stop(w2);stop(coor)
     return {
         'passed': ['late worker join', 'FIFO ready sets and membership resume', 'idle predecessor bypass',
@@ -357,12 +357,12 @@ def verify_cli():
     db.execute("INSERT INTO report_lookup VALUES (1, 100), (1, 101), (3, 300), (9, 900), (NULL, 999)")
     lookup = root/'report-lookup.parquet'
     db.execute(f"COPY report_lookup TO '{lookup}' (FORMAT PARQUET)")
-    coor,address,_=start([binary,'master','127.0.0.1:0',root/'pg','--frontend-role','fixture',
-                          '--shared-table',f'orders={a}','--shared-table',f'orders={b}',
-                          '--shared-table',f'public.orders={a}',
-                          '--shared-table',f'report_orders={report_a}',
-                          '--shared-table',f'report_orders={report_b}',
-                          '--shared-table',f'report_lookup={lookup}'],root/'pg','coordinator')
+    coor,address,_=start([binary,'master','127.0.0.1:0',root/'pg','--master-frontend-role','fixture',
+                          '--master-shared-table',f'orders={a}','--master-shared-table',f'orders={b}',
+                          '--master-shared-table',f'public.orders={a}',
+                          '--master-shared-table',f'report_orders={report_a}',
+                          '--master-shared-table',f'report_orders={report_b}',
+                          '--master-shared-table',f'report_lookup={lookup}'],root/'pg','coordinator')
     spark_settings = dict(os.environ, LEMO_SPARK_SQL_MASTER=address,
                           LEMO_SPARK_SQL_ROLE='fixture',
                           LEMO_SPARK_SQL_READ_SOURCES='orders\npublic.orders\nreport_orders\nreport_lookup')
@@ -632,7 +632,7 @@ def verify_cli():
     assert all(member['reserved']==0 for member in members(address))
     def query(i):
         job=root/f'pg-query-{i}'
-        cli('cluster-sql',address,job,'--native-query',plans[i],'--principal','fixture','--partitions','3')
+        cli('cluster-sql',address,job,'--query-native-plan-file',plans[i],'--query-principal','fixture','--query-partitions','3')
         local=duckdb.connect()
         local.execute(f"CREATE VIEW orders AS SELECT * FROM read_parquet(['{a}','{b}'])")
         actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()
@@ -662,8 +662,8 @@ def verify_master_identity():
     subprocess.run([str(plan_fixture), 'source', str(a), str(source)], check=True)
     subprocess.run([str(plan_fixture), 'service-group', str(source), str(plan), '--native'], check=True)
     workspace = root/'identity-master'
-    arguments = [binary, 'master', '127.0.0.1:0', workspace, '--frontend-role', 'fixture',
-                 '--shared-table', f'orders={a}', '--shared-table', f'orders={b}']
+    arguments = [binary, 'master', '127.0.0.1:0', workspace, '--master-frontend-role', 'fixture',
+                 '--master-shared-table', f'orders={a}', '--master-shared-table', f'orders={b}']
     sessions = []
     executed = []
     requests = []
@@ -682,7 +682,7 @@ def verify_master_identity():
                 else:
                     raise AssertionError('new Master accepted the old query handle')
         label = 'after-restart'
-        cli('cluster-submit', address, label, '--native-query', plan, '--principal', 'fixture')
+        cli('cluster-submit', address, label, '--query-native-plan-file', plan, '--query-principal', 'fixture')
         finish(address, label)
         request = query_id(address, label)
         job = next(workspace.glob(f'session-*/{request}'))

@@ -14,7 +14,7 @@
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
-#include "lemo/spark_task/native_window_rdd.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/spark_task/expand.hpp"
 #include "lemo/spark_task/merge_rows.hpp"

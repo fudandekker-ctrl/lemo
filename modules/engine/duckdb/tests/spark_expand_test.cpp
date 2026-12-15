@@ -10,7 +10,8 @@
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/spark_task/replicate_rows.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
-#include "lemo/native_planning/fragment.hpp"
+#include <duckdb.hpp>
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/task.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include "../../../../tests/planning_fixture.hpp"

@@ -7,7 +7,7 @@
 namespace {
 class BudgetEnvironment {
     const std::vector<std::string> names_{"LEMO_MASTER_BROADCAST_DESCRIPTION_BYTES",
-        "LEMO_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES", "LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES"};
+        "LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES", "LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES"};
     std::vector<std::optional<std::string>> previous_;
 public:
     BudgetEnvironment(const std::string &total, const std::string &query) {

@@ -1264,7 +1264,7 @@ def run_optimizer(*, args, binary, db, execute_native, explain_native, file, lit
         assert 'native_fragment' in missing and ' local_plan' not in missing,missing
         assert Counter(map(tuple,query(missing_sql)))==Counter((str(i),'你好') for i in (1,2,3))
     if args.subcase in (None, 'unknown_rule_rejection'):
-        bad=subprocess.run(list(map(str,[binary,'master','127.0.0.1:0',root/'unknown-aqe','--aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
+        bad=subprocess.run(list(map(str,[binary,'master','127.0.0.1:0',root/'unknown-aqe','--query-aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
         assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
     if args.subcase in (None, 'nested_ordered_results'):
         assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]

@@ -132,16 +132,16 @@ def main():
             assert response.startswith('LEMO_CATALOG 1 ok'),response
         commit('initial',0,first_uri)
         timing_phase('master_start')
-        master=start([binary,'master','127.0.0.1:0',root/'master','--catalog',catalog,'--catalog-table','lake=sales.orders','--extensions',args.extensions.resolve(),'--frontend-role',getpass.getuser(),'--consumer-lease-ms','2500'],'coordinator')
+        master=start([binary,'master','127.0.0.1:0',root/'master','--master-legacy-catalog-endpoint',catalog,'--master-catalog-table','lake=sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500'],'coordinator')
         timing_phase('worker_start')
         start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker');proxy=Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         timing_phase('frontend_init')
-        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',args.module,'--master',proxy.endpoint,'--socket-dir',sockets,'--port','55439','--listen','','--password-file',password,'--auth-local','trust'])
+        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',frontend,'--frontend-pg-dependency-directory',args.deps,'--frontend-pg-module-path',args.module,'--frontend-pg-master-endpoint',proxy.endpoint,'--frontend-pg-socket-directory',sockets,'--frontend-pg-port','55439','--frontend-pg-listen-address','','--frontend-pg-password-file',password,'--frontend-pg-local-auth-method','trust'])
         timing_phase('frontend_start_bootstrap')
         run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',frontend]);started=True
         timing_phase('source_binding')
-        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--schema','business','--relation','lake','--source','lake'])
+        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','lake','--frontend-pg-binding-source','lake'])
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         def query(sql):
             rows,errors,_,_=client.query(sql);assert not errors,(sql,errors,(frontend/'postgres.log').read_text());return rows

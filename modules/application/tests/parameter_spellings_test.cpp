@@ -14,20 +14,18 @@ static int run_contract_scenario(int argc, char **argv) {
         const std::string name = argv[1];
         ParameterSpellings master("master");
         if (name == "alias-conflict") {
-            for (const bool modern_first : {false, true}) {
-                ParameterSpellings parser("master");
-                const std::string modern = "--task-execution-timeout-ms", old = "--task-timeout-ms";
-                require(parser.parse(modern_first ? modern : old) == modern, "parameter alias did not normalize");
-                bool rejected = false;
-                try { (void)parser.parse(modern_first ? old : modern); }
-                catch (const std::invalid_argument &error) {
-                    rejected = std::string(error.what()).find("duplicate parameter") != std::string::npos;
-                }
-                require(rejected, "mixed aliases bypassed duplicate detection");
+            ParameterSpellings parser("master");
+            bool rejected = false;
+            try { (void)parser.parse("--task-timeout-ms"); }
+            catch (const std::invalid_argument &error) {
+                rejected = std::string(error.what()).find("use --task-execution-timeout-ms") != std::string::npos;
             }
+            require(rejected, "retired spelling lacks migration error");
+            require(parser.parse("--task-execution-timeout-ms") == "--task-execution-timeout-ms",
+                "rejection consumed canonical setting");
         } else if (name == "repeatable") {
             require(master.parse("--query-optimizer-rule") == "--query-optimizer-rule" &&
-                master.parse("--native-optimizer-rule") == "--query-optimizer-rule",
+                master.parse("--query-optimizer-rule") == "--query-optimizer-rule",
                 "repeatable rule aliases were rejected");
         } else if (name == "role-isolation") {
             ParameterSpellings worker("worker");
@@ -86,11 +84,10 @@ TEST(ParameterSpellingsTest, EveryDeclaredAliasNormalizesAndRetainsItsRepetition
         SCOPED_TRACE(std::string(entry.role) + " " + entry.name);
         ParameterSpellings parser(entry.role);
         EXPECT_EQ(parser.parse(entry.name), entry.name);
+        EXPECT_THROW(parser.parse(entry.old_name), std::invalid_argument);
         if (repeatable.count(entry.old_name)) {
-            EXPECT_EQ(parser.parse(entry.old_name), entry.name);
             EXPECT_EQ(parser.parse(entry.name), entry.name);
         } else {
-            EXPECT_THROW(parser.parse(entry.old_name), std::invalid_argument);
             EXPECT_THROW(parser.parse(entry.name), std::invalid_argument);
         }
     }
@@ -100,7 +97,8 @@ TEST(ParameterSpellingsTest, RejectionDoesNotConsumeAnotherOptionOrAnotherParser
     EXPECT_EQ(first.parse("--master-advertise-host"), "--master-advertise-host");
     EXPECT_THROW(first.parse("--advertise-host"), std::invalid_argument);
     EXPECT_EQ(first.parse("--master-metadata-endpoint"), "--master-metadata-endpoint");
-    EXPECT_EQ(second.parse("--advertise-host"), "--master-advertise-host");
+    EXPECT_THROW(second.parse("--advertise-host"), std::invalid_argument);
+    EXPECT_EQ(second.parse("--master-advertise-host"), "--master-advertise-host");
     EXPECT_EQ(first.parse(""), ""); EXPECT_EQ(first.parse(""), "");
 }
 int main(int argc, char **argv) {

@@ -1,6 +1,6 @@
 # 常驻 PostgreSQL frontend
 
-参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。仅接受规范名称；旧 CLI、环境和实例字段须按迁移表更新，PG 同样不接受旧名称。
 
 当前生产入口采用 Portal 引擎。职责和约束见[前端设计](../../design/frontend.md)；P05/P06 的历史实施与验证见[工作项索引](../../work-items/README.md)。本页不承诺完整 PostgreSQL 兼容。
 

@@ -3,7 +3,7 @@ from pathlib import Path as _ModulePath
 import sys as _module_sys
 _module_root = _ModulePath(__file__).resolve().parents[4]
 _module_sys.path.insert(0, str(_module_root / "modules/application/runtime"))
-from parameter_names import normalize_arguments
+from parameter_names import normalize_arguments, validate_environment
 """Provision and manage one resident pinned PostgreSQL frontend (never a query compiler)."""
 import argparse
 import getpass
@@ -66,15 +66,16 @@ def psql(config,sql,args):
     return command([Path(config['install'])/'bin/psql','-XAtw','-v','ON_ERROR_STOP=1','-h',config['socket'],'-p',config['port'],'-U',config['user'],'-d','postgres','-c',sql],password_environment(args),True)
 def main():
     parser=argparse.ArgumentParser(description=__doc__, allow_abbrev=False);sub=parser.add_subparsers(dest='command',required=True)
-    init=sub.add_parser('init', allow_abbrev=False);init.add_argument('root',type=Path);init.add_argument('--frontend-pg-dependency-directory', '--deps', dest='deps',type=Path,default=(ROOT/'pg' if (ROOT/'pg/install').is_dir() else ROOT/'.deps/pg-portal'));init.add_argument('--frontend-pg-module-path', '--module', dest='module',type=Path,default=(ROOT/'lib/lemo_pg.so' if (ROOT/'lib/lemo_pg.so').is_file() else ROOT/'build/test-runner/lemo_pg.so'))
-    init.add_argument('--frontend-pg-master-endpoint', '--master', dest='master',required=True);init.add_argument('--frontend-pg-port', '--port', dest='port',type=int,default=55432);init.add_argument('--frontend-pg-listen-address', '--listen', dest='listen',default='127.0.0.1');init.add_argument('--frontend-pg-socket-directory', '--socket-dir', dest='socket_dir',type=Path)
-    init.add_argument('--frontend-pg-allowed-host-network', '--allow-host', dest='allow_host',type=host_network,action='append',default=[],help='Additional source network for PostgreSQL SCRAM connections')
-    init.add_argument('--frontend-pg-user', '--user', dest='user',default=getpass.getuser());init.add_argument('--frontend-pg-password-file', '--password-file', dest='password_file',type=Path,required=True);init.add_argument('--frontend-pg-local-auth-method', '--auth-local', dest='auth_local',choices=['scram-sha-256','trust','peer'],default='scram-sha-256')
+    init=sub.add_parser('init', allow_abbrev=False);init.add_argument('root',type=Path);init.add_argument('--frontend-pg-dependency-directory', dest='deps',type=Path,default=(ROOT/'pg' if (ROOT/'pg/install').is_dir() else ROOT/'.deps/pg-portal'));init.add_argument('--frontend-pg-module-path', dest='module',type=Path,default=(ROOT/'lib/lemo_pg.so' if (ROOT/'lib/lemo_pg.so').is_file() else ROOT/'build/test-runner/lemo_pg.so'))
+    init.add_argument('--frontend-pg-master-endpoint', dest='master',required=True);init.add_argument('--frontend-pg-port', dest='port',type=int,default=55432);init.add_argument('--frontend-pg-listen-address', dest='listen',default='127.0.0.1');init.add_argument('--frontend-pg-socket-directory', dest='socket_dir',type=Path)
+    init.add_argument('--frontend-pg-allowed-host-network', dest='allow_host',type=host_network,action='append',default=[],help='Additional source network for PostgreSQL SCRAM connections')
+    init.add_argument('--frontend-pg-user', dest='user',default=getpass.getuser());init.add_argument('--frontend-pg-password-file', dest='password_file',type=Path,required=True);init.add_argument('--frontend-pg-local-auth-method', dest='auth_local',choices=['scram-sha-256','trust','peer'],default='scram-sha-256')
     for name in ['start','bootstrap','stop','status','bind']:
-        p=sub.add_parser(name, allow_abbrev=False);p.add_argument('root',type=Path);p.add_argument('--frontend-pg-password-file', '--password-file', dest='password_file',type=Path)
-        if name=='start':p.add_argument('--frontend-pg-runtime-only-enabled', '--runtime-only', dest='runtime_only',action='store_true')
-        if name=='bind':p.add_argument('--frontend-pg-binding-schema', '--schema', dest='schema',default='business');p.add_argument('--frontend-pg-binding-relation', '--relation', dest='relation',required=True);p.add_argument('--frontend-pg-binding-source', '--source', dest='source',required=True)
+        p=sub.add_parser(name, allow_abbrev=False);p.add_argument('root',type=Path);p.add_argument('--frontend-pg-password-file', dest='password_file',type=Path)
+        if name=='start':p.add_argument('--frontend-pg-runtime-only-enabled', dest='runtime_only',action='store_true')
+        if name=='bind':p.add_argument('--frontend-pg-binding-schema', dest='schema',default='business');p.add_argument('--frontend-pg-binding-relation', dest='relation',required=True);p.add_argument('--frontend-pg-binding-source', dest='source',required=True)
     try:
+        validate_environment(os.environ)
         inputs=normalize_arguments('frontend', sys.argv[1:])
     except ValueError as error:
         parser.error(str(error))

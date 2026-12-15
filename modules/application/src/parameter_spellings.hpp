@@ -6,19 +6,21 @@
 #include <utility>
 
 namespace lemo::application_detail {
-// Normalize names at the boundary; policy/defaults remain in the existing parser.
+// Validate canonical names at the boundary; policy/defaults remain with the parser.
 class ParameterSpellings {
 public:
     explicit ParameterSpellings(std::string role) : role_(std::move(role)) {}
     std::string parse(const std::string &name) {
         for (const auto &entry : lemo::cli_parameter_names) {
             if (role_ != entry.role || (name != entry.name && name != entry.old_name)) continue;
-            const std::string old(entry.old_name);
-            const bool repeated = old == "--frontend-role" || old == "--shared-table" ||
-                old == "--object-table" || old == "--catalog-table" || old == "--internal-table" ||
-                old == "--managed-namespace" || old == "--native-optimizer-rule" || old == "--aqe-rule";
-            if (!repeated && !seen_.insert(old).second)
-                throw std::invalid_argument("duplicate parameter (including deprecated alias): " + std::string(entry.name));
+            if (name != entry.name)
+                throw std::invalid_argument("retired parameter " + name + "; use " + entry.name);
+            const std::string canonical(entry.name);
+            const bool repeated = canonical == "--master-frontend-role" || canonical == "--master-shared-table" ||
+                canonical == "--master-object-table" || canonical == "--master-catalog-table" || canonical == "--master-internal-table" ||
+                canonical == "--master-managed-namespace" || canonical == "--query-optimizer-rule" || canonical == "--query-aqe-rule";
+            if (!repeated && !seen_.insert(canonical).second)
+                throw std::invalid_argument("duplicate parameter: " + std::string(entry.name));
             return entry.name;
         }
         return name;

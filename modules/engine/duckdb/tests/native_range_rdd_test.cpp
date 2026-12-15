@@ -8,7 +8,7 @@
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"

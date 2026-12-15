@@ -1,6 +1,7 @@
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
-#include "lemo/native_planning/fragment.hpp"
+#include <duckdb.hpp>
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>

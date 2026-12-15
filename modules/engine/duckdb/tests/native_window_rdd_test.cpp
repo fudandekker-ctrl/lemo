@@ -2,7 +2,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
-#include "lemo/spark_task/native_window_rdd.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/fixed_input.hpp"

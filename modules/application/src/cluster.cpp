@@ -22,7 +22,7 @@
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/native_planning/analysis.hpp"
 #include "lemo/native_planning/runtime.hpp"
-#include "lemo/table/table.hpp"
+#include "lemo/table/parquet.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
