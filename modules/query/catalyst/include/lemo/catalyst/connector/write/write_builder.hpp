@@ -10,9 +10,7 @@ public:
     virtual PlanningBorrow<const BatchWrite> build_for_batch() const {
         throw std::logic_error("_LEGACY_ERROR_TEMP_3135: buildForBatch is unsupported");
     }
-    virtual PlanningBorrow<const StreamingWrite> build_for_streaming() const {
-        throw std::logic_error("_LEGACY_ERROR_TEMP_3136: buildForStreaming is unsupported");
-    }
+
 protected:
     explicit WriteBuilder(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };

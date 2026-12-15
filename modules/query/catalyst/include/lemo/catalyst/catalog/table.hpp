@@ -24,7 +24,7 @@ namespace lemo::catalyst {
 struct PlanSchema;
 class Transform;
 enum class TableCapability {
-    BATCH_READ, MICRO_BATCH_READ, CONTINUOUS_READ, BATCH_WRITE, STREAMING_WRITE,
+    BATCH_READ, BATCH_WRITE,
     TRUNCATE, OVERWRITE_BY_FILTER, OVERWRITE_DYNAMIC, ACCEPT_ANY_SCHEMA
 };
 class Table : public execution::PlanningHeapObject {

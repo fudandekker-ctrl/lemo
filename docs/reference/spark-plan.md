@@ -380,7 +380,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | 范围外；基类和物理 I/O 描述已移除，见[边界](#script-transformation-definition) |
 | ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode |
 | RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode  [定义已翻译](#row-to-columnar-definition) |
-| DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | LeafExecNode, StreamSourceAwareSparkPlan |
+| DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | 范围外；专属旧扫描基类已删除 |
 | FileSourceScanLike | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:220 | DataSourceScanExec |
 | LeafExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:589 | SparkPlan, LeafLike |
 | UnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:618 | SparkPlan, UnaryLike |
@@ -1211,7 +1211,7 @@ early rules 已按固定源组装八条真实规则，保 SchemaPruning → Grou
 
 固定 v2Commands.scala 的 V2WriteCommand/AppendData/OverwriteByExpression/OverwritePartitionsDynamic、RowLevelWrite/ReplaceData/WriteDelta 与 DeleteFromTable/WithFilters 已有 C++ 元描述，完整合同不能按同名出现登记为全部闭合。V2WriteCommand 的逐项核对、惰性 resolved、schema 与 raw-type 拒绝边界见 [LP owner](catalyst-logical-plan.md#v2-write-command-source-contract)；AppendData 六字段/快照/clone/诊断的逐项结果见 [LP owner](catalyst-logical-plan.md#append-data-source-contract)。OverwriteByExpression 七字段/删除表达式/惰性 resolved 的逐项结果见 [LP owner](catalyst-logical-plan.md#overwrite-expression-source-contract)。OverwritePartitionsDynamic 五字段与无 V1 fallback 身份合同见 [LP owner](catalyst-logical-plan.md#overwrite-dynamic-source-contract)。RowLevelWrite 抽象 operation/helper 与具体缓存/引用域的边界见 [LP owner](catalyst-logical-plan.md#row-level-write-source-contract)。ReplaceData 七字段与 metadata NULL/投影规则见 [LP owner](catalyst-logical-plan.md#replace-data-source-contract)。WriteDelta 六字段与 row/row-id/metadata 投影及拆分更新规则见 [LP owner](catalyst-logical-plan.md#write-delta-source-contract)。DeleteFromTable 两字段/UnaryCommand 与子查询角色、当前 PP 缺口及 native 拒绝见 [LP owner](catalyst-logical-plan.md#delete-from-table-source-contract)。DeleteFromTableWithFilters 的 LeafCommand/Predicate 值语义与 opaque JSON 规则见 [LP owner](catalyst-logical-plan.md#delete-filters-source-contract)。UpdateTable 三字段、aligned/rewritable/skip 与必要 Assignment 定义见 [LP owner](catalyst-logical-plan.md#update-table-source-contract)。MergeIntoTable 七字段/三组 action、权限 companion 与 sealed action 描述见 [LP owner](catalyst-logical-plan.md#merge-into-table-source-contract)。具体节点仍以固定 LP 清单的独立状态推进。保 KeepAnalyzedQuery、CTEInChildren、query 唯一普通 child；table/originalTable/analyzedQuery 为受管 Product 字段，不混入查询 child 域。OverwriteByExpression 以原 table.outputSet 声明输入，QueryPlan.inputSet 按固定源恢复 virtual，missingInput 因而能消费其正确绑定域，算法本身未变。
 
-RowLevelOperation/SupportsDelta/RowLevelOperationTable 和投影描述保持 DELETE/UPDATE/MERGE/splitUpdate、row/row-id/metadata schema 与 NULL 资格；Table 能力委派回原对象，不新增元信息或提交权威。投影在此为 schema/ordinal 描述，不复制 ProjectingInternalRow 逐行访问计算；未来真实 Task 仍由 DuckDB 计算。WriteBuilder 默认有真实 managed BuilderWrite 委托 buildForBatch/buildForStreaming，Delta 的 C++ 返回类型边界以 typed buildDelta 适配，不把调用当执行成功。具体 BatchWrite/DataWriter/stream runtime 和提交实现未接。
+RowLevelOperation/SupportsDelta/RowLevelOperationTable 和投影描述保持 DELETE/UPDATE/MERGE/splitUpdate、row/row-id/metadata schema 与 NULL 资格；Table 能力委派回原对象，不新增元信息或提交权威。投影在此为 schema/ordinal 描述，不复制 ProjectingInternalRow 逐行访问计算；未来真实 Task 仍由 DuckDB 计算。WriteBuilder 默认有真实 managed BuilderWrite 委托 buildForBatch，Delta 的 C++ 返回类型边界以 typed buildDelta 适配，不把调用当执行成功。流式 Write/WriteBuilder 接口不属于批处理产品合同，已删除；BatchWrite/DataWriter 与提交实现仍按其实际接线范围判断。
 
 纯 connector 引用解析从 execution V2ExpressionUtils 下沉为 Catalyst plans 的 resolveConnectorReference(s)，原 execution 工具仅委派；保限定名、ExprId、SQLConf resolver 和错误，不让 RowLevelWrite 反链 execution，也不复制两套解析器。
 
@@ -3183,19 +3183,9 @@ native 以构造封闭的无状态角色和 GeneratePredicateHelperNode<Base> �
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)补真实 PredicateHelper 继承与 CodegenSupport 非继承、自类型宿主唯一根、不可独立构造/复制和两个完整重载类型的定义断言。未制造 Context/ExprCode/行实例或以 null 引用调用 mock。C++ 未编译/运行；FilterExec 的 source CodegenSupport/GeneratePredicateHelper 组合现已接入[本节点合同](#project-filter-native-contract)；AggregateCodegenSupport 的 modes/bufVars/完整方法及实际代码生成仍未迁移，原生 Filter 执行能力独立计账，四处自定义 PP 不变。
 
 <a id="data-source-scan-definition"></a>
-## DataSourceScanExec：V1 扫描公共抽象（定义完成，展示函数体 mock）
+## DataSourceScanExec（范围外）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` DataSourceScanExec.scala 的 trait/companion 全文、SparkPlan.scala Session/conf/makeCopy 与 identifiers.scala CatalystIdentifier/TableIdentifier 已核读。固定 DataSourceScanExecRedactionSuite.scala 的 treeString redaction、SQLConf redaction、metadata 与有限路径展示测试仅取证，未执行；本轮展示函数仍 mock，不能拿这些测试名当已通过证据。
-
-[公共定义](../../modules/query/execution/include/lemo/execution/data_source_scan_exec.hpp)真实组合 LeafExecNode 与既有 StreamSourceAwareSparkPlan，唯一 SparkPlan/规划 GC 根。relation(): BaseRelation、table_identifier(): Option[TableIdentifier]、input_rdds(): Seq[RDD[InternalRow]]、protected metadata(): Map[String,String] 保持抽象；不是 FileSourceScanExec 的别名。input_rdds 是原生 PlanningRDD 视图序列，不引入行表示。protected node_name_prefix 默认空字符串，max_metadata_value_length 为构造期 Int 快照，companion num_output_rows_key 为 numOutputRows。名称快照仅为 `Scan ` + 实际 relation.to_string + 一个空格 + 可选表标识 unquotedString，None 保留末尾空格；prefix 不写进 nodeName，供后续 simpleString 使用。
-
-[实现](../../modules/query/execution/src/data_source_scan_exec.cpp)在 prepare 阶段先捕获实际 active Session，再按源顺序取 relation 文本/标识和 SQLConf.maxMetadataStringLength；有 Session 使用该 Session.sql_conf，无 Session 使用现有 SQLConf.get。名称/长度建好后才进入不抛异常的受管构造，避免 C++ 基类构造时调用尚未初始化的派生 getter。派生 prepare 必须传自己实际源字段的 relation/identifier，不复制一份关系状态。这里保存 Session 仅为该抽象的环境及既有 public makeCopy 上下文 hook，不是新增 case 字段，不宣称全 SparkPlan 根 Session/conf 已迁齐；clone 按源绕过 public makeCopy hook，在当前 Session 下重建 eager 值。字段 Trace 不持有 Task 资源或增加第二 Session 栈。
-
-simple_string、verbose_string_with_operator_id 和 protected redact 的函数体在读取 metadata/output、排序/截断/引用、regex 或拼接展示结果前明确抛 definition-only，不能返回原文本/空文本伪装脱敏。已核读源 simpleString 对 metadata 排序、先逐值 redact/abbreviate 再整体 redact，以及 verbose 过滤空值/[]/DataFilters/Format 的规则，尚未实现/验证。源 simpleString 的 Int 和无参 verboseStringWithOperatorId 沿现有 native TreeNode 的 size_t/default max_fields=25 展示接口适配，不声称 JVM 方法 ABI 一致。既有 StreamSourceAware 的 nullable borrowed stream 与名义 graph 非 null 依赖合同沿其 owner；null relation 在 native prepare 拒绝，不伪造字符串 relation。
-
-名称快照必需的 [TableIdentifier.unquoted_string](../../modules/query/catalyst/include/lemo/catalyst/table_identifier.hpp)同步修正：按固定 CatalystIdentifier 源的 catalog/database 定义性分支拼接，保留 Some(空字符串) 段之间的点号；没有更改 TableIdentifier 字段、catalog 必须有 database 的约束、解析或 quotedString。旧循环以当前结果是否为空决定分隔符，会把空 catalog/database 吞掉，这不符合源字段域。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补准确两父角色/唯一根/抽象签名，None/Some(空) 表标识及空段保留，prefix 与 nodeName 独立、关系名称/配置一次捕获，实际 A/B Session 下 public makeCopy 与 clone 的不同上下文和调用者恢复，展示 mock 不查 schema/metadata/relation Session。fixture 的输入/执行明确拒绝，不构造假 RDD 或数据行；无 Session fallback 使用真实现有 SQLConf。C++ 未编译/运行；模板、GC/Session 生命周期、实际 redaction/metadata 展示、扫描数据与 FileSourceScanExec/RowDataSourceScanExec 消费者继承尚未认证/接入，四处自定义 PP 不变。
+旧具体扫描节点已退出，专属公共基类、显示 mock 及描述夹具一并删除，不再保留旧扫描执行框架。批处理扫描、RDD 和准备阶段的流式输入拒绝仍沿各自合同保留。本次未编译、未运行测试。
 
 <a id="code-byte-array-definition"></a>
 ## R/Arrow PP 所需的 Array[Byte] 字段域（已补，消费者未接）

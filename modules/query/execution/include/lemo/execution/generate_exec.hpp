@@ -21,7 +21,6 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/existing_rdd_descriptions.hpp"
 #include "lemo/execution/object_producer_exec.hpp"
-#include "lemo/execution/data_source_scan_exec.hpp"
 #include "lemo/execution/input_rdd_codegen.hpp"
 #include "lemo/execution/datasources/v2/pushed_down_operators.hpp"
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"

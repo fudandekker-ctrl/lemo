@@ -17,9 +17,7 @@ public:
     PlanningBorrow<const BatchWrite> to_batch() const override {
         return CurrentAccess::get().local(builder_)->build_for_batch();
     }
-    PlanningBorrow<const StreamingWrite> to_streaming() const override {
-        return CurrentAccess::get().local(builder_)->build_for_streaming();
-    }
+
     void Trace(cppgc::Visitor *visitor) const override { Write::Trace(visitor); visitor->Trace(builder_); }
 private:
     cppgc::Member<const WriteBuilder> builder_;
