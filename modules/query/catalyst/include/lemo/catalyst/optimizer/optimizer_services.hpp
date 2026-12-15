@@ -269,6 +269,14 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S4>::read(access, fields_.get<4>());
     }
+    ScalarSubqueryRewriteOptions scalar_subqueries() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S15>::read(access, fields_.get<15>());
+    }
+    DomainJoinRewriteOptions lateral_domain() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S34>::domain(access, fields_.get<34>());
+    }
     RewriteWithExpressionOptions with_expression() const {
         auto access = CurrentAccess::get();
         return FieldRead<S19>::read(access, fields_.get<19>());

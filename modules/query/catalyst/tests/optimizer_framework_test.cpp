@@ -48,6 +48,8 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/update_fields.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -3068,6 +3070,154 @@ void join_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void subquery_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &short_name : std::vector<std::string>{"RewriteCorrelatedScalarSubquery", "RewriteLateralSubquery"}) {
+        std::weak_ptr<duckdb::Connection> retained_connection, unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get();
+            unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            const auto evaluator = [&](lemo::NativePlanningConnection lease) {
+                return ConstantEvaluator::make(access, Captures{qualify_native(lease)},
+                    [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+            };
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = evaluator(unrelated);
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            args.decorrelation.domain.bind_comparison = CorrelationComparisonBinder::make(access, Captures{qualify_native(connection)},
+                [](PlanningOwnerAccess &, const Captures &stored, PlanningBorrow<const BinaryComparison> request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_comparison(request);
+                });
+            args.decorrelation.domain.decorrelate_set_ops_enabled = false;
+            args.scalar_subqueries.domain = args.decorrelation.domain;
+            args.scalar_subqueries.evaluator = evaluator(short_name == "RewriteCorrelatedScalarSubquery" ? connection : unrelated);
+            args.scalar_subqueries.testing = true;
+            args.scalar_subqueries.legacy_duplicate_between_input = true;
+            args.scalar_subqueries.legacy_incorrect_count_handling = true;
+            using ZeroCaptures = std::tuple<ConstantEvaluator>;
+            args.decorrelation.eval_aggregate_on_zero_tuples = decltype(args.decorrelation.eval_aggregate_on_zero_tuples)::make(
+                access, ZeroCaptures{args.constant_evaluator},
+                [](PlanningOwnerAccess &, const ZeroCaptures &stored, const Aggregate &aggregate) {
+                    return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(aggregate, std::get<0>(stored));
+                });
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            args.scalar_subqueries.testing = false;
+            args.decorrelation.domain.decorrelate_set_ops_enabled = true;
+            const auto scalar = settings.services->scalar_subqueries();
+            const auto domain = settings.services->lateral_domain();
+            check(scalar.testing && scalar.legacy_duplicate_between_input && scalar.legacy_incorrect_count_handling &&
+                scalar.evaluator && scalar.domain.bind_comparison && !scalar.domain.decorrelate_set_ops_enabled &&
+                domain.bind_comparison && !domain.decorrelate_set_ops_enabled,
+                "subquery reads preserve existing callbacks and nondefault query snapshots");
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] { OptimizerAssemblyTrace trace; return probe->operator_optimization_rule_set(); };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const std::string other_consumers = "org.apache.spark.sql.catalyst.optimizer.OptimizeRand,"
+                "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAggregates,"
+                "org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison,"
+                "org.apache.spark.sql.catalyst.optimizer.OptimizeCsvJsonExprs";
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", other_consumers);
+            const auto rules = build();
+            const auto included = operator_service_record;
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", other_consumers + "," + name);
+            const auto excluded = build();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == 0 && omitted.services.calls == 0 &&
+                included.values_expression.calls == 0 && omitted.values_expression.calls == 0,
+                "subquery consumers assemble without full-service expansion when other wide consumers are excluded");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() == rules.size() &&
+                std::any_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "required subquery lowering remains constructed despite a configured exclusion request");
+            return *selected;
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "subquery rule retains its own capabilities without unrelated window or empty-input service connection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            const auto rule = access.borrow(root);
+            auto connection = retained_connection.lock();
+            lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+            auto a = make<AttributeReference>("outer", duckdb::LogicalType::INTEGER, true);
+            auto left = make<LocalRelation>(LogicalPlan::Attributes{a});
+            auto hint = std::make_shared<HintInfo>(HintInfo{BROADCAST});
+            if (short_name == "RewriteCorrelatedScalarSubquery") {
+                auto b = make<AttributeReference>("inner", duckdb::LogicalType::INTEGER, true);
+                auto right = make<LocalRelation>(LogicalPlan::Attributes{b});
+                auto converted = compiler.bind_cast(make<Cast>(make<Literal>(duckdb::Value("7")), duckdb::LogicalType::INTEGER));
+                auto value = make<Alias>(converted, "value");
+                auto query = make<Project>(Project::ProjectList{value}, right);
+                auto sub = make<ScalarSubquery>(query, Expression::Children{a}, ExprId::new_expr_id(),
+                    Expression::Children{}, hint, std::optional<bool>{false}, std::optional<bool>{true});
+                auto alias = make<Alias>(sub, "scalar");
+                auto input = make<Project>(Project::ProjectList{a, alias}, left);
+                auto result = cast<const Project>(rule->apply(input));
+                auto middle = result ? cast<const Project>(result->child()) : PlanningBorrow<const Project>{};
+                auto join = middle ? cast<const Join>(middle->child()) : PlanningBorrow<const Join>{};
+                check(join && cast<const LeftSingle>(join->join_type()) && join->left() == left && join->right() == query &&
+                    join->hint().right_hint == std::optional<HintInfo>(*hint) && result->output()[1]->expr_id() == alias->expr_id(),
+                    "retained scalar evaluator folds native cast in zero-input analysis and preserves LEFT_SINGLE/output identity/hint");
+                auto aggregate = make<Aggregate>(Expression::Children{}, Aggregate::AggregateList{value}, right);
+                auto aggregate_sub = make<ScalarSubquery>(aggregate, Expression::Children{a}, ExprId::new_expr_id(),
+                    Expression::Children{}, hint, std::optional<bool>{true}, std::optional<bool>{false});
+                auto corrected = cast<const Project>(rule->apply(make<Project>(
+                    Project::ProjectList{make<Alias>(aggregate_sub, "default")}, left)));
+                auto defaults = corrected ? cast<const Project>(corrected->child()) : PlanningBorrow<const Project>{};
+                auto default_alias = defaults ? cast<const Alias>(defaults->project_list().back()) : PlanningBorrow<const Alias>{};
+                auto guard = default_alias ? cast<const If>(default_alias->child()) : PlanningBorrow<const If>{};
+                auto default_value = guard ? cast<const Literal>(guard->true_value()) : PlanningBorrow<const Literal>{};
+                check(default_value && default_value->value() == duckdb::Value::INTEGER(7),
+                    "retained evaluator supplies independently specified native Cast value to empty-input correction");
+                auto unannotated = make<ScalarSubquery>(query, Expression::Children{a});
+                bool rejected = false;
+                try { rule->apply(make<Project>(Project::ProjectList{make<Alias>(unannotated, "missing")}, left)); }
+                catch (const std::logic_error &error) { rejected = std::string(error.what()).find("Pullup mayHaveCountBug annotation") != std::string::npos; }
+                check(rejected, "captured testing option still rejects missing Pullup count annotation after GC");
+            } else {
+                auto d1 = make<AttributeReference>("domain1", duckdb::LogicalType::INTEGER, true);
+                auto d2 = make<AttributeReference>("domain2", duckdb::LogicalType::INTEGER, true);
+                auto first = make<DomainJoin>(LogicalPlan::Attributes{d1}, make<OneRowRelation>());
+                auto second = make<DomainJoin>(LogicalPlan::Attributes{d2}, make<OneRowRelation>());
+                auto query = make<Union>(first, second);
+                auto equality = compiler.bind_comparison(make<EqualNullSafe>(d1, a));
+                auto sub = make<LateralSubquery>(query, Expression::Children{a}, ExprId::new_expr_id(), Expression::Children{equality}, hint);
+                auto predicate = make<IsNotNull>(a);
+                auto input = make<LateralJoin>(left, sub, make<LeftOuter>(), std::optional<Expression::Ptr>{predicate});
+                auto result = cast<const Join>(rule->apply(input));
+                auto branches = result ? cast<const Union>(result->right()) : PlanningBorrow<const Union>{};
+                check(branches && cast<const LeftOuter>(result->join_type()) && result->left() == left &&
+                    result->hint().right_hint == std::optional<HintInfo>(*hint) && !result->hint().left_hint && result->same_output(*input),
+                    "lateral rewrite retains Join type, output and right hint after GC");
+                auto conditions = result->condition() ? cast<const And>(*result->condition()) : PlanningBorrow<const And>{};
+                check(conditions && conditions->left() == predicate && conditions->right() == equality,
+                    "lateral explicit condition precedes pulled domain equality");
+                for (const auto &child : branches->children()) {
+                    auto aggregate = cast<const Aggregate>(child);
+                    auto output = aggregate ? cast<const Alias>(aggregate->aggregate_expressions()[0]) : PlanningBorrow<const Alias>{};
+                    check(aggregate && aggregate->child() == left && aggregate->grouping_expressions().size() == 1 &&
+                        aggregate->grouping_expressions()[0] == a && output && output->child() == a,
+                        "retained domain binder maps each Union domain to the outer grouping expression");
+                }
+                check(rule->apply(result) == result, "already lowered lateral plan stays unchanged");
+            }
+        });
+        root.reset();
+        heap.collect();
+        check(retained_connection.expired(), "last subquery rule root releases its native capability connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -3093,7 +3243,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 31) {
+        if (scenario == 32) {
+            subquery_operator_dependencies(heap);
+        } else if (scenario == 31) {
             join_operator_dependencies(heap);
         } else if (scenario == 30) {
             structural_operator_dependencies(heap);
@@ -3344,4 +3496,8 @@ TEST(CatalystOptimizerFramework, OperatorStructuralDependenciesSurviveGC) {
 
 TEST(CatalystOptimizerFramework, OperatorJoinDependenciesSurviveGC) {
     EXPECT_EQ(run_contract(31), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorSubqueryDependenciesSurviveGC) {
+    EXPECT_EQ(run_contract(32), 0);
 }

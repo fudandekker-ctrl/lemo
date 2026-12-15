@@ -220,8 +220,8 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("PruneFilters", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PruneFilters>::make(access, service_context()->prune_filters()); }(); });
     append("SimplifyCasts", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCasts>::make(access, service_context()->simplify_casts()); }(); });
     append("SimplifyCaseConversionExpressions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCaseConversionExpressions>::make(access, service_context()->case_conversion()); }(); });
-    append("RewriteCorrelatedScalarSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCorrelatedScalarSubquery>::make(access, services().scalar_subqueries); }(); });
-    append("RewriteLateralSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteLateralSubquery>::make(access, services().decorrelation.domain); }(); });
+    append("RewriteCorrelatedScalarSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCorrelatedScalarSubquery>::make(access, service_context()->scalar_subqueries()); }(); });
+    append("RewriteLateralSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteLateralSubquery>::make(access, service_context()->lateral_domain()); }(); });
     append("EliminateSerialization", [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSerialization>::make(access); });
     append("RemoveRedundantAliases", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, service_context()->exclude_subquery_refs_from_remove_redundant_aliases()); }(); });
     append("RemoveRedundantAggregates", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAggregates>::make(access, services().distinct_keys, services().alias_projection); }(); });
