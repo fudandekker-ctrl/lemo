@@ -1,3 +1,7 @@
+#include "../../catalyst/tests/cache_description_fixture.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include "lemo/native_planning/catalyst_optimizer_settings.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
@@ -29,6 +33,7 @@
 #include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/resolve_describe_function.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -1038,6 +1043,24 @@ void adaptive_session_dependencies(const Directory &directory) {
     check(inputs.local_relations && inputs.cast && inputs.limits.evaluate && inputs.limits.bind_least &&
         inputs.grouping_type_check && inputs.default_literals,
         "native AQE collaborators use the existing controlled DuckDB planning services");
+    check(inputs.alias_projection.candidate_limit==100 &&
+        !inputs.alias_projection.empty_to_null_ordering_compatible && !inputs.log_sink,
+        "narrow AQE inputs preserve the existing projection and logging defaults");
+    auto seven=make<c::Literal>(d::Value::INTEGER(7));
+    auto evaluation=inputs.limits.evaluate(seven);
+    check(evaluation.value() && *evaluation.value()==d::Value::INTEGER(7),
+        "AQE constant evaluation uses the fixed native value");
+    auto least=inputs.limits.bind_least(make<c::Least>(c::Expression::Children{
+        seven,make<c::Literal>(d::Value::INTEGER(2))}));
+    auto minimum=inputs.limits.evaluate(least);
+    check(minimum.value() && *minimum.value()==d::Value::INTEGER(2),
+        "AQE Least binder and evaluator agree with the independently specified minimum");
+    auto typed_null=inputs.cast(make<c::Literal>(d::Value(d::LogicalType::SQLNULL)),d::LogicalType::INTEGER);
+    auto null_result=inputs.limits.evaluate(typed_null);
+    check(typed_null->mode()==c::CastMode::Native && typed_null->binding_matches_input() &&
+        null_result.value() && null_result.value()->IsNull() && null_result.value()->type()==d::LogicalType::INTEGER,
+        "AQE Cast callback produces an actually evaluable typed native NULL");
+    check(inputs.grouping_type_check(d::LogicalType::INTEGER).is_success(),"AQE grouping qualification accepts native INTEGER");
     auto optimizer = make<e::adaptive::AQEOptimizer>(owner.conf_lease, inputs,
         extended->adaptive_rules_holder()->runtime_optimizer_rules());
     auto row = make<c::OneRowRelation>();
@@ -1099,6 +1122,72 @@ void actual_query_execution(const Directory &directory) {
         "Session composition changed native values, duplicates, NULLs, tasks or input lifetime");
     check(owner.catalog->namespace_calls == 0, "fully bound read never fabricates or requests namespace metadata");
     check(!NativeReadSession::active_session(), "all QueryExecution activation scopes restored no active Session");
+}
+// Fixed Spark QueryExecution stage clones and TreeNodeSuite clone/tag cases:
+// relational nodes isolate phase-local state; non-child expressions stay shared.
+void project_filter_stage_contract(const Directory &directory) {
+    Owner owner(directory.path / "stage-contract");
+    auto session = owner.session();
+    auto access = e::CurrentAccess::get();
+    const auto active = session->activate_query();
+    auto range = make<c::Range>(0, 3, 1, std::optional<int32_t>{1});
+    auto key = range->output().at(0);
+    CatalystExpressionCompiler compiler(*owner.connection.get(), c::AttributeSeq({key}));
+    auto condition = compiler.bind_comparison(make<c::GreaterThan>(key, make<c::Literal>(d::Value::BIGINT(0))));
+    auto logical = make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(key, "first"), make<c::Alias>(key, "second")}, make<c::Filter>(condition, range));
+    auto query = session->execute_plan(logical);
+    auto optimized = access.cast<const c::Project>(query->optimized_plan());
+    auto logical_filter = optimized ? access.cast<const c::Filter>(optimized->child()) : Borrow<c::Filter>{};
+    check(optimized && logical_filter, "ordinary optimization retains the selected Project/Filter shape");
+    const c::TreeNodeTag<std::string> node_tag{"stage-contract-node"};
+    const c::TreeNodeTag<std::string> expression_tag{"stage-contract-expression"};
+    optimized->set_tag_value(node_tag, std::string("logical"));
+    logical_filter->set_tag_value(node_tag, std::string("logical-filter"));
+    optimized->project_list()[0]->set_tag_value(expression_tag, std::string("shared-description"));
+    // clone rebuilds relation children and their lazy slots, not every reachable object.
+    auto logical_copy = access.cast<const c::Project>(optimized->clone());
+    auto copied_filter = access.cast<const c::Filter>(logical_copy->child());
+    check(logical_copy != optimized && copied_filter != logical_filter && logical_copy->analyzed() &&
+        logical_copy->project_list()[0] == optimized->project_list()[0] && copied_filter->condition() == logical_filter->condition(),
+        "logical clone isolates relation identities and preserves analyzed state and expression identities");
+    logical_copy->set_tag_value(node_tag, std::string("copy"));
+    check(optimized->get_tag_value(node_tag) == std::optional<std::string>("logical"), "logical clone tag writes do not modify source node");
+    auto candidate = access.cast<const e::ProjectExec>(query->spark_plan());
+    auto candidate_filter = candidate ? access.cast<const e::FilterExec>(candidate->child()) : Borrow<e::FilterExec>{};
+    check(candidate && candidate_filter && candidate->project_list()[0] == optimized->project_list()[0] &&
+        candidate_filter->condition() == logical_filter->condition(), "real planner retains the stable expression descriptions");
+    candidate->set_tag_value(node_tag, std::string("candidate"));
+    candidate_filter->set_tag_value(node_tag, std::string("candidate-filter"));
+    auto prepared = access.cast<const e::ProjectExec>(query->executed_plan());
+    auto prepared_filter = prepared ? access.cast<const e::FilterExec>(prepared->child()) : Borrow<e::FilterExec>{};
+    check(prepared && prepared_filter && prepared != candidate && prepared_filter != candidate_filter &&
+        prepared->id() != candidate->id() && prepared_filter->id() != candidate_filter->id(), "physical preparation owns fresh Project/Filter nodes and plan ids");
+    check(prepared->get_tag_value(node_tag) == std::optional<std::string>("candidate") &&
+        prepared_filter->get_tag_value(node_tag) == std::optional<std::string>("candidate-filter"), "physical clone carries existing node tags");
+    prepared->set_tag_value(node_tag, std::string("prepared"));
+    prepared_filter->unset_tag_value(node_tag);
+    check(candidate->get_tag_value(node_tag) == std::optional<std::string>("candidate") &&
+        candidate_filter->get_tag_value(node_tag) == std::optional<std::string>("candidate-filter") &&
+        optimized->get_tag_value(node_tag) == std::optional<std::string>("logical"), "physical tag update/removal stays within its owning node");
+    check(prepared->project_list()[0] == candidate->project_list()[0] && prepared_filter->condition() == candidate_filter->condition() &&
+        prepared->project_list()[0]->get_tag_value(expression_tag) == std::optional<std::string>("shared-description"), "shared expression tags are not a separate per-stage namespace");
+    auto canonical = prepared->canonicalized();
+    auto original_rdd = query->to_rdd();
+    auto original_core = prepared->execute();
+    check(query->to_rdd() == original_rdd && prepared->execute() == original_core, "each original stage reuses its own completed result");
+    auto physical_copy = access.cast<const e::ProjectExec>(prepared->clone());
+    auto physical_filter_copy = access.cast<const e::FilterExec>(physical_copy->child());
+    check(physical_copy->id() != prepared->id() && physical_filter_copy->id() != prepared_filter->id() &&
+        !physical_copy->is_canonicalized_plan() && physical_copy->canonicalized() != canonical,
+        "physical clone recomputes canonical state and has independent node ids");
+    physical_copy->bind_rdd_backend(owner.backend);
+    auto copied_rdd = physical_copy->execute();
+    check(copied_rdd != original_core && copied_rdd == physical_copy->execute(), "physical copy initializes its own execution result rather than inheriting the original cache");
+    auto filter_metric = prepared_filter->metrics().at("numOutputRows");
+    auto copied_metric = physical_filter_copy->metrics().at("numOutputRows");
+    check(filter_metric != copied_metric, "actual FilterExec metrics are initialized independently on the clone");
+    check(owner.trace->compilations == 0, "stage isolation inspection does not seal a Task program");
 }
 void cbo_physical_preparation(const Directory &directory) {
     for (const auto &[rows_known, reorder] : {std::pair{true, true}, std::pair{false, true}, std::pair{true, false}}) {
@@ -1278,6 +1367,113 @@ void session_and_connection_lifetime(const Directory &directory) {
     host.close();
 }
 
+void adaptive_inputs_lifetime(const Directory &directory) {
+    e::PlanningHeapHost host;
+    std::weak_ptr<d::Connection> connection;
+    auto optimizer=host.export_root([&](e::PlanningOwnerAccess &) {
+        auto root=util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        Owner owner(directory.path/"adaptive-input-lifetime");
+        connection=owner.connection.get();
+        auto session=owner.session();
+        return make<e::adaptive::AQEOptimizer>(owner.conf_lease,session->adaptive_optimizer_inputs());
+    });
+    host.collect();
+    check(!connection.expired(),"AQE optimizer alone retains narrow native service captures after Session collection");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto root=util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        auto a=make<c::AttributeReference>("a",d::LogicalType::INTEGER,false);
+        auto empty=make<c::LocalRelation>(c::LogicalPlan::Attributes{a});
+        d::DuckDB database(nullptr);
+        auto input_connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto rows=input_connection.get()->Query("VALUES (7::INTEGER),(11::INTEGER)");
+        check(!rows->HasError(),"fixed AQE local input succeeds");
+        auto chunk=rows->Fetch();
+        auto data=catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(input_connection,
+            rows->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk}));
+        auto nonempty=make<c::LocalRelation>(c::LogicalPlan::Attributes{a},data);
+        auto projected=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::Literal>(d::Value::INTEGER(42)),"value")},nonempty);
+        auto result=access.cast<const c::LocalRelation>(access.borrow(optimizer)->execute(projected));
+        check(result && result->data() && result->output().size()==1 &&
+            result->output()[0]->data_type()==d::LogicalType::INTEGER,
+            "retained actual AQE optimizer uses the native local evaluator across frames");
+        std::vector<int32_t> values;
+        native_local_relation_data(*result->data())->for_each_chunk([&](const d::DataChunk &batch) {
+            for(d::idx_t row=0;row<batch.size();++row) values.push_back(batch.GetValue(0,row).GetValue<int32_t>());
+        });
+        check(values==std::vector<int32_t>({42,42}),"retained AQE evaluator produces both independently expected projection values");
+        auto left=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::Literal>(d::Value::INTEGER(7)),"left")},make<c::OneRowRelation>());
+        auto joined=make<c::Join>(left,empty,make<c::LeftOuter>());
+        auto outer=access.cast<const c::Project>(access.borrow(optimizer)->execute(joined));
+        check(outer && outer->output().size()==2 && outer->output()[1]->expr_id()==a->expr_id(),
+            "retained actual AQE empty propagation preserves the NULL-side output identity");
+        auto alias=outer ? access.cast<const c::Alias>(outer->project_list()[1]) : Borrow<c::Alias>{};
+        auto cast=alias ? access.cast<const c::Cast>(alias->child()) : Borrow<c::Cast>{};
+        check(cast && cast->mode()==c::CastMode::Native && cast->resolved() && cast->binding_matches_input(),
+            "retained actual AQE optimizer invokes the narrow native Cast callback");
+    });
+    optimizer.reset(); host.collect();
+    check(connection.expired(),"releasing the final AQE optimizer root releases its native connection");
+    host.close();
+}
+
+void cache_statistics_boundaries(const Directory &directory) {
+    auto access=e::CurrentAccess::get();
+    Owner owner(directory.path/"statistics-boundaries");
+    auto session=owner.session();
+    owner.conf->set_conf_string("spark.sql.cbo.enabled","false");
+    auto before=session->cache_statistics_options();
+    owner.conf->set_conf_string("spark.sql.cbo.enabled","true");
+    auto after=session->cache_statistics_options();
+    check(!before.cbo_enabled && after.cbo_enabled && !before.cbo_enabled,
+        "estimation inputs freeze CBO at each call rather than reuse a Session snapshot");
+    check(!after.testing && !after.local_relation_row_count_in_tests && !after.histogram_enabled &&
+        after.histogram_num_bins==254 && after.default_size_in_bytes==std::numeric_limits<int64_t>::max() &&
+        after.distinct_keys.propagate_distinct_keys_enabled,"narrow estimation keeps the existing option defaults");
+    auto seven=make<c::Literal>(d::Value::INTEGER(7));
+    auto evaluated=after.constant_evaluator(seven);
+    check(evaluated.value() && *evaluated.value()==d::Value::INTEGER(7),"narrow estimation retains native constant evaluation");
+    auto sentinel=after.distinct_keys.default_literal(seven);
+    check(sentinel && sentinel->value()==d::Value::INTEGER(0),"narrow distinct-key input retains the typed default literal");
+    const auto attr=make<c::AttributeReference>("cached",d::LogicalType::INTEGER);
+    const auto empty=test::cache_description::make_relation(access,c::LogicalPlan::Attributes{attr});
+    using Relation=e::columnar::InMemoryRelation;
+    const c::Statistics initial(100,c::BigInt(3));
+    auto relation=make<Relation>(empty->output(),empty->cache_builder(),c::SortOrder::Ordering{},initial);
+    // The description Session has no estimation service and all computation
+    // methods reject. Both the real relation and scan must only read metadata.
+    auto scan=make<e::columnar::InMemoryTableScanExec>(relation->output(),c::LogicalPlan::Expressions{},relation);
+    check(scan->runtime_statistics()==initial && relation->compute_stats()==relation->compute_stats(after),
+        "cold cache reads saved statistics without requesting estimation services");
+    relation->update_stats(9,{});
+    auto updated=scan->runtime_statistics();
+    check(updated.size_in_bytes==100 && updated.row_count==c::BigInt(9),"cache statistic reads see the owner's update without re-estimation");
+    bool uninitialized=false;
+    try {empty->compute_stats();} catch(const std::logic_error &error) {
+        uninitialized=std::string(error.what())=="cache relation has no source plan statistics";
+    }
+    check(uninitialized,"uninitialized cache statistics still reject instead of inventing zeros");
+    auto native_scan=make<e::columnar::InMemoryTableScanExec>(relation->output(),c::LogicalPlan::Expressions{},relation,session);
+    auto raw=owner.connection.get();
+    auto mutation=raw->Query("SET SESSION integer_division=true");
+    check(!mutation->HasError(),"native environment mutation fixture succeeds");
+    bool invalid_environment=false;
+    try {session->cache_statistics_options();} catch(const std::invalid_argument &) {invalid_environment=true;}
+    check(invalid_environment,"new estimation inputs retain native environment admission");
+    check(native_scan->runtime_statistics()==updated,"saved statistic reads do not depend on a usable native computation connection");
+    auto restored=raw->Query("SET SESSION integer_division=false");
+    check(!restored->HasError(),"native environment mutation is restored");
+    CancellationSource cancellation;
+    NativePlanningCancellationScope scope(CancellationContext{}.with(cancellation.token()));
+    auto cancelled_connection=scope.create_connection(std::make_unique<d::Connection>(owner.database));
+    cancellation.cancel();
+    bool cancelled=false;
+    try {make_native_read_statistics_options(access,cancelled_connection,owner.conf_lease);}
+    catch(const Cancelled &) {cancelled=true;}
+    check(cancelled,"estimation input creation still rejects cancellation before native work");
+}
+
 } // namespace
 
 static int run_contract() {
@@ -1300,6 +1496,40 @@ TEST(NativeReadSession, NativeReadSessionDependenciesAndExecution) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(NativeReadSession, ProjectFilterStageIsolationAndSharing) {
+    try {
+        Directory directory;
+        e::PlanningHeapHost heap;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+            project_filter_stage_contract(directory);
+        });
+        heap.close();
+        directory.success = true;
+    } catch (const std::exception &error) { ADD_FAILURE() << error.what(); }
+}
+
+TEST(NativeReadSession, AdaptiveInputsOwnershipAcrossCollection) {
+    try {
+        Directory directory;
+        adaptive_inputs_lifetime(directory);
+        directory.success=true;
+    } catch(const std::exception &error) { ADD_FAILURE() << error.what(); }
+}
+
+TEST(NativeReadSession, CacheStatisticsEstimationAndReadBoundaries) {
+    try {
+        Directory directory;
+        e::PlanningHeapHost heap;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto root=util::ThreadContext::bind_root(); test::initialize_planner_conf();
+            cache_statistics_boundaries(directory);
+        });
+        heap.close();
+        directory.success=true;
+    } catch(const std::exception &error) { ADD_FAILURE() << error.what(); }
 }
 
 int main(int argc, char **argv) {

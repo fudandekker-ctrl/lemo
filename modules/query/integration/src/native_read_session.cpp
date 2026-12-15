@@ -440,16 +440,13 @@ e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::ada
 }
 e::adaptive::AQEOptimizerInputs NativeReadSession::adaptive_optimizer_inputs() const {
     auto access = c::CurrentAccess::get();
-    auto settings = make_native_read_optimizer_settings(access, fields_.get<0>().get(),
-        access.local(fields_.get<1>()), access.local(fields_.get<2>()), fields_.get<3>().get());
-    auto native = settings.services->values();
+    auto local = make_native_optimizer_local_services(access, fields_.get<0>().get());
     e::adaptive::AQEOptimizerInputs result;
-    result.local_relations = native.local_relations;
-    result.cast = native.cast;
-    result.alias_projection = native.alias_projection;
-    result.limits = {native.constant_evaluator, native.bind_least};
-    result.grouping_type_check = settings.grouping_type_check;
-    result.log_sink = settings.log_sink;
+    result.local_relations = std::move(local.local_relations);
+    result.cast = std::move(local.cast);
+    result.limits = std::move(local.limits);
+    result.grouping_type_check = std::move(local.grouping_type_check);
+    // Projection options and log sink retain their existing default values.
     // Replanning and its statistics use the same typed sentinel as the Planner.
     result.default_literals = c::DefaultLiteralFactory::make(access, std::tuple<>{},
         +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) -> e::PlanningBorrow<const c::Literal> {
@@ -737,9 +734,7 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
 }
 c::StatisticsOptions NativeReadSession::cache_statistics_options() const {
     auto access = e::CurrentAccess::get();
-    const auto settings = make_native_read_optimizer_settings(access, fields_.get<0>().get(),
-        access.local(fields_.get<1>()), access.local(fields_.get<2>()), fields_.get<3>().get());
-    return settings.services->values().statistics;
+    return make_native_read_statistics_options(access, fields_.get<0>().get(), fields_.get<3>().get());
 }
 e::PlanningBorrow<const e::columnar::CacheRuntime> NativeReadSession::cache_runtime() const {
     return e::CurrentAccess::get().local(std::get<11>(fields_.get<7>()));

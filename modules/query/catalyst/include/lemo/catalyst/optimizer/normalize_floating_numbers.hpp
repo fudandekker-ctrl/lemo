@@ -67,6 +67,16 @@ template<> struct FieldCodec<NormalizeFloatingNumbersBindings> {
 };
 template<> struct FieldRead<NormalizeFloatingNumbersBindingsStored> {
     using Local = NormalizeFloatingNumbersBindings;
+    static decltype(NormalizeFloatingNumbersBindings::default_literal) default_literal(
+        PlanningOwnerAccess &access, const NormalizeFloatingNumbersBindingsStored &value) {
+        return FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::default_literal)>::Stored>::read(
+            access, value.fields_.get<0>());
+    }
+    static decltype(NormalizeFloatingNumbersBindings::bind_named_struct) named_struct(
+        PlanningOwnerAccess &access, const NormalizeFloatingNumbersBindingsStored &value) {
+        return FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_named_struct)>::Stored>::read(
+            access, value.fields_.get<1>());
+    }
     static Local read(PlanningOwnerAccess &access, const NormalizeFloatingNumbersBindingsStored &value) {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::default_literal)>::Stored>::read(access, value.fields_.get<0>()),

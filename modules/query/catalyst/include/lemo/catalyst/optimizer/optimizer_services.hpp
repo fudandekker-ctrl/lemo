@@ -247,6 +247,259 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S17>::read(access, fields_.get<17>());
     }
+    ReorderJoinOptions reorder_join() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S1>::read(access, fields_.get<1>());
+    }
+    EliminateOuterJoinOptions eliminate_outer_join() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S2>::read(access, fields_.get<2>());
+    }
+    LeftSemiAntiPushDownOptions semi_anti_push_down() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S3>::read(access, fields_.get<3>());
+    }
+    OptimizeJoinCondition::EqualityFactory join_condition_equality() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S4>::read(access, fields_.get<4>());
+    }
+    OptimizeRand::Qualification random_range() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S55>::read(access, fields_.get<55>());
+    }
+    DistinctKeyOptions distinct_keys() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S20>::read(access, fields_.get<20>());
+    }
+    PlanningBorrow<const FormatOptimizerBackend> format_expressions() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S53>::read(access, fields_.get<53>());
+    }
+    UnwrapCastInBinaryComparison::ComparisonBinder unwrap_comparison() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S47>::read(access, fields_.get<47>());
+    }
+    UnwrapCastInBinaryComparison::InBinder unwrap_in() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S48>::read(access, fields_.get<48>());
+    }
+    UnwrapCastInBinaryComparison::InSetBinder unwrap_in_set() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S49>::read(access, fields_.get<49>());
+    }
+    UnwrapCastInBinaryComparison::NumericLiteral unwrap_numeric_literal() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S50>::read(access, fields_.get<50>());
+    }
+    UnwrapCastInBinaryComparison::NumericQualification unwrap_numeric_qualification() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S51>::read(access, fields_.get<51>());
+    }
+    UnwrapCastInBinaryComparison::TemporalLiteral unwrap_temporal_literal() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S52>::read(access, fields_.get<52>());
+    }
+    StatisticsOptions statistics() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S24>::read(access, fields_.get<24>());
+    }
+    CostBasedJoinReorderOptions join_reorder() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S25>::read(access, fields_.get<25>());
+    }
+    RewriteDistinctAggregateBindings distinct_aggregates() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S26>::read(access, fields_.get<26>());
+    }
+    PlanningBorrow<const SetOperationBackend> set_operations() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S45>::read(access, fields_.get<45>());
+    }
+    PlanningBorrow<const DecimalAggregateBackend> decimal_aggregates() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S54>::read(access, fields_.get<54>());
+    }
+    PredicateSubqueryRewriteOptions predicate_subqueries() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S28>::read(access, fields_.get<28>());
+    }
+    DecorrelateInnerQueryServices decorrelation() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S33>::read(access, fields_.get<33>());
+    }
+    PullupCorrelatedPredicatesOptions pullup_correlated_predicates() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S34>::read(access, fields_.get<34>());
+    }
+    bool optimize_one_row_relation_subquery() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S35>::read(access, fields_.get<35>());
+    }
+    bool always_inline_one_row_relation_subquery() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S36>::read(access, fields_.get<36>());
+    }
+    bool pull_out_nested_data_outer_ref_expressions_enabled() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S37>::read(access, fields_.get<37>());
+    }
+    InferFiltersFromConstraintsOptions infer_filters() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S38>::read(access, fields_.get<38>());
+    }
+    InferFiltersFromGenerateOptions::ComparisonBinder generate_comparison() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S39>::read(access, fields_.get<39>());
+    }
+    decltype(NormalizeFloatingNumbersBindings::default_literal) default_literal_factory() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S16>::default_literal(access, fields_.get<16>());
+    }
+    decltype(NormalizeFloatingNumbersBindings::bind_named_struct) named_struct_binder() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S16>::named_struct(access, fields_.get<16>());
+    }
+    NormalizeFloatingNumbersBindings normalize_floating_numbers() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S16>::read(access, fields_.get<16>());
+    }
+    ScalarSubqueryRewriteOptions scalar_subqueries() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S14>::read(access, fields_.get<14>());
+    }
+    DomainJoinRewriteOptions lateral_domain() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S33>::domain(access, fields_.get<33>());
+    }
+    RewriteWithExpressionOptions with_expression() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S18>::read(access, fields_.get<18>());
+    }
+    PlanningBorrow<const LocalRelationEvaluator> local_relations() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S21>::read(access, fields_.get<21>());
+    }
+    bool materialize_nonempty_zero_column_relations() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S56>::read(access, fields_.get<56>());
+    }
+    bool exclude_subquery_refs_from_remove_redundant_aliases() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S32>::read(access, fields_.get<32>());
+    }
+    bool cross_join_enabled() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S40>::read(access, fields_.get<40>());
+    }
+    PartitionExpressionOptions partition_expression_options() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S27>::read(access, fields_.get<27>());
+    }
+    OptimizeIn::Bindings optimize_in() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S7>::read(access, fields_.get<7>());
+    }
+    int32_t in_set_conversion_threshold() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S8>::read(access, fields_.get<8>());
+    }
+    SimplifyCaseConversionExpressions::Qualification case_conversion() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S12>::read(access, fields_.get<12>());
+    }
+    EliminateAggregateFilter::EmptyEvaluator empty_aggregate() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S9>::read(access, fields_.get<9>());
+    }
+    SimplifyCasts::Bindings simplify_casts() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S11>::read(access, fields_.get<11>());
+    }
+    LikeSimplificationBindings like_simplification() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S15>::read(access, fields_.get<15>());
+    }
+    CombineConcats::Bindings combine_concats() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S13>::read(access, fields_.get<13>());
+    }
+    NullPropagation::Bindings null_propagation_bindings() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S6>::read(access, fields_.get<6>());
+    }
+    CastSupport::CastFactory cast_factory() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S22>::read(access, fields_.get<22>());
+    }
+    AliasProjectionOptions alias_projection() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S23>::read(access, fields_.get<23>());
+    }
+    OptimizeUpdateFields::Binder update_fields_binder() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S0>::read(access, fields_.get<0>());
+    }
+    SimplifyExtractValueOps::EqualityFactory extract_value_equality() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S19>::extract_value_equality(access, fields_.get<19>());
+    }
+    SimplifyExtractValueOps::MapKeyProof map_key_proof() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S19>::map_key_proof(access, fields_.get<19>());
+    }
+    SimplifyConditionals::EqualityFactory conditional_equality() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S19>::null_safe_equality(access, fields_.get<19>());
+    }
+    CollapseProjectOptions collapse_project() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S19>::read(access, fields_.get<19>());
+    }
+    ConstantEvaluator constant_evaluator() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S43>::read(access, fields_.get<43>());
+    }
+    ReorderAssociativeOperator::Binder associative_arithmetic() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S46>::read(access, fields_.get<46>());
+    }
+    EliminateLimitsOptions eliminate_limits() const {
+        auto access = CurrentAccess::get();
+        return {FieldRead<S43>::read(access, fields_.get<43>()),
+            FieldRead<S44>::read(access, fields_.get<44>())};
+    }
+    EliminateOffsetsOptions eliminate_offsets() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S5>::read(access, fields_.get<5>());
+    }
+    LimitPushDownOptions limit_push_down() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S29>::read(access, fields_.get<29>());
+    }
+    PruneFiltersOptions prune_filters() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S10>::read(access, fields_.get<10>());
+    }
+    NestedColumnAliasingOptions column_pruning() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S30>::read(access, fields_.get<30>());
+    }
+    CommutativeOptions predicate_comparisons() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S31>::read(access, fields_.get<31>());
+    }
+    PlanningBorrow<const OptimizeWindowFunctionsBackend> window_functions() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S41>::read(access, fields_.get<41>());
+    }
+    int32_t window_top_k_sort_fallback_threshold() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S42>::top_k_sort_fallback_threshold(access, fields_.get<42>());
+    }
+    InferWindowGroupLimitOptions window_group_limit() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S42>::read(access, fields_.get<42>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),

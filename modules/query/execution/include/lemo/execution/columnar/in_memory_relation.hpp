@@ -67,6 +67,9 @@ public:
     std::vector<AnyPtr> inner_children() const override {return {cached_plan()};}
     catalyst::Statistics stats_of_plan_to_cache() const;
     void update_stats(int64_t,catalyst::AttributeMap<catalyst::ColumnStat>) const;
+    // Read the saved estimate, overlaid with complete materialization facts.
+    // No estimation configuration or native computation admission is required.
+    catalyst::Statistics compute_stats() const;
     catalyst::Statistics compute_stats(const catalyst::StatisticsOptions &) const override;
     Ptr with_output(Attributes) const;
     catalyst::LogicalPlan::Ptr new_instance() const override;

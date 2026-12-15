@@ -318,6 +318,45 @@ void failure_boundary(Fixture &f) {
         same_values(execute_branch(f, simplified, leaf, rows),{d::Value::STRUCT({{"a1",d::Value::INTEGER(7)},{"x",d::Value::INTEGER(0)}})}),
         "already overwritten error is not evaluated and yields fixed struct before/after dedup");
 }
+void typed_null_struct(Fixture &f) {
+    const auto nested = d::LogicalType::STRUCT({{"n", d::LogicalType::INTEGER}});
+    const auto type = d::LogicalType::STRUCT({{"a1", d::LogicalType::INTEGER},
+        {"text", d::LogicalType::VARCHAR}, {"nested", nested}});
+    auto base = literal(d::Value(type));
+    for (int ordinal = 0; ordinal < 3; ++ordinal) {
+        auto field = planning_node<c::GetStructField>(base, ordinal);
+        auto native = f.compiler.compile(field);
+        const auto expected = d::StructType::GetChildType(type, ordinal);
+        auto observed = f.compiler.evaluate_constant(field);
+        check(native->GetReturnType().EqualsIncludingCollation(expected) &&
+            observed.type().EqualsIncludingCollation(expected) && observed.IsNull(),
+            "typed NULL struct extraction preserves exact scalar or nested field type");
+    }
+    auto present = literal(d::Value::STRUCT({{"a1", d::Value::INTEGER(7)}}));
+    check(f.compiler.evaluate_constant(planning_node<c::GetStructField>(present, 0)) == d::Value::INTEGER(7),
+        "nonnull positional extraction preserves native value");
+    for (int ordinal : {-1, 3}) {
+        rejects([&] { f.compiler.compile(planning_node<c::GetStructField>(base, ordinal)); },
+            "GetStructField ordinal outside child schema");
+    }
+    for (bool sensitive : {false, true}) {
+        auto original = update(f, base, {with("x", number(4), sensitive), with("x", number(5), sensitive)});
+        auto leaf = planning_node<c::LocalRelation>(Attrs{});
+        auto optimized = planning_cast<const c::UpdateFields>(value(rule(f)->apply(project(original, leaf))));
+        check(optimized && optimized->field_ops().size() == 1 &&
+            optimized->data_type() == original->data_type() &&
+            same_type_annotations(optimized->type_annotations(), original->type_annotations()),
+            "NULL literal update dedup preserves complete bound type and annotations");
+        for (const auto &candidate : {original, optimized}) {
+            auto evaluated = candidate->eval_expr();
+            check(planning_cast<const c::If>(evaluated) && evaluated->data_type() == candidate->data_type(),
+                "nullable literal update retains its typed NULL guard");
+            auto observed = f.compiler.evaluate_constant(evaluated);
+            check(observed.IsNull() && observed.type() == candidate->data_type(),
+                "original and optimized literal update both return a typed NULL struct");
+        }
+    }
+}
 } // namespace
 
 TEST(CatalystOptimizeUpdateFields, SourceShapes) {
@@ -350,4 +389,13 @@ TEST(CatalystOptimizeUpdateFields, FailureBoundary) {
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
     return RUN_ALL_TESTS();
+}
+
+TEST(CatalystOptimizeUpdateFields, TypedNullStruct) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        typed_null_struct(f);
+    });
+    host.close();
 }

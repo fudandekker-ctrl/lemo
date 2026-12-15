@@ -2097,11 +2097,19 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
     } else if (auto field = access.cast<const c::GetStructField>(expression)) {
         // Spark ordinals are zero-based; DuckDB's native positional extractor is
         // one-based. Bind by ordinal, never by the diagnostic name override.
-        field->data_type();
+        const auto field_type = field->data_type();
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(compile_child(field->child()));
         arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(static_cast<int64_t>(field->ordinal()) + 1)));
         result = bind_native_scalar(connection_, "main", "struct_extract_at", std::move(arguments));
+        // DuckDB's default NULL fold can skip the ordinal bind callback that
+        // resolves ANY to the field type. Restore only that untyped NULL result;
+        // native binding errors and the final exact type check remain intact.
+        if (result->GetReturnType().id() == d::LogicalTypeId::SQLNULL &&
+            result->GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT &&
+            result->Cast<d::BoundConstantExpression>().GetValue().IsNull()) {
+            result = d::make_uniq<d::BoundConstantExpression>(d::Value(field_type));
+        }
     } else if (auto conditional = access.cast<const c::If>(expression)) {
         result = d::make_uniq<d::BoundCaseExpression>(compile_child(conditional->predicate()),
             compile_child(conditional->true_value()), compile_child(conditional->false_value()));

@@ -482,7 +482,10 @@ void strategy_contracts() {
         {"next", Executor::once, {observe_next}}};
     check(value(executor.execute(number(100))) == 98, "production max iteration returns last result");
     check(next_batch_input == 98, "production max iteration passes the last result to the next batch");
-    check(std::any_of(logs.begin(), logs.end(), [](const auto &entry) { return entry.first == PlanChangeLogLevel::Warn; }), "iteration warning missing");
+    check(std::count_if(logs.begin(), logs.end(), [](const auto &entry) {
+        return entry.first == PlanChangeLogLevel::Warn &&
+            entry.second.find("Max iterations (2) reached for batch limit") != std::string::npos;
+    }) == 1, "iteration limit emits exactly one WARN with its original message");
     std::vector<std::string> order;
     auto record = [&](std::string name) {
         return make_change(name, [&, name](const Ptr &node) { order.push_back(name); return node; });

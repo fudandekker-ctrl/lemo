@@ -187,18 +187,20 @@ protected:
     Batch replace_update_fields_expression_batch() const;
     RuleList operator_optimization_rule_set() const;
     std::vector<Batch> operator_optimization_batches() const;
-    OptimizerServices::Arguments services() const;
     PlanningBorrow<const OptimizerServices> service_context() const {
         auto access = CurrentAccess::get();
         auto services = access.local(fields_.get<1>().fields_.get<0>());
         if (!services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
         return services;
     }
-    bool has_read_profile() const { return bool(configuration().validate_read_plan); }
+    bool has_read_profile() const { return bool(read_plan_validator()); }
     // Construction-time native adaptation of the same excludedRules contract.
     // Only explicitly excluded, non-protected rules may avoid construction.
     std::set<std::string> excluded_rules_for_assembly() const;
-    bool prevent_constant_folding_for_count_bug() const { return configuration().prevent_constant_folding_for_count_bug; }
+    bool prevent_constant_folding_for_count_bug() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<OptimizerSettingsStored::S1>::read(access, fields_.get<1>().fields_.get<1>());
+    }
     std::vector<Batch> batches() const final;
     std::string name() const override { return "org.apache.spark.sql.catalyst.optimizer.Optimizer"; }
     RuleExecutorSettings settings() const override { auto access = CurrentAccess::get(); return PlanningRuleExecutorSettings::read(access, fields_.get<1>().fields_.get<3>()); }
@@ -215,7 +217,22 @@ protected:
     std::optional<std::string> validate_plan_changes(const Ptr &, const Ptr &) const override;
     std::optional<std::string> validate_plan_changes_lightweight(const Ptr &, const Ptr &) const override;
 private:
-    OptimizerSettings configuration() const { auto access = CurrentAccess::get(); return FieldRead<OptimizerSettingsStored>::read(access, fields_.get<1>()); }
+    decltype(OptimizerSettings::validate_read_plan) read_plan_validator() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<OptimizerSettingsStored::S6>::read(access, fields_.get<1>().fields_.get<6>());
+    }
+    ExprUtils::GroupingTypeCheck grouping_type_check() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<OptimizerSettingsStored::S4>::read(access, fields_.get<1>().fields_.get<4>());
+    }
+    decltype(OptimizerSettings::log_sink) log_sink() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<OptimizerSettingsStored::S5>::read(access, fields_.get<1>().fields_.get<5>());
+    }
+    CollapseProjectOptions subquery_collapse_project() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<OptimizerSettingsStored::S2>::read(access, fields_.get<1>().fields_.get<2>());
+    }
     PlanningFields<cppgc::Member<const CatalogManager>, OptimizerSettingsStored> fields_;
 };
 // Optimizer.scala:582-587. The companion instance is query-owner scoped in

@@ -33,7 +33,7 @@
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 namespace lemo::catalyst {
 Optimizer::FinishAnalysis::GCArgs Optimizer::FinishAnalysis::prepare(PlanningOwnerAccess &access,
-    const Optimizer &owner, FinishAnalysisServices services) {
+    PlanningBorrow<const CatalogManager> catalog, FinishAnalysisServices services) {
     auto name = std::string("org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis");
     const auto hint_errors = services.hint_errors;
     if (!hint_errors || !services.map_sort || !services.current_time || !services.special_datetime || !services.as_of_join ||
@@ -52,7 +52,7 @@ Optimizer::FinishAnalysis::GCArgs Optimizer::FinishAnalysis::prepare(PlanningOwn
             [&] { auto access = CurrentAccess::get(); return NodeFactory<InsertMapSortInGroupingExpressions>::make(access, services.map_sort); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<InsertMapSortInRepartitionExpressions>::make(access, services.map_sort); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<ComputeCurrentTime>::make(access, services.current_time); }(),
-            [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceCurrentLike>::make(access, owner.catalog_manager()); }(),
+            [&] { auto access = CurrentAccess::get(); if (!catalog) throw UnsupportedOptimizerPath("CatalogManager unavailable"); return NodeFactory<ReplaceCurrentLike>::make(access, catalog); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<SpecialDatetimeValues>::make(access, services.special_datetime); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteAsOfJoin>::make(access, services.as_of_join); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<EvalInlineTables>::make(access, services.inline_tables); }(),
@@ -63,7 +63,7 @@ Optimizer::FinishAnalysis::GCArgs Optimizer::FinishAnalysis::prepare(PlanningOwn
     std::vector<cppgc::Member<const Rule<LogicalPlan>>> stored_rules;
     stored_rules.reserve(rules.size());
     for (const auto &rule : rules) stored_rules.push_back(access.member(rule));
-    return {std::move(name), {access.member(hint_errors), std::move(stored_rules)}};
+    return {std::move(name), {std::move(stored_rules)}};
 }
 LogicalPlan::Ptr Optimizer::FinishAnalysis::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null FinishAnalysis plan");

@@ -66,6 +66,15 @@ template<> struct FieldCodec<CollapseProjectOptions> {
 };
 template<> struct FieldRead<CollapseProjectOptionsStored> {
     using Local = CollapseProjectOptions;
+    static SimplifyExtractValueOps::EqualityFactory extract_value_equality(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) {
+        return FieldRead<typename FieldCodec<SimplifyExtractValueOps::EqualityFactory>::Stored>::read(access, value.fields_.get<2>());
+    }
+    static SimplifyExtractValueOps::MapKeyProof map_key_proof(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) {
+        return FieldRead<typename FieldCodec<SimplifyExtractValueOps::MapKeyProof>::Stored>::read(access, value.fields_.get<4>());
+    }
+    static SimplifyConditionals::EqualityFactory null_safe_equality(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) {
+        return FieldRead<typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored>::read(access, value.fields_.get<3>());
+    }
     static Local read(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) {
         value.pin_into(access);
         return {value.fields_.get<0>(),

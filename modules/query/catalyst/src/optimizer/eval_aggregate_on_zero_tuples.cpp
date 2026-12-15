@@ -37,6 +37,9 @@ Expr evaluate(const Expr &expression, const ConstantEvaluator &evaluator) {
         return {};
     });
     const auto trimmed = Aliases::trim_aliases(rewritten);
+    // Substitution may already have produced the engine's literal default.
+    // Preserve that value and its annotations without compiling it again.
+    if (CurrentAccess::get().cast<const Literal>(trimmed)) return trimmed;
     if (!trimmed->foldable()) return rewritten;
     if (!evaluator) throw std::invalid_argument("empty-input aggregate requires native constant evaluator");
     const auto result = evaluator(trimmed->fresh_copy_if_contains_stateful_expression());

@@ -12,7 +12,9 @@
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/catalyst/optimizer/eliminate_limits.hpp"
 #include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
@@ -260,6 +262,21 @@ void native_and_batch() {
     check(execute(f,original)==expected_prefix && execute(f,optimized)==expected_prefix,"complete source batch preserves fixed RowNumber prefix under native BIGINT filter");
     auto bounded=c::Limit::apply(number(2),f.window());auto reduced=batch->execute(bounded);
     check(!reduced->fast_equals(*bounded) && execute(f,bounded)==expected_prefix && execute(f,reduced)==expected_prefix,"complete source five-rule Once batch executes real limit-through-window native rewrite");
+    c::InferWindowGroupLimitOptions captured_options;
+    captured_options.top_k_sort_fallback_threshold=3;
+    auto captured=make<SourceBatch>(f,captured_options,settings);
+    captured_options.top_k_sort_fallback_threshold=2;
+    auto captured_input=c::Limit::apply(number(2),f.window());
+    auto captured_result=captured->execute(captured_input);
+    check(captured_result->exists([](const LP &p){return bool(cast<const c::Sort>(p));}) &&
+        execute(f,captured_result)==expected_prefix,
+        "whole window batch retains its nondefault captured Top-K threshold and native result");
+    auto boundary=make<SourceBatch>(f,captured_options,settings);
+    auto boundary_input=c::Limit::apply(number(2),f.window());
+    auto boundary_result=boundary->execute(boundary_input);
+    check(!boundary_result->exists([](const LP &p){return bool(cast<const c::Sort>(p));}) &&
+        execute(f,boundary_result)==expected_prefix,
+        "whole window batch preserves the strict Top-K threshold boundary on an independent plan");
     {
         auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
@@ -268,6 +285,39 @@ void native_and_batch() {
         });
     }
 }
+void on_demand_ownership(lemo::execution::PlanningHeapHost &heap) {
+    for(const size_t index:{0u,4u}) {
+        std::weak_ptr<d::Connection> lifetime;
+        auto root=heap.export_root([&](PlanningOwnerAccess &access) {
+            Fixture f;
+            lifetime=f.connection;
+            c::InferWindowGroupLimitOptions options;
+            options.backend=lemo::make_native_window_functions_backend(access,f.lease);
+            auto optimizer=make<SourceBatch>(f,options);
+            auto batch=optimizer->default_batches();
+            return batch[0].rules.at(index);
+        });
+        heap.collect();
+        check(!lifetime.expired(),"selected actual window batch rule retains its native dependency after optimizer collection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule=access.borrow(root);
+            if(index==0) {
+                auto input=make<c::OneRowRelation>();
+                check(rule->apply(input)==input,"retained window inference rule keeps its legal inapplicable path");
+            } else {
+                auto expression=make<c::IsNull>(make<c::Literal>(d::Value(d::LogicalType::INTEGER)));
+                auto input=make<c::Project>(c::Project::ProjectList{make<c::Alias>(expression,"is_null")},make<c::OneRowRelation>());
+                auto result=cast<const c::Project>(rule->apply(input));
+                auto alias=result ? cast<const c::Alias>(result->project_list()[0]) : PlanningBorrow<const c::Alias>{};
+                auto value=alias ? cast<const c::Literal>(alias->child()) : PlanningBorrow<const c::Literal>{};
+                check(value && value->value()==d::Value::BOOLEAN(true),"retained actual window batch constant folder invokes native evaluation");
+            }
+        });
+        root={};heap.collect();
+        check(lifetime.expired(),"last actual window batch rule root releases its native dependency");
+    }
+}
+
 }
 
 TEST(CatalystInferWindowGroupLimit, Extraction) {
@@ -292,6 +342,12 @@ TEST(CatalystInferWindowGroupLimit, NativeAndBatch) {
         lemo::test::initialize_planner_conf();
         native_and_batch();
     });
+}
+
+TEST(CatalystInferWindowGroupLimit, OnDemandBatchOwnershipAcrossCollection) {
+    lemo::test::initialize_planner_conf();
+    lemo::execution::PlanningHeapHost heap;
+    on_demand_ownership(heap);
 }
 
 int main(int argc, char **argv) {

@@ -109,6 +109,9 @@ template<> struct FieldCodec<DecorrelateInnerQueryServices> {
 };
 template<> struct FieldRead<DecorrelateInnerQueryServicesStored> {
     using Local = DecorrelateInnerQueryServices;
+    static DomainJoinRewriteOptions domain(PlanningOwnerAccess &access, const DecorrelateInnerQueryServicesStored &value) {
+        return FieldRead<typename FieldCodec<DomainJoinRewriteOptions>::Stored>::read(access, value.fields_.get<0>());
+    }
     static Local read(PlanningOwnerAccess &access, const DecorrelateInnerQueryServicesStored &value) {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(DecorrelateInnerQueryServices::domain)>::Stored>::read(access, value.fields_.get<0>()),

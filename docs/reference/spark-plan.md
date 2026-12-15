@@ -1132,6 +1132,8 @@ SQLExecution 夹具使用实际 Context properties、LiveListenerBus 和真实 D
 
 原生磁盘缓存的构建计划归登记时的 Session。冷填充由 CachedRDDBuilder 使用该 Session 的 backend 绑定实际计划。后续查询绑定本查询的缓存扫描，遍历到用于展示的 InMemoryRelation 时保留构建计划原有绑定。缓存发布固定已选中 Attempt 的完整 Parquet 载荷。Worker 对文件和本地受管缓冲使用同一缓存代次与 SHA-256 校验。
 
+统计估计与统计读取分别承担不同职责。NativeReadSession 的 `cache_statistics_options()` 在调用时用窄工厂捕获既有 CBO 配置和原生求值/distinct-key 依赖，不构造完整普通优化器服务；仍检查计算连接的取消/环境状态，回调使用时继续核验。缓存关系创建/重建保存原计划估计。`InMemoryRelation::compute_stats()` 无参数入口只读取保存值，并按原 builder 完整物化判定覆盖 rows/bytes；通用带 Options 的 override 委托同一实现，物理扫描不再请求 Session 估计输入，也不访问计算连接。此读取仍受 owner/frame、统计初始化和 builder 状态约束，不授权新计算；AQE 仍由 QueryStage 在物化后接纳并标记运行统计。取消新的计算与读取已存在元数据分开处理，不通过重建服务或新增统计缓存维持有效性。对应 Session 用例覆盖配置捕获、原生能力、无估计服务读取、未初始化拒绝，以及估计入口的取消/环境拒绝；不据此宣称所有缓存执行路径已验收。
+
 本节是 CacheManager/表缓存源码职责的唯一正文。下表记录按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 移植时的源码范围与当时的验证状态；当前原生磁盘缓存接线见本节首段及 [Worker 磁盘缓存控制](protocols/task.md#disk-cache-control)。
 
 | 固定源码 | 当前实现与职责 |
