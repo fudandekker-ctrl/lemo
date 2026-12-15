@@ -498,7 +498,6 @@ lemo_label_tests(resource_1
   catalyst_unpivot
   catalyst_sample_expand
   catalyst_generate
-  catalyst_script_transformation
   catalyst_remove_noop_operators
   catalyst_cte_operators
   catalyst_predicate_subquery

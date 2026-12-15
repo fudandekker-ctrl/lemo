@@ -5,7 +5,6 @@
 #include "lemo/catalyst/optimizer/push_down_predicates.hpp"
 #include "lemo/catalyst/optimizer/reorder_join.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
-#include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
@@ -150,7 +149,6 @@ void generic_unary(Fixture &f) {
         planning_node<c::Repartition>(3,true,f.leaf),
         planning_node<c::RepartitionByExpression>(c::Expression::Children{f.a},f.leaf,3),
         planning_node<c::RebalancePartitions>(c::Expression::Children{f.a},f.leaf),
-        planning_node<c::ScriptTransformation>("metadata-only",Attrs{generated},f.leaf,c::ScriptInputOutputSchema{}),
         planning_node<c::Sort>(c::SortOrder::Ordering{order},false,f.leaf),expand};
     auto push=f.gt(f.a),rest=f.gt(generated);auto nd=planning_node<Facts>(push,false);
     for(const auto &node:nodes) {

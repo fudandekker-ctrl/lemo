@@ -334,7 +334,7 @@ Analyzer.scala:393–519的顺序如下；当前只登记源合同，不安装�
 
 [永久规则](../../modules/query/catalyst/include/lemo/catalyst/analysis/deduplicate_relations.hpp)及[实现](../../modules/query/catalyst/src/analysis/deduplicate_relations.cpp)对应固定 Spark 4.0.1 `DeduplicateRelations.scala:1–510`，全文已核读。第一阶段按实际节点类及原始 `exprId.id` 分桶，依次更新 children、嵌入 SubqueryExpression，再更新重复输出；streaming 子树保持原引用。第二阶段按源 childrenResolved/noMissingInput 门禁处理 Join/LateralJoin/Intersect/Except 与非 by-name Union。collector 在可更新输出的生产者处停止，使用结构键 last-wins 映射及 transformUpWithNewOutput 传播位置输出映射；找不到生产者时保持冲突，交后续分析检查拒绝，不能宣称成功。Union 的投影去重是源专有分支，不用作通用去重替代，也不引入 Gather。
 
-当前覆盖 MultiInstanceRelation、Project、Aggregate、SerializeFromObject、AttachDistributedSequence、Generate、Expand、Window、ScriptTransformation。保留重复 Alias 的 AttributeMap 一致身份、tags、Project/Aggregate 的唯一 Alias 数屏障、Expand renewal 更新全部输出而 collector 仅更新 producedAttributes 的区别。`QueryPlan::rewrite_attrs` 的属性更新同时保留目标原生类型及嵌套 TypeAnnotations，原 name/nullable/metadata/qualifier 按源保留；避免新 ExprId 配上退化的嵌套 schema。
+当前覆盖 MultiInstanceRelation、Project、Aggregate、SerializeFromObject、AttachDistributedSequence、Generate、Expand、Window。保留重复 Alias 的 AttributeMap 一致身份、tags、Project/Aggregate 的唯一 Alias 数屏障、Expand renewal 更新全部输出而 collector 仅更新 producedAttributes 的区别。`QueryPlan::rewrite_attrs` 的属性更新同时保留目标原生类型及嵌套 TypeAnnotations，原 name/nullable/metadata/qualifier 按源保留；避免新 ExprId 配上退化的嵌套 schema。
 
 源码测试依据：已核读 AnalysisSuite:1463–1498/1640–1742/1751–1775 的重复子树、嵌套子查询、CTE重复属性/Alias；DataFrameSelfJoinSuite:34–74/352–369 的自连接及 tags。它们是 Analyzer/查询组合测试，未运行 JVM suite，不冒称独立 helper 的上游测试。[本地聚焦测试](../../modules/query/catalyst/tests/deduplicate_relations_test.cpp)验证规则本体与嵌套类型映射，不证明完整 Analyzer 或 SQL 生产链。
 
@@ -1189,7 +1189,7 @@ NonJoin 使用普通向下 transform，公开 apply_locally 区分不匹配与�
 - Aggregate 要求全部聚合输出确定且 grouping 非空。每项先替换 alias，再判断原条件 deterministic、原引用非空、替换后引用属于输入。聚合结果 alias 不属于可替换的普通 grouping alias；alias-to-constant 可以推，裸常量不推。保留源码明确允许 throwable grouping 条件的行为。
 - Window 要求 partitionSpec 全部为 AttributeReference。对全部合取项先按确定性分组，再按 partition 引用分组，剩余条件顺序为 rest ++ nonDeterministic；不依源码注释另加前缀截断。
 - Union 按每个 Attribute 的 ExprId 在 union.output 的首个匹配位置映射到各分支，并校验新引用属于分支输出；只推确定性条件，保留 nondeterministic 条件。不能使用最后一次写入覆盖首位置的映射。
-- 通用 Unary 白名单为 AppendColumns、Distinct、Generate、Pivot、RepartitionByExpression、Repartition、RebalancePartitions、ScriptTransformation、Sort、Expand。检查的是 u.expressions 的确定性，再分阶段按条件确定性和 child.output 引用范围分组；不是 u.deterministic。新增 Filter 保守初始化原生属性，不继承失效的排序证明；原节点字段由 with_new_children 保留。
+- 通用 Unary 白名单为 AppendColumns、Distinct、Generate、Pivot、RepartitionByExpression、Repartition、RebalancePartitions、Sort、Expand。检查的是 u.expressions 的确定性，再分阶段按条件确定性和 child.output 引用范围分组；不是 u.deterministic。新增 Filter 保守初始化原生属性，不继承失效的排序证明；原节点字段由 with_new_children 保留。
 
 上述分支均不擅加 throwable 门禁。Python BatchEval/ArrowEval 的源码 allowlist 已保留，执行后端另列；本轮补齐 [EventTimeWatermark永久节点](#eliminate-event-time-watermark)的独立谓词分区分支，保留确定性、eventTime 引用限制及剩余谓词顺序。此处仅说明本 NonJoin 规则源码，不能外推为 Python/流式执行已接通。类型、函数与异常事实来自既有 DuckDB 绑定接缝，规则不实现计算、Gather 或物化。
 

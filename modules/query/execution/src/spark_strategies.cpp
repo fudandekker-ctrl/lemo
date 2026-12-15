@@ -61,8 +61,6 @@
 #include "lemo/execution/command_result_exec.hpp"
 #include "lemo/catalyst/plans/logical/multi_result.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
-#include "lemo/catalyst/plans/logical/script_transformation.hpp"
-#include "lemo/execution/spark_script_transformation_exec.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
 #include <limits>
 namespace lemo::execution {
@@ -317,10 +315,7 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         for (const auto &child : logical_children) children.push_back(plan_later(child));
         return {c::NodeFactory<MultiResultExec>::make(access, std::move(children))};
     }
-    if (const auto script = access.cast<const c::ScriptTransformation>(plan)) {
-        return {c::NodeFactory<SparkScriptTransformationExec>::make(access, script->script(), script->output(),
-            plan_later(script->child()), ScriptTransformationIOSchema::apply(script->ioschema()))};
-    }
+
     if (const auto result = access.cast<const c::CommandResult>(plan)) {
         const auto session = QueryExecutionSession::active_session();
         if (!session) throw UnsupportedQueryExecutionPath("command result planning requires its active query Session");

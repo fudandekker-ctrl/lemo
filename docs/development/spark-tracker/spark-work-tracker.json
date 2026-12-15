@@ -9019,10 +9019,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：启动外部脚本、stdin/stdout行协议、stderr与进程关闭/失败；普通原生函数不等价于脚本进程。；实际已有：已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52、modules/query/catalyst/src/analysis/deduplicate_relations.cpp:84；本轮静态复核，未修改实现或运行测试。",
+        "status": "范围外",
+        "next": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+        "acceptance": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+        "note": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -9034,19 +9034,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala:38",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp"
-        ],
-        "completed_scope": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。",
-        "goal": "必须承接 SparkScriptTransformationExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+        "goal": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -9092,7 +9084,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -9102,10 +9094,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -30528,10 +30518,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：外部脚本加Hive SerDe/Writable输入输出与脚本schema；不能由Parquet读替代。；实际已有：已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52、modules/query/catalyst/src/analysis/deduplicate_relations.cpp:84；本轮静态复核，未修改实现或运行测试。 当前源码核对：固定 Spark Hive 分支通过脚本进程和 SerDe 消费分区数据；当前四字段与 IOSchema 已定义。缺 Hive 专用规划选择、脚本进程的错误/取消/关闭管理与实际 SerDe，process_iterator 和输出迭代均明确拒绝。见[定义边界](#hive-script-transformation-definition)。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+        "acceptance": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+        "note": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -30543,19 +30533,11 @@
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50",
-        "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp"
-        ],
-        "completed_scope": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。",
-        "goal": "必须承接 HiveScriptTransformationExec 的批处理职责及对应跨语言/对象/辅助合同，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "implementation_files": [],
+        "completed_scope": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+        "goal": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "pre_audit_note": "主体：待核C++直接或等价承接；执行：待核实际消费者；验证：尚未对齐专项证据。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
+        "confirmed_gaps": [],
         "pending_verification": [
           "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
         ],
@@ -30612,7 +30594,7 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
           "at": "2026-11-25T18:32:09+08:00",
           "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
@@ -30622,10 +30604,8 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "范围外",
+          "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -33505,25 +33485,23 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala",
           "source_line": 38,
           "source_blob": "c79cea40ab02393efa44ad3258904d4f44ba55e4",
-          "group": "关系/执行节点",
+          "group": "范围外（外部脚本）",
           "implementation_files": [],
-          "translation": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52；modules/query/catalyst/src/analysis/deduplicate_relations.cpp:84",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "translation": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "execution": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "verification": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "remaining": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
           "issue": "OPERATOR-SparkScriptTransformationExec",
           "parents": [
             "BaseScriptTransformationExec"
           ],
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
           },
           "followup_kind": "已有底座，算子主链未接"
         },
@@ -37464,21 +37442,19 @@
             "BaseScriptTransformationExec"
           ],
           "abstract": false,
-          "group": "物理计划具体节点",
-          "translation": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52；modules/query/catalyst/src/analysis/deduplicate_relations.cpp:84",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "group": "范围外（外部脚本）",
+          "translation": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "execution": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "verification": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "remaining": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
           "implementation_files": [],
           "issue": "OPERATOR-HiveScriptTransformationExec",
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope": "excluded",
+          "scope_reason": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "范围外",
+            "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
           },
           "followup_kind": "已有底座，算子主链未接"
         },
@@ -37554,11 +37530,11 @@
             "UnaryExecNode"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "group": "范围外（外部脚本）",
+          "translation": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "execution": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "verification": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+          "remaining": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },

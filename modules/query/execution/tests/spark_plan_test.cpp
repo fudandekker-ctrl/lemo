@@ -13,11 +13,7 @@
 #include <cmath>
 #include <limits>
 #include "lemo/catalyst/plans/expression_fields.hpp"
-#include "lemo/execution/script_transformation_io_schema.hpp"
-#include "lemo/execution/spark_script_transformation_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
-#include "lemo/catalyst/plans/logical/script_transformation.hpp"
-#include "lemo/execution/hive/hive_script_transformation_exec.hpp"
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/append_columns_exec.hpp"
 #include "lemo/execution/append_columns_with_object_exec.hpp"
@@ -2052,83 +2048,8 @@ void sample_definition() {
 
 // Source protected helper signatures remain visible to subclasses. This is
 // an abstract access declaration, not a runtime writer/process implementation.
-class ScriptHelperSignatureProbe : public e::BaseScriptTransformationExec {
-public:
-    using BaseScriptTransformationExec::input_expressions_without_serde;
-    using BaseScriptTransformationExec::init_proc;
-    using BaseScriptTransformationExec::create_output_iterator_without_serde;
-    using BaseScriptTransformationExec::check_failure_and_propagate;
-};
-void script_transformation_definition() {
-    using Script = e::SparkScriptTransformationExec;
-    using Base = e::BaseScriptTransformationExec;
-    using Attributes = e::SparkPlan::Attributes;
-    static_assert(std::is_abstract_v<Base> && std::is_final_v<Script> && std::is_base_of_v<e::UnaryExecNode, Base>);
-    static_assert(std::is_base_of_v<Base, Script> && std::is_convertible_v<const Script *, const e::SparkPlan *>);
-    static_assert(std::is_same_v<decltype(std::declval<const ScriptHelperSignatureProbe &>().input_expressions_without_serde()), e::SparkPlan::Expressions>);
-    static_assert(std::is_same_v<decltype(std::declval<const ScriptHelperSignatureProbe &>().init_proc()), Base::ProcessStreams>);
-    static_assert(std::is_same_v<decltype(std::declval<const Script &>().process_iterator({}, {})), Base::RowIterator>);
-    static_assert(std::is_same_v<decltype(std::declval<const Base &>().do_execute()), e::PlanningRDD::Ptr>);
-    auto input = make<c::AttributeReference>("input", duckdb::LogicalType::INTEGER, false);
-    auto added = make<c::AttributeReference>("added", duckdb::LogicalType::VARCHAR, true);
-    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input}));
-    auto grouped = make<e::CoalesceExec>(1, leaf);
-    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false, grouped);
-    const auto schema = e::ScriptTransformationIOSchema::default_io_schema();
-    const Attributes output{added, input, added};
-    const std::string script("raw\0script", 10);
-    auto plan = make<Script>(script, output, ordered, schema);
-    check(plan->script() == script && plan->output() == output && plan->child() == ordered && plan->ioschema() == schema,
-        "script retains four source fields, raw script bytes and duplicate output identities without eager parsing or execution");
-    check(plan->expressions().size() == 3 && plan->expressions()[0] == added && plan->expressions()[1] == input && plan->expressions()[2] == added &&
-        plan->produced_attributes() == c::AttributeSet(added) && plan->references() == c::AttributeSet(input),
-        "output attributes are expression fields; producedAttributes subtracts child input by ExprId and references retain overlap");
-    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty() &&
-        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty() && plan->metrics().empty(),
-        "source forwards partitioning only, with default ordering, requirements and metrics");
-    auto copy = cast<Script>(plan->clone());
-    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->ioschema() == schema,
-        "clone retains concrete type and four-field structural identity");
-    auto changed_logical_schema = c::ScriptInputOutputSchema{}; changed_logical_schema.schema_less = true;
-    const auto logical_input = make<c::LocalRelation>(Attributes{input});
-    const auto logical_script = make<c::ScriptTransformation>(script, output, logical_input, changed_logical_schema);
-    const auto planned = cast<Script>(make<e::BasicOperators>()->apply(logical_script).at(0));
-    check(planned && planned->script() == script && planned->output() == output &&
-        planned->ioschema() == e::ScriptTransformationIOSchema::apply(changed_logical_schema),
-        "script planning preserves raw bytes, output identity and the declared I/O schema");
-    const auto deferred = cast<e::PlanLater>(planned->child());
-    check(deferred && deferred->plan() == logical_input, "script planning defers its actual logical input");
-    check(!make<Script>("other", output, ordered, schema)->fast_equals(*plan) &&
-        !make<Script>(script, Attributes{input, added, added}, ordered, schema)->fast_equals(*plan) &&
-        !make<Script>(script, output, leaf, schema)->fast_equals(*plan) &&
-        !make<Script>(script, output, ordered, e::ScriptTransformationIOSchema::apply(changed_logical_schema))->fast_equals(*plan),
-        "each of script/output/child/ioschema independently participates in equality");
-    auto replaced = cast<Script>(plan->with_new_children({leaf}));
-    check(replaced && replaced->child() == leaf && replaced->script() == script && replaced->output() == output && replaced->ioschema() == schema &&
-        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child replacement rebuilds inherited properties and retains other fields");
-    auto mapped = cast<Script>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
-        return expression == added ? c::Expression::Ptr(input) : expression;
-    }));
-    check(mapped && mapped->output() == Attributes{input, input, input} && mapped->produced_attributes().empty() && mapped->script() == script,
-        "attribute expression rewriting preserves slot order and rebuilds produced attributes");
-    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return c::Literal::true_literal(); }); });
-    auto empty = make<Script>("", Attributes{}, leaf, schema);
-    check(empty->script().empty() && empty->output().empty() && empty->expressions().empty(), "empty script and output remain valid definition values");
-    auto state = make<State>(); auto probe = make<Probe>("script child", e::SparkPlan::Children{}, e::SparkPlan::Expressions{}, state);
-    auto mock = make<Script>("must not launch", Attributes{}, probe, schema);
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        bool execution_mock = false;
-        try { mock->execute(); } catch (const std::logic_error &error) {
-            execution_mock = std::string(error.what()) == "BaseScriptTransformationExec execution is not implemented (definition-only translation)";
-        }
-        check(execution_mock && state->rows() == 0, "execution rejects before child execution, configuration/iterator/process creation or row serde");
-        bool iterator_mock = false;
-        try { mock->process_iterator({}, {}); } catch (const std::logic_error &error) {
-            iterator_mock = std::string(error.what()) == "SparkScriptTransformationExec processIterator is not implemented (definition-only translation)";
-        }
-        check(iterator_mock, "public override rejects without constructing fake runtime domains or returning a successful empty iterator");
-    }
-}
+
+
 // Fixed debug/package.scala: value is the live synchronized set; copy owns a
 // different set; merge accepts the typed accumulator interface, not just self.
 class OtherStringSetAccumulator final : public lemo::util::AccumulatorV2<std::string,
@@ -2181,142 +2102,9 @@ void debug_set_accumulator_definition() {
         "explicit nullable element domain preserves HashSet null membership separately from empty string");
 }
 
-void hive_script_transformation_definition() {
-    using Script = lemo::hive::execution::HiveScriptTransformationExec;
-    using Base = e::BaseScriptTransformationExec;
-    using Attributes = e::SparkPlan::Attributes;
-    static_assert(std::is_abstract_v<Base> && std::is_final_v<Script> && std::is_base_of_v<e::UnaryExecNode, Base>);
-    static_assert(std::is_base_of_v<Base, Script> && std::is_convertible_v<const Script *, const e::SparkPlan *>);
-    static_assert(std::is_same_v<decltype(std::declval<const ScriptHelperSignatureProbe &>().input_expressions_without_serde()), e::SparkPlan::Expressions>);
-    static_assert(std::is_same_v<decltype(std::declval<const ScriptHelperSignatureProbe &>().init_proc()), Base::ProcessStreams>);
-    static_assert(std::is_same_v<decltype(std::declval<const Script &>().process_iterator({}, {})), Base::RowIterator>);
-    static_assert(std::is_same_v<decltype(std::declval<const Base &>().do_execute()), e::PlanningRDD::Ptr>);
-    auto input = make<c::AttributeReference>("input", duckdb::LogicalType::INTEGER, false);
-    auto added = make<c::AttributeReference>("added", duckdb::LogicalType::VARCHAR, true);
-    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input}));
-    auto grouped = make<e::CoalesceExec>(1, leaf);
-    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false, grouped);
-    const auto schema = e::ScriptTransformationIOSchema::default_io_schema();
-    auto hive_schema_fields = c::ScriptInputOutputSchema{};
-    hive_schema_fields.input_serde_class = "missing.hive.InputSerDe";
-    hive_schema_fields.output_serde_class = "missing.hive.OutputSerDe";
-    hive_schema_fields.record_reader_class = "missing.hive.Reader";
-    hive_schema_fields.record_writer_class = "missing.hive.Writer";
-    hive_schema_fields.input_serde_props = {{"k", "first"}, {"k", "last"}};
-    const auto hive_schema = e::ScriptTransformationIOSchema::apply(hive_schema_fields);
-    auto metadata_only = make<Script>("", Attributes{}, leaf, hive_schema);
-    check(metadata_only->ioschema() == hive_schema && metadata_only->ioschema().input_serde_props().size() == 2,
-        "Hive constructor retains SerDe/reader/writer names and raw duplicate properties without loading or validating runtime classes");
-    auto native_script = make<e::SparkScriptTransformationExec>("", Attributes{}, leaf, hive_schema);
-    check(!metadata_only->fast_equals(*native_script), "Hive and Spark script nodes remain distinct concrete PP types with identical fields");
-    const Attributes output{added, input, added};
-    const std::string script("raw\0script", 10);
-    auto plan = make<Script>(script, output, ordered, schema);
-    check(plan->script() == script && plan->output() == output && plan->child() == ordered && plan->ioschema() == schema,
-        "Hive script retains four source fields, raw script bytes and duplicate output identities without eager parsing or execution");
-    check(plan->expressions().size() == 3 && plan->expressions()[0] == added && plan->expressions()[1] == input && plan->expressions()[2] == added &&
-        plan->produced_attributes() == c::AttributeSet(added) && plan->references() == c::AttributeSet(input),
-        "output attributes are expression fields; producedAttributes subtracts child input by ExprId and references retain overlap");
-    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty() &&
-        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty() && plan->metrics().empty(),
-        "source forwards partitioning only, with default ordering, requirements and metrics");
-    auto copy = cast<Script>(plan->clone());
-    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->ioschema() == schema,
-        "clone retains concrete type and four-field structural identity");
-    auto changed_logical_schema = c::ScriptInputOutputSchema{}; changed_logical_schema.schema_less = true;
-    check(!make<Script>("other", output, ordered, schema)->fast_equals(*plan) &&
-        !make<Script>(script, Attributes{input, added, added}, ordered, schema)->fast_equals(*plan) &&
-        !make<Script>(script, output, leaf, schema)->fast_equals(*plan) &&
-        !make<Script>(script, output, ordered, e::ScriptTransformationIOSchema::apply(changed_logical_schema))->fast_equals(*plan),
-        "each of script/output/child/ioschema independently participates in equality");
-    auto replaced = cast<Script>(plan->with_new_children({leaf}));
-    check(replaced && replaced->child() == leaf && replaced->script() == script && replaced->output() == output && replaced->ioschema() == schema &&
-        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child replacement rebuilds inherited properties and retains other fields");
-    auto mapped = cast<Script>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
-        return expression == added ? c::Expression::Ptr(input) : expression;
-    }));
-    check(mapped && mapped->output() == Attributes{input, input, input} && mapped->produced_attributes().empty() && mapped->script() == script,
-        "attribute expression rewriting preserves slot order and rebuilds produced attributes");
-    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return c::Literal::true_literal(); }); });
-    auto empty = make<Script>("", Attributes{}, leaf, schema);
-    check(empty->script().empty() && empty->output().empty() && empty->expressions().empty(), "empty script and output remain valid definition values");
-    auto state = make<State>(); auto probe = make<Probe>("script child", e::SparkPlan::Children{}, e::SparkPlan::Expressions{}, state);
-    auto mock = make<Script>("must not launch", Attributes{}, probe, schema);
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        bool execution_mock = false;
-        try { mock->execute(); } catch (const std::logic_error &error) {
-            execution_mock = std::string(error.what()) == "BaseScriptTransformationExec execution is not implemented (definition-only translation)";
-        }
-        check(execution_mock && state->rows() == 0, "execution rejects before child execution, configuration/iterator/process creation or row serde");
-        bool iterator_mock = false;
-        try { mock->process_iterator({}, {}); } catch (const std::logic_error &error) {
-            iterator_mock = std::string(error.what()) == "HiveScriptTransformationExec processIterator is not implemented (definition-only translation)";
-        }
-        check(iterator_mock, "public override rejects without constructing fake runtime domains or returning a successful empty iterator");
-    }
-}
 
-void script_io_schema_definition() {
-    using Schema = e::ScriptTransformationIOSchema;
-    using Properties = Schema::Properties;
-    static_assert(!std::is_same_v<Schema, c::ScriptInputOutputSchema> && !std::is_default_constructible_v<Schema>);
-    static_assert(std::is_copy_constructible_v<Schema> && std::is_final_v<Schema>);
-    static_assert(c::PlanningFieldTraits<c::QualifiedNative<Schema>>::allowed &&
-        c::PlanningFieldTraits<c::QualifiedNative<Schema>>::graph_free);
-    const auto &defaults = Schema::default_io_schema();
-    check(&defaults == &Schema::default_io_schema() && defaults.input_row_format().empty() && defaults.output_row_format().empty() &&
-        !defaults.input_serde_class() && !defaults.output_serde_class() && defaults.input_serde_props().empty() && defaults.output_serde_props().empty() &&
-        !defaults.record_reader_class() && !defaults.record_writer_class() && !defaults.schema_less(), "defaultIOSchema has nine exact source defaults and stable value identity");
-    const auto &format = Schema::default_format();
-    check(format.size() == 3 && format.at("TOK_TABLEROWFORMATFIELD") == std::string(1, '\1') &&
-        format.at("TOK_TABLEROWFORMATLINES") == "\n" && format.at("TOK_TABLEROWFORMATNULL") == "\\N",
-        "source default format bytes are control-A, newline and backslash-N");
-    const auto &input_defaults = defaults.input_row_format_map();
-    check(input_defaults.entries().empty() && defaults.output_row_format_map().entries().empty() &&
-        input_defaults.apply("TOK_TABLEROWFORMATFIELD") == std::string(1, '\1') && !input_defaults.get("TOK_TABLEROWFORMATFIELD") &&
-        !input_defaults.contains("TOK_TABLEROWFORMATFIELD") && input_defaults.entries().empty(),
-        "withDefault affects apply only and does not insert fallback entries or change get/contains/iteration");
-    rejects([&] { input_defaults.apply("unknown"); });
-    c::ScriptInputOutputSchema logical;
-    logical.input_row_format = {{"TOK_TABLEROWFORMATFIELD", ","}, {"TOK_TABLEROWFORMATFIELD", "|"}, {"custom", "x"}};
-    logical.output_row_format = {{"TOK_TABLEROWFORMATNULL", ""}};
-    logical.input_serde_class = "input.Serde"; logical.output_serde_class = std::string();
-    logical.input_serde_props = {{"key", "first"}, {"key", "second"}};
-    logical.output_serde_props = {{"key", "output"}};
-    logical.record_reader_class = "Reader"; logical.record_writer_class = "Writer"; logical.schema_less = true;
-    auto schema = Schema::apply(logical);
-    check(schema.input_row_format() == logical.input_row_format && schema.output_row_format() == logical.output_row_format &&
-        schema.input_serde_class() == logical.input_serde_class && schema.output_serde_class() == logical.output_serde_class &&
-        schema.input_serde_props() == logical.input_serde_props && schema.output_serde_props() == logical.output_serde_props &&
-        schema.record_reader_class() == logical.record_reader_class && schema.record_writer_class() == logical.record_writer_class && schema.schema_less(),
-        "logical-to-physical companion keeps all nine fields, duplicate sequences and Some(empty) metadata");
-    check(schema.input_row_format_map().entries().size() == 2 && schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|" &&
-        schema.input_row_format_map().get("custom") == std::optional<std::string>("x") && schema.input_row_format_map().apply("custom") == "x" &&
-        schema.input_row_format_map().apply("TOK_TABLEROWFORMATLINES") == "\n" && schema.output_row_format_map().get("TOK_TABLEROWFORMATNULL") == std::optional<std::string>("") &&
-        schema.output_row_format_map().apply("TOK_TABLEROWFORMATNULL").empty(), "toMap is right biased, preserves explicit unknown keys and does not replace empty values with defaults");
-    auto copied = schema;
-    auto qualified = c::qualify_native(schema);
-    check(copied == schema && copied.hash_code() == schema.hash_code() && qualified.get() == schema &&
-        copied.input_row_format_map() == schema.input_row_format_map(), "copy/qualification retain raw-field equality and derived-map behavior");
-    auto collapsed_logical = logical;
-    collapsed_logical.input_row_format.erase(collapsed_logical.input_row_format.begin());
-    auto collapsed = Schema::apply(collapsed_logical);
-    check(collapsed.input_row_format_map() == schema.input_row_format_map() && collapsed != schema,
-        "equal derived maps do not erase source sequence duplicates from case-class identity");
-    auto verify_changed = [&](c::ScriptInputOutputSchema changed) { check(Schema::apply(changed) != schema, "each of the nine raw source fields participates in structural identity"); };
-    auto changed = logical; changed.input_row_format.push_back({"extra", "input"}); verify_changed(changed);
-    changed = logical; changed.output_row_format.push_back({"extra", "output"}); verify_changed(changed);
-    changed = logical; changed.input_serde_class.reset(); verify_changed(changed);
-    changed = logical; changed.output_serde_class.reset(); verify_changed(changed);
-    changed = logical; changed.input_serde_props.clear(); verify_changed(changed);
-    changed = logical; changed.output_serde_props.clear(); verify_changed(changed);
-    changed = logical; changed.record_reader_class.reset(); verify_changed(changed);
-    changed = logical; changed.record_writer_class.reset(); verify_changed(changed);
-    changed = logical; changed.schema_less = false; verify_changed(changed);
-    logical.input_row_format[1].second = "mutated"; logical.input_serde_props.clear();
-    check(schema.input_row_format()[1].second == "|" && schema.input_serde_props().size() == 2 &&
-        schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
-}
+
+
 // Fixed JoinCodegenSupport.scala supplies these protected method types. Context
 // and ExprCode are nominal runtime domains; never fabricate a null context to
 // invoke mock code-generation bodies in a definition test.
@@ -2437,10 +2225,7 @@ void run() {
     input_adapter_definition();
     whole_stage_codegen_definition();
     sample_definition();
-    script_transformation_definition();
-    hive_script_transformation_definition();
     debug_set_accumulator_definition();
-    script_io_schema_definition();
     multi_result_definition();
     explain_only_definition();
     attach_distributed_sequence_definition();

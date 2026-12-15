@@ -1108,18 +1108,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/ScriptTransformation.scala",
       "line": 30,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/script_transformation.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131817Z-4e0bd35d/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "verification_evidence": {},
+      "retained_differences": []
     },
     {
       "name": "SingleStatement",

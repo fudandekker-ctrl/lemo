@@ -39,7 +39,6 @@ class Repartition;
 class RepartitionByExpression;
 class RebalancePartitions;
 class Sample;
-class ScriptTransformation;
 class Union;
 class Window;
 class Tail;
@@ -69,7 +68,6 @@ public:
     virtual void visit_repartition_by_expr(const RepartitionByExpression &) = 0;
     virtual void visit_rebalance_partitions(const RebalancePartitions &) = 0;
     virtual void visit_sample(const Sample &) = 0;
-    virtual void visit_script_transform(const ScriptTransformation &) = 0;
     virtual void visit_union(const Union &) = 0;
     virtual void visit_window(const Window &) = 0;
     virtual void visit_tail(const Tail &) = 0;
@@ -104,7 +102,6 @@ public:
     virtual Result visit_repartition_by_expr(const RepartitionByExpression &) const = 0;
     virtual Result visit_rebalance_partitions(const RebalancePartitions &) const = 0;
     virtual Result visit_sample(const Sample &) const = 0;
-    virtual Result visit_script_transform(const ScriptTransformation &) const = 0;
     virtual Result visit_union(const Union &) const = 0;
     virtual Result visit_window(const Window &) const = 0;
     virtual Result visit_tail(const Tail &) const = 0;
@@ -133,7 +130,6 @@ private:
         void visit_repartition_by_expr(const RepartitionByExpression &plan) override { set(visitor_.visit_repartition_by_expr(plan)); }
         void visit_rebalance_partitions(const RebalancePartitions &plan) override { set(visitor_.visit_rebalance_partitions(plan)); }
         void visit_sample(const Sample &plan) override { set(visitor_.visit_sample(plan)); }
-        void visit_script_transform(const ScriptTransformation &plan) override { set(visitor_.visit_script_transform(plan)); }
         void visit_union(const Union &plan) override { set(visitor_.visit_union(plan)); }
         void visit_window(const Window &plan) override { set(visitor_.visit_window(plan)); }
         void visit_tail(const Tail &plan) override { set(visitor_.visit_tail(plan)); }

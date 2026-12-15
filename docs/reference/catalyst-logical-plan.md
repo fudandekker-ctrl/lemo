@@ -152,7 +152,7 @@
 | 132 | `CoGroup` | `CoGroupExec` | 阻塞。Spark 交接原函数、三路反序列化及左右各自的属性、排序和待规划子树。本地 CoGroupMappingFunctionDescription 缺 PP 所需的 CoGroupFunction3 绑定。 本轮静态核对，未编译或运行。 |
 | 133 | `MapPartitionsInR` | `MapPartitionsExec` | 阻塞。Spark 先用 MapPartitionsRWrapper 将 R 函数、包、广播值与 schema 封装成迭代器函数。本地保留这些规划描述，现有 MapPartitionsExec 要求 ObjectIteratorFunction1，缺非 Arrow R wrapper。 本轮静态核对，未编译或运行。 |
 | 134 | `TypedFilter` | `FilterExec` | 按固定 Spark BasicOperators 将 typed_condition(deserializer) 交给现有 FilterExec。重用本地函数绑定和类型校验，opaque 函数继续显式拒绝。原生读取入口对原始 TypedFilter 的门禁仍保留；EliminateSerialization 已能把合格对象子树改写为普通 Filter。 本轮静态核对，未编译或运行。 |
-| 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 按固定 Spark SparkScripts 保留脚本、输出与待规划子树，复用物理 I/O schema 的逻辑元信息转换。默认 Planner 已接线，HiveScripts 的选择仍缺 Hive Session 策略装配，执行宿主未改。 本轮静态核对，未编译或运行。 |
+| 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
 | 136 | `CommandResult` | `CommandResultExec` | BasicOperators 已传递输出、源物理计划和完成数据，并要求活动 Session。QueryExecution 先收集 eager command 结果，后续物理规划消费已有结果。 本轮静态核对，未编译或运行。 |
 | 137 | `WriteFiles` | `WriteFilesExec` | BasicOperators 已交接子计划、格式、分区列、bucket spec、options 和静态分区。该节点走写路径，原生读的 Analyzer 和 Optimizer 不接纳。 本轮静态核对，未编译或运行。 |
 | 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 阻塞。固定 Spark FileSourceStrategy 按 HadoopFsRelation 分派，DataSourceStrategy 按具体 scan provider 分派。本地 HadoopFsRelation 未提供 FileSourceScanRelation；现有 V1TableScanRelation.build_scan 返回 RDDNode，而 RowDataSourceScanExec 的实际输入角色是 InternalRowRDDDescription，现有 NativeExistingRDDDescription 归 spark_task。最小扩展是由拥有 RDD 的宿主交接可追踪的实际扫描描述，再在策略内保留关系、源 schema 与剩余过滤；不能传空 RDD 或引入反向依赖。需确认扫描宿主接口范围。本轮静态核对，未编译或运行。 |
@@ -1179,7 +1179,7 @@ GlobalLimit/Tail 先原生求值边界、读孩子 stats，再取输出，known 
 
 [catalyst_unary_statistics](../../modules/query/catalyst/tests/unary_statistics_test.cpp)覆盖改变/清空输出行宽、零大小、全局及分组聚合、BigInt、已知/未知边界、avgLen 参与估算但不传播、runtime 与列统计、provider 缺失/失败/返回类型、缓存重试，以及 eval→child.stats→output 的错误次序。[catalyst_constant_folding](../../modules/engine/duckdb/tests/constant_folding_test.cpp)使用同一真实 DuckDB evaluator 将原生 Cast 作为统计 limit，并验证非法 Cast 错误传播。OneRowRelation 的 maxRows=1 不等于它的 Statistics 含 rowCount；行数未知时仍按源 limit 分支处理，不擅用另一个合同补值。
 
-[ProjectEstimation/AggregateEstimation](#project-aggregate-estimation)已按原独立模块接入，仍保留事实不足时的 size-only fallback；[Sample 比例统计](#sample-statistics)已接入；[ScriptTransformation](#script-transformation) 已有永久节点与统计分派；[WithCTE/CTE 节点](#cte-operators)已接入主计划统计/唯一键分派；CTE 分析、内联/复用与执行规则仍待接通。默认 evaluator/session 安装、完整 Analyzer/Optimizer、实际 SQL/Stage/Worker 交接也未闭合，不以本节静态估算及原生常量夹具宣称完整统计或分布式执行已完成。
+[ProjectEstimation/AggregateEstimation](#project-aggregate-estimation)已按原独立模块接入，仍保留事实不足时的 size-only fallback；[Sample 比例统计](#sample-statistics)已接入；[WithCTE/CTE 节点](#cte-operators)已接入主计划统计/唯一键分派；CTE 分析、内联/复用与执行规则仍待接通。默认 evaluator/session 安装、完整 Analyzer/Optimizer、实际 SQL/Stage/Worker 交接也未闭合，不以本节静态估算及原生常量夹具宣称完整统计或分布式执行已完成。
 
 
 <a id="sample-statistics"></a>
@@ -1349,13 +1349,9 @@ ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs �
 [直接验证](../../modules/query/catalyst/tests/predicate_subquery_test.cpp)覆盖字段/复制/hash/结构身份、各类 numCols、独立nullable访问拒绝、native 多列及重复名位置注释、模式位、canonical hint/ExprId/计划与表达式错误次序，并经已有通用 companion 方法确认相关/非相关子查询作用域。上游实际核读 `AnalysisSuite.scala:1721–1742`、`ResolveSubquerySuite.scala:34–57`、`BinaryComparisonSimplificationSuite.scala:234–263`、`ExpressionParserSuite.scala:139–143` 及相关 SubexpressionElimination 场景；它们是分析/优化/解析组合断言，不是上述所有 accessor 的直接测试，JVM suites 未运行。[InSubquery](#in-subquery) 永久节点及原生类型绑定已接入；子查询分析/去关联/物理 lowering 和 PG SQL 生产入口仍未接通；这些描述与门禁测试不构成 IN/EXISTS SQL 执行证明。
 
 <a id="script-transformation"></a>
-## ScriptTransformation
+## ScriptTransformation（范围外）
 
-[节点/Schema](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/script_transformation.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/script_transformation.cpp)对应固定 Spark 4.0.1 `ScriptTransformation.scala` 全文。保留 script、output、child、ioschema 四字段及 ScriptInputOutputSchema 的九字段：输入/输出 row format、serde class、serde props、record reader/writer class 与 schemaLess。属性序列保序且保留重复键，optional 的缺失与空值不混同。它是规划元信息，无脚本启动、行 serde 或第二个计算引擎。
-
-按源 QueryPlan Product 字段提取，output Attributes 也属于 expressions；ReferenceAllColumns 使 references 仍为全部输入，输出改写要求保留 Attribute 形态。复制、结构比较/hash 与诊断 JSON 覆盖全部 schema 字段，JSON 仅是计划诊断。[访客](../../modules/query/catalyst/src/plans/logical/logical_plan_visitors.cpp)的 basic 与 size-only 分派均走各自 source default，不能混用；basic 已知零行孩子仍由源正值乘积给出 Some(1)，未知行数保持 None。distinct keys 回退为空。
-
-实际核读节点、QueryPlan 表达式字段机制、两个 StatsPlanVisitor 的对应分派与 default，以及 DistinctKeyVisitor；源 PlanParserSuite 的 schemaLess/默认字符串/显式输出仅作为字段来源，不宣称已移植 parser。[catalyst_script_transformation](../../modules/query/catalyst/tests/script_transformation_test.cpp)验证所有字段身份、复制/表达式改写、完整输入引用、JSON 控制字符、统计正/零/未知与 distinct keys。[NonJoin 下推](catalyst-rules.md#push-predicate-through-non-join)已消费真实类型白名单。未接入脚本 Task 后端或 PG parser/SQL 路径。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
 
 <a id="cte-operators"></a>
 ## CTE 永久节点
@@ -1838,27 +1834,9 @@ EmptyRelation 的 logical 是隐藏 Product 字段而非 child，clone 保该字
 三项均纳入真实 Analyzer/Optimizer Before/After 的节点族拒绝，已通过独立静态审查与聚焦实例/准入验证。
 
 
-### Pipe、OrderedJoin 与脚本描述的逐项核对
+### Pipe 与 OrderedJoin 描述
 
-本批核对既有 PipeOperator、OrderedJoin、ScriptTransformation，实读固定
-pipeOperators.scala:50–54、CostBasedJoinReorder.scala:105–116、ScriptTransformation.scala
-全部定义及 ReferenceAllColumns.scala:30–34。前两者分别是分析边界与 join reorder
-内部 mimic，不等同于可直接执行的物理算子。OrderedJoin 直接拼接原 output，
-即使保存 LeftOuter 也不套用普通 Join 的 nullable 扩展；不把规则产生条件搬到构造器。
-Pipe 没有 maxRows 承诺。实读 JoinReorderSuite:118–135 和 BaseScriptTransformationSuite
-脚本执行用例作为消费背景，未执行这些上游 suites，也未发现直接点名 PipeOperator
-全部实例字段的专门上游 suite。
-
-ScriptTransformation 的 schema 九个字段沿现有 owned 值类型保留，含 Option presence
-与有序重复属性，类名只作元信息。output 是 Product 属性序列，参与表达式遍历和
-类型替换；ReferenceAllColumns 引用完整 child outputSet，不把脚本输出当输入。
-独立审查发现既有 OrderedJoin JSON 丢 condition，已按固定 TreeNode.scala:1116–1156
-的 Product/Option/TreeNode 字段规则补 condition（None→null），并补相同 child/joinType
-下 None/Some/不同条件的诊断区分断言。本批复用 catalyst_pipe_operators/catalyst_script_transformation 的已有完整实例/GC测试，
-新增主实例合同与三项真实三阶段 gate 拒绝。没有启动脚本进程、加载 serde 或新增 PP。
-本地显式 schema 值对象的 C++ aggregate 初始化是语言适配，不能解读为新增 Spark
-默认参数。修正后已通过独立静态复审与聚焦实例/准入验证。
-
+PipeOperator 保持分析边界，OrderedJoin 保持 join reorder 的内部描述与属性/诊断合同。外部脚本执行节点已移除，详见[范围边界](#script-transformation)。
 
 ### Session catalog 表/视图展示 LP 描述
 

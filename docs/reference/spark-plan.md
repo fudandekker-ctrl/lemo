@@ -231,7 +231,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | 012 | 方案成型 | LocalTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/LocalTableScanExec.scala:34 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | 已接原生 collection 扫描与分片，以及 collect／take／tail 的 driver 行数指标。融合 Task 内的扫描行数指标及取消／失败运行证据仍待补。 OPERATOR-LocalTableScanExec |
 | 013 | 方案成型 | MultiResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/MultiResultExec.scala:24 | SparkPlan | 节点源码已接普通执行：非空选择末 child，空输入复用实际 native EmptyRelation 后端。BasicOperators 已接有序子计划规划，SQL scripting 生产入口仍待装配；新增断言未运行。[执行边界](#multi-result-definition)。 OPERATOR-MultiResultExec |
 | 014 | 方案成型 | SortExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala:40 | UnaryExecNode, BlockingOperatorWithCodegen | 局部排序、Single 全局排序及限定 Range Shuffle 路径已接。12 月 4 日 Q2 制品有聚合后 Range 的结果、顺序和 AQE 开关证据；其他输入域和当前版本仍分别核实。[Q2 证据](spark-aqe.md#exchange-准备-action-与混合图接入)。 OPERATOR-SortExec |
-| 015 | 待讨论 | SparkScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala:38 | BaseScriptTransformationExec | 保留脚本节点、输入输出字段和所需属性；执行仍需实际脚本宿主、Serde、失败与取消合同。 参见 [定义边界](#script-transformation-definition)。 OPERATOR-SparkScriptTransformationExec |
+| 015 | 范围外（外部脚本） | SparkScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala:38 | BaseScriptTransformationExec | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
 | 016 | 已完成 | PlanLater | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala:59 | LeafExecNode | 占位节点已被 SparkPlanner／QueryPlanner 递归替换，Region 拒绝遗留占位；维持已完成。 OPERATOR-PlanLater |
 | 017 | 方案成型 | SubqueryAdaptiveBroadcastExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryAdaptiveBroadcastExec.scala:35 | BaseSubqueryExec, UnaryExecNode | DPP 中间描述已有实际规划消费者，由 PlanAdaptiveDynamicPruningFilters 替换为具体子查询或原规则允许的替代。节点自身执行拒绝符合源职责。 参见 [阶段优化组](spark-aqe.md#adaptive-stage-optimizer-dpp)。 OPERATOR-SubqueryAdaptiveBroadcastExec |
 | 018 | 待讨论 | SubqueryBroadcastExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryBroadcastExec.scala:46 | BaseSubqueryExec, UnaryExecNode | 已有具体广播子查询节点、异步收集接口与规则构造；生产端提取广播键的 provider 待接。普通 scalar／IN 子查询运行时不等于该 provider。 参见 [阶段优化组](spark-aqe.md#adaptive-stage-optimizer-dpp) · [B01/B04](catalyst-rules.md#optimizer-basic-sql-closure)。 OPERATOR-SubqueryBroadcastExec |
@@ -372,7 +372,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | 153 | 范围外（流处理） | StreamingLocalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/streamingLimits.scala:124 | LimitExec | **流处理，排除。** **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-StreamingLocalLimitExec |
 | 154 | 方案成型 | WindowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala:87 | WindowExecBase | Window 策略生成 SQL PP，Task 验证实际输入的 Single/完整 Hash 分区、排序与 frame，DuckDB 编译已绑定的 ranking、Lead/Lag、NthValue 及受限聚合窗口。已有 ranking 证据保留；新增函数和 frame、上层组合与恢复仍需对应制品验收。见[聚合窗口范围](catalyst-rules.md#optimizer-basic-sql-closure)。；OPERATOR-WindowExec |
 | 155 | 方案成型 | WindowGroupLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowGroupLimitExec.scala:44 | UnaryExecNode | 策略生成 Partial 和 Final，Final 要求完整 Single/Hash 输入；Task 以 DuckDB LogicalWindow 计算 RowNumber、Rank 或 DenseRank，并过滤后保持顺序。键须为直接列且 bound 为正；跨 Worker ties、候选/最终组合与恢复仍待验收。；OPERATOR-WindowGroupLimitExec |
-| 156 | 待讨论 | HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | 固定 Spark Hive 分支通过脚本进程和 SerDe 消费分区数据；当前四字段与 IOSchema 已定义。缺 Hive 专用规划选择、脚本进程的错误/取消/关闭管理与实际 SerDe，process_iterator 和输出迭代均明确拒绝。见[定义边界](#hive-script-transformation-definition)。；OPERATOR-HiveScriptTransformationExec |
+| 156 | 范围外（外部脚本） | HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
 | 157 | 待讨论 | HiveTableScanExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveTableScanExec.scala:55 | LeafExecNode, CastSupport | HiveTableRelation LP 与 HiveTableScanExec 已存在，PP 可以解析请求属性和保留分区裁剪表达式；缺将 catalog relation/分区裁剪绑定到生产扫描策略的入口，以及 Hive 输入格式、分区解析和向 Worker 交付原生批的 reader。do_execute 明确拒绝。；OPERATOR-HiveTableScanExec |
 
 <details><summary>53个抽象基础类/trait（不计具体算子）</summary>
@@ -381,7 +381,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 |---|---|---|
 | PartitioningPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:29 | UnaryExecNode, AliasAwareOutputExpression |
 | OrderPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:73 | UnaryExecNode, AliasAwareQueryOutputOrdering |
-| BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | UnaryExecNode；[物理 I/O schema](#script-io-schema-definition)及[基类/具体 PP 定义](#script-transformation-definition)已翻译，执行/helper mock |
+| BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | 范围外；基类和物理 I/O 描述已移除，见[边界](#script-transformation-definition) |
 | ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode |
 | RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode  [定义已翻译](#row-to-columnar-definition) |
 | DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | LeafExecNode, StreamSourceAwareSparkPlan |
@@ -2660,25 +2660,9 @@ public lazy metrics 的源初始化只返回已经建立的 pythonMetrics，无�
 
 <a id="script-io-schema-definition"></a>
 
-### ScriptTransformationIOSchema：物理脚本 I/O 元信息（所需抽象定义完成）
+### ScriptTransformationIOSchema：物理脚本 I/O 元信息（范围外）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `BaseScriptTransformationExec.scala:356–402`，以及 BaseScriptTransformationSuite 中 defaultIOSchema、schemaLess 和上游异常传播用例；补充固定 Scala 2.13.16 immutable Map.scala 的 withDefault/WithDefault 源码，核对 apply 与 get/contains/iterator 的区别。读取测试源码不代表运行脚本或执行这些测试。
-
-[ScriptTransformationIOSchema](../../modules/query/execution/include/lemo/execution/script_transformation_io_schema.hpp)保留独立的物理类型，与既有逻辑 ScriptInputOutputSchema **不是别名或同一类型**。九字段依序为 inputRowFormat、outputRowFormat、inputSerdeClass、outputSerdeClass、inputSerdeProps、outputSerdeProps、recordReaderClass、recordWriterClass、schemaLess。四个属性序列保留顺序和重复；Option 字段保留 None/Some(空串)，schemaLess 独立保存。复用逻辑 descriptor 的 owned 九字段存储、相等和 native hash 工具，物理类仍有自己的构造/getter/default/companion 和两个派生 map；native hash 保证相等对象一致，不保证 JVM 数字 hash 相同。没有以两个派生 map 取代原序列或参与 case-class key。
-
-inputRowFormatMap/outputRowFormatMap 按源在构造时执行 Seq.toMap，重复键取最后值，然后包只影响 apply 的默认查询；显式 entries 不与默认表合并。`apply(k)` 先查显式条目，再查 defaultFormat，两个 map 都没有该键时明确抛出原生 out_of_range；`get(k)`/`contains(k)`/`entries()` 只看显式条目，查询默认键不会插入 map。显式未知键可正常返回；显式空字符串不会被默认值覆盖。ScriptRowFormatMap 是该返回值域的 C++ 适配工具，不是新 PP、SQL map 值或通用 Scala 集合实现。
-
-| defaultFormat 的源键 | 默认元信息字符串 |
-|---|---|
-| TOK_TABLEROWFORMATFIELD | 单个 control-A 字符（U+0001） |
-| TOK_TABLEROWFORMATLINES | 单个换行字符 |
-| TOK_TABLEROWFORMATNULL | 两字符 `\N` |
-
-defaultIOSchema 保留四个空序列、四个 None 和 schemaLess=false；两个派生 map 的显式 entries 仍为空。companion apply(ScriptInputOutputSchema) 逐项复制九字段并建立新的派生 map，不与可变 native 逻辑 descriptor 共享可变存储。普通 native 值复制保留原字段和 map 默认查询行为。一般 Scala Product/Serializable/集合转换库不在本字段适配内。
-
-该 final 类型只含自有字符串、属性序列、Option、bool 及派生字符串 map，经独立 NativeQualification 进入规划元数据；没有外部共享控制块、规划指针、回调、加载的 SerDe/reader/writer 类或数据对象。这里只保存描述如何处理输入/输出的**配置文字**，不实现逐行 serde、值转换、脚本进程、writer thread、Hadoop/Hive 或 Task/wire 协议。
-
-本 IOSchema 增量仅描述物理元数据；后续 [Base/Spark 脚本 PP](#script-transformation-definition)及 [Hive 脚本 PP](#hive-script-transformation-definition)已分别补定义，实际脚本执行仍未迁移，不新增执行路径或据定义标注运行支持。已补 C++ 定义断言覆盖九字段/相等与复制、默认字符、重复键右偏、raw 序列与派生 map 身份区别、apply/get/contains/entries 默认语义、未知键/空值和逻辑输入快照隔离。断言未编译、未运行；脚本级文档/模块边界检查及独立静态审查报告单独交付，不外推实际文本读写或失败清理。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
 
 <a id="create-variable-definition"></a>
 
@@ -2801,20 +2785,9 @@ catalog/回调按引用身份，其他字段沿既有 identifier/Transform 值�
 
 
 <a id="script-transformation-definition"></a>
-### SparkScriptTransformationExec 与 BaseScriptTransformationExec（定义完成，执行/helper mock）
+### SparkScriptTransformationExec 与 BaseScriptTransformationExec（范围外）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 BaseScriptTransformationExec.scala 与 SparkScriptTransformationExec.scala 全文。核读 SparkScriptTransformationSuite 的四字段工厂及 non-Hive SerDe 解析拒绝，BaseScriptTransformationSuite 的 cat、上游错误不吞/SPARK-25158、等待进程退出/SPARK-30973、输出不足补 NULL/SPARK-32667、缺命令/文件失败案例；未运行这些用例，也不以它们认证本项目执行。
-
-[具体 PP](../../modules/query/execution/include/lemo/execution/spark_script_transformation_exec.hpp)保留 script String、output Seq[Attribute]、child SparkPlan、ioschema ScriptTransformationIOSchema 四字段，直接继承[实际基类](../../modules/query/execution/include/lemo/execution/base_script_transformation_exec.hpp)，后者真实继承 UnaryExecNode，保持唯一树/GC 根。child 仅由 unary 根存储；脚本文本不解析/规范化，output 的顺序、重复槽、ExprId/类型/nullable 原样保留，schema 复用既有九字段物理类型的值快照。script/output/schema 及 child 均参与原结构键；copy/子替换/表达式替换保留具体类型与完整四字段，持久图字段均 Trace。
-
-基类 producedAttributes 为 outputSet -- inputSet，outputPartitioning 透传实际 child；没有新增 outputOrdering 透传、child distribution/order 要求或指标。output Attribute 序列属于 source Product 的普通表达式域，references 沿 QueryPlan 默认值减掉 producedAttributes；重叠 ExprId 仍是输入引用，不能将全部 output 都当新产出。
-
-基类保留 protected lazy inputExpressionsWithoutSerde 的 getter、initProc、processIterator、createOutputIteratorWithoutSerde、checkFailureAndPropagate 接口，doExecute 按源 override 暴露为 public；具体 processIterator 也按源提升为 public。上述计算与运行体在[实现](../../modules/query/execution/src/spark_script_transformation_exec.cpp)全部明确 mock，懒 getter 每次均拒绝，不创建假表达式或成功缓存。InternalRow iterator、Hadoop Configuration、stream/process/CircularBuffer、BaseScriptTransformationWriterThread 只保留各自不透明名义域/引用签名，不构造对象；它们不是已移植的运行接口，也没有 C++ SQL row/value/文本 codec 或 JVM 依赖。source Throwable 的可空 cause 以临时 exception_ptr 适配，保留完整参数顺序与省略默认 cause 的重载；没有形成新的错误状态权威。私有 outputFieldWriters/wrapperConvertException、writer thread、SerDe/JSON/cast、时区、进程启动/退出/异常清理均处于 mock 边界内，未宣称已迁移。
-
-源 doExecute 捕获实际 Hadoop 配置、执行 child，并仅在分区 iterator 非空时启动进程；source initProc 使用 bash、SparkFiles 目录与 PATH、2048 字节 stderr 环缓冲/消费线程，writer 失败销毁进程并在 finally 关闭/等待。这里只核读这些正常/失败约束，native execute 在 child 执行与所有上述动作前拒绝，不伪造空 RDD/iterator 或 shell 运行。未来运行适配仍须遵守原生计算及独立外部进程职责合同，不能从本定义推导 SQL TRANSFORM、逐行 serde、取消或失败清理已支持。
-
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增四字段独立键、真实继承/接口、重复与重叠输出、属性/表达式重写、clone/子替换、空值域及执行/公开 iterator mock 的定义断言，未编译/未运行。生产 SparkPlanner/Analyzer/native Worker 未接本节点，四个自定义 PP 偏差未替换；V2 公共组合适配见[对应合同](#v2-command-composition)。
-
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
 
 <a id="codegen-support-definition"></a>
 ### CodegenSupport（抽象定义完成，生成代码 helper mock）
@@ -3049,19 +3022,9 @@ MapElementsExec 仍待定义：其 func 源字段是 AnyRef，运行时再区分
 C++ 定义断言尚未编译/运行，资源恢复/多线程执行、非空列转行数据、所有 PP 的完整根 Session/conf 及四个自定义 PP 替换不在本修正认证范围。静态脚本检查与独立源码 review 只证明其覆盖范围，交付报告分别列出。Sort sorter/cleanup 和 InputAdapter 渲染继续保留待决身份；V2 组合已按[独立合同](#v2-command-composition)适配。
 
 <a id="hive-script-transformation-definition"></a>
-### HiveScriptTransformationExec（定义；执行与 SerDe helper mock）
+### HiveScriptTransformationExec（范围外）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` HiveScriptTransformationExec.scala:50–193 具体 PP 全文已核读，并核对同文件的 writer thread/IOSchema 调用边界；源测试 HiveScriptTransformationSuite 的工厂、LazySimpleSerDe cat、上游异常传播、非法脚本退出与等待进程终止、schema-less 场景已核读，未运行。原 Scala `private[hive]` 通过内部 C++ namespace/header 的可见范围适配，不引入新的 planner/外部服务调用入口；C++ 不能完全表达 Scala 包级访问控制。
-
-[节点定义](../../modules/query/execution/include/lemo/execution/hive/hive_script_transformation_exec.hpp)位于 lemo::hive::execution，真实继承现有 BaseScriptTransformationExec（UnaryExecNode），与 SparkScriptTransformationExec 保持独立类型。四个源 case 字段按顺序为 script、output、child、ioschema，无默认参数；script 字节、output 槽顺序/重复与属性身份、完整九字段物理 IOSchema 均保留，SerDe/recordReader/recordWriter 名称只作元数据，构造不加载/解析/验证运行类。output 作为普通表达式字段参与重写，必须保持 Attribute 类型；四字段均参与结构 key，clone/孩子改写/表达式改写保持原具体类型。
-
-沿基类 producedAttributes=outputSet-inputSet、outputPartitioning=child.outputPartitioning；outputOrdering、child distribution/ordering requirements 与 metrics 都保留源默认，不能顺带继承 child 的排序。所有持久字段只存受管属性 Member、string 与已有封闭 IOSchema 资格；唯一 Unary/SparkPlan 根 Trace，没有 SerDe、流、线程、JVM 对象或任意 shared_ptr 持久字段。
-
-[实现](../../modules/query/execution/src/hive/hive_script_transformation_exec.cpp)保留 source public processIterator 和 private createOutputIteratorWithSerde 的参数顺序/完整名义签名。后者的 AbstractSerDe/StructObjectInspector 仅为 shared_ptr 指向的不透明瞬态域，沿已有 Base 的 WriterThread/InputStream/Process/CircularBuffer/Configuration/RowIterator 引用域，未定义对象内容。两者均明确 mock，在 initProc、SerDe 初始化/反射、投影、迭代、writerThread.start 与任何 I/O 之前拒绝；无 serde、input-only、output-only、双 serde 分支都未实现。继承的 public doExecute 沿基类明确拒绝；其诊断名称统一为 BaseScriptTransformationExec，以正确覆盖 Spark 与 Hive 两个子类，未改变任一执行结果或新增 override。Spark 既有断言同步该基类诊断。
-
-HiveScriptTransformationWriterThread、HiveScriptIOSchema/HiveInspectors 的运行类与辅助方法未迁移。源 EOF/NoSuchElement、进程退出等待、NonFatal 错误重抛、RecordReader/Writable 复用、Thread/TaskContext 绑定、取消/资源清理尚无 native 等价实现或运行证据，不能由完整 PP 定义推定完成。没有安装 Hive strategies/Planner/Worker 路径或 JVM/Hadoop/Hive 依赖；本轮不改变[单机执行边界](../design/README.md#single-engine-execution-boundary)。
-
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)增加四字段独立键、真实继承/唯一根、Spark/Hive 不同类型、raw script/NUL、重复输出与 produced/references、物理属性默认、typed 表达式重写、clone/换 child、空定义值、未加载 SerDe 名称/原属性序列，以及重复执行/iterator mock 在孩子执行前拒绝的定义断言。C++ 未编译/未运行；必要的静态检查和独立源码审查单列交付，不能认证源 runtime 测试。四个自定义 PP、Sort Task 资源与 V2 组合未处理。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
 
 <a id="debug-set-accumulator-definition"></a>
 ### DebugExec 前置：SetAccumulator（独立定义）

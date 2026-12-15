@@ -511,7 +511,6 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 | `catalyst/expressions/math_expressions.hpp/.cpp` / `native_planning/catalyst_math.hpp/.cpp` | `lemo_catalyst_expressions` / `lemo_catalyst_duckdb` | [UnaryMath/UnaryLog 与29具体节点](catalyst-expressions.md#unary-math)、[BinaryMath/LeafMath 与6具体节点](catalyst-expressions.md#binary-leaf-math)、独立 [Factorial](catalyst-expressions.md#factorial)、[Bin/Hex](catalyst-expressions.md#bin-hex)、[RoundBase/Round/BRound](catalyst-expressions.md#round-base)，native 类型/函数定义与 IEEE 环境身份；数学内核和组合执行归 DuckDB |
 | `catalyst/optimizer/column_pruning.hpp/.cpp` | `lemo_catalyst_optimizer` | [ColumnPruning](catalyst-rules.md#column-pruning) 在已迁 native 批处理域保留源分支与双向遍历；不反向依赖执行器，默认 Optimizer 尚未安装 |
 | `catalyst/plans/logical/cte_operators.hpp/.cpp` | `lemo_catalyst_plans` | [CTE/WithCTE/UnionLoop 永久节点](catalyst-logical-plan.md#cte-operators)、重复身份/历史快照及主查询访客；不实现 CTE 规则或递归执行 |
-| `catalyst/plans/logical/script_transformation.hpp/.cpp` | `lemo_catalyst_plans` | [ScriptTransformation](catalyst-logical-plan.md#script-transformation) 及完整 IO schema、ReferenceAllColumns 与访客；仅描述，不实现脚本或 serde |
 | `catalyst/optimizer/push_predicate_through_non_join.hpp/.cpp`、`push_down_predicates.hpp/.cpp` | `lemo_catalyst_optimizer` | [NonJoin 及组合规则](catalyst-rules.md#push-predicate-through-non-join) 保留 alias/引用/确定性和 partial-function 短路；不链接 Task backend |
 | `catalyst/optimizer/nested_column_aliasing.hpp/.cpp` | `lemo_catalyst_optimizer` | [两个嵌套字段 alias helper](catalyst-rules.md#nested-column-aliasing)，结构/语义/ExprId 分层及 Generate schema 重建；不依赖执行器，由 ColumnPruning 消费 |
 | `catalyst/optimizer/push_predicate_through_join.hpp/.cpp` | `lemo_catalyst_optimizer` | [PushPredicateThroughJoin](catalyst-rules.md#push-predicate-through-join) 保留 WHERE/ON 方向和原生确定性/异常门禁；apply_locally 供源组合规则使用，无数据执行或物化职责 |
@@ -1443,7 +1442,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `catalyst/connector/write/physical_write_info.hpp` 与 `physical_write_info_impl.hpp` 沿 LogicalWriteInfo 同归 Catalyst 描述层，复用 PlanningHeapObject/PlanningFields，无新增依赖；它们是写入 PP 的必要元数据抽象，见[接口 owner](catalyst-catalog.md#physical-write-info-definition)。未引入 Task 数据类型、codec 或提交权威。
 
 
-`execution/base_script_transformation_exec.hpp`、`spark_script_transformation_exec.hpp/.cpp` 与既有 ScriptTransformationIOSchema 同归 `lemo_spark_execution`，只沿 SparkPlan/Catalyst 元数据依赖。运行进程、流、Hadoop/iterator/thread 仅是不透明签名域，未引入 JVM/外部库、Task codec 或实际执行；见[PP owner](spark-plan.md#script-transformation-definition)。
 
 
 `execution/codegen_support.hpp/.cpp` 属于 `lemo_spark_execution`，只沿原 SparkPlan/规划堆与既有 sql 配置公共接口读取 SQLConfRuntime 的 testing 观察；不直接包含 configuration 实现头，无新增库/模块。封闭 trait mixin 的唯一 parent Member 由组合树根 Trace，CodegenContext/ExprCode 为临时不透明名义域，未引入 JVM、SQL 值 codec 或 Task 执行；见[抽象 owner](spark-plan.md#codegen-support-definition)。
@@ -1470,7 +1468,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 现有 `execution/sort_exec.hpp/.cpp` 组合原 BlockingOperatorWithCodegen，仍归 `lemo_spark_execution`，原四字段与 backend 函数体保留；parent Member 只由原规划堆根 Trace，无新增库/内核/数据路径。其余 Sort 配置/指标/sorter 接口缺口见[节点 owner](spark-plan.md#sort-codegen-definition)。
 
-`modules/query/execution/include/lemo/execution/hive/hive_script_transformation_exec.hpp` 与 `src/hive/hive_script_transformation_exec.cpp` 仍归既有 `lemo_spark_execution`，通过 BaseScriptTransformationExec/ScriptTransformationIOSchema 共用同一 PP/GC 根；新 namespace 不新增模块或 Hive/JVM 依赖。只定义四字段及不透明瞬态 helper 签名，运行边界见 [Hive PP owner](spark-plan.md#hive-script-transformation-definition)。
 
 `execution/debug/set_accumulator.hpp` 属既有 `lemo_spark_execution`：源 SQL debug helper 复用 `lemo::util::AccumulatorV2`，header-only 容器引用适配不新增模块、执行阶段、规划 native qualification 或 codec；定义边界与 DebugExec 剩余范围见 [PP owner](spark-plan.md#debug-set-accumulator-definition)。
 

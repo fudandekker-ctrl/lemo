@@ -20,7 +20,6 @@
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
-#include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
 namespace lemo::catalyst {
 namespace {
@@ -48,7 +47,7 @@ bool PushPredicateThroughNonJoin::can_push_through(const UnaryNode &plan) {
     return dynamic_cast<const AppendColumns *>(&plan) || dynamic_cast<const Distinct *>(&plan) ||
         dynamic_cast<const Generate *>(&plan) || dynamic_cast<const Pivot *>(&plan) ||
         dynamic_cast<const RepartitionByExpression *>(&plan) || dynamic_cast<const Repartition *>(&plan) ||
-        dynamic_cast<const RebalancePartitions *>(&plan) || dynamic_cast<const ScriptTransformation *>(&plan) ||
+        dynamic_cast<const RebalancePartitions *>(&plan) ||
         dynamic_cast<const BatchEvalPython *>(&plan) || dynamic_cast<const ArrowEvalPython *>(&plan) ||
         dynamic_cast<const Sort *>(&plan) || dynamic_cast<const Expand *>(&plan);
 }

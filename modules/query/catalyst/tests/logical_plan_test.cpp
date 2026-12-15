@@ -66,7 +66,6 @@
 #include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/catalyst/expressions/pipe_operators.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
-#include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
 #include "lemo/catalyst/plans/logical/empty_relation.hpp"
@@ -2238,21 +2237,7 @@ void boundary_placeholder_contracts() {
     check(pipe->child() == left && pipe->output() == left->output() && pipe->expressions().empty() &&
         !pipe->max_rows() && pipe->tree_pattern_bits().contains_pattern(c::TreePattern::PIPE_OPERATOR),
         "PipeOperator is a plain unary analysis boundary with output forwarding and no row bound");
-    c::ScriptInputOutputSchema schema;
-    schema.input_row_format = {{"k", "v"}, {"k", "duplicate"}};
-    schema.output_row_format = {{"Case", "x"}};
-    schema.input_serde_class = "not.loaded"; schema.output_serde_class = "";
-    schema.input_serde_props = {{"p", "x"}}; schema.output_serde_props = {{"p", "y"}};
-    schema.record_reader_class = "not.loaded.reader"; schema.record_writer_class = "not.loaded.writer";
-    schema.schema_less = true;
-    const auto attr = make<c::AttributeReference>("script", d::LogicalType::VARCHAR, false);
-    const auto script = make<c::ScriptTransformation>("not executed", Attrs{attr}, left, schema);
-    schema.input_row_format.clear();
-    check(script->script() == "not executed" && script->ioschema().input_row_format.size() == 2 &&
-        script->output() == Attrs{attr} && script->expressions().to_vector() == Exprs{attr} &&
-        script->references() == left->output_set() && !script->references().contains(*attr),
-        "ScriptTransformation owns full schema and Product output while ReferenceAllColumns retains only input references");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(ordered), c::LogicalPlan::Ptr(pipe), c::LogicalPlan::Ptr(script)}) {
+    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(ordered), c::LogicalPlan::Ptr(pipe)}) {
         const auto clone = plan->clone();
         check(plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(), "boundary placeholder clones retain source fields");
         const auto replacement = plan->with_new_children(plan == ordered ? Children{right, left} : Children{right});

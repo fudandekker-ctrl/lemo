@@ -1254,7 +1254,7 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 实际验证限定于当前平台的plain/ASCII域：单Like对照独立DuckDB SQL，含动态模式、UTF8/%/_/NULL、合法escape、DuckDB允许的普通字符转义与尾escape错误；四Multi覆盖保序/重复/NULL/空/逐项否定及原源合法输入实例。完整Task计划经原生binary serialize/restore执行；不可变定义在producer销毁后于新实例恢复，环境/类型/escape/pattern/量词和foreign provider拒绝已验证。单次求值的动态探针直接替换恢复后原生表达式的外部输入，不是compiler接复合/volatile Catalyst子树的集成证明；compiler恰好一次的槽位替换另有静态合同。实际catalog callback/深层lambda kernel篡改注入、全部配置组合/平台/MPP/取消恢复未测，内核恢复检查只核当前源码及正常/已选拒绝路径。不能以本批通过关闭完整LikeSimplification或默认Optimizer。
 
 
-全图迁移集中注册构建的剩余描述消费者配套（隔离分支，尚未重验）：Round Origin.sql_text继续使用原native不可变字符串，不能把std::u16string当规划节点分配；原Origin资格快照与诊断预期不变。ScriptTransformation表达式观察通过现有成员视图快照；浮点构造/规则Task Input的拒绝出口返回现有PlanningRDD合同，完整Optimizer派生夹具直接包含其owner头。NativeReadSession夹具补SQLExecutionRDD完整声明、显式使用托管LocalRelationData句柄而非私有便捷别名。全部原断言字符串及数量保留，未改产品计算/命名/类型/分布机制。固定collector 4e8556c99仍在424项构建收集阶段，未执行测试，本配套不作为运行通过证据。
+全图迁移集中注册构建的剩余描述消费者配套（隔离分支，尚未重验）：Round Origin.sql_text继续使用原native不可变字符串，不能把std::u16string当规划节点分配；原Origin资格快照与诊断预期不变。浮点构造/规则Task Input的拒绝出口返回现有PlanningRDD合同，完整Optimizer派生夹具直接包含其owner头。NativeReadSession夹具补SQLExecutionRDD完整声明、显式使用托管LocalRelationData句柄而非私有便捷别名。全部原断言字符串及数量保留，未改产品计算/命名/类型/分布机制。固定collector 4e8556c99仍在424项构建收集阶段，未执行测试，本配套不作为运行通过证据。
 
 
 <a id="element-at-native"></a>
