@@ -1278,6 +1278,11 @@ class Runner:
                 preparing = not (self.args.build_only or self.args.execute_only or self.args.preflight_only)
                 provision_lfs = preparing and not self.args.offline and not self.args.nightly
                 with material_preparation(provision_lfs):
+                    if 'repository_downloads' in selection['auxiliary'] and preparing:
+                        # This check consumes the complete pinned bundle, rather
+                        # than only archives needed by selected native targets.
+                        from repository_downloads import verify
+                        self.report['repository_materials'] = verify(self.root)
                     if (features & {'native', 'cppgc'}) and not (self.args.build_only or self.args.execute_only):
                         import native_preflight
                         self.report['dependency_preflight'] = native_preflight.inspect(environment, features)

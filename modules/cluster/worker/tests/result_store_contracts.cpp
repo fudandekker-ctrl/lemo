@@ -1,5 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "../src/result_store.hpp"
+#include "../src/result_fingerprint.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <fstream>
@@ -38,6 +39,42 @@ struct Source final : worker_detail::ResultSource {
 void result_store_contract(const std::filesystem::path &root, bool release_only) {
     namespace fs=std::filesystem;
     fs::create_directories(root/"results");
+    // Production retained-result verifier, with metadata changes injected at
+    // the existing cancellation checkpoint after the initial fstat.
+    const auto original=root/"fingerprint-original",held=root/"fingerprint-held";
+    {std::ofstream out(original);out << std::string(150000,'a');}
+    fs::create_hard_link(original,held);
+    const auto sealed=fingerprint_local_file(held);
+    unsigned verification_checks=0;
+    worker_detail::verify_retained_result(held,sealed.bytes,sealed.sha256,[&] {
+        if(++verification_checks==2)fs::remove(original);
+    });
+    check(verification_checks>5,"retained fingerprint did not retry the injected link change");
+    fs::create_hard_link(held,original);verification_checks=0;
+    rejects<ResultFetchError>([&] {
+        worker_detail::verify_retained_result(held,sealed.bytes,sealed.sha256,[&] {
+            if(++verification_checks==2) {
+                fs::remove(original);
+                std::fstream out(held,std::ios::in|std::ios::out|std::ios::binary);out << 'b';
+            }
+        });
+    },"retained result fingerprint differs");
+    verification_checks=0;
+    rejects<Cancelled>([&] {
+        worker_detail::verify_retained_result(held,sealed.bytes,sealed.sha256,[&] {
+            if(++verification_checks==2)throw Cancelled();
+        });
+    },"query cancelled");
+    check(verification_checks==2,"retained fingerprint swallowed cancellation");
+    fs::create_hard_link(held,original);verification_checks=0;
+    rejects<FileChangedDuringFingerprint>([&] {
+        worker_detail::verify_retained_result(held,sealed.bytes,sealed.sha256,[&] {
+            if(++verification_checks==2)fs::remove(original);
+            if(verification_checks==7)fs::create_hard_link(held,original);
+        });
+    },"file changed during fingerprint");
+    fs::remove(original);
+    fs::remove(held);
     std::mutex state,cleanup;
     std::atomic<bool> stopping{false};
     NetworkServer transport({"127.0.0.1",0},"127.0.0.1",root);

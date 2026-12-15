@@ -22,6 +22,7 @@ public:
     std::atomic<unsigned> sends{0}, cancels{0}, statuses{0}, closes{0};
     std::promise<void> submitted, status_observed;
     std::function<bool(const SchedulingWorker &, const std::string &)> close_handler;
+    std::function<void()> before_unknown_terminal;
     void initialize() override {
         const WorkerInventory inventory;
         nodes[0].task_protocol = inventory.task_protocol;
@@ -42,6 +43,8 @@ public:
     }
     RemoteStatus status(size_t, const TaskIdentity &identity) override {
         if (++statuses == 1) status_observed.set_value();
+        if (script == Script::UnknownFirst && identity.attempt_id == 0 && before_unknown_terminal)
+            before_unknown_terminal();
         if (script == Script::ExecutionFailure)
             return {"failed", 1, TaskFailure{TaskFailureCategory::Execution, "permanent engine failure", {},
                 EngineDiagnostic{"duckdb", "v2.0.0", EngineErrorPhase::Fetch, 2}}, {}, {}};
@@ -170,8 +173,11 @@ TEST_F(SchedulerLifecycleContracts, InfrastructureLossRetriesWithFreshAttemptWit
 }
 
 
-TEST_F(SchedulerLifecycleContracts, UnknownSubmissionRetainsOldReservationAndRetriesRegisteredWorker) {
+TEST_F(SchedulerLifecycleContracts, UnknownSubmissionReleasesConfirmedTerminalAndRetriesRegisteredWorker) {
     backend->script = Script::UnknownFirst;
+    backend->before_unknown_terminal = [this] {
+        EXPECT_EQ(released_initial,0u); // The terminal reply has not returned yet.
+    };
     query->submit_tasks({0,1},{request(0)});
     const auto events=terminal(); ASSERT_EQ(events.size(),1u);
     EXPECT_EQ(events[0].kind,TaskSetEventKind::Completed);
@@ -182,7 +188,7 @@ TEST_F(SchedulerLifecycleContracts, UnknownSubmissionRetainsOldReservationAndRet
     // the new execution attempt and sends once. No task is executed here.
     EXPECT_EQ(backend->sends,3u);
     EXPECT_TRUE(backend->nodes.front().alive);
-    EXPECT_EQ(released_initial,0u); EXPECT_EQ(released_retry,1u);
+    EXPECT_EQ(released_initial,1u); EXPECT_EQ(released_retry,1u);
     EXPECT_EQ(selected,1u); EXPECT_EQ(reads,1u); EXPECT_EQ(confirmations,1u);
 }
 

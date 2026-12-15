@@ -684,6 +684,19 @@ def main():
         if args.case in SPARK_READ_CASES or args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):
             start([binary,'worker',registration_endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
             worker_processes.append(children[-1])
+        if args.case in SPARK_READ_CASES:
+            # A listening Worker has not necessarily completed registration.
+            # AQE proofs and execution accounting require both members alive.
+            from grpc_transport import call, channel
+            deadline = time.monotonic() + 10
+            while True:
+                with channel(endpoint) as connection:
+                    members = call(connection, 'Cluster', 'Members').members
+                if len(members) == len(worker_processes) and all(member.state == 'alive' for member in members):
+                    break
+                assert all(process.poll() is None for process in worker_processes), members
+                assert time.monotonic() < deadline, ('Worker registration deadline', members)
+                time.sleep(.02)
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([binary,'frontend','pg','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])

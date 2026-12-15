@@ -101,6 +101,32 @@ serve_admission(int(os.environ['LEMO_DDL_ADMISSION_FD']), check)
 
 
 class Contracts(unittest.TestCase):
+    def test_complete_material_check_prepares_only_in_environment_phase(self):
+        from unittest.mock import Mock
+        import os
+        for mode, expected in (('--environment-only', True), ('--execute-only', False)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                args = runner.parser().parse_args(['--tests', 'repository_downloads', mode])
+                instance = runner.Runner(Path(tmp), args)
+                selection = {'main': [], 'metadata': [], 'auxiliary': ['repository_downloads']}
+                env = Mock()
+                env.identity.return_value = {}
+                for name in ('component_package_info', 'package_info', 'metadata_package_info',
+                             'duckdb_package_info', 'cppgc_package_info'):
+                    delattr(env, name)
+                policies = []
+                def verify(root):
+                    policies.append(os.environ.get('LEMO_PREPARE_LFS_MATERIALS'))
+                    return {'files': 1, 'bytes': 3}
+                with patch.object(instance, 'selection', return_value=({}, selection)), \
+                     patch.object(runner, 'features_for', return_value=set()), \
+                     patch.object(runner, 'Environment', return_value=env), \
+                     patch.object(instance, 'execute', return_value=True), \
+                     patch('repository_downloads.verify', side_effect=verify) as check:
+                    self.assertEqual(instance.run(), 0)
+                self.assertEqual(check.called, expected)
+                self.assertEqual(policies, ['1'] if expected else [])
+
     def test_nightly_build_parallelism_defaults_are_independent_of_local_defaults(self):
         with patch.dict(runner.os.environ, {'LEMO_TPCDS_REMOTE_CONFIG': ''}):
             for argv, expected in [(['--nightly', '--list'], 16),

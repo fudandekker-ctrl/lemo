@@ -2396,7 +2396,10 @@ def run_nested_slice_distinct(*, case, subcase, check, client, oracle, oracle_cl
     results=[];failures=[];native_plans=[]
     if case=='nested-distinct-hash':query('SET enable_sort=off');oracle('SET enable_sort=off')
     inner='(SELECT c.v FROM (VALUES (1,7,1),(1,8,2),(2,NULL::integer,1)) c(k,v,s) WHERE c.k=b.k ORDER BY c.s LIMIT $1 OFFSET $2)'
-    if case=='nested-distinct-hash':inner=inner.replace(' ORDER BY c.s','')
+    if case=='nested-distinct-hash':
+        # Preserve the unordered inner plan needed by PG's hashed DISTINCT
+        # proof, while making either legal LIMIT choice the same public value.
+        inner=inner.replace('(1,8,2)', '(1,7,2)').replace(' ORDER BY c.s','')
     middle='(VALUES (1,1),(1,2),(1,3),(2,1),(2,2),(3,1)) b(k,s)'
     outer='(VALUES (1),(2),(3),(4)) a(k)'
     for hashed in (['on'] if case=='nested-distinct-hash' else ['on','off']):

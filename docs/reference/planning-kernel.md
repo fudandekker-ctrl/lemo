@@ -575,6 +575,10 @@ ProjectSet 先展开，再施加计数。native Binder/LP 按真实输入类型�
 原显式 Cast、NULL 和可能抛错的表达式均保留，不把动态 NULL LIMIT 换成最大整数。
 当前行列、直接 aggregate/window、外引用及相关计数子查询明确拒绝；独立 scalar
 子查询保真实 RHS，内部自己的词法相关作用域不因此被当作外部捕获。
+已可安全冻结的整数加减及 NULL 计数先归一到冻结边界路径；乘法等未冻结表达式
+仍保留真实 BIGINT 初始化表达式，并受 Optimizer After 的未准备表达式拒绝约束。
+`expression_slice_counts` 分别断言归一后的精确计数、NULL 边界和未冻结路径，
+不要求所有常量表达式都保留原 LP 形状。
 
 CheckAnalysis 的既有 native_bigint_slice_counts profile 对普通 BIGINT 计数允许
 NULL 和非 foldable 初始化表达式，原生可折叠负数仍拒绝；NULL LIMIT 表示无上界、

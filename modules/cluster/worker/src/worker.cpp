@@ -1,4 +1,5 @@
 #include "lemo/common/environment.hpp"
+#include "result_fingerprint.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include "lemo/worker/worker.hpp"
@@ -65,8 +66,7 @@ std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,co
     }
     return std::make_shared<ResultCursor>(std::move(instance),std::vector<std::string>{file},descriptor,
         [file,bytes,sha256](size_t,const std::function<void()> &check) {
-            const auto actual=fingerprint_local_file(file,check);
-            if(actual.bytes!=bytes || actual.sha256!=sha256)throw ResultFetchError("08006","retained result fingerprint differs");
+            worker_detail::verify_retained_result(file,bytes,sha256,check);
             return file;
         });
 }

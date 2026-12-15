@@ -673,20 +673,37 @@ void expression_slice_counts(d::Connection &connection) {
         else block.offset=3;
         if(ordered)block.order={{test::query_column(query,1,"k"),false,true}};
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
-        const auto global=planning_cast<const c::GlobalLimit>(plan);const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
-        check(global && local && access.same_identity(global->limit_expr(),local->limit_expr()),"one count expression identity belongs to the standard Global/Local pair");
-        check(global->limit_expr()->data_type()==d::LogicalType::BIGINT && !global->max_rows() && !local->max_rows_per_partition(),"native expression counts retain BIGINT and unknown row statistics");
-        const auto offset=planning_cast<const c::Offset>(local->child());
-        check(offset && offset->offset_expr()->data_type()==d::LogicalType::BIGINT && bool(planning_cast<const c::Sort>(offset->child()))==ordered,
-            "expression slice retains Sort then Offset then Limit without synthesizing an upper count");
-        if(profile==0)check(planning_cast<const c::Literal>(global->limit_expr())->value().IsNull(),"NULL LIMIT remains NULL rather than a maximum literal");
-        else check(bool(planning_cast<const c::Add>(global->limit_expr())),"count arithmetic retains its actual native-bound expression");
-        if(profile==1)check(planning_cast<const c::Literal>(offset->offset_expr())->value().IsNull(),"NULL OFFSET retains its own initialization expression");
-        const auto clone=plan->with_new_children({plan->children().front()});check(clone->fast_equals(*plan),"count cloning preserves the standard expression field");
-        for(const auto &rule:std::vector<execution::PlanningBorrow<const c::Rule<c::LogicalPlan>>>{
-                c::NodeFactory<c::EliminateLimits>::make(access),c::NodeFactory<c::EliminateOffsets>::make(access),c::NodeFactory<c::LimitPushDown>::make(access)})
-            check(rule->apply(plan)->fast_equals(*plan),"optional INTEGER-only rules retain native counts without evaluating them");
-        rejects([&]{validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);},profile<=1?"unprepared NULL slice count":"unprepared slice expression");
+        check(plan->resolved() && plan->output().size()==1,
+            "frozen expression counts retain resolved public output");
+        size_t limits=0,offsets=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto global=planning_cast<const c::GlobalLimit>(node)) {
+                const auto local=planning_cast<const c::LocalLimit>(global->child());
+                const auto literal=planning_cast<const c::Literal>(global->limit_expr());
+                check(local && access.same_identity(global->limit_expr(),local->limit_expr()),
+                    "frozen limit keeps one identity in the standard Global/Local pair");
+                check(literal && !literal->value().IsNull() && literal->value().DefaultCastAs(d::LogicalType::BIGINT).GetValue<int64_t>()==5,
+                    "constant arithmetic freezes to its exact count");
+                ++limits;
+            }
+            if(const auto offset=planning_cast<const c::Offset>(node)) {
+                const auto literal=planning_cast<const c::Literal>(offset->offset_expr());
+                if(profile==2)
+                    check(bool(planning_cast<const c::Multiply>(offset->offset_expr())) &&
+                        offset->offset_expr()->data_type()==d::LogicalType::BIGINT,
+                        "unfrozen multiplication retains its native BIGINT initialization expression");
+                else
+                    check(literal && literal->value().DefaultCastAs(d::LogicalType::BIGINT).GetValue<int64_t>()==3,
+                        "constant offset freezes without changing its value");
+                ++offsets;
+            }
+        });
+        check(limits==(profile==0?0u:1u) && offsets==(profile==1?0u:1u),
+            "NULL LIMIT is unbounded and NULL OFFSET is zero before planning");
+        if(profile==2)
+            rejects([&]{validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(plan), c::OptimizerReadPhase::After);},
+                "unprepared slice expression");
+
     }
     auto subquery=fixture();auto root=subquery.native_blocks[0];NativeQueryBlock rhs;rhs.parent=2;
     rhs.projections={{"n",integer_expression(5)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
@@ -700,8 +717,18 @@ void expression_slice_counts(d::Connection &connection) {
     auto selected=fixture();selected.native_blocks[0].limit_expression=arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1));
     selected.native_blocks[0].distinct_on={test::query_column(selected,1,"k")};selected.native_blocks[0].order={{test::query_column(selected,1,"k"),false,false}};
     const auto selected_plan=admitted_scalar_query(connection,selected);
-    check(planning_cast<const c::GlobalLimit>(selected_plan) && selected_plan->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::Window>(node));}),
-        "DISTINCT ON representative selection precedes expression slicing");
+    size_t selection_windows=0;bool frozen_cutoff=false;
+    selected_plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+        selection_windows+=bool(planning_cast<const c::Window>(node));
+        for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &part) {
+            if(const auto upper=planning_cast<const c::LessThanOrEqual>(part)) {
+                const auto literal=planning_cast<const c::Literal>(upper->right());
+                frozen_cutoff|=literal && literal->value()==d::Value::BIGINT(2);
+            }
+        });
+    });
+    check(selected_plan->resolved() && selection_windows==2 && frozen_cutoff,
+        "DISTINCT ON selects representatives before its frozen two-row slice");
     // Independent native SQL, not execution of the constructed LP.
     for(const auto &item:std::vector<std::pair<std::string,int64_t>>{{"LIMIT (2+1)::BIGINT OFFSET (1+1)::BIGINT",3},{"LIMIT NULL::BIGINT OFFSET NULL::BIGINT",8},{"LIMIT (SELECT 2::BIGINT)",2}}) {
         auto result=connection.Query("SELECT count(*) FROM (SELECT * FROM range(8) "+item.first+") q");
