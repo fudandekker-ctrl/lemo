@@ -195,7 +195,7 @@ Worker 的资源配置契约归 `executor/resources.hpp`，`worker.hpp` 只声�
 
 `modules/query/lowering/physical` 的 `lemo_physical_compilation` 独立拥有 prepare、RDD/Stage 展开、片段/Region 构造、table output 及 AQE 编译模板登记。私有编译记录和两组原物理合同夹具一并迁入该目录；实现正文只迁移及调整 include，读取许可校验原样移到 `lemo_compilation_contracts`，供编译与运行时共同消费。静态编译通过 plan 仍使用既有 DuckDB 类型库和 storage_base，不宣称脱离所有引擎类型或存储基础依赖。
 
-原混合目标 `lemo_master_planning` 已移除；其实现分属 `lemo_adaptive_contracts`、`lemo_stage_statistics` 和 `lemo_native_adaptive_planning`。Master 不依赖静态物理编译库，公开接口也不传播候选/统计实现库。旧 `master/planning.hpp`、adaptive_planning、materialization、stage_statistics、plan_comparison 及编译兼容头继续转发原声明；调用方按实际使用显式链接新目标。`CompiledQuery` 仍是原执行交接对象，`AdaptivePlanState`、`MaterializationState`、`OutputTracker`、验证凭证签发与 Coordinator 的取消/失败/安装/释放顺序均留在运行时。
+原混合目标 `lemo_master_planning` 已移除；其实现分属 `lemo_adaptive_contracts`、`lemo_stage_statistics` 和 `lemo_native_adaptive_planning`。Master 不依赖静态物理编译库，公开接口也不传播候选/统计实现库。已移除无消费者的 master 规划、统计及编译兼容头；`master/materialization.hpp` 仍拥有运行时派生缓存声明。调用方按实际使用显式链接新目标。`CompiledQuery` 仍是原执行交接对象，`AdaptivePlanState`、`MaterializationState`、`OutputTracker`、验证凭证签发与 Coordinator 的取消/失败/安装/释放顺序均留在运行时。
 
 `physical_compilation_api` 只链接静态编译，消费各入口符号并检查不暴露运行时完整类型；`compilation_contracts_api` 只链接共享契约，检查修订复制性质及强制校验符号。原 `native_physical_contract` 夹具也只链接静态编译。CMake 实际链接闭包与源码 include 闭包门禁禁止重新引入 Master/Worker/执行器等实现依赖。这些夹具和门禁已登记，本轮仅做源码与独立静态审查，尚未配置、编译、链接或运行。
 
@@ -254,7 +254,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 | Spark SQL CLI 与 adapter | `modules/frontend/spark_sql/` 负责单语句解析、允许来源检查、`NativeQuery` 构造和结果游标消费；依赖公共查询合同与 cluster client |
 | PG 绑定与执行 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../modules/frontend/postgres/src/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
 | 来源解析与物理规划 | [cluster.cpp](../../modules/application/src/cluster.cpp) 组装配置及查询协作者，[query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `FixedQuerySources/ScopedQueryCompiler` 固定来源并交接编译读取租约，[sql_execution.cpp](../../modules/query/integration/src/sql_execution.cpp) 固定来源，生产查询通过 C++ Spark 规划应用编译，[physical_rdd.cpp](../../modules/query/lowering/physical/src/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](planning-kernel.md#master-共享规划实例) |
-| 计划校验与比较 | [typed_execution.cpp](../../modules/query/plan/src/typed_execution.cpp) 维护不可变校验记录和依赖失效传播，[plan_codec.cpp](../../modules/query/plan/src/plan_codec.cpp) 构造快照。[plan/comparison.hpp](../../modules/query/plan/include/lemo/plan/comparison.hpp) 比较执行定义，[master/plan_comparison.hpp](../../modules/query/runtime/master/include/lemo/master/plan_comparison.hpp) 补充 AQE 版本身份 |
+| 计划校验与比较 | [typed_execution.cpp](../../modules/query/plan/src/typed_execution.cpp) 维护不可变校验记录和依赖失效传播，[plan_codec.cpp](../../modules/query/plan/src/plan_codec.cpp) 构造快照。[plan/comparison.hpp](../../modules/query/plan/include/lemo/plan/comparison.hpp) 比较执行定义，[adaptive/validated_plan.hpp](../../modules/query/adaptive/contracts/include/lemo/adaptive/validated_plan.hpp) 补充 AQE 版本身份 |
 | 查询接纳与终态 | [query_service.cpp](../../modules/query/runtime/master/src/query/query_service.cpp) 管理提交、执行、取消和释放 |
 | 调度、资源与 AQE | [dag_scheduler.cpp](../../modules/query/runtime/master/src/query/dag_scheduler.cpp) 推进 Stage，[task_scheduler.cpp](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp) 推进跨查询调度，[task_set_manager.cpp](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp) 验收并选择 Attempt，[registry.cpp](../../modules/cluster/membership/src/registry.cpp) 管理资源预留，[coordinator.cpp](../../modules/query/runtime/master/src/query/coordinator.cpp) 核验并安装 AQE 修订 |
 | Worker 任务与资源退出 | [task_runtime.cpp](../../modules/cluster/worker/src/task_runtime.cpp) 管理接纳与 Attempt 状态，[worker.cpp](../../modules/cluster/worker/src/worker.cpp) 打开任务连接，[task_execution.cpp](../../modules/cluster/worker/src/task_execution.cpp) 验收本地输出，[server.cpp](../../modules/cluster/worker/src/server.cpp) 发布 artifact，[staging_cleanup.hpp](../../modules/cluster/worker/src/staging_cleanup.hpp) 处理文件删除与额度归还 |
@@ -322,7 +322,7 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_a
 |---|---|---|
 | frontend | `modules/frontend/postgres/src/`、`modules/frontend/postgres/include/lemo/frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关 |
 | compute-master：集群 | `modules/cluster/membership/src/`、`cluster/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `modules/query/runtime/master/src/planning/`、`master/planning.hpp` | 入口组合层编译 NativeQuery，master 负责显式 PhysicalPlan 的必要属性准备、固定来源分区域和 Stage/Task 展开；不在 Stage 临时选择 Join/聚合策略；已有 Exchange 的代表引用由物理准备层独立选择并验证 |
+| compute-master：规划 | `modules/query/runtime/master/src/planning/`、`adaptive/native_planning.hpp` | 入口组合层编译 NativeQuery，master 负责显式 PhysicalPlan 的必要属性准备、固定来源分区域和 Stage/Task 展开；不在 Stage 临时选择 Join/聚合策略；已有 Exchange 的代表引用由物理准备层独立选择并验证 |
 | compute-master：调度 | `modules/query/runtime/master/src/scheduling/` | TaskSchedulerImpl 唯一推进宿主、TaskSetManager、SchedulerBackend 与共享 FIFO；无独立查询轮询调度模式 |
 | compute-master：查询 | `modules/query/runtime/master/src/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `modules/query/runtime/master/src/recovery/`、`master/adaptive_plan_state.hpp` | 内存 AQE 计划状态；查询取消和表输出交接由 Coordinator 内存终态裁决，持久表提交归 transaction/Catalog |
@@ -700,7 +700,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 - `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。
 - `master/dispatch_budget.hpp`：调度子系统的本地准备/发送条目及字节额度，不拥有 Registry 资源或 Attempt 状态。
 - `master/scheduling.hpp`：统一已有本地 Task/Attempt 报告及网络 `RemoteAttempt` 定义；提供 `validate_task_set` 与 `reserve_worker`，网络调度器直接使用。候选节点占用属于查询局部视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留；调用者继续负责原有释放及未知结果核对。
-- `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/parquet.hpp` 读取 Parquet footer 的逐文件/行组元数据（`table/table.hpp` 保留兼容包含），统计值与合并归 `common/statistics.hpp` / `modules/foundation/common/src/statistics.cpp`，公共 `plan/logical.hpp` 只承载计划及固定来源组合值；master 规划使用原生类型值，不直接调用 DuckDB 执行器。
+- `adaptive/native_planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/parquet.hpp` 读取 Parquet footer 的逐文件/行组元数据（`table/table.hpp` 保留兼容包含），统计值与合并归 `common/statistics.hpp` / `modules/foundation/common/src/statistics.cpp`，公共 `plan/logical.hpp` 只承载计划及固定来源组合值；master 规划使用原生类型值，不直接调用 DuckDB 执行器。
 - Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 5，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
 - 消费合并由 Coordinator 的 DAG 准备回调激活，AdaptivePlanState 在内存安装修订；原 execution.plan 仅作诊断保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前规划器复用冻结物理规格及原生区域，提供兼容输入组 coalesce、动态广播、热点分区配对及消费者引用展开；旧 Join inspector、旧 scope9/格式18等兼容路线仍删除并拒绝输入；普通 SQL 当前接入范围以[物理读取修订](../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)为准，内存保存有界决策链。新固定图不因 Join 后聚合额外切 Stage；任务专属片段未建立改写证明时保持原图，历史独立物化布局的 AQE 契约保留，具体适用条件见规划校验和[当前进展](../development/README.md)。
@@ -813,9 +813,9 @@ table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得
 
 `compilation/adaptive_options.hpp`（旧 master 头兼容转发）仅维护规则提交策略，NetworkOptions 携带它；`adaptive/native/src/selection.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。当前 Join 策略由原生规划器选择，来源统计层不决策。见[优化器边界](../design/planning.md)。
 
-当前 NativeQuery 的 Join 策略入口见 `master/planning.hpp` 与 `native_planning/query.hpp`。
+当前 NativeQuery 的 Join 策略入口见 `adaptive/native_planning.hpp` 与 `native_planning/query.hpp`。
 
-`master/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator在内存候选核验及安装位置记录结果，AdaptivePlanState持有codec校验后的独立快照；AQE telemetry 与控制计时也只保留现行记录阶段。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。
+`compilation/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator在内存候选核验及安装位置记录结果，AdaptivePlanState持有codec校验后的独立快照；AQE telemetry 与控制计时也只保留现行记录阶段。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。
 
 阶段统计实现归 `modules/query/adaptive/statistics/src/stage_statistics.cpp`，由 `lemo_stage_statistics` 编译，供 native 候选与运行时共同使用。原 `MaterializationState::summarize_selected` 适配已回到 master/materialization.cpp：它通过仅 friend 原缓存 owner 的 `MaterializationStatistics` 私有入口复用固定 snapshot，不能由外部 bool 或裸指针跳过完整验证。公开入口继续校验计划/凭证、完整选中 Attempt、输出布局、compact 空桶、重复路径和溢出；统计文本格式保持不变。
 
@@ -1250,7 +1250,7 @@ Native read Analyzer settings factory位于lemo_catalyst_ingress，显式单向�
 
 Native read Optimizer factory复用configuration::ConfigHelpers解析现显式排除配置，native_planning允许直接消费configuration纯低层头；lemo_catalyst_ingress显式依赖lemo_configuration。没有新增配置registry/配置副本，不允许反向依赖execution。SparkOptimizer原执行层调用已迁V2策略，native proof/factory不包含execution头。
 
-原region computation描述由master私有头移至master/execution_regions.hpp供entry读取；其数据仍属编译期master规划，低层plan/Catalyst/execution不反向包含master。PreparedPP旧入口和后续真实RDD入口共享相同region selector/compiler/expander，不引入另一Stage或调度权威。
+原region computation描述由master私有头移至compilation/execution_regions.hpp供entry读取；其数据仍属编译期master规划，低层plan/Catalyst/execution不反向包含master。PreparedPP旧入口和后续真实RDD入口共享相同region selector/compiler/expander，不引入另一Stage或调度权威。
 
 SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatchRDD归spark_task，新增单向消费task_backend/NativeTaskIterator和executor/DuckDBExecutor纯引擎生命周期，仍禁止Worker/Master/Storage服务依赖。selected URI的pure phase wrapper归native_planning/fixed_input（lemo_catalyst_ingress），只复用plan/source_inputs元数据，不引入文件发现/reader。实际StorageScanSession lease由entry实现mandatory服务后注入。
 
