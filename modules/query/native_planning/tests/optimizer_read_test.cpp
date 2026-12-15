@@ -2068,6 +2068,40 @@ void factory_contract(Fixture &f) {
     check(!f.conf->contains("spark.sql.optimizer.excludedRules"), "native factory no longer requires or invents exclusions");
     configure_exclusions(f.conf);
 }
+// The production factory's identity callback owns no computation resource.
+// Definitions are produced through native binding, then consumed after release.
+void count_identity_without_connection(e::PlanningHeapHost &heap) {
+    using IsCount = decltype(c::NullPropagation::Bindings::is_count);
+    e::PlanningRoot<IsCount::State> predicate;
+    std::vector<e::PlanningRoot<const c::AggregateFunction>> descriptions;
+    std::weak_ptr<d::Connection> connection;
+    d::DuckDB database(nullptr);
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        Fixture f(database);
+        connection = f.connection;
+        auto settings = f.settings();
+        predicate = access.export_root(settings.services->values().null_propagation.is_count.state());
+        auto count = bind_native_count(*f.connection, node<c::Literal>(d::Value::INTEGER(1)));
+        auto star = bind_native_count_star(*f.connection);
+        auto maximum = bind_native_max(*f.connection, node<c::Literal>(d::Value::INTEGER(1)));
+        auto stale = access.cast<const c::AggregateFunction>(count->with_new_children({node<c::Literal>(d::Value::BIGINT(1))}));
+        check(stale && !stale->resolved(), "changed COUNT input domain invalidates its native binding");
+        for (const auto &function : std::vector<PlanningBorrow<const c::AggregateFunction>>{count, star, maximum, stale})
+            descriptions.push_back(access.export_root(function));
+    });
+    heap.collect();
+    check(connection.expired(), "identity callback and owned aggregate descriptions do not retain the creation Connection");
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        IsCount is_count(access.borrow(predicate));
+        check(is_count(*access.borrow(descriptions[0])), "bound argument COUNT is recognized after Connection release");
+        check(!is_count(*access.borrow(descriptions[1])), "COUNT star stays outside the argument COUNT identity");
+        check(!is_count(*access.borrow(descriptions[2])), "non-COUNT native aggregate is not recognized");
+        check(!is_count(*access.borrow(descriptions[3])), "stale COUNT binding is not recognized");
+    });
+    descriptions.clear();
+    predicate.reset();
+    heap.collect();
+}
 // The actual factory callbacks cross outer frames only through their State Roots.
 // Collection happens after local facades and temporary settings have left scope.
 void factory_lifetime_contract(e::PlanningHeapHost &heap,bool ansi){
@@ -2124,6 +2158,12 @@ protected:
     }
 };
 } // namespace
+
+TEST(OptimizerFactoryOwnership, CountIdentityWithoutConnection) {
+    e::PlanningHeapHost heap;
+    count_identity_without_connection(heap);
+    heap.close();
+}
 
 TEST_P(OptimizerRead, DeepOptimizerValidation) {
     run_fixture(deep_optimizer_validation);

@@ -1353,6 +1353,8 @@ Count 身份及新 Count(1) 由查询级可信原生服务提供，校验新描�
 
 NULL-safe 比较与字面量 NULL 转成 IsNull 前，要求比较及实际操作数均不抛错。DuckDB 可以在原生空值检查中省略比较原本会求值的表达式。专项 `catalyst_null_safe_operand_errors` 检查两侧的转换异常；PG `null-safe-equality` 检查过滤和投影中的溢出与除零。
 
+默认工厂的 `null_propagation.is_count` 只识别已有受管聚合描述：读取匹配的原生定义、COUNT角色和参数数量，不捕获或访问 Connection。实际 Count 绑定回调及 Cast 服务继续持有连接，不能据此把整个 NullPropagation 视为无连接规则。`native_optimizer_read` 的 `CountIdentityWithoutConnection` 从实际工厂提取独立回调和真实聚合描述，退出创建帧并 GC 后检查连接释放，再验证普通 COUNT、COUNT(*)、非 COUNT 及失配描述的识别边界；这不扩展既有 COUNT 域，也不表示已测得性能收益。
+
 Count 的确定性资格：Count(non-null)→Count(1) 要求每个被替换参数确定且不抛错，仍保留原 FILTER、mode、distinct 和 resultId；不对保留的 FILTER 新加确定性限制。Count(literal NULL)→typed 0 要求被丢弃的 FILTER 不存在，或确定且不抛错。native CountStar 的身份区分、绑定失败及已有异常保护不变。此为独立使用规则的防御性资格；`ExprUtils::assert_valid_aggregation` 与 `FunctionResolution` 已分别拒绝非确定性聚合参数/FILTER，未证明默认 SQL 链存在该缺陷。依据固定 Spark 的 NullPropagation、Count、aggregate interfaces、ExprUtils/FunctionResolution 与 count/null-propagation SQL 测试，以及固定 DuckDB v2.0.0 的 Count 更新/统计回调、聚合参数/FILTER 输入投影、分组/全局执行和 count 测试。DuckDB 自身后续 CountStar 统计简化不由此门禁控制。新增四模式直接形状/身份、真实 random 与安全 FILTER、空/非空、分组/全局及 DISTINCT 原生对照；测试入口为 [NullPropagation 原生对照](../../modules/engine/duckdb/tests/null_propagation_test.cpp)。DISTINCT 由夹具显式传给原生 aggregate，重复非 NULL 输入辨别普通 Count=4 与 DISTINCT Count=3；未动态计数 volatile 调用次数。分析拒绝入口与实际 DISTINCT 原生执行分别验证，不能相互替代。四模式结构断言不是 PartialMerge/Final opaque state 执行证明，未扩展模式或状态合同、Window、多参数 Count 或默认接纳。
 
 Window/InSubquery 最近补丁的配套边界如下；这些新增案例仅已编写，未编译或运行，不复用早期绿测宣称本补丁通过：

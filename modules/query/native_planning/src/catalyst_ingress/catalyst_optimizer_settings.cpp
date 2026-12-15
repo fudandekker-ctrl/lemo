@@ -189,8 +189,9 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Cast> &request) {
             return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_cast(request);
         });
-    native.null_propagation.is_count = decltype(native.null_propagation.is_count)::make(access, captures,
-        [](c::PlanningOwnerAccess &, const Captures &, const c::AggregateFunction &function) {
+    // Classification reads the owned definition; only binding needs a Connection.
+    native.null_propagation.is_count = decltype(native.null_propagation.is_count)::make(access, std::tuple<>{},
+        [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::AggregateFunction &function) {
             return native_count_role(function) == NativeCountRole::Arguments;
         });
     native.null_propagation.count = decltype(native.null_propagation.count)::make(access, captures,
