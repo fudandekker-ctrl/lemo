@@ -72,7 +72,7 @@ public:
     std::string create_write_uuid() const override { unexpected(); }
     int64_t max_records_per_file(e::QueryExecutionSession::Ptr) const override { unexpected(); }
     Attributes cleanup_file_source_metadata(const Attributes &) const override { unexpected(); }
-    ds::V1BucketExpressionFactory::Ptr bucket_expression_factory() const override { unexpected(); }
+    ds::FileBucketExpressionFactory::Ptr bucket_expression_factory() const override { unexpected(); }
     ds::NativeWriteJobDescription freeze_description(ds::WriteJobDescription::Ptr description,
             ds::FileCommitProtocol::Ptr) const override {
         ds::NativeWriteJobDescription result;

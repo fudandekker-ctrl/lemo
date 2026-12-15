@@ -25,7 +25,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/metadata_attribute.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/resolve_connector_references.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
@@ -151,7 +151,7 @@ LogicalPlan::Ptr RewriteUpdateTable::apply(const Ptr &plan) const {
 
         auto target = update->table();
         while (const auto alias = access.cast<const SubqueryAlias>(target)) target = alias->child();
-        const auto relation = access.cast<const DataSourceV2Relation>(target);
+        const auto relation = access.cast<const DataSourceRelation>(target);
         if (!relation) return {};
 
         const auto condition = update->condition().value_or(Literal::true_literal());
@@ -204,9 +204,9 @@ LogicalPlan::Ptr RewriteUpdateTable::apply(const Ptr &plan) const {
         append(row_ids);
         append(metadata);
 
-        const auto read = NodeFactory<DataSourceV2Relation>::make(access, operation_table, read_output,
+        const auto read = NodeFactory<DataSourceRelation>::make(access, operation_table, read_output,
             relation->catalog(), relation->identifier(), relation->options());
-        const auto write = NodeFactory<DataSourceV2Relation>::make(access, operation_table, row,
+        const auto write = NodeFactory<DataSourceRelation>::make(access, operation_table, row,
             relation->catalog(), relation->identifier(), relation->options());
         if (delta)
             return build_delta(access, *delta, *update, read, write, relation, condition, ordinals, row_ids, metadata);

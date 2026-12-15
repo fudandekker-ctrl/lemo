@@ -6,7 +6,7 @@
 #include "lemo/execution/datasources/v2/v2_expression_utils.hpp"
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
@@ -29,7 +29,7 @@ c::BigInt pruning_scan_bytes(PartitionPruning::Ptr plan, const c::StatisticsOpti
     const auto &stats = plan->stats(options);
     if (native_independent && stats.size_in_bytes == c::BigInt(options.default_size_in_bytes)) {
         auto access = c::CurrentAccess::get();
-        const auto relation = access.cast<const c::DataSourceV2ScanRelation>(plan);
+        const auto relation = access.cast<const c::DataSourceScanRelation>(plan);
         const auto scan = relation ? access.cast<const c::SupportsRuntimeV2Filtering>(relation->scan()) :
             c::PlanningBorrow<const c::SupportsRuntimeV2Filtering>{};
         if (scan) {
@@ -74,7 +74,7 @@ std::optional<PartitionPruning::Ptr> PartitionPruning::get_filterable_table_scan
         }
         return {};
     }
-    if (auto relation = access.cast<const c::DataSourceV2ScanRelation>(leaf)) {
+    if (auto relation = access.cast<const c::DataSourceScanRelation>(leaf)) {
         const auto scan = access.cast<const c::SupportsRuntimeV2Filtering>(relation->scan());
         if (!scan) return {};
         const auto named = datasources::v2::V2ExpressionUtils::resolve_refs(scan->filter_attributes(), relation);

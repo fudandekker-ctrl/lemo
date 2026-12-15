@@ -3,7 +3,7 @@
 #include "lemo/execution/datasources/v2/v2_scan_partitioning_and_ordering.hpp"
 #include "lemo/catalyst/connector/read/supports_report_partitioning.hpp"
 #include "lemo/catalyst/connector/read/supports_report_ordering.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/expressions/transform_expression.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
@@ -18,7 +18,7 @@ V2ScanPartitioningAndOrdering::Ptr V2ScanPartitioningAndOrdering::apply(const Pt
     if (!plan) throw std::invalid_argument("null V2ScanPartitioningAndOrdering input");
     auto partitioned = plan->transform_down([](const Ptr &node) -> std::optional<Ptr> {
         auto access = c::CurrentAccess::get();
-        auto scan = access.cast<const c::DataSourceV2ScanRelation>(node);
+        auto scan = access.cast<const c::DataSourceScanRelation>(node);
         if (!scan || scan->key_grouped_partitioning()) return {};
         auto report = access.cast<const c::SupportsReportPartitioning>(scan->scan());
         if (!report) return {};
@@ -42,14 +42,14 @@ V2ScanPartitioningAndOrdering::Ptr V2ScanPartitioningAndOrdering::apply(const Pt
         }
         // UnknownPartitioning and other connector partitioning reports are
         // deliberately ignored. A source-reported guarantee is never guessed.
-        auto result = c::NodeFactory<c::DataSourceV2ScanRelation>::make(access, scan->relation(), scan->scan(),
+        auto result = c::NodeFactory<c::DataSourceScanRelation>::make(access, scan->relation(), scan->scan(),
             scan->output(), std::move(keys), scan->ordering());
         result->copy_tags_from(*scan);
         return result;
     });
     return partitioned->transform_down([](const Ptr &node) -> std::optional<Ptr> {
         auto access = c::CurrentAccess::get();
-        auto scan = access.cast<const c::DataSourceV2ScanRelation>(node);
+        auto scan = access.cast<const c::DataSourceScanRelation>(node);
         if (!scan) return {};
         auto report = access.cast<const c::SupportsReportOrdering>(scan->scan());
         if (!report) return {};
@@ -62,7 +62,7 @@ V2ScanPartitioningAndOrdering::Ptr V2ScanPartitioningAndOrdering::apply(const Pt
             if (!order) throw std::logic_error("connector ordering conversion lost SortOrder");
             ordering.push_back(order);
         }
-        auto result = c::NodeFactory<c::DataSourceV2ScanRelation>::make(access, scan->relation(), scan->scan(),
+        auto result = c::NodeFactory<c::DataSourceScanRelation>::make(access, scan->relation(), scan->scan(),
             scan->output(), scan->key_grouped_partitioning(), std::optional<c::SortOrder::Ordering>(std::move(ordering)));
         result->copy_tags_from(*scan);
         return result;

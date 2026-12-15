@@ -3,7 +3,7 @@
 namespace lemo::execution::datasources::v2 {
 namespace c = catalyst;
 ScanBuilderHolder::GCArgs ScanBuilderHolder::prepare(PlanningOwnerAccess &access, Attributes output,
-        PlanningBorrow<const c::DataSourceV2Relation> relation, PlanningBorrow<const c::ScanBuilder> builder) {
+        PlanningBorrow<const c::DataSourceRelation> relation, PlanningBorrow<const c::ScanBuilder> builder) {
     if (!relation || !builder) throw std::invalid_argument("ScanBuilderHolder requires its relation and builder");
     StoredOutput stored;
     for (auto attribute : output) {

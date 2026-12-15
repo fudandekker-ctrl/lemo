@@ -156,17 +156,18 @@ void original_pushdown_and_guards() {
     const std::string cp="org.apache.spark.sql.catalyst.optimizer.", ep="org.apache.spark.sql.execution.";
     // Fixed SparkOptimizer.scala:39-110 specifies assembly independently of
     // native execution qualification. Old blanket-unavailable assertions are
-    // obsolete: these constructors now preserve the complete source groups.
+    // obsolete: native preparation uses one write rule and preserves scan consumers.
     const auto scan_rules=full->early_scan_push_down_rules();
     assert_names(scan_rules, {ep+"datasources.SchemaPruning",
-        ep+"datasources.v2.GroupBasedRowLevelOperationScanPlanning", ep+"datasources.V1Writes",
+        ep+"datasources.v2.GroupBasedRowLevelOperationScanPlanning",
         ep+"datasources.v2.V2ScanRelationPushDown", ep+"datasources.v2.V2ScanPartitioningAndOrdering",
-        ep+"datasources.v2.V2Writes", ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
-    for(const size_t index:{1u,3u,6u,7u}) {
+        "lemo.query.WritePreparation", ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
+    for(const size_t index:{1u,2u,5u,6u}) {
         auto unrelated=make<c::OneRowRelation>();
         check(scan_rules.at(index)->apply(unrelated)==unrelated,
             "scan-preparation consumers retain their legal no-provider, inapplicable path");
     }
+
     assert_names(full->pre_cbo_rules(), {ep+"datasources.v2.OptimizeMetadataOnlyDeleteFromTable"});
     assert_names(full->optimize_metadata_only_query_batch().rules, {ep+"OptimizeMetadataOnlyQuery"});
     assert_names(full->partition_pruning_batch().rules, {ep+"dynamicpruning.PartitionPruning",

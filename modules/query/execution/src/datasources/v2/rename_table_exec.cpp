@@ -18,7 +18,7 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/catalyst/analysis/name_resolution_error.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 
 namespace lemo::execution::datasources::v2 {
 RenameTableExec::GCArgs RenameTableExec::prepare(PlanningOwnerAccess &access,
@@ -83,7 +83,7 @@ CollectedPlanResult::Ptr RenameTableExec::run() const {
     catalog()->rename_table(*old_ident(), *target);
     if (level) {
         const auto table = catalog()->load_table(*target);
-        const auto relation = catalyst::DataSourceV2Relation::create(access, table, plugin, target);
+        const auto relation = catalyst::DataSourceRelation::create(access, table, plugin, target);
         auto parts = target->name_space();
         parts.push_back(target->name());
         cache_table()->apply(session(), relation, catalyst::quote_resolution_name(parts), *level);

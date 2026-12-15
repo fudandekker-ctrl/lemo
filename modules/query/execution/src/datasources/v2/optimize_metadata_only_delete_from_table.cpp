@@ -4,7 +4,7 @@
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/datasources/data_source_utils.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/catalog/supports_delete_v2.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -20,7 +20,7 @@ OptimizeMetadataOnlyDeleteFromTable::Ptr OptimizeMetadataOnlyDeleteFromTable::ap
         else if (auto delta = access.cast<const c::WriteDelta>(node)) row_level = delta;
         else return {};
         if (row_level->operation()->command() != c::connector::RowLevelOperation::Command::DELETE) return {};
-        auto relation = access.cast<const c::DataSourceV2Relation>(row_level->original_table());
+        auto relation = access.cast<const c::DataSourceRelation>(row_level->original_table());
         if (!relation) return {};
         const auto condition = row_level->condition();
         auto deletable = access.cast<const c::SupportsDeleteV2>(relation->table());

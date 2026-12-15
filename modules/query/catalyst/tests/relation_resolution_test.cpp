@@ -21,7 +21,7 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/catalog/table_catalog.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include <utility>
@@ -107,8 +107,8 @@ auto unresolved(std::string name = "MiXeD", CaseInsensitiveStringMap options = C
 auto leaf(const LogicalPlan::Ptr &p) {
     const auto alias = CurrentAccess::get().cast<const SubqueryAlias>(p);
     check(bool(alias), "loaded relation must be source SubqueryAlias");
-    const auto result = CurrentAccess::get().cast<const DataSourceV2Relation>(alias->child());
-    check(bool(result), "real DataSourceV2Relation child");
+    const auto result = CurrentAccess::get().cast<const DataSourceRelation>(alias->child());
+    check(bool(result), "real DataSourceRelation child");
     return result;
 }
 }

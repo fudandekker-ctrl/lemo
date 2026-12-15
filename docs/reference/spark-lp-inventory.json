@@ -5736,7 +5736,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_relation.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings",
@@ -5767,7 +5767,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings",
@@ -9346,7 +9346,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_relation.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings",
@@ -9534,7 +9534,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/execution/include/lemo/execution/datasources/v1_writes.hpp"
+        "modules/query/execution/include/lemo/execution/datasources/file_write_support.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings-lp-native-adaptation",

@@ -26,7 +26,7 @@
 #include "lemo/catalyst/plans/logical/planning_native_relations.hpp"
 namespace lemo::catalyst {
 struct ScanStatistics;
-class DataSourceV2RelationBase : public LeafNode, public MultiInstanceRelation, public NamedRelation {
+class DataSourceRelationBase : public LeafNode, public MultiInstanceRelation, public NamedRelation {
 protected:
     using TablePtr = PlanningBorrow<const Table>;
     using CatalogPtr = PlanningBorrow<const CatalogPlugin>;
@@ -40,7 +40,7 @@ protected:
         std::tuple<cppgc::Member<const Table>, StoredOutput, cppgc::Member<const CatalogPlugin>, NativeId, NativeOptions> fields;
     };
     static BaseGCArgs prepare_base(PlanningOwnerAccess &, TablePtr, Attributes, CatalogPtr, IdPtr, CaseInsensitiveStringMap &&);
-    DataSourceV2RelationBase(PlanningOwnerAccess &, BaseGCArgs &&) noexcept;
+    DataSourceRelationBase(PlanningOwnerAccess &, BaseGCArgs &&) noexcept;
 public:
     Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
     TablePtr table() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
@@ -63,26 +63,26 @@ protected:
 private:
     PlanningFields<cppgc::Member<const Table>, StoredOutput, cppgc::Member<const CatalogPlugin>, NativeId, NativeOptions> fields_;
 };
-class DataSourceV2Relation final : public ExposesMetadataColumns<DataSourceV2RelationBase> {
-    using Base = ExposesMetadataColumns<DataSourceV2RelationBase>;
+class DataSourceRelation final : public ExposesMetadataColumns<DataSourceRelationBase> {
+    using Base = ExposesMetadataColumns<DataSourceRelationBase>;
     struct GCArgs { BaseGCArgs base; std::tuple<std::optional<StoredOutput>> metadata; };
-    friend struct NodeFactory<DataSourceV2Relation>;
+    friend struct NodeFactory<DataSourceRelation>;
     static GCArgs prepare(PlanningOwnerAccess &access, TablePtr table, Attributes output, CatalogPtr catalog = {},
             IdPtr identifier = {}, CaseInsensitiveStringMap options = CaseInsensitiveStringMap{}) {
         return {prepare_base(access, std::move(table), std::move(output), std::move(catalog), std::move(identifier), std::move(options)), {std::nullopt}};
     }
 public:
-    DataSourceV2Relation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    DataSourceRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Base(access, std::move(args.base)), metadata_(std::move(args.metadata)) {}
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); metadata_.Trace(visitor); }
-    static Statistics transform_v2_stats(const ScanStatistics &, std::optional<BigInt> default_row_count,
+    static Statistics transform_scan_stats(const ScanStatistics &, std::optional<BigInt> default_row_count,
         int64_t default_size_in_bytes, const Attributes &output = {}, const std::optional<PlanSchema> &read_schema = {});
-    static PlanningBorrow<const DataSourceV2Relation> create(PlanningOwnerAccess &, TablePtr,
+    static PlanningBorrow<const DataSourceRelation> create(PlanningOwnerAccess &, TablePtr,
         CatalogPtr = {}, IdPtr = {}, CaseInsensitiveStringMap = CaseInsensitiveStringMap{});
     Ptr new_instance() const override;
     Attributes metadata_output() const override;
     Ptr with_metadata_columns() const override;
-    std::string node_name() const override { return "DataSourceV2Relation"; }
+    std::string node_name() const override { return "DataSourceRelation"; }
 protected:
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;

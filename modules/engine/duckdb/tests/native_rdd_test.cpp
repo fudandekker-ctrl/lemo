@@ -170,7 +170,7 @@ e::SparkPlan::Ptr planned(const TableDefinition &fixed, Counter splits, std::opt
         });
     auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},split);
     auto table = test::native_rdd::make<NativeQueryTable>(descriptor,provider);
-    auto relation = c::DataSourceV2Relation::create(access, table);
+    auto relation = c::DataSourceRelation::create(access, table);
     auto columns = relation->output();
     auto filter = test::native_rdd::make<c::Filter>(test::native_rdd::make<c::IsNotNull>(columns[0]),relation);
     c::LogicalPlan::Ptr logical = test::native_rdd::make<c::Project>(c::Project::ProjectList{

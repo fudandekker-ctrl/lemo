@@ -38,7 +38,7 @@
 #include "lemo/query/native_job.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -980,7 +980,7 @@ public:
     static std::set<std::string> sources(const c::LogicalPlan::Ptr &plan) {
         std::set<std::string> names;
         plan->foreach([&](const c::LogicalPlan::Ptr &node) {
-            if(const auto scan=cast<c::DataSourceV2ScanRelation>(node))
+            if(const auto scan=cast<c::DataSourceScanRelation>(node))
                 names.insert(scan->relation()->table()->name());
         });
         return names;
@@ -1062,7 +1062,7 @@ Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third
     check(extension->calls>0,"post-DP hint extension did not execute in default optimizer");
     std::vector<Borrow<c::Scan>> scans;
     optimized->foreach([&](const c::LogicalPlan::Ptr &node) {
-        if(const auto scan=cast<c::DataSourceV2ScanRelation>(node))scans.push_back(scan->scan());
+        if(const auto scan=cast<c::DataSourceScanRelation>(node))scans.push_back(scan->scan());
     });
     check(scans.size()==3,"CBO must consume three actual fixed Scan statistics producers");
     const auto output=optimized->output();

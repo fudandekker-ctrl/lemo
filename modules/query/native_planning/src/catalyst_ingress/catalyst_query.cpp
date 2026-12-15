@@ -6,7 +6,7 @@
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include <algorithm>
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"

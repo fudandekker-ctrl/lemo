@@ -125,13 +125,13 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::apply(const Ptr &plan) const
 V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::create_scan_builder(const Ptr &plan) const {
     return plan->transform_down([](const Ptr &node) -> std::optional<Ptr> {
         auto access = c::CurrentAccess::get();
-        const auto relation = access.cast<const c::DataSourceV2Relation>(node);
+        const auto relation = access.cast<const c::DataSourceRelation>(node);
         if (!relation) return {};
         const auto readable = access.cast<const c::SupportsRead>(relation->table());
         // Retain the existing native batch execution boundary. The source
         // streaming relation/strategy is not enabled by this optimizer rule.
         if (!readable || !relation->table()->capabilities().count(c::TableCapability::BATCH_READ))
-            throw c::UnsupportedScanPath("DataSourceV2Relation requires SupportsRead and BATCH_READ");
+            throw c::UnsupportedScanPath("DataSourceRelation requires SupportsRead and BATCH_READ");
         const auto builder = readable->new_scan_builder(relation->options());
         if (!builder) throw std::logic_error("SupportsRead returned no ScanBuilder");
         const auto holder = c::NodeFactory<ScanBuilderHolder>::make(access, relation->output(), relation, builder);
@@ -424,7 +424,7 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::build_scan_with_pushed_aggre
         c::LogicalPlan::Attributes actual;
         for (const auto &field : schema.fields) actual.push_back(c::NodeFactory<c::AttributeReference>::make(access, field.name,
             field.data_type, field.nullable, field.metadata, c::ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
-        const auto relation = c::NodeFactory<c::DataSourceV2ScanRelation>::make(access, holder->relation(), get_wrapped_scan(scan, holder), actual);
+        const auto relation = c::NodeFactory<c::DataSourceScanRelation>::make(access, holder->relation(), get_wrapped_scan(scan, holder), actual);
         Named project;
         for (size_t i = 0; i < actual.size(); ++i) project.push_back(c::NodeFactory<c::Alias>::make(access,
             add_cast_if_needed(actual[i], {expected[i]->data_type(), expected[i]->type_annotations()}), expected[i]->name(), expected[i]->expr_id()));
@@ -444,7 +444,7 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::prune_columns(const Ptr &pla
         filters.insert(filters.end(), operation->filters_stay_up.begin(), operation->filters_stay_up.end());
         const auto normalized_filters = DataSourceUtils::normalize_exprs(filters, holder->output());
         const auto pruned = PushDownUtils::prune_columns(holder->builder(), holder->relation(), normalized_projects, normalized_filters);
-        Ptr result = c::NodeFactory<c::DataSourceV2ScanRelation>::make(access, holder->relation(), get_wrapped_scan(pruned.scan, holder), pruned.output);
+        Ptr result = c::NodeFactory<c::DataSourceScanRelation>::make(access, holder->relation(), get_wrapped_scan(pruned.scan, holder), pruned.output);
         c::SchemaPruning::Schema fields;
         c::AttributeSet attributes;
         for (auto attribute : pruned.output) {

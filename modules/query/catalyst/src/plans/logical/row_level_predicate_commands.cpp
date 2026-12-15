@@ -4,7 +4,7 @@
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/write_schema_compatibility.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/catalog/supports_row_level_operations.hpp"
 #include "lemo/catalyst/analysis/named_relation.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
@@ -100,7 +100,7 @@ bool UpdateTable::rewritable() const {
     if (!cached) {
         auto access = CurrentAccess::get(); auto relation = table();
         while (auto alias = access.cast<const SubqueryAlias>(relation)) relation = alias->child();
-        const auto source = access.cast<const DataSourceV2Relation>(relation);
+        const auto source = access.cast<const DataSourceRelation>(relation);
         const bool value = source && dynamic_cast<const SupportsRowLevelOperations *>(source->table().operator->());
         if (!cached) cached = value;
     }
@@ -168,7 +168,7 @@ bool MergeIntoTable::rewritable() const {
     if (!cached) {
         auto access = CurrentAccess::get(); auto relation = target_table();
         while (auto alias = access.cast<const SubqueryAlias>(relation)) relation = alias->child();
-        const auto source = access.cast<const DataSourceV2Relation>(relation);
+        const auto source = access.cast<const DataSourceRelation>(relation);
         const bool value = source && dynamic_cast<const SupportsRowLevelOperations *>(source->table().operator->());
         if (!cached) cached = value;
     }

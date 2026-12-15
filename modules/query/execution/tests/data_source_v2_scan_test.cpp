@@ -8,7 +8,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/execution/datasources/v2/push_down_utils.hpp"
 #include "lemo/execution/datasources/v2/v2_expression_utils.hpp"
-#include "lemo/execution/datasources/v2/v2_writes.hpp"
+#include "lemo/execution/datasources/v2/write_preparation.hpp"
 #include "lemo/execution/datasources/v2/distribution_and_ordering_utils.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
@@ -258,11 +258,11 @@ private:
 };
 auto relation(const State::Ptr &state) {
     auto access = c::CurrentAccess::get();
-    return c::DataSourceV2Relation::create(access, make<Table>(state), {}, {},
+    return c::DataSourceRelation::create(access, make<Table>(state), {}, {},
         c::CaseInsensitiveStringMap({{"PaTh", "fixed://object"}}));
 }
 auto build_scan(const State::Ptr &state) {
-    auto scanned = cast<c::DataSourceV2ScanRelation>(make<v::V2ScanRelationPushDown>()->apply(relation(state)));
+    auto scanned = cast<c::DataSourceScanRelation>(make<v::V2ScanRelationPushDown>()->apply(relation(state)));
     check(bool(scanned), "ordinary V2 relation receives a real Scan");
     return make<v::BatchScanExec>(scanned->output(), scanned->scan(), e::SparkPlan::Expressions{},
         scanned->ordering(), scanned->relation()->table(), scanned->key_grouped_partitioning());
@@ -336,7 +336,7 @@ void planning_and_occurrences() {
     auto lowered = make<v::V2ScanRelationPushDown>()->apply(project);
     auto final_project = cast<c::Project>(lowered);
     auto final_filter = cast<c::Filter>(final_project->child());
-    auto scan_relation = cast<c::DataSourceV2ScanRelation>(final_filter->child());
+    auto scan_relation = cast<c::DataSourceScanRelation>(final_filter->child());
     check(final_project->project_list()[0]->fast_equals(*alias) && final_project->project_list()[0]->expr_id() == alias->expr_id() &&
         final_filter->condition()->fast_equals(*condition) && scan_relation->output()[0]->expr_id() == source->output()[0]->expr_id(),
         "no-pushdown path preserves Project/Filter and relation ExprId");
@@ -358,8 +358,8 @@ void planning_and_occurrences() {
     auto repeated = make<c::Union>(c::LogicalPlan::Children{source, source});
     const auto before = state->builders();
     const auto union_plan = make<v::V2ScanRelationPushDown>()->apply(repeated);
-    const auto left = cast<c::DataSourceV2ScanRelation>(union_plan->children()[0]);
-    const auto right = cast<c::DataSourceV2ScanRelation>(union_plan->children()[1]);
+    const auto left = cast<c::DataSourceScanRelation>(union_plan->children()[0]);
+    const auto right = cast<c::DataSourceScanRelation>(union_plan->children()[1]);
     check(state->builders() == before + 2 && left->scan() != right->scan(),
         "same shared relation in two occurrences gets independent mutable builders");
     check(left->output()[0]->expr_id() == source->output()[0]->expr_id() &&
@@ -456,7 +456,7 @@ void failures_and_capability_boundaries() {
         "explicit empty scan reports survive physical plan copying");
     check(cast<c::UnknownPartitioning>(copy->output_partitioning()) && copy->output_ordering().empty(),
         "empty scan reports confer neither partitioning nor ordering guarantees");
-    check(make<v::DataSourceV2Strategy>()->apply(source).empty(), "unbuilt DataSourceV2Relation does not silently bypass scan planning");
+    check(make<v::DataSourceV2Strategy>()->apply(source).empty(), "unbuilt DataSourceRelation does not silently bypass scan planning");
 }
 void runtime_filter_replans_inputs() {
     auto state = make<State>();
@@ -1171,11 +1171,11 @@ TEST(SparkDataSourceV2Scan, V2AppendPlanningAttachesActualWriteAndRejectsInvalid
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](e::PlanningOwnerAccess &access) {
         const auto table = make<MetadataWritableTable>();
-        const auto target = c::DataSourceV2Relation::create(access, table, {}, {},
+        const auto target = c::DataSourceRelation::create(access, table, {}, {},
             c::CaseInsensitiveStringMap({{"path", "fixed://output"}}));
         const auto query = make<c::LocalRelation>(target->output());
         const auto append = c::AppendData::by_position(target, query, {{"path", "fixed://output"}});
-        const auto rule = make<v::V2Writes>();
+        const auto rule = make<v::WritePreparation>();
         const auto planned = cast<c::AppendData>(rule->apply(append)); ASSERT_TRUE(planned);
         EXPECT_TRUE(cast<MetadataOnlyWrite>(planned->write()));
         EXPECT_EQ(planned->query(), query);
@@ -1204,14 +1204,14 @@ TEST(SparkDataSourceV2Scan, V2OverwriteSelectsTruncatePredicateOrDynamicCapabili
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](e::PlanningOwnerAccess &access) {
         const auto table = make<MetadataWritableTable>();
-        const auto target = c::DataSourceV2Relation::create(access, table);
+        const auto target = c::DataSourceRelation::create(access, table);
         const auto query = make<c::LocalRelation>(target->output());
         const auto truth = c::Literal::true_literal();
         const auto condition = make<c::IsNotNull>(target->output()[0]);
         const auto truncate = c::OverwriteByExpression::by_position(target, query, truth);
         const auto filtered = c::OverwriteByExpression::by_position(target, query, condition);
         const auto dynamic = c::OverwritePartitionsDynamic::by_position(target, query);
-        const auto rule = make<v::V2Writes>();
+        const auto rule = make<v::WritePreparation>();
         table->mode = 10;
         const auto truncated = cast<c::OverwriteByExpression>(rule->apply(truncate)); ASSERT_TRUE(truncated);
         EXPECT_TRUE(cast<MetadataOnlyWrite>(truncated->write()));
@@ -1366,9 +1366,9 @@ TEST(SparkDataSourceV2Scan, ReplacementStrategyRetainsResolvedProjectionsWriteAn
         const auto session = make<WritePlanningSession>();
         const auto active = session->activate_query();
         const auto table = make<DeltaMetadataTable>();
-        const auto original = c::DataSourceV2Relation::create(access, table);
+        const auto original = c::DataSourceRelation::create(access, table);
         const auto operation = make<GroupMetadataOperation>();
-        const auto target = c::DataSourceV2Relation::create(access, make<c::connector::RowLevelOperationTable>(table, operation));
+        const auto target = c::DataSourceRelation::create(access, make<c::connector::RowLevelOperationTable>(table, operation));
         const auto op = make<c::Alias>(make<c::Literal>(d::Value::INTEGER(c::RowDeltaUtils::WRITE_OPERATION)), c::RowDeltaUtils::OPERATION_COLUMN);
         const auto query = make<c::Project>(c::Project::ProjectList{op, original->output()[0], original->output()[1], original->output()[1]},
             make<c::LocalRelation>(original->output()));
@@ -1379,7 +1379,7 @@ TEST(SparkDataSourceV2Scan, ReplacementStrategyRetainsResolvedProjectionsWriteAn
         ASSERT_TRUE(replacement->resolved());
         const auto strategy = make<v::DataSourceV2Strategy>();
         EXPECT_TRUE(strategy->apply(replacement).empty());
-        const auto prepared = cast<c::ReplaceData>(make<v::V2Writes>()->apply(replacement)); ASSERT_TRUE(prepared);
+        const auto prepared = cast<c::ReplaceData>(make<v::WritePreparation>()->apply(replacement)); ASSERT_TRUE(prepared);
         ASSERT_TRUE(prepared->resolved());
         const auto candidates = strategy->apply(prepared); ASSERT_EQ(candidates.size(), 1u);
         const auto physical = cast<v::ReplaceDataExec>(candidates[0]); ASSERT_TRUE(physical);
@@ -1402,14 +1402,14 @@ TEST(SparkDataSourceV2Scan, V2DeltaPreparesResolvedUpdateAndDeleteWithSeparatePr
         const auto active = session->activate_query();
         const auto strategy = make<v::DataSourceV2Strategy>();
         const auto table = make<DeltaMetadataTable>();
-        const auto original = c::DataSourceV2Relation::create(access, table);
+        const auto original = c::DataSourceRelation::create(access, table);
         const auto schema = delta_table_schema();
         const c::PlanSchema ids{{schema.fields[0]}}, metadata{{schema.fields[1]}};
-        const auto rule = make<v::V2Writes>();
+        const auto rule = make<v::WritePreparation>();
         for (const bool deleting : {false, true}) {
             const auto operation = make<DeltaMetadataOperation>(deleting);
             const auto wrapped = make<c::connector::RowLevelOperationTable>(table, operation);
-            const auto target = c::DataSourceV2Relation::create(access, wrapped);
+            const auto target = c::DataSourceRelation::create(access, wrapped);
             const auto key = original->output()[0], meta = original->output()[1];
             const auto op = make<c::Alias>(make<c::Literal>(d::Value::INTEGER(deleting ?
                 c::RowDeltaUtils::DELETE_OPERATION : c::RowDeltaUtils::UPDATE_OPERATION)), c::RowDeltaUtils::OPERATION_COLUMN);
@@ -1560,7 +1560,7 @@ TEST(SparkDataSourceV2Scan, StrategySeparatesTopLevelPruningAndRefusesNestedRunt
         const auto state = make<State>();
         const auto source = relation(state);
         const auto scan = make<RuntimeFilteringScan>(state);
-        const auto scan_relation = make<c::DataSourceV2ScanRelation>(source, scan, source->output());
+        const auto scan_relation = make<c::DataSourceScanRelation>(source, scan, source->output());
         const auto pruning = make<c::DynamicPruningExpression>(c::Literal::true_literal());
         const auto residual = make<c::IsNotNull>(source->output()[0]);
         const auto condition = make<c::And>(pruning, residual);
@@ -1639,9 +1639,9 @@ TEST(SparkDataSourceV2Scan, DeleteStrategyTranslatesFiltersAndLimitsTruncateFall
         const auto state = make<State>();
         const auto base = make<Table>(state);
         const auto table = make<DeletePlanningTable>(base);
-        const auto relation = c::DataSourceV2Relation::create(access, table, c::PlanningBorrow<const c::CatalogPlugin>{},
+        const auto relation = c::DataSourceRelation::create(access, table, c::PlanningBorrow<const c::CatalogPlugin>{},
             std::shared_ptr<const c::Identifier>{}, c::CaseInsensitiveStringMap(std::map<std::string, std::string>{{"path", "fixed://object"}}));
-        const auto scan = make<c::DataSourceV2ScanRelation>(relation, make<RuntimeFilteringScan>(state), relation->output());
+        const auto scan = make<c::DataSourceScanRelation>(relation, make<RuntimeFilteringScan>(state), relation->output());
         const auto condition = make<c::And>(make<c::IsNotNull>(scan->output()[0]), make<c::IsNotNull>(scan->output()[1]));
         const auto strategy = make<v::DataSourceV2Strategy>();
         const auto candidates = strategy->apply(make<c::DeleteFromTable>(scan, condition)); ASSERT_EQ(candidates.size(), 1u);
@@ -1670,9 +1670,9 @@ TEST(SparkDataSourceV2Scan, DeleteStrategyTranslatesFiltersAndLimitsTruncateFall
         EXPECT_EQ(table->can_calls, 2);
         EXPECT_TRUE(strategy->apply(make<c::DeleteFromTable>(relation, condition)).empty());
         const auto truncate_table = make<TruncatePlanningTable>(base);
-        const auto truncate_relation = c::DataSourceV2Relation::create(access, truncate_table, c::PlanningBorrow<const c::CatalogPlugin>{},
+        const auto truncate_relation = c::DataSourceRelation::create(access, truncate_table, c::PlanningBorrow<const c::CatalogPlugin>{},
             std::shared_ptr<const c::Identifier>{}, c::CaseInsensitiveStringMap(std::map<std::string, std::string>{{"path", "fixed://object"}}));
-        const auto truncate_scan = make<c::DataSourceV2ScanRelation>(truncate_relation, make<RuntimeFilteringScan>(state), truncate_relation->output());
+        const auto truncate_scan = make<c::DataSourceScanRelation>(truncate_relation, make<RuntimeFilteringScan>(state), truncate_relation->output());
         const auto truncated = strategy->apply(make<c::DeleteFromTable>(truncate_scan, c::Literal::true_literal()));
         ASSERT_EQ(truncated.size(), 1u);
         EXPECT_TRUE(cast<v::TruncateTableExec>(truncated[0]));

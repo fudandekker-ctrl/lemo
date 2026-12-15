@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 #pragma once
 #include "lemo/execution/datasources/file_commit_protocol.hpp"
-#include "lemo/execution/datasources/v1_writes.hpp"
+#include "lemo/execution/datasources/file_write_support.hpp"
 #include "lemo/execution/datasources/basic_write_job_stats_tracker.hpp"
 #include <set>
 namespace lemo::execution::datasources {

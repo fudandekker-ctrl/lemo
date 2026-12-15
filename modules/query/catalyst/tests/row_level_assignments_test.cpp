@@ -5,7 +5,7 @@
 #include "lemo/catalyst/analysis/resolve_row_level_command_assignments.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/catalog/supports_row_level_operations.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -70,7 +70,7 @@ void row_level_assignment_resolution_contracts() {
     const auto a = make<c::AttributeReference>("a", d::LogicalType::INTEGER, false);
     const auto b = make<c::AttributeReference>("b", d::LogicalType::INTEGER, false);
     // No builder is installed: assignment analysis must not prepare a write.
-    const auto table = make<c::DataSourceV2Relation>(make<ReplaceTargetTableProbe>(), Attrs{a, b});
+    const auto table = make<c::DataSourceRelation>(make<ReplaceTargetTableProbe>(), Attrs{a, b});
     const auto rule = make<c::ResolveRowLevelCommandAssignments>();
     const auto value = make<c::Literal>(d::Value::INTEGER(42));
     const auto assign_b = make<c::Assignment>(b, value);
@@ -102,7 +102,7 @@ void row_level_assignment_resolution_contracts() {
         const auto deferred = make<c::UpdateTable>(table, Assignments{make<c::Assignment>(b, incompatible)}, std::optional<Expr>{});
         check(rule->apply(deferred) == deferred, "incompatible width or nullable value is left for schema analysis without invented Cast");
     }
-    const auto skip = make<c::DataSourceV2Relation>(make<ReplaceTargetTableProbe>(true), Attrs{a, b});
+    const auto skip = make<c::DataSourceRelation>(make<ReplaceTargetTableProbe>(true), Attrs{a, b});
     const auto skipped = make<c::UpdateTable>(skip, Assignments{assign_b}, std::optional<Expr>{});
     check(rule->apply(skipped) == skipped, "ACCEPT_ANY_SCHEMA delegates assignment schema policy");
     const auto source = make<c::LocalRelation>(Attrs{});
@@ -143,7 +143,7 @@ void merge_reference_scope_contracts() {
     };
     const auto ta = attr("a", "t"), tb = attr("b", "t"), sa = attr("a", "s"), sb = attr("b", "s");
     const auto flag = attr("flag", "s", d::LogicalType::BOOLEAN);
-    const auto target = make<c::DataSourceV2Relation>(make<ReplaceTargetTableProbe>(), Attrs{ta, tb});
+    const auto target = make<c::DataSourceRelation>(make<ReplaceTargetTableProbe>(), Attrs{ta, tb});
     const auto source = make<c::LocalRelation>(Attrs{sa, sb, flag});
     const auto name = [](std::vector<std::string> parts) { return make<c::UnresolvedAttribute>(std::move(parts)); };
     const auto matched = make<c::UpdateAction>(std::optional<Expr>{name({"s", "flag"})},
@@ -192,7 +192,7 @@ void merge_reference_scope_contracts() {
         }
         check(rejected && !invalid->resolved() && !forbidden->resolved(), "wrong action value scope refuses with original identifier and origin");
     }
-    const auto skip_target = make<c::DataSourceV2Relation>(make<ReplaceTargetTableProbe>(true), Attrs{ta, tb});
+    const auto skip_target = make<c::DataSourceRelation>(make<ReplaceTargetTableProbe>(true), Attrs{ta, tb});
     const auto skipped = make<c::MergeIntoTable>(skip_target, source, c::Literal::false_literal(), Actions{update_star}, Actions{}, Actions{}, false);
     check(rule->apply(skipped) == skipped, "ACCEPT_ANY_SCHEMA skips MERGE reference policy");
     const auto conflict = make<c::MergeIntoTable>(target, target, c::Literal::false_literal(), Actions{update_star}, Actions{}, Actions{}, false);

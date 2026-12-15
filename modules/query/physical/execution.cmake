@@ -35,14 +35,14 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/collect_metrics_exec.cpp
   modules/query/execution/src/metric/sql_metrics.cpp
   modules/query/execution/src/datasources/basic_write_job_stats_tracker.cpp
-  modules/query/execution/src/datasources/v1_writes.cpp
+  modules/query/execution/src/datasources/file_write_support.cpp
   modules/query/execution/src/datasources/v2/v2_scan_partitioning_and_ordering.cpp
   modules/query/execution/src/datasources/v2/v2_expression_utils.cpp
   modules/query/execution/src/datasources/v2/distribution_and_ordering_utils.cpp
   modules/query/execution/src/datasources/v2/push_down_utils.cpp
   modules/query/execution/src/datasources/v2/scan_builder_holder.cpp
   modules/query/execution/src/datasources/v2/group_based_row_level_operation_scan_planning.cpp
-  modules/query/execution/src/datasources/v2/v2_writes.cpp
+  modules/query/execution/src/datasources/v2/write_preparation.cpp
   modules/query/execution/src/datasources/v2/optimize_metadata_only_delete_from_table.cpp
   modules/query/execution/src/datasources/insert_into_hadoop_fs_relation_command.cpp
   modules/query/execution/src/datasources/write_files.cpp
@@ -101,9 +101,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/drop_index_exec.cpp
   modules/query/execution/src/datasources/v2/merge_rows_exec.cpp
   modules/query/execution/src/datasources/v2/create_table_exec.cpp
-  modules/query/execution/src/datasources/v2/v1_fallback_writers.cpp
-  modules/query/execution/src/datasources/v2/append_data_exec_v1.cpp
-  modules/query/execution/src/datasources/v2/overwrite_by_expression_exec_v1.cpp
   modules/query/execution/src/datasources/v2/data_source_v2_utils.cpp
   modules/query/execution/src/datasources/v2/atomic_replace_table_exec.cpp
   modules/query/execution/src/datasources/v2/v2_create_table_as_select_base_exec.cpp

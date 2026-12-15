@@ -1,5 +1,8 @@
 # SparkPlan 物理树与执行生命周期
 
+当前数据源合同以[Read / Write 边界](../design/README.md#数据源-read--write-边界)为准。生产关系模型为 DataSourceRelation / DataSourceScanRelation；统一 WritePreparation 承接 connector 和文件输出准备。上游 V1/V2 名称仅用于源码机制对照。V1 fallback 写入不再是待接通目标；已删除其接口、节点和能力标记。本次收敛仅完成源码修改，未编译、未运行测试，不认证历史记录对应的当前行为。
+
+
 固定底稿：Spark 4.0.1，提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e。源码来自已校验归档，来源与模块清单见 [Spark 移植对照](spark-porting.md#physical-core)。本页记录已移植部分，不表示物理核心或生产框架完成。
 
 <a id="basic-pp-behavior-20261203"></a>
@@ -541,7 +544,7 @@ C++ 用模板基类表达源 trait 的线性组合：默认 PartitioningPreservi
 <a id="v2-batch-scan"></a>
 ## V2批扫描与完整native Task输入
 
-Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/catalog/supports_read.hpp)、ScanBuilder/Scan/Batch/InputPartition和[DataSourceV2ScanRelation](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp)保留原角色、Schema、输出ExprId和独立builder。ScanRelation是原leaf而非MultiInstanceRelation；clone不另分配输出身份。纯 LP 构造只保存源字段，不读取 provider schema；已有 native read 准入与 BatchScan 物理边界继续执行 readSchema/输出的 collation、递归类型附件及 NULL 性核验，普通重命名按位置保留。未知统计保留size-only；LP报告及固定来源列统计转换见[统计owner](optimizer-statistics.md#catalyst-v2-source-statistics)，LP 现可完整保存非空 keyGrouped/ordering，现有 native read/物理 BatchScanExec 仍拒绝相应执行；None/Some(empty)/Some(nonempty) 保留原 Product 区别。原Batch.createReaderFactory的读取职责由完整DuckDB Task适配承担，不引入逐行reader或假factory。
+Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/catalog/supports_read.hpp)、ScanBuilder/Scan/Batch/InputPartition和[DataSourceScanRelation](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_scan_relation.hpp)保留原角色、Schema、输出ExprId和独立builder。ScanRelation是原leaf而非MultiInstanceRelation；clone不另分配输出身份。纯 LP 构造只保存源字段，不读取 provider schema；已有 native read 准入与 BatchScan 物理边界继续执行 readSchema/输出的 collation、递归类型附件及 NULL 性核验，普通重命名按位置保留。未知统计保留size-only；LP报告及固定来源列统计转换见[统计owner](optimizer-statistics.md#catalyst-v2-source-statistics)，LP 现可完整保存非空 keyGrouped/ordering，现有 native read/物理 BatchScanExec 仍拒绝相应执行；None/Some(empty)/Some(nonempty) 保留原 Product 区别。原Batch.createReaderFactory的读取职责由完整DuckDB Task适配承担，不引入逐行reader或假factory。
 
 [V2ScanRelationPushDown](../../modules/query/execution/src/datasources/v2/v2_scan_relation_push_down.cpp)现按固定源七阶段管理每个 relation occurrence 的独立 builder，详见[扫描下推主体](#v2-scan-pushdown-driver)。可选 provider 不接受下推时保留相应算子/残余谓词；本轮源码没有重新验证历史保守读取快照。实际[DataSourceV2Strategy](../../modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp)由默认SparkPlanner在原位置消费ScanRelation，保留残余Project/Filter。[BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp)按源普通lazy val分别缓存Batch和分片成功值，初始化失败可重试，空集合与失败不混同；不按路径或同Table合并occurrence，不从split数量谎报Hash/Single。非空runtime/DPP/SPJ/ordering、V1/LocalScan/stream/写入尚未承接，不能用回退reader补缺。物理do_execute仍明确等待生产运行图接线。
 
@@ -555,12 +558,12 @@ Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/cat
 
 限定 read profile 中规则接在 V2ScanRelationPushDown 后，完整通用 SparkOptimizer 仍因其他未移植依赖明确拒绝。BatchScanExec 继续拒绝非空 keyGrouped/ordering，storage-partition join、公共分区值下推和实际报告 provider 未接通。本包只完成源码，未编译、未测试、未新增 tests、未 review；不能据 LP 属性转换宣称物理分区布局已成立。
 
-源码证据：固定 `V2ScanPartitioningAndOrdering.scala` 全文 SHA256 `80e963ffb2206ce5f2935278d85302cf40c1096bb1dbac7029c75f5dc8b5ab2e` 与 `TransformExpression.scala` 全文 SHA256 `6b94c5e725cc059070308d40fbf38d2cbb65ae6c693748fa4b9c3b7d0b6ed4d5` 已核 inventory；resolved `V2ExpressionUtils.scala:40–169` 迁入本规则帮助函数，unresolved/general-scalar/math 转换未迁。connector_expressions 仅本包 literal/field/sort/transform 相关段，parser/rewritable/DDL 家族未迁。固定 `BoundFunction.java` 及 DataSourceV2Relation 的 funCatalog 段已实读，不宣称重新核过各自 inventory 摘要；默认 canonicalName 仍每次生成 UUID。测试源码实读 `V2ExpressionUtilsSuite.scala` 全文的 SPARK-39313（已核 inventory），`KeyGroupedPartitioningSuite.scala:68–242` 的函数与 LP 属性主题（固定官方源码，本包未单核该项 inventory）；其后的物理 SPJ 场景未读，所有测试均未运行。未知报告的源 warning 尚未接日志，未新增日志框架。
+源码证据：固定 `V2ScanPartitioningAndOrdering.scala` 全文 SHA256 `80e963ffb2206ce5f2935278d85302cf40c1096bb1dbac7029c75f5dc8b5ab2e` 与 `TransformExpression.scala` 全文 SHA256 `6b94c5e725cc059070308d40fbf38d2cbb65ae6c693748fa4b9c3b7d0b6ed4d5` 已核 inventory；resolved `V2ExpressionUtils.scala:40–169` 迁入本规则帮助函数，unresolved/general-scalar/math 转换未迁。connector_expressions 仅本包 literal/field/sort/transform 相关段，parser/rewritable/DDL 家族未迁。固定 `BoundFunction.java` 及 DataSourceRelation 的 funCatalog 段已实读，不宣称重新核过各自 inventory 摘要；默认 canonicalName 仍每次生成 UUID。测试源码实读 `V2ExpressionUtilsSuite.scala` 全文的 SPARK-39313（已核 inventory），`KeyGroupedPartitioningSuite.scala:68–242` 的函数与 LP 属性主题（固定官方源码，本包未单核该项 inventory）；其后的物理 SPJ 场景未读，所有测试均未运行。未知报告的源 warning 尚未接日志，未新增日志框架。
 
 
 [spark_task/scan](../../modules/query/spark_task/include/lemo/spark_task/scan.hpp)在同Task Binder索引域绑定既有metadata proxy，按显式位置映射保列顺序/重复，交compile_native_task_region融合完整本地原生树。复用既有serialize/finalize/restore；路径和范围只在原PlanInput/Worker NativeFileInput，不放入计算payload、不另造codec或文件读取器。Worker原fixed-input读取仍由DuckDB完成。新增lemo_spark_task对纯lemo_native_query_analysis的依赖仅复用该接缝；execution公共层不依赖native/plan或服务角色。
 
-历史 ec00d62b 快照的固定依据实际核读Spark4.0.1的SupportsRead/ScanBuilder/Scan/Batch/InputPartition、DataSourceV2Relation/ScanRelation、V2ScanRelationPushDown/PushDownUtils、DataSourceV2Strategy/BatchScanExec及DataSourceV2Suite相关读/裁剪/残余过滤场景；DataSourceV2StrategySuite的翻译检查不当整链读取证明。metadata代理的父子Binder共享索引核对固定DuckDB2.0.0 binder.cpp:55–62、248–249。新增三组专属测试、ingress、默认Planner、必要准备及模块边界共七项通过本批检查；固定快照ec00d62b的独立审查未发现可操作finding。首轮新helper头缺Connection声明而编译失败，修正并去除直接protocol头依赖后重验；不将首轮当产品断言失败。当前仍未宣称生产Session/Stage/Worker贯通。
+历史 ec00d62b 快照的固定依据实际核读Spark4.0.1的SupportsRead/ScanBuilder/Scan/Batch/InputPartition、DataSourceRelation/ScanRelation、V2ScanRelationPushDown/PushDownUtils、DataSourceV2Strategy/BatchScanExec及DataSourceV2Suite相关读/裁剪/残余过滤场景；DataSourceV2StrategySuite的翻译检查不当整链读取证明。metadata代理的父子Binder共享索引核对固定DuckDB2.0.0 binder.cpp:55–62、248–249。新增三组专属测试、ingress、默认Planner、必要准备及模块边界共七项通过本批检查；固定快照ec00d62b的独立审查未发现可操作finding。首轮新helper头缺Connection声明而编译失败，修正并去除直接protocol头依赖后重验；不将首轮当产品断言失败。当前仍未宣称生产Session/Stage/Worker贯通。
 
 ## 原生批处理的必要物理准备
 
@@ -1260,22 +1263,22 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 
 <a id="v1-file-writes"></a>
 
-## V1 文件写入准备与文件生命周期
+## 文件写入准备与文件生命周期
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的既有文件算法包源码已落入 `execution/datasources`，与生产写入适配分开记录。该包原迁入只写代码、未编译/测试/新增测试或独立 review 的证据边界保留；下面的逐项抽象 LP 核对不认证整个算法包、PG 写入或多 Worker 表提交。
 
 <a id="v1-write-command-source-contract"></a>
-### V1WriteCommand 六接口抽象合同
+### FileWriteCommand 六接口抽象合同
 
-本轮核读固定 V1Writes.scala:31–62 完整 trait、同文件 V1Writes 装配/prepareQuery、WriteFiles 六字段接收、FileFormatWriter ordering 消费和 InsertIntoHiveTable 继承/staticPartitions/requiredOrdering，沿既有 DataWritingCommand 与 TreeNode/AnalysisHelper 核对 query/CTE/复制归属。七份相关源码/测试 SHA256 命中固定索引；Hive Insert 源不在该索引，已重新核对完整归档 SHA256 为清单固定值，并逐字节匹配归档中的文件（该文件 SHA256 f925d4884dba3195e69bb9f3be83c05e9634cc9d78406968eafa46716f4ffad6）。[原生抽象](../../modules/query/execution/include/lemo/execution/datasources/v1_writes.hpp)的 file_format、partition_columns、static_partitions、bucket_spec、options、required_ordering 六方法均已纯虚，与源一致，本项保留而不重写。
+本轮核读固定 V1Writes.scala:31–62 完整 trait、同文件 V1Writes 装配/prepareQuery、WriteFiles 六字段接收、FileFormatWriter ordering 消费和 InsertIntoHiveTable 继承/staticPartitions/requiredOrdering，沿既有 DataWritingCommand 与 TreeNode/AnalysisHelper 核对 query/CTE/复制归属。七份相关源码/测试 SHA256 命中固定索引；Hive Insert 源不在该索引，已重新核对完整归档 SHA256 为清单固定值，并逐字节匹配归档中的文件（该文件 SHA256 f925d4884dba3195e69bb9f3be83c05e9634cc9d78406968eafa46716f4ffad6）。[原生抽象](../../modules/query/execution/include/lemo/execution/datasources/file_write_support.hpp)的 file_format、partition_columns、static_partitions、bucket_spec、options、required_ordering 六方法均已纯虚，与源一致，本项保留而不重写。
 
 该 trait 无自己的构造/Product 字段、默认排序或输出列，不拥有 writer/provider/提交状态。query/唯一 child、CTE、列名/重命名、metrics/run 继承 [DataWritingCommand](#data-writing-command-source-contract)；具体类拥有描述、Trace/copy/equality/hash。FileFormat 借用、属性/排序 vector、optional BucketSpec 及 const map 是既有原生容器适配。options 为普通 case-sensitive Map；空 requiredOrdering 合法，仍由实际准备/writer 消费，不在 trait 内自动 sort 或伪造可执行资格。
 
-既有 V1Writes 在 plannedWrite 开关下消费该角色、保持 WriteFiles 根和属性映射；本项只核对接口接缝，不重迁整条规则、Bucket factory 或 FileFormatWriter。实读 V1WriteCommandSuite 无分区、非字符串/字符串分区、bucket/sort 期望作消费者依据，不冒称抽象接口直接单测。缺实际 Hive/Spark bucket 表达式等能力沿原 helper 明确拒绝，不用默认值绕过。
+统一 WritePreparation 通过内部 prepare_file_writes 在 plannedWrite 开关下消费该角色、保持 WriteFiles 根和属性映射；本项只核对接口接缝，不重迁整条规则、Bucket factory 或 FileFormatWriter。实读 V1WriteCommandSuite 无分区、非字符串/字符串分区、bucket/sort 期望作消费者依据，不冒称抽象接口直接单测。缺实际 Hive/Spark bucket 表达式等能力沿原 helper 明确拒绝，不用默认值绕过。
 
 [LP 夹具](../../modules/query/catalyst/tests/logical_plan_test.cpp)新增实际 V1WriteCommand 借用调用六方法、静态/动态与空分区值、无/有 bucket、options key 大小写、属性/格式对象身份、query/child 及具体 copy 字段保留/provider 零调用断言；既有 Hive clone/run 拒绝保留。含 bucket 的描述不强行计算另有资格要求的 requiredOrdering。[native 夹具](../../modules/query/native_planning/tests/logical_descriptions_test.cpp)确认真实 V1 子类六项空元数据，再沿既有 Command 基类门禁对原节点/clone 作 Analyzer/Optimizer Before/After 拒绝。不反向导入 execution trait 到 ingress，不新增准入协议或 writer。
 
-本项源码/断言/owner 已同步。独立上下文对固定 17 路径作共享 checkout 只读静态审查，未发现本项可操作问题，审前后 HEAD/scoped diff 哈希一致；只有审查状态文档随后更新。无源码/机器隔离，审查者未独立重验归档来源或读取其他未跟踪实现。按用户要求未编译、未运行测试/模块或文档检查器，仅源码对照及 diff 空白检查；实际 V1Writes 变换、writer/提交/provider、GC/ABI 与当前集成运行未认证。具体文件 LP 仍按唯一清单逐个核对，不以此抽象关闭它们。
+本项源码/断言/owner 已同步。独立上下文对固定 17 路径作共享 checkout 只读静态审查，未发现本项可操作问题，审前后 HEAD/scoped diff 哈希一致；只有审查状态文档随后更新。无源码/机器隔离，审查者未独立重验归档来源或读取其他未跟踪实现。按用户要求未编译、未运行测试/模块或文档检查器，仅源码对照及 diff 空白检查；统一文件写入准备变换、writer/提交/provider、GC/ABI 与当前集成运行未认证。具体文件 LP 仍按唯一清单逐个核对，不以此抽象关闭它们。
 
 
 <a id="write-files-lp-source-contract"></a>
@@ -1297,11 +1300,11 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 
 | 原职责 | 当前翻译与适配 |
 |---|---|
-| `V1Writes` / `V1WriteCommand` | 保留 plannedWrite 开关、transformUp、已包 WriteFiles 的幂等判断；动态字符串分区插入现有 Empty2Null，维护新 ExprId 与命令/排序引用映射，仅在实际 ordering 不满足时插入局部 Sort。桶表达式由明确的 Spark/Hive factory 供给，不用 DuckDB hash 冒充。 |
+| `V1Writes` / `FileWriteCommand` | 保留 plannedWrite 开关、transformUp、已包 WriteFiles 的幂等判断；动态字符串分区插入现有 Empty2Null，维护新 ExprId 与命令/排序引用映射，仅在实际 ordering 不满足时插入局部 Sort。桶表达式由明确的 Spark/Hive factory 供给，不用 DuckDB hash 冒充。 |
 | `WriteFiles` / `WriteFilesExec` | 保留六个源字段、逻辑输出与物理空输出、普通 doExecute 拒绝和专用 executeWrite。先封闭 child 原生 RDD，再建立真正的写 Task RDD 与 OneToOneDependency；零分区替换为实际单分区空输入，每 Task 返回一个实际 WriterCommitMessage。Task 只持原生值和已封闭输入，不持受管计划、owner 回调或行序列化层。 |
 | `FileFormatWriter` / `WriteJobDescription` | 保准备/schema与字段校验、原桶和排序、最终 AQE plan、planned/legacy 两条源分支、逐分区 onTaskCommit、commitJob、统计转置与失败 abortJob 时序。原 OutputTracker 选择的实际结果在同一 driver owner 栈同步消费；不能先由旧 Coordinator 提交元信息再回放源 commitJob。 |
 | `FileFormatDataWriter` | 保 EmptyDirectory、SingleDirectory、动态单 writer 与有界并发 writer/排序回退、maxRecordsPerFile、分区/桶文件计数、custom locations、实际 Task stats、commit/abort/close。数据投影、分区路由、文件编码、排序及 spill 仍委托 DuckDB/native host；C++ 管理批次范围和 writer 元信息。 |
-| 配置与策略 | typed plannedWrite 默认 true、maxConcurrentOutputFileWriters 默认 0；BasicOperators 接 WriteFiles。完整 early-pushdown group 已按源组装，V1Writes 位于 V2ScanRelationPushDown 之前；其他默认优化器/实际写 provider 仍有缺口，不能把规则注册等同完整写入口。 |
+| 配置与策略 | typed plannedWrite 默认 true、maxConcurrentOutputFileWriters 默认 0；BasicOperators 接 WriteFiles。完整 early-pushdown group 已按源组装，不再注册独立 V1Writes，文件准备由统一 WritePreparation 承接；其他默认优化器/实际写 provider 仍有缺口，不能把规则注册等同完整写入口。 |
 
 **未接入的生产边界：**具体 V1 写命令生产者、FileFormat/OutputWriterFactory、Spark/Hive 桶表达式 factory、driver FileFormatWriterRuntime、与现有 TaskSpec/Attempt 身份认证一致的 FileWriteTaskHost 和延迟最终元信息提交的 scheduler adapter 尚未安装。NativeFileWriteProgram 仅保存原生 recipe 身份/定义及完整输入输出 schema；解析、恢复和实际 Task 校验属于原生适配层。TaskCommitMessage 仅携带候选引用/摘要及可选原生执行身份，不新增传输 wire、Attempt 选择器或 snapshot 提交权威。
 
@@ -1312,7 +1315,7 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 <a id="insert-hadoop-lp-source-contract"></a>
 ### V1 写入命令与覆盖范围
 
-`InsertIntoHadoopFsRelationCommand` 按同一固定 Spark 的 305 行源模块翻译，继承原 `V1WriteCommand`，由现有 `DataWritingCommandExec` 执行。保留路径、静态分区、ifPartitionNotExists、分区列、桶、格式、options、query、SaveMode、catalogTable、FileIndex 和输出列名等源字段；FS/catalog/native runtime 的实际服务由受管宿主适配，不复制运行时权威。
+`InsertIntoHadoopFsRelationCommand` 按同一固定 Spark 的 305 行源模块翻译，继承原 `FileWriteCommand`，由现有 `DataWritingCommandExec` 执行。保留路径、静态分区、ifPartitionNotExists、分区列、桶、格式、options、query、SaveMode、catalogTable、FileIndex 和输出列名等源字段；FS/catalog/native runtime 的实际服务由受管宿主适配，不复制运行时权威。
 
 命令自身决定 Append、ErrorIfExists、Ignore 和 Overwrite 的分支，options 中 partitionOverwriteMode 优先于 typed SQLConf；动态覆盖仅在 Overwrite 且存在动态分区列时成立。静态覆盖先删除静态前缀及匹配 custom locations，动态覆盖不预删；写后根据真实更新分区添加和删除 catalog 分区，删除元信息保留 retainData=true。完整静态分区即使没有写出路径，也按源登记分区。随后按源顺序刷新 FileIndex、路径缓存及表统计。实际删除与目录操作、路径转义/解析和协议实例化属于 typed adapter，不能借命令将内部 Iceberg 表变成 Hadoop 目录覆盖。
 
@@ -2110,7 +2113,7 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 
 扫描规划从操作原 condition 提取表内引用，归一属性，排除子查询后调用实际 PushDownUtils；从 post-scan ExpressionSet 判断完整计算，不能从 pushed 推断。builder 只构建一次，UPDATE 的 UNION 两支共享同一 Scan，各支按自身原属性恢复 ExprId。MERGE 只从目标表左侧 join 条件中移除数据源已完整计算的谓词，空条件恢复 TRUE。原重写残余过滤保留。
 
-完整 early rules 在 SchemaPruning 与 V1Writes 之间装入真实规则，保固定源相对次序，八规则组装见[当前 owner](#variant-scan-pushdown)；不以本规则存在放开 DML 执行。固定 tests 源码实读 GroupBasedDeleteFromTableSuite 的 IN/subquery runtime group filtering 及 DPP/AQE 开关主题，未执行。本包未编译、测试、新增测试或独立 review；实际 row-level provider、DML 生产者、写入/提交运行时仍未接通。
+完整 early rules 在 SchemaPruning 之后装入真实规则，保固定源相对次序，八规则组装见[当前 owner](#variant-scan-pushdown)；不以本规则存在放开 DML 执行。固定 tests 源码实读 GroupBasedDeleteFromTableSuite 的 IN/subquery runtime group filtering 及 DPP/AQE 开关主题，未执行。本包未编译、测试、新增测试或独立 review；实际 row-level provider、DML 生产者、写入/提交运行时仍未接通。
 
 <a id="v2-scan-pushdown-driver"></a>
 ### V2ScanRelationPushDown 七阶段主体与状态对象（仅源码）
@@ -2155,7 +2158,7 @@ VariantMetadata 的 parser 复用[源 VariantPathParser](catalyst-expressions.md
 
 Spark 内置 Parquet reader 原生理解这些字段注释；本项目的格式名不能证明 DuckDB reader 已具该能力。因此 Session 的可选 VariantScanHost 必须证明实际 reader 支持投影，并提供已由原引擎求值的 existence defaults 和非 literal foldable path。无 host 或 reader 不具资格保原计划，不伪造 projected schema/读取成功。defaults 数量错误、已收集请求缺失或非法路径属于实际错误，不吞成优化不适用。原生 Cast AST 无 JVM per-node timezone 字段，此边界使用查询实际 SQLConf 时区；完整逐节点时区/类型/函数策略继续作为语义适配项，不在此复制 JVM VariantCast/Parquet reader。
 
-SparkOptimizer.early_scan_push_down_rules 现无条件按源返回八条真实规则：SchemaPruning、GroupBasedRowLevelOperationScanPlanning、V1Writes、V2ScanRelationPushDown、V2ScanPartitioningAndOrdering、V2Writes、PruneFileSourcePartitions、PushVariantIntoScan。移除因本模块未迁移而仅允许 read profile 的组装拒绝；各规则自己的资格/缺 provider 处理保持。此组装闭合不是整个默认优化器或 PG/DML 执行闭合；InjectRuntimeFilter 规则与批次的源码后续已接入，见[运行时过滤 owner](optimizer-framework.md#runtime-filter-injection)；native backend 未装；MergeScalarSubqueries 的后续规则/批次源码已接入，见[合并 owner](optimizer-framework.md#scalar-subquery-merging)，Python 等其他默认模块及实际 provider 仍有缺口。
+SparkOptimizer.early_scan_push_down_rules 现无条件返回七条规则：SchemaPruning、GroupBasedRowLevelOperationScanPlanning、V2ScanRelationPushDown、V2ScanPartitioningAndOrdering、WritePreparation、PruneFileSourcePartitions、PushVariantIntoScan。移除因本模块未迁移而仅允许 read profile 的组装拒绝；各规则自己的资格/缺 provider 处理保持。此组装闭合不是整个默认优化器或 PG/DML 执行闭合；InjectRuntimeFilter 规则与批次的源码后续已接入，见[运行时过滤 owner](optimizer-framework.md#runtime-filter-injection)；native backend 未装；MergeScalarSubqueries 的后续规则/批次源码已接入，见[合并 owner](optimizer-framework.md#scalar-subquery-merging)，Python 等其他默认模块及实际 provider 仍有缺口。
 
 来源实读固定 PushVariantIntoScan.scala 全文、variantExpressions.scala 的 path/VariantGet AST 与数据类型检查、ResolveDefaultColumnsUtil 的 364–387/501–512/567–570、SparkOptimizer.scala 37–47 和 SQLConf 4757–4765。测试源实读 PushVariantIntoScanSuite 全文的 metadata、占位、嵌套、整 struct/数组/默认值/动态路径/JSON 拒绝，以及 VariantExpressionSuite 446–477/667–731 的路径和 Cast 主题；未执行。没有构建、测试、新增 tests 或独立 review。本轮尚无实际 native VariantScanHost、PG VariantGet producer/原生编译或真实 Parquet/Worker 读取证明；不据源算法/默认关闭/未命中场景登记生产能力通过。
 
@@ -2425,7 +2428,7 @@ C++ [节点定义](../../modules/query/execution/include/lemo/execution/datasour
 
 [回调接口](../../modules/query/execution/include/lemo/execution/datasources/v2/rename_table_callbacks.hpp)用独立的受管 StorageLevelFunction0 与 CacheTableFunction4 表达所需调用签名，不把有返回值的失效函数换成 UnitFunction0，也不把两个回调合并。前者返回 optional<StorageLevel::Ptr>，区分 None 与 Some(StorageLevel.NONE)；后者四参数依次为实际 QueryExecutionSession（源 SparkSession 的既有 C++ Session 角色）、LogicalPlan、optional 名称、既有 storage::StorageLevel 元数据引用，返回 void。没有默认实参或自动调用。具体回调通过 Trace 保留捕获对象，本节点 Trace 覆盖 catalog/两个 callback/继承状态；Session 不纳入源五字段结构 key。默认诊断函数文本保留 `<function0>`/`<function4>`。这里只适配 PP 使用的 callable 签名，不导入 Scala 方差、JVM bridge 或 Function4 的 curried/tupled 语言库 API，也不新增 PP 类型；不是完整 Scala 函数库移植。
 
-已接旧缓存失效、目标 namespace 补齐、目录重命名以及按原 StorageLevel 选择性重新加载和登记缓存；失败直接传播。实际生产 provider 与分派仍待接。 回调有旧级别时才使用新的 DataSourceV2Relation 和带引用的限定名称；未提供级别时不读取新表。新增断言覆盖同 namespace、显式目标 namespace、缓存重新登记及成功结果复用，未编译或运行。
+已接旧缓存失效、目标 namespace 补齐、目录重命名以及按原 StorageLevel 选择性重新加载和登记缓存；失败直接传播。实际生产 provider 与分派仍待接。 回调有旧级别时才使用新的 DataSourceRelation 和带引用的限定名称；未提供级别时不读取新表。新增断言覆盖同 namespace、显式目标 namespace、缓存重新登记及成功结果复用，未编译或运行。
 
 原生 catalog/Identifier 诊断沿既有适配，不保证 JVM 字符串/JSON 字节一致。TableCatalog 接口和 metadata catalog 级改名底座不构成单表 rename+cache；生产 BoundCatalogManager lookup/COMMAND 门禁仍保留。PG/metadata 的稳定表身份、提交、历史持有与未知结果恢复不在本轮修改或绕过；真实单表改名的原生存储/提交承接仍需后续实现。
 
@@ -2514,13 +2517,9 @@ output 与 outputPartitioning 直接透传孩子，保留重复输出槽；outpu
 已核读共享 UpdatingSessionsIteratorSuite 的无行/单行、session start 乱序、group key 乱序及后续 corrupted 访问案例，并沿用已核读的 DataFrameSessionWindowingSuite 批处理/alias 案例；位于 streaming 目录的共享 iterator 测试不是本项目流处理能力证明，未运行上游测试。[定义断言](../../modules/query/execution/tests/aggregate_exec_test.cpp)覆盖五字段、结构/语义相等的区别、全 occurrence 过滤及普通重复键、两项派生描述重建、输出/分布/排序/引用默认值、batch count 不变成约束、AllTuples 优先级、配置与源 key 分离、独立 session/count 身份、孩子/表达式复制及 Attribute 类型拒绝、streaming 范围边界和 mock。新增 C++ 断言按用户要求**未编译、未运行**；文档/模块边界脚本与独立静态 review 分开记录。
 
 <a id="supports-v1-write-definition"></a>
-### SupportsV1Write 定义边界
+### V1 写入接口边界
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `V1FallbackWriters.scala:91–97`，以及 `sources/interfaces.scala:315–317` 的参数类型。[SupportsV1Write](../../modules/query/execution/include/lemo/execution/datasources/v2/supports_v1_write.hpp)保留公开抽象 `plan: LogicalPlan` 和受保护、可覆写的 `writeWithV1(InsertableRelation): Unit`。源 trait 没有 case 字段，也不选择叶子/一元形状，不定义输出、分布、排序或指标。C++ 沿既有 ObjectProducerExec 组合方式，以私有构造和受限 `SupportsV1WriteNode<Base>` 保证实现对象属于 SparkPlan，同时只保留一份树和规划堆基类；该模板是组合适配，不是额外 PP。logical plan 引用由具体 consumer 持有并 Trace。
-
-源默认方法调用 `relation.insert(Dataset.ofRows(session, plan), overwrite = false)`，异常直接上抛；这里尚未翻译 Dataset/provider 写入交接，默认方法明确抛出 definition-only 未实现错误。`sql::sources::InsertableRelation` **仅前向声明**以保留参数类型域，其 DataFrame 接口和 ordinal/schema/nullability 合同尚未翻译。没有用文件 writer、Table 或 LogicalPlan 替代该参数，也没有新增数据编解码或改变 Worker 写表、metadata 提交的职责。V1FallbackWriters 抽象定义与具体 AppendDataExecV1 已随后补齐，见[定义边界](#append-data-v1-definition)；其缓存刷新/finally 回报执行仍未翻译，具体 [Overwrite 节点定义](#overwrite-by-expression-v1-definition)已随后补齐。既有 PG 写入底座独立，不能由本抽象推断 V1 fallback 已可执行。
-
-已核读 `V1WriteFallbackSuite` 的 append/overwrite、SPARK-41437 只分析/优化一次、SPARK-33492 刷新缓存和 SPARK-50315 失败后指标案例，以及 provider 断言 `overwrite=false` 与主动写入失败分支。这些是后续执行体的边界依据，本次未运行 JVM 测试。[PP 定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖抽象接口、单一 SparkPlan 组合、受管 LP 引用/clone、LP 不成为物理 child 或 expression、默认属性不被 trait 改写、保护方法允许覆写及明确 mock 拒绝。断言按用户要求**未编译、未运行**；本次只执行文档/模块边界脚本和独立静态审查。四个自定义 PP 尚未替换。
+Lemo 数据源采用 Read / Write 能力边界；V1 fallback 写入节点、专属接口与能力标记已删除，不再保留两代写入兼容入口。现有 WriteBuilder 负责写入准备，实际表提交仍由既有 Catalog/事务链负责。本次代码调整未编译、未运行测试。
 
 <a id="merge-rows-definition"></a>
 ### MergeRowsExec 定义边界
@@ -2742,30 +2741,14 @@ PythonSQLMetrics 沿既有完整 helper 构造时创建六项指标，无 Window
 [aggregate_exec_test.cpp](../../modules/query/execution/tests/aggregate_exec_test.cpp)新增四字段、eager output/cast、两种组键域、marker 存在/语义过滤、分布/排序、指标/Session/copy、表达式重写与明确 mock 断言；C++ 未编译、未运行，定义完成不代表 Pandas 聚合运行支持。四个自定义 PP 偏差未替换。
 
 <a id="append-data-v1-definition"></a>
-### AppendDataExecV1 与 sealed V1FallbackWriters（定义完成，run/自定义指标工厂 mock）
+### V1 append 兼容边界
 
-固定依据 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `V1FallbackWriters.scala` 全文、`V1Write.java`、`CustomMetric.java`、`CustomTaskMetric.java`、继承的 Write.java、SQLMetrics.createV2CustomMetric 与 CustomMetrics.buildV2CustomMetricTypeName。核读 V1WriteFallbackSuite 的 append、SPARK-41437 一次分析、SPARK-33492 刷新、SPARK-50315 成功/失败均回报指标及 provider overwrite=false 断言；CustomMetricsSuite 核读类型名/空数组/未支持指标用例。未运行上游测试，不将这些案例当成本项目支持。
-
-[AppendDataExecV1](../../modules/query/execution/include/lemo/execution/datasources/v2/append_data_exec_v1.hpp)直接继承 [V1FallbackWriters](../../modules/query/execution/include/lemo/execution/datasources/v2/v1_fallback_writers.hpp)，后者实际组合 LeafV2CommandExec 与已有 SupportsV1Write，只有一个 SparkPlan/GC 根；以私有基类构造和仅 Append/Overwrite 友元保留 sealed 域。其另一个具体类型 [OverwriteByExpressionExecV1](#overwrite-by-expression-v1-definition)已独立补齐。公开抽象 table/refreshCache/write 和继承 plan、公开 run override 均保留。
-
-四个 case 字段为独立的 SupportsWrite table、LogicalPlan plan、Function0[Unit] refreshCache、V1Write write。函数沿既有受管 UnitFunction0，表能力/写对象/回调采用源引用身份，logical plan 按结构参与键；实际 Session 沿 V2 基类保留，不加入源 case key。字段均持有并 Trace，LP 不成为 physical child 或 expression；output/producedAttributes/references 为空，分布/排序沿默认值。copy 保留四字段并重新初始化基类的 eager metrics，表达式遍历不会下钻该 LP。
-
-源 metrics val 在构造时调用实际 write.supportedCustomMetrics，按顺序取 name、创建 metric，之后 toMap 按同名最后项覆盖；当前保留 eager 位置、逐项工厂调用和右侧覆盖结构。空声明得到空的受管 SQLMetricMapLease，不读取 SparkContext；非空项使用实际 Session SparkContext 并调用 [SQLMetrics 工厂](../../modules/query/execution/include/lemo/execution/metric/sql_metrics.hpp)。源工厂使用 CustomMetrics 的 JVM 类名类型标记并注册 description/countFailedValues=false；当前该工厂明确抛 definition-only 错误，**不能成功构造带自定义指标的本节点**，不返回伪空 map、不伪造 JVM 类名或注册事实。已构造的空 metrics 不随 writer 后续变化重读；新 copy 会读取新声明并可因 mock 失败。
-
-[V1Write](catalyst-catalog.md#v1-write-definition)保留真实继承 Write 和 toInsertableRelation 的原参数域；两个自定义指标接口全部方法和初始值常量已补，不引入聚合值/行 codec。源 run 的 try 写入与刷新、finally 驱动指标 set/post 作为已核读但未实现机制保留，当前 run 在所有这些步骤前抛明确 mock；既有 SupportsV1Write 默认 writeWithV1 也仍 mock。没有 relation/Dataset 插入、缓存失效、事件发布、Worker 数据或 metadata 提交行为；既有 PG 写出路径独立。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增四字段/单根、复制/键、LP 边界、eager 读取与 copy 重读、空 map 快照/非空工厂拒绝、指标接口和 run 无副作用断言。C++ 未编译/未运行，不声明 V1 fallback、非空 custom metrics 或恢复清理已支持；四个自定义 PP 偏差未替换。
+Lemo 数据源采用 Read / Write 能力边界；V1 fallback 写入节点、专属接口与能力标记已删除，不再保留两代写入兼容入口。现有 WriteBuilder 负责写入准备，实际表提交仍由既有 Catalog/事务链负责。本次代码调整未编译、未运行测试。
 
 <a id="overwrite-by-expression-v1-definition"></a>
-### OverwriteByExpressionExecV1（定义完成，继承 run mock）
+### V1 overwrite 兼容边界
 
-固定依据 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `V1FallbackWriters.scala:42–57` 及全文共享基类，核读 V1WriteFallbackSuite 的 overwrite by truncate、SPARK-33492 overwrite 刷新、SPARK-50315 成功/失败均回报指标和 provider 的 overwrite=false 断言。本项目未运行这些用例；写入原子性依赖目标 provider，不能由节点名称推导原子覆盖。
-
-[OverwriteByExpressionExecV1](../../modules/query/execution/include/lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp)与 AppendDataExecV1 是 sealed V1FallbackWriters 下两个独立具体类型，互不继承；四字段严格为 SupportsWrite table、LogicalPlan plan、Function0[Unit] refreshCache、V1Write write。没有添加 V2 同名家族的 deleteExpr/filter，或额外 overwrite 布尔值；源覆盖/截表模式由已准备的 writer/provider 承载，共享 writeWithV1 仍以 overwrite=false 插入。当前构造不调用表 builder、读取 schema、生成过滤器或截表。
-
-原字段均受管持有并 Trace，LP 不成为物理 child/inner child/expression；actual Session 沿 V2 基类保留，字段键为表/写对象/回调引用身份和 LP 结构。即使四字段完全相同，Append 与 Overwrite 仍不相等。output、producedAttributes、references 为空，分布/排序沿 leaf 默认值；clone/表达式复制保持具体类型和四字段，重新初始化 eager metrics。其空声明快照和非空工厂拒绝沿[共享基类定义](#append-data-v1-definition)，没有增加新的指标权威或实现工厂。
-
-run 继承基类明确 mock，在 relation/Dataset、insert、refresh、finally driver 指标更新/事件发布前拒绝；生产 writer 策略及 provider 生命周期仍未接，不把既有 PG 覆盖写出当成本节点执行。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增类型区别、四字段/独立键、clone/LP 边界、eager/copy 指标、默认属性及无副作用拒绝断言，未编译/未运行。四个自定义 PP 偏差未替换。
+Lemo 数据源采用 Read / Write 能力边界；V1 fallback 写入节点、专属接口与能力标记已删除，不再保留两代写入兼容入口。现有 WriteBuilder 负责写入准备，实际表提交仍由既有 Catalog/事务链负责。本次代码调整未编译、未运行测试。
 
 <a id="atomic-replace-table-definition"></a>
 ### AtomicReplaceTableExec（定义完成，run mock）

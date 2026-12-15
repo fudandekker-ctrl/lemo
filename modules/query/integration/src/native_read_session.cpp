@@ -47,7 +47,7 @@
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/catalyst/optimizer/eliminate_resolved_hint.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include <algorithm>
 #include <thread>
 namespace lemo {
@@ -80,7 +80,7 @@ public:
         std::vector<Source> representatives;
         const auto canonicalize = [&](LogicalPtr plan) {
             return plan->transform_down_with_subqueries([&](const LogicalPtr &node) -> std::optional<LogicalPtr> {
-                const auto relation = access.cast<const c::DataSourceV2Relation>(node);
+                const auto relation = access.cast<const c::DataSourceRelation>(node);
                 if (!relation) return {};
                 const auto table = access.cast<const NativeQueryTable>(relation->table());
                 if (!table || typeid(*table) != typeid(NativeQueryTable)) return {};
@@ -106,7 +106,7 @@ public:
                 if (found->table == table) return {};
                 // This copy is only compared by same_result. Execution keeps
                 // the current plan and its query-owned source and split policy.
-                return c::NodeFactory<c::DataSourceV2Relation>::make(access, found->table, relation->output(),
+                return c::NodeFactory<c::DataSourceRelation>::make(access, found->table, relation->output(),
                     relation->catalog(), relation->identifier(), c::CaseInsensitiveStringMap(relation->options()));
             });
         };

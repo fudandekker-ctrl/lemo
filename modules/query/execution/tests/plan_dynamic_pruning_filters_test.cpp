@@ -441,18 +441,18 @@ struct GroupInput {
     Borrow<c::AttributeReference> table_key, read_key;
     Borrow<GroupTable> original_table;
     Borrow<GroupOperation> operation;
-    Borrow<c::DataSourceV2Relation> original, target;
-    Borrow<c::DataSourceV2ScanRelation> read;
+    Borrow<c::DataSourceRelation> original, target;
+    Borrow<c::DataSourceScanRelation> read;
     GroupInput(GroupCommand command, bool empty_keys = false, const std::string &read_name = "key", Borrow<c::ScanBuilder> builder = {}) {
         table_key = make<c::AttributeReference>("key", duckdb::LogicalType::BIGINT);
         read_key = command == GroupCommand::UPDATE ? make<c::AttributeReference>(read_name, duckdb::LogicalType::BIGINT) : table_key;
         original_table = make<GroupTable>();
-        original = make<c::DataSourceV2Relation>(original_table, c::LogicalPlan::Attributes{table_key});
+        original = make<c::DataSourceRelation>(original_table, c::LogicalPlan::Attributes{table_key});
         operation = make<GroupOperation>(command, builder);
         auto operation_table = make<c::connector::RowLevelOperationTable>(original_table, operation);
-        target = make<c::DataSourceV2Relation>(operation_table, c::LogicalPlan::Attributes{table_key});
-        const auto read_relation = make<c::DataSourceV2Relation>(operation_table, c::LogicalPlan::Attributes{read_key});
-        read = make<c::DataSourceV2ScanRelation>(read_relation, make<GroupScan>(empty_keys), c::LogicalPlan::Attributes{read_key});
+        target = make<c::DataSourceRelation>(operation_table, c::LogicalPlan::Attributes{table_key});
+        const auto read_relation = make<c::DataSourceRelation>(operation_table, c::LogicalPlan::Attributes{read_key});
+        read = make<c::DataSourceScanRelation>(read_relation, make<GroupScan>(empty_keys), c::LogicalPlan::Attributes{read_key});
     }
     Borrow<c::ReplaceData> replace(std::optional<c::Expression::Ptr> condition) const {
         const auto operation = make<c::Alias>(make<c::Literal>(duckdb::Value::INTEGER(c::RowDeltaUtils::WRITE_OPERATION)),
@@ -489,7 +489,7 @@ TEST(SparkPlanDynamicPruningFilters, RowLevelPruningReadsOriginalTableAndFreshen
             const auto aggregate = cast<c::Aggregate>(membership->query()->plan()); ASSERT_TRUE(aggregate);
             ASSERT_EQ(aggregate->grouping_expressions().size(), 1U);
             const auto matching = cast<c::Filter>(aggregate->child()); ASSERT_TRUE(matching);
-            const auto batch = cast<c::DataSourceV2Relation>(matching->child()); ASSERT_TRUE(batch);
+            const auto batch = cast<c::DataSourceRelation>(matching->child()); ASSERT_TRUE(batch);
             EXPECT_EQ(batch->table(), input.original_table);
             ASSERT_EQ(batch->output().size(), 1U);
             const auto fresh = batch->output()[0];
@@ -571,7 +571,7 @@ TEST(SparkPlanDynamicPruningFilters, MergeGroupFilterRewritesPulledExistsBeforeB
         const auto join = cast<c::Join>(matching->child()); ASSERT_TRUE(join);
         EXPECT_TRUE(cast<c::LeftSemi>(join->join_type()));
         EXPECT_EQ(join->right(), build);
-        const auto batch = cast<c::DataSourceV2Relation>(join->left()); ASSERT_TRUE(batch);
+        const auto batch = cast<c::DataSourceRelation>(join->left()); ASSERT_TRUE(batch);
         EXPECT_EQ(batch->table(), input.original_table);
         ASSERT_TRUE(join->condition());
         const auto rewritten = cast<c::EqualTo>(*join->condition()); ASSERT_TRUE(rewritten);
@@ -621,7 +621,7 @@ TEST(SparkPlanDynamicPruningFilters, GroupBasedReadMatchingCountsOccurrencesAndR
         GroupInput update(GroupCommand::UPDATE);
         const auto original = update.replace(make<c::IsNotNull>(update.table_key));
         const auto project = cast<c::Project>(original->query()); ASSERT_TRUE(project);
-        const auto second_scan = make<c::DataSourceV2ScanRelation>(update.read->relation(), make<GroupScan>(),
+        const auto second_scan = make<c::DataSourceScanRelation>(update.read->relation(), make<GroupScan>(),
             c::LogicalPlan::Attributes{update.read_key});
         const auto second_query = make<c::Project>(project->project_list().to_vector(), second_scan);
         const auto unplanned = make<c::Project>(project->project_list().to_vector(), update.read->relation());
@@ -683,14 +683,14 @@ TEST(SparkPlanDynamicPruningFilters, GroupScanPlanningBuildsOneScanForTwoUpdateR
         const auto project = cast<c::Project>(original->query()); ASSERT_TRUE(project);
         const auto first = make<c::Project>(project->project_list().to_vector(), input.read->relation());
         const auto second_key = make<c::AttributeReference>("key", duckdb::LogicalType::BIGINT);
-        const auto second_relation = make<c::DataSourceV2Relation>(input.target->table(), c::LogicalPlan::Attributes{second_key});
+        const auto second_relation = make<c::DataSourceRelation>(input.target->table(), c::LogicalPlan::Attributes{second_key});
         const auto second = make<c::Project>(c::Project::ProjectList{project->project_list()[0], second_key}, second_relation);
         const auto pair = cast<c::ReplaceData>(original->with_new_query(make<c::Union>(c::LogicalPlan::Children{first, second})));
         ASSERT_TRUE(pair);
         const auto rule = make<e::datasources::v2::GroupBasedRowLevelOperationScanPlanning>();
         const auto planned = cast<c::ReplaceData>(rule->apply(pair)); ASSERT_TRUE(planned);
-        const auto left = cast<c::DataSourceV2ScanRelation>(planned->query()->children()[0]->children()[0]);
-        const auto right = cast<c::DataSourceV2ScanRelation>(planned->query()->children()[1]->children()[0]);
+        const auto left = cast<c::DataSourceScanRelation>(planned->query()->children()[0]->children()[0]);
+        const auto right = cast<c::DataSourceScanRelation>(planned->query()->children()[1]->children()[0]);
         ASSERT_TRUE(left); ASSERT_TRUE(right);
         EXPECT_EQ(input.operation->factory_calls, 1);
         EXPECT_EQ(builder->build_calls, 1);
@@ -771,7 +771,7 @@ TEST(SparkPlanDynamicPruningFilters, MergeGroupScanRemovesOnlyProviderEvaluatedT
                 const auto truth = cast<c::Literal>(*actual_join->condition()); ASSERT_TRUE(truth);
                 EXPECT_EQ(truth->value(), duckdb::Value::BOOLEAN(true));
             }
-            const auto scan = cast<c::DataSourceV2ScanRelation>(actual_join->left()); ASSERT_TRUE(scan);
+            const auto scan = cast<c::DataSourceScanRelation>(actual_join->left()); ASSERT_TRUE(scan);
             EXPECT_EQ(scan->output()[0]->expr_id(), input.read_key->expr_id());
             EXPECT_EQ(builder->push_calls, 1);
             EXPECT_EQ(builder->build_calls, 1);

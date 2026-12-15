@@ -47,8 +47,6 @@
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
-#include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
-#include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include "lemo/catalyst/connector/write/physical_write_info_impl.hpp"
@@ -2489,7 +2487,7 @@ public:
     void apply(e::QueryExecutionSession::Ptr session, c::LogicalPlan::Ptr plan, std::optional<std::string> name,
             lemo::storage::StorageLevel::Ptr level) const override {
         ++calls;
-        const auto relation = e::CurrentAccess::get().cast<const c::DataSourceV2Relation>(plan);
+        const auto relation = e::CurrentAccess::get().cast<const c::DataSourceRelation>(plan);
         check(session == captured_session() && relation && relation->identifier() && level,
             "RenameTable recache uses the actual Session and V2 relation");
         if (reject_apply) throw std::domain_error("fixture recache failure");
@@ -3182,7 +3180,6 @@ void set_variable_definition(Borrow<Session> session) {
     }
 }
 
-
 class DefinitionCustomMetric final : public c::connector::CustomMetric {
     struct GCArgs {};
     friend struct c::NodeFactory<DefinitionCustomMetric>;
@@ -3206,26 +3203,6 @@ public:
 private:
     c::PlanningFields<int64_t> fields_;
 };
-class DefinitionV1Write final : public c::connector::V1Write {
-    struct GCArgs {};
-    friend struct c::NodeFactory<DefinitionV1Write>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    DefinitionV1Write(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : V1Write(access) {}
-    e::PlanningBorrow<const lemo::sql::sources::InsertableRelation> to_insertable_relation() const override {
-        ++relation_calls; throw std::logic_error("V1 relation fixture must not execute");
-    }
-    std::vector<Borrow<c::connector::CustomMetric>> supported_custom_metrics() const override {
-        ++supported_calls; auto value = c::CurrentAccess::get().local(metric_);
-        return value ? std::vector<Borrow<c::connector::CustomMetric>>{value} : std::vector<Borrow<c::connector::CustomMetric>>{};
-    }
-    std::vector<Borrow<c::connector::CustomTaskMetric>> report_driver_metrics() const override { ++report_calls; return {}; }
-    void set_supported(Borrow<c::connector::CustomMetric> metric) const { metric_ = c::CurrentAccess::get().member(metric); }
-    void Trace(cppgc::Visitor *visitor) const override { V1Write::Trace(visitor); visitor->Trace(metric_); }
-    mutable int supported_calls = 0, relation_calls = 0, report_calls = 0;
-private:
-    mutable cppgc::Member<const c::connector::CustomMetric> metric_;
-};
 class DefinitionWritableTable final : public c::Table, public c::SupportsWrite {
     struct GCArgs {};
     friend struct c::NodeFactory<DefinitionWritableTable>;
@@ -3236,115 +3213,14 @@ public:
     c::PlanSchema schema() const override { ++metadata_reads; return {}; }
     std::set<c::TableCapability> capabilities() const override {
         ++metadata_reads;
-        return v1_batch_write ? std::set<c::TableCapability>{c::TableCapability::V1_BATCH_WRITE} : std::set<c::TableCapability>{};
+        return {c::TableCapability::BATCH_WRITE};
     }
     c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
         ++builder_calls; throw std::logic_error("table builder fixture must not run");
     }
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsWrite::Trace(visitor); }
     mutable int builder_calls = 0, metadata_reads = 0;
-    mutable bool v1_batch_write = false;
 };
-void append_data_v1_definition(Borrow<Session> session) {
-    using Append = e::datasources::v2::AppendDataExecV1;
-    using Fallback = e::datasources::v2::V1FallbackWriters;
-    static_assert(std::is_base_of_v<Fallback, Append> && std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Fallback>);
-    static_assert(std::is_base_of_v<e::datasources::v2::SupportsV1Write, Fallback> && std::is_convertible_v<const Append *, const e::SparkPlan *>);
-    static_assert(std::is_base_of_v<c::connector::Write, c::connector::V1Write> && c::connector::CustomMetric::initial_value == 0);
-    static_assert(std::is_same_v<decltype(std::declval<const c::connector::V1Write &>().to_insertable_relation()), Borrow<lemo::sql::sources::InsertableRelation>>);
-    auto table = make<DefinitionWritableTable>();
-    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("input", d::LogicalType::INTEGER)});
-    auto catalog = make<DefinitionTableCatalog>("captured");
-    auto refresh = make<DefinitionUnitFunction>(catalog);
-    auto write = make<DefinitionV1Write>();
-    auto plan = make<Append>(session, table, logical, refresh, write);
-    check(plan->table() == table && plan->plan() == logical && plan->refresh_cache() == refresh && plan->write() == write &&
-        plan->session() == session && plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() &&
-        plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() && plan->metrics().empty() &&
-        write->supported_calls == 1 && table->metadata_reads == 0 && table->builder_calls == 0,
-        "AppendDataExecV1 retains four distinct source fields, logical plan is not a physical child; metrics val eagerly reads the supplied write once");
-    check(plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())), "leaf V2 source partition/order defaults remain conservative");
-    auto copy = cast<Append>(plan->clone());
-    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->session() == session &&
-        copy->write() == write && copy->refresh_cache() == refresh && write->supported_calls == 2,
-        "copy retains actual Session and four keys, reconstructing eager metrics rather than sharing a lazy accessor");
-    auto other_write = make<DefinitionV1Write>();
-    auto other_logical = make<c::LocalRelation>(e::SparkPlan::Attributes{});
-    auto other_refresh = make<DefinitionUnitFunction>(catalog);
-    check(!make<Append>(session, make<DefinitionWritableTable>(), logical, refresh, write)->fast_equals(*plan) &&
-        !make<Append>(session, table, other_logical, refresh, write)->fast_equals(*plan) &&
-        !make<Append>(session, table, logical, other_refresh, write)->fast_equals(*plan) &&
-        !make<Append>(session, table, logical, refresh, other_write)->fast_equals(*plan), "table/plan/refresh/write independently participate in structural identity");
-    auto rewritten = cast<Append>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
-    check(rewritten && rewritten->plan() == logical && rewritten->refresh_cache() == refresh, "empty expression rewrite does not descend into logical plan");
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        bool mock = false;
-        try { plan->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "V1FallbackWriters execution is not implemented (definition-only translation)"; }
-        check(mock && write->relation_calls == 0 && write->report_calls == 0 && refresh->calls == 0 && session->execute_plan_calls == 0 && table->builder_calls == 0,
-            "run mock rejects before relation/Dataset, write, refresh, finally driver-report or listener updates; repeated error is not success");
-    }
-    rejects<std::logic_error>([&] { plan->run(); }); // Source run override is public.
-    auto custom = make<DefinitionCustomMetric>();
-    auto task = make<DefinitionCustomTaskMetric>(-9);
-    check(custom->description() == "fixture metric" && custom->aggregate_task_metrics({-1, 0, 7}) == "3" &&
-        task->name() == "custom" && task->value() == -9, "complete metric/task interface signatures retain names, descriptions, signed values and aggregation callback domain");
-    write->set_supported(custom);
-    auto before = write->supported_calls;
-    check(plan->metrics().empty() && plan->metrics().empty() && write->supported_calls == before,
-        "eager metrics snapshot is not recomputed when the supplied writer later changes");
-    bool metric_mock = false;
-    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
-    check(metric_mock && write->supported_calls == before + 1 && custom->name_calls == 1 && write->relation_calls == 0 && write->report_calls == 0,
-        "new copy eagerly encounters its real declared custom metric and fails explicitly at factory instead of substituting an empty map");
-}
-
-
-void overwrite_by_expression_v1_definition(Borrow<Session> session) {
-    using Overwrite = e::datasources::v2::OverwriteByExpressionExecV1;
-    using Append = e::datasources::v2::AppendDataExecV1;
-    static_assert(std::is_base_of_v<e::datasources::v2::V1FallbackWriters, Overwrite> && !std::is_base_of_v<Append, Overwrite>);
-    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Overwrite> &&
-        std::is_base_of_v<e::datasources::v2::SupportsV1Write, Overwrite> && std::is_convertible_v<const Overwrite *, const e::SparkPlan *>);
-    auto table = make<DefinitionWritableTable>();
-    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("overwrite_input", d::LogicalType::INTEGER)});
-    auto catalog = make<DefinitionTableCatalog>("captured");
-    auto refresh = make<DefinitionUnitFunction>(catalog);
-    auto write = make<DefinitionV1Write>();
-    auto plan = make<Overwrite>(session, table, logical, refresh, write);
-    check(plan->table() == table && plan->plan() == logical && plan->refresh_cache() == refresh && plan->write() == write && plan->session() == session &&
-        plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() &&
-        plan->produced_attributes().empty() && plan->references().empty() && plan->metrics().empty() && write->supported_calls == 1,
-        "Overwrite V1 retains four source fields and eager base metrics; no extra filter/overwrite flag or physical query child");
-    auto appended = make<Append>(session, table, logical, refresh, write);
-    check(!plan->fast_equals(*appended) && !appended->fast_equals(*plan) && plan->node_name() == "OverwriteByExpressionExecV1" &&
-        plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
-        "distinct source PP type remains different from append even with identical four fields; leaf defaults stay conservative");
-    auto before = write->supported_calls;
-    auto copied = cast<Overwrite>(plan->clone());
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session &&
-        copied->plan() == logical && copied->write() == write && copied->refresh_cache() == refresh && write->supported_calls == before + 1,
-        "clone retains Overwrite type, keys and actual Session while rebuilding eager metrics");
-    check(!make<Overwrite>(session, make<DefinitionWritableTable>(), logical, refresh, write)->fast_equals(*plan) &&
-        !make<Overwrite>(session, table, make<c::LocalRelation>(e::SparkPlan::Attributes{}), refresh, write)->fast_equals(*plan) &&
-        !make<Overwrite>(session, table, logical, make<DefinitionUnitFunction>(catalog), write)->fast_equals(*plan) &&
-        !make<Overwrite>(session, table, logical, refresh, make<DefinitionV1Write>())->fast_equals(*plan), "four fields participate independently in Overwrite V1 identity");
-    auto changed = cast<Overwrite>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
-    check(changed && changed->plan() == logical && changed->table() == table && changed->write() == write,
-        "expression rewrite preserves raw logical plan and writer rather than constructing an overwrite filter");
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        bool mock = false;
-        try { plan->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "V1FallbackWriters execution is not implemented (definition-only translation)"; }
-        check(mock && write->relation_calls == 0 && write->report_calls == 0 && refresh->calls == 0 && table->builder_calls == 0 && table->metadata_reads == 0 && session->execute_plan_calls == 0,
-            "run mock does not truncate, choose filters, insert, refresh or report metrics; atomic overwrite is not fabricated");
-    }
-    auto custom = make<DefinitionCustomMetric>(); write->set_supported(custom); before = write->supported_calls;
-    check(plan->metrics().empty() && write->supported_calls == before, "constructed empty metric map stays a source eager snapshot");
-    bool metric_mock = false;
-    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
-    check(metric_mock && write->supported_calls == before + 1 && custom->name_calls == 1 && write->relation_calls == 0,
-        "copy reads the actual changed writer and explicitly rejects nonempty custom metric factory");
-}
-
 
 class DefinitionStagedTable final : public c::StagedTable {
     struct GCArgs {};
@@ -3495,7 +3371,6 @@ void atomic_replace_table_definition(Borrow<Session> session) {
     check(make<Atomic>(session, capability, id, columns, partitioning, spec, false, invalidate)->metrics().empty(), "failed constructor does not poison later complete construction");
 }
 
-
 class CreateAsSelectBaseProbe final : public e::datasources::v2::V2CreateTableAsSelectBaseExec {
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedSession session; };
     friend struct c::NodeFactory<CreateAsSelectBaseProbe>;
@@ -3571,7 +3446,6 @@ void create_table_as_select_definition(Borrow<Session> session) {
     }
 }
 
-
 void atomic_create_table_as_select_definition(Borrow<Session> session) {
     using Atomic = e::datasources::v2::AtomicCreateTableAsSelectExec;
     using Plain = e::datasources::v2::CreateTableAsSelectExec;
@@ -3640,7 +3514,6 @@ void atomic_create_table_as_select_definition(Borrow<Session> session) {
     check(catalog->metric_reads == declarations && make<Atomic>(session, capability, id, parts, query, spec, options, false)->metrics().empty(),
         "context failure precedes catalog read and cannot poison later construction");
 }
-
 
 void replace_table_as_select_definition(Borrow<Session> session) {
     using Replace = e::datasources::v2::ReplaceTableAsSelectExec;
@@ -5695,7 +5568,7 @@ void create_replace_strategy_dispatch(Borrow<Session> session) {
 void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
     const auto active = session->activate_query();
     const auto table = make<DefinitionWritableTable>();
-    const auto relation = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{});
+    const auto relation = make<c::DataSourceRelation>(table, c::LogicalPlan::Attributes{});
     const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
     const auto state = make<ExistingWriteState>(empty_rows);
     const auto write = make<ExistingWriteProvider>(state, make<DefinitionBatchWrite>());
@@ -5724,42 +5597,6 @@ void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanR
         session->spark_context_calls == context_calls && table->builder_calls == 0,
         "dispatch captures only empty custom metric metadata, without obtaining a batch or executing a write");
     check(!append->write() && !overwrite->write() && !dynamic->write(), "original unprepared commands remain unchanged");
-}
-
-void v1_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
-    const auto active = session->activate_query();
-    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
-    const auto table = make<DefinitionWritableTable>();
-    table->v1_batch_write = true;
-    const auto relation = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{});
-    const auto analyzed = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
-    const auto rewritten = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
-    check(analyzed != rewritten, "analyzed and current query are distinct occurrences");
-    const auto append = c::AppendData::by_position(relation, analyzed);
-    const auto overwrite = c::OverwriteByExpression::by_position(relation, analyzed, c::Literal::true_literal());
-    const auto write = make<DefinitionV1Write>();
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(append->with_write_and_query(write, rewritten)); });
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(overwrite->with_write_and_query(write, rewritten)); });
-    const auto captured_append = cast<c::AppendData>(append->store_analyzed_query());
-    const auto captured_overwrite = cast<c::OverwriteByExpression>(overwrite->store_analyzed_query());
-    const auto app_candidates = strategy->apply(captured_append->with_write_and_query(write, rewritten));
-    const auto overwrite_candidates = strategy->apply(captured_overwrite->with_write_and_query(write, rewritten));
-    check(app_candidates.size() == 1 && overwrite_candidates.size() == 1, "prepared V1 writes each have one candidate");
-    const auto app_exec = cast<e::datasources::v2::AppendDataExecV1>(app_candidates[0]);
-    const auto overwrite_exec = cast<e::datasources::v2::OverwriteByExpressionExecV1>(overwrite_candidates[0]);
-    check(app_exec && overwrite_exec && app_exec->plan() == analyzed && overwrite_exec->plan() == analyzed &&
-        app_exec->write() == write && overwrite_exec->write() == write && app_exec->session() == session &&
-        overwrite_exec->session() == session && app_exec->refresh_cache() && overwrite_exec->refresh_cache(),
-        "V1 routing uses captured analyzed query rather than current rewritten query and retains metadata");
-    const auto state = make<ExistingWriteState>(empty_rows);
-    const auto ordinary_write = make<ExistingWriteProvider>(state, make<DefinitionBatchWrite>());
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(captured_append->with_write_and_query(ordinary_write, rewritten)); });
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(captured_overwrite->with_write_and_query(ordinary_write, rewritten)); });
-    check(write->supported_calls == 2 && write->relation_calls == 0 && write->report_calls == 0 &&
-        state->supported_calls() == 0 && state->events().empty() && table->builder_calls == 0,
-        "V1 capability validates actual write role before provider metadata and never executes insertable relation");
-    check(!append->analyzed_query() && !overwrite->analyzed_query() && !append->write() && !overwrite->write(),
-        "capturing analyzed queries and planning do not mutate original commands");
 }
 
 void v2_existing_write_definition(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
@@ -6210,7 +6047,6 @@ void contracts(){
     single_partition_mutation_contracts(session, empty_lease);
     rename_truncate_partition_contracts(session, empty_lease);
     atomic_partition_mutation_contracts(session, empty_lease);
-    v1_write_strategy_dispatch(session, empty_write_result);
     data_source_scan_definition(session);
     sample_metrics_definition(session);
     whole_stage_metrics_definition(session);
@@ -6225,8 +6061,6 @@ void contracts(){
     atomic_create_table_as_select_definition(session);
     create_table_as_select_definition(session);
     atomic_replace_table_definition(session);
-    overwrite_by_expression_v1_definition(session);
-    append_data_v1_definition(session);
     drop_variable_definition(session);
     set_variable_definition(session);
     create_variable_definition(session);

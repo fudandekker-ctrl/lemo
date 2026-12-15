@@ -4035,7 +4035,7 @@ void write_v2_description_contracts() {
     const auto first = make<DescriptionCustomMetric>(), second = make<DescriptionCustomMetric>();
     const std::vector<c::PlanningBorrow<const c::connector::CustomMetric>> metrics{first, second, first};
     const auto table = make<ResolvedDescriptionTable>(std::vector<c::Column::Ptr>{});
-    const auto relation = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{});
+    const auto relation = make<c::DataSourceRelation>(table, c::LogicalPlan::Attributes{});
     c::Origin origin; origin.line = 85;
     const auto node = c::CurrentOrigin::with_origin(origin, [&] { return make<Write>(relation, writer, query, metrics); });
     check(node->relation() == relation && node->batch_write() == writer && node->query() == query && node->custom_metrics() == metrics &&
@@ -4045,7 +4045,7 @@ void write_v2_description_contracts() {
     const auto clone = cast<const Write>(node->clone());
     check(clone && clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && clone->batch_write() == writer &&
         clone->relation() == relation && clone->custom_metrics() == metrics && clone->origin().line == 85 && clone->get_tag_value(tag) == "kept", "clone retains service identity and hidden relation while copying query and tree metadata");
-    const auto none = make<Write>(c::PlanningBorrow<const c::DataSourceV2Relation>{}, writer, query, metrics);
+    const auto none = make<Write>(c::PlanningBorrow<const c::DataSourceRelation>{}, writer, query, metrics);
     check(!none->fast_equals(*node) && !none->relation(), "source absent relation is distinct from present empty-output relation");
     check(!node->fast_equals(*make<Write>(relation, make<DescriptionBatchWrite>(), query, metrics)) &&
         !node->fast_equals(*make<Write>(relation, writer, query, std::vector<c::PlanningBorrow<const c::connector::CustomMetric>>{second, first, first})), "writer identity and metric identity/order participate in Product equality");
@@ -4950,7 +4950,7 @@ void insert_hadoop_source_contracts() {
     };
     const auto node = make<ds::InsertIntoHadoopFsRelationCommand>("/source/path", statics, true, partitions,
         bucket, format, options, query, lemo::sql::SaveMode::Overwrite, table, index, names);
-    check(dynamic_cast<const ds::V1WriteCommand *>(node.operator->()) && node->query() == query && node->child() == query &&
+    check(dynamic_cast<const ds::FileWriteCommand *>(node.operator->()) && node->query() == query && node->child() == query &&
         node->children().to_vector() == c::LogicalPlan::Children{query}, "Hadoop insert retains its V1 unary query child");
     check(node->output().empty() && node->resolved(), "Hadoop insert must resolve with empty result output");
     check(node->expressions().size() == 2 && node->expressions()[0] == attrs[0] && node->expressions()[1] == attrs[1],
@@ -5004,7 +5004,7 @@ void insert_hadoop_source_contracts() {
         const auto no_bucket = build({}, lemo::sql::SaveMode::Overwrite, statics);
         const auto ordering = no_bucket->required_ordering();
         check(ordering.size() == 1 && ordering[0]->child()->fast_equals(*attrs[1]),
-            "required ordering delegates the actual output and static-prefix count to V1WritesUtils");
+            "required ordering delegates the actual output and static-prefix count to FileWriteUtils");
         conf->set_conf_string(keys[1], "1");
         check(no_bucket->required_ordering().empty(), "qualified concurrent-writer option suppresses ordinary partition ordering");
         rejects([&] { node->required_ordering(); }, "bucket");
@@ -5096,23 +5096,23 @@ void save_hive_description_contracts() {
     check(static_insert->static_partitions().count("dynamic") == 0 && static_insert->static_partitions().at("empty").empty() && static_insert->static_partitions().at("value") == "v", "Hive static partitions filter only outer Option presence, retaining static empty values");
     const auto ordering = static_insert->required_ordering();
     check(ordering.size() == 1 && ordering[0]->references().contains(*attributes.back()) && format->calls == 0, "Hive requiredOrdering reuses existing V1 metadata helper without file-format callbacks");
-    check(dynamic_cast<const h::SaveAsHiveFileRole *>(&*directory) && dynamic_cast<const h::SaveAsHiveFileRole *>(&*insert) && dynamic_cast<const ds::V1WriteCommand *>(&*insert), "Hive write trait composes with real DataWritingCommand/V1WriteCommand families");
-    static_assert(std::is_abstract_v<ds::V1WriteCommand>, "V1 write metadata does not instantiate a command");
-    static_assert(std::is_base_of_v<lemo::execution::command::DataWritingCommand, ds::V1WriteCommand>,
+    check(dynamic_cast<const h::SaveAsHiveFileRole *>(&*directory) && dynamic_cast<const h::SaveAsHiveFileRole *>(&*insert) && dynamic_cast<const ds::FileWriteCommand *>(&*insert), "Hive write trait composes with real DataWritingCommand/FileWriteCommand families");
+    static_assert(std::is_abstract_v<ds::FileWriteCommand>, "V1 write metadata does not instantiate a command");
+    static_assert(std::is_base_of_v<lemo::execution::command::DataWritingCommand, ds::FileWriteCommand>,
         "V1 metadata composes with source DataWritingCommand");
-    const auto v1 = cast<const ds::V1WriteCommand>(static_insert);
+    const auto v1 = cast<const ds::FileWriteCommand>(static_insert);
     check(v1 && v1->file_format() == format && v1->partition_columns() == Attrs{attributes.back()} &&
         v1->static_partitions() == ds::TablePartitionSpec({{"empty", ""}, {"value", "v"}}) &&
         !v1->bucket_spec() && v1->options().empty() && v1->required_ordering().size() == 1 &&
         v1->required_ordering()[0]->references().contains(*attributes.back()) && v1->query() == query && v1->child() == query,
         "all six V1 methods dispatch through the actual abstract role and retain query/child identity");
-    const auto v1_copy = cast<const ds::V1WriteCommand>(v1->make_copy({query}));
+    const auto v1_copy = cast<const ds::FileWriteCommand>(v1->make_copy({query}));
     check(v1_copy && v1_copy != v1 && v1_copy->file_format() == format &&
         v1_copy->partition_columns() == v1->partition_columns() && v1_copy->static_partitions() == v1->static_partitions() &&
         !v1_copy->bucket_spec() && v1_copy->options() == v1->options() && format->calls == 0,
         "V1 copy retains concrete descriptors without calling the file-format provider");
     const auto bucket = c::BucketSpec(4, {names[0]}, {}, 100);
-    const auto bucketed_v1 = cast<const ds::V1WriteCommand>(make<h::InsertIntoHiveTable>(table, non_null,
+    const auto bucketed_v1 = cast<const ds::FileWriteCommand>(make<h::InsertIntoHiveTable>(table, non_null,
         query, false, false, names, Attrs{attributes.back()}, bucket, ds::WriteOptions{{"MixedCase", "retained"}}, format, path));
     check(bucketed_v1->bucket_spec() && *bucketed_v1->bucket_spec() == bucket &&
         bucketed_v1->options().at("MixedCase") == "retained" && !bucketed_v1->options().count("mixedcase") && format->calls == 0,
@@ -6482,7 +6482,7 @@ private:
 void rewrite_single_insert_merge_contracts() {
     const auto target_id = make<c::AttributeReference>("id", d::LogicalType::INTEGER, false);
     const auto source_id = make<c::AttributeReference>("incoming_id", d::LogicalType::INTEGER, false);
-    const auto target = make<c::DataSourceV2Relation>(make<ReplaceTargetTableProbe>(), Attrs{target_id});
+    const auto target = make<c::DataSourceRelation>(make<ReplaceTargetTableProbe>(), Attrs{target_id});
     const auto source = make<c::LocalRelation>(Attrs{source_id});
     c::NativeComparisonBinding binding;
     binding.input_type = d::LogicalType::INTEGER;
@@ -6525,7 +6525,7 @@ void rewrite_single_insert_merge_contracts() {
 void rewrite_group_merge_contracts() {
     using Op = c::connector::RowLevelOperation;
     const auto operation = make<RowMetadataOperationProbe>(Op::References{}, false, std::optional<Op::Command>(Op::Command::MERGE));
-    const auto target = make<c::DataSourceV2Relation>(
+    const auto target = make<c::DataSourceRelation>(
         make<ReplaceTargetTableProbe>(false, make<RewriteUpdateBuilderProbe>(operation), Op::Command::MERGE),
         Attrs{make<c::AttributeReference>("id", d::LogicalType::INTEGER, false)});
     const auto source = make<c::LocalRelation>(Attrs{make<c::AttributeReference>("incoming_id", d::LogicalType::INTEGER, false)});
@@ -6570,7 +6570,7 @@ void rewrite_group_merge_contracts() {
         !all_groups->group_filter_condition(), "NOT MATCHED BY SOURCE disables target group filtering");
 
     const auto user_id = make<c::AttributeReference>(c::MergeRows::row_id, d::LogicalType::INTEGER, false);
-    const auto checked_target = make<c::DataSourceV2Relation>(target->table(), Attrs{user_id});
+    const auto checked_target = make<c::DataSourceRelation>(target->table(), Attrs{user_id});
     const auto checked_on = make<c::EqualTo>(user_id, source->output()[0], binding);
     const auto update = make<c::UpdateAction>(std::optional<Expr>{},
         c::MergeAction::Assignments{make<c::Assignment>(user_id, source->output()[0])});
@@ -6594,7 +6594,7 @@ void rewrite_update_copy_on_write_contracts() {
     const auto builder = make<RewriteUpdateBuilderProbe>(operation);
     const auto table = make<ReplaceTargetTableProbe>(false, builder);
     const auto row = make<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
-    const auto relation = make<c::DataSourceV2Relation>(table, Attrs{row});
+    const auto relation = make<c::DataSourceRelation>(table, Attrs{row});
     const auto condition = c::Literal::false_literal();
     const auto value = make<c::Literal>(d::Value::INTEGER(42));
     const c::MergeAction::Assignments assignments{make<c::Assignment>(row, value)};
@@ -6638,7 +6638,7 @@ void replace_data_source_contracts() {
     const auto provider = make<RowMetadataOperationProbe>(Op::References{metadata_ref}, false, std::optional<Op::Command>(Op::Command::UPDATE));
     const auto original_target = make<ReplaceTargetTableProbe>();
     const auto operation_table = make<c::connector::RowLevelOperationTable>(original_target, provider);
-    const auto table = make<c::DataSourceV2Relation>(operation_table, Attrs{row});
+    const auto table = make<c::DataSourceRelation>(operation_table, Attrs{row});
     c::PlanSchema row_schema; row_schema.fields = {{"value", d::LogicalType::INTEGER, false, {}, {}}};
     c::PlanSchema metadata_schema; metadata_schema.fields = {{"meta", d::LogicalType::INTEGER, true, {}, {}}};
     const c::ReplaceDataProjections projections{c::ProjectingInternalRow(row_schema, {1}), c::ProjectingInternalRow(metadata_schema, {2})};
@@ -6718,7 +6718,7 @@ void replace_data_source_contracts() {
         const auto op = make<RowMetadataOperationProbe>(Op::References{metadata_ref}, false, std::optional<Op::Command>(command));
         const auto base = make<ReplaceTargetTableProbe>(skip);
         const auto wrapped = make<c::connector::RowLevelOperationTable>(base, op);
-        const auto relation = make<c::DataSourceV2Relation>(wrapped, Attrs{row});
+        const auto relation = make<c::DataSourceRelation>(wrapped, Attrs{row});
         return make<c::ReplaceData>(relation, condition, query, make<V2NamedRelationProbe>(original_attrs), projections);
     };
     check(!make_mode(Op::Command::DELETE, Attrs{meta})->output_resolved() && make_mode(Op::Command::MERGE, Attrs{meta})->output_resolved(),
@@ -6730,7 +6730,7 @@ void replace_data_source_contracts() {
     const auto preserved = make<c::AttributeReference>("meta", d::LogicalType::INTEGER, false);
     check(!make_mode(Op::Command::UPDATE, Attrs{preserved})->output_resolved(), "absent preserve-on-update marker defaults to preserving metadata NULL constraint");
     const auto failing_provider = make<RowMetadataOperationProbe>(Op::References{}, true);
-    const auto failing_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(original_target, failing_provider), Attrs{row});
+    const auto failing_table = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(original_target, failing_provider), Attrs{row});
     const auto bad_query = make<c::LocalRelation>(Attrs{row});
     check(!make<c::ReplaceData>(failing_table, condition, bad_query, original, projections)->output_resolved() && failing_provider->reads() == 0,
         "bad operation head short-circuits before row/metadata validation");
@@ -6738,7 +6738,7 @@ void replace_data_source_contracts() {
     check(!make<c::ReplaceData>(failing_table, condition, query, original, bad_row)->output_resolved() && failing_provider->reads() == 0,
         "row mismatch short-circuits before operation metadata is requested");
     const auto empty_provider = make<RowMetadataOperationProbe>(Op::References{}, false, std::optional<Op::Command>(Op::Command::UPDATE));
-    const auto skip_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(make<ReplaceTargetTableProbe>(true), empty_provider), Attrs{row});
+    const auto skip_table = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(make<ReplaceTargetTableProbe>(true), empty_provider), Attrs{row});
     const c::ReplaceDataProjections empty_projections{c::ProjectingInternalRow(c::PlanSchema{}, {}), {}};
     check(make<c::ReplaceData>(skip_table, condition, query, original, empty_projections)->output_resolved(), "skipSchemaResolution skips row match, empty optional metadata remains empty");
     const c::ReplaceDataProjections some_empty_metadata{c::ProjectingInternalRow(c::PlanSchema{}, {}), c::ProjectingInternalRow(c::PlanSchema{}, {})};
@@ -6795,7 +6795,7 @@ void rewrite_delta_merge_contracts() {
     for (const bool split : {false, true}) {
         const auto operation = make<DeltaOperationProbe>(provider, Op::References{id_ref}, split);
         const auto table = make<ReplaceTargetTableProbe>(false, make<RewriteUpdateBuilderProbe>(operation), Op::Command::MERGE);
-        const auto relation = make<c::DataSourceV2Relation>(table, Attrs{id});
+        const auto relation = make<c::DataSourceRelation>(table, Attrs{id});
         const auto merge = make<c::MergeIntoTable>(relation, source, c::Literal::false_literal(),
             c::MergeIntoTable::Actions{}, c::MergeIntoTable::Actions{insert}, c::MergeIntoTable::Actions{update}, false);
         const auto delta = cast<const c::WriteDelta>(make<c::RewriteMergeIntoTable>()->apply(merge));
@@ -6823,7 +6823,7 @@ void rewrite_update_delta_contracts() {
     for (const bool split : {false, true}) {
         const auto operation = make<DeltaOperationProbe>(provider, Op::References{reference}, split);
         const auto table = make<ReplaceTargetTableProbe>(false, make<RewriteUpdateBuilderProbe>(operation));
-        const auto relation = make<c::DataSourceV2Relation>(table, Attrs{id, row});
+        const auto relation = make<c::DataSourceRelation>(table, Attrs{id, row});
         const auto update = make<c::UpdateTable>(relation, assignments, std::optional<Expr>{});
         const auto delta = cast<const c::WriteDelta>(rewrite->apply(update));
         check(delta && delta->resolved() && delta->delta_operation() == operation &&
@@ -6880,7 +6880,7 @@ void write_delta_source_contracts() {
     const auto provider = make<RowMetadataOperationProbe>(Op::References{meta_ref}, false, std::optional<Op::Command>(Op::Command::UPDATE));
     const auto operation = make<DeltaOperationProbe>(provider, Op::References{id_ref});
     const auto base_table = make<ReplaceTargetTableProbe>();
-    const auto table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, operation), Attrs{row});
+    const auto table = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(base_table, operation), Attrs{row});
     c::PlanSchema row_schema; row_schema.fields = {{"value", d::LogicalType::INTEGER, false, {}, {}}};
     c::PlanSchema id_schema; id_schema.fields = {{"id", d::LogicalType::BIGINT, false, {}, {}}};
     c::PlanSchema meta_schema; meta_schema.fields = {{"meta", d::LogicalType::INTEGER, true, {}, {}}};
@@ -6942,7 +6942,7 @@ void write_delta_source_contracts() {
         const auto m = make<c::AttributeReference>("meta", d::LogicalType::INTEGER, false, flags);
         const auto delegate = make<RowMetadataOperationProbe>(Op::References{meta_ref}, false, std::optional<Op::Command>(command));
         const auto operation = make<DeltaOperationProbe>(delegate, Op::References{id_ref}, split);
-        const auto relation = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, operation), Attrs{row});
+        const auto relation = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(base_table, operation), Attrs{row});
         auto p = projections; if (delete_rows) p.row_projection.reset();
         const auto node = make<c::WriteDelta>(relation, condition, query, make<V2NamedRelationProbe>(Attrs{id, m}), p);
         return std::make_tuple(node, operation, delegate);
@@ -6961,25 +6961,25 @@ void write_delta_source_contracts() {
     const auto preserved_split = mode(Op::Command::UPDATE, true, c::MetadataBuilder().put("__preserve_on_reinsert", true).build(), false);
     const auto short_split = mode(Op::Command::MERGE, true, c::MetadataBuilder().put("__preserve_on_delete", false).put("__preserve_on_reinsert", std::string("unread")).build(), false);
     check(!std::get<0>(preserved_split)->output_resolved() && std::get<0>(short_split)->output_resolved(), "split preservation combines flags with source short-circuit order");
-    const auto bad_operation = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, provider), Attrs{row});
+    const auto bad_operation = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(base_table, provider), Attrs{row});
     const auto unsupported = make<c::WriteDelta>(bad_operation, condition, query, original, projections);
     rejects([&] { unsupported->operation(); }, "does not support deltas");
     rejects([&] { unsupported->delta_operation(); }, "does not support deltas");
     const auto no_ids = make<DeltaOperationProbe>(provider, Op::References{id_ref}, false, true);
-    const auto fail_ids_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, no_ids), Attrs{row});
+    const auto fail_ids_table = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(base_table, no_ids), Attrs{row});
     auto bad_row = projections; bad_row.row_projection->schema.fields[0].name = "wrong";
     check(!make<c::WriteDelta>(fail_ids_table, condition, query, original, bad_row)->output_resolved() && no_ids->id_reads() == 0,
         "row mismatch short-circuits before row ID provider access");
     rejects([&] { make<c::WriteDelta>(fail_ids_table, condition, query, original, projections)->output_resolved(); }, "delta row IDs unavailable");
     const auto fail_metadata = make<RowMetadataOperationProbe>(Op::References{meta_ref}, true, std::optional<Op::Command>(Op::Command::UPDATE));
     const auto failing_delta = make<DeltaOperationProbe>(fail_metadata, Op::References{id_ref});
-    const auto failing_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, failing_delta), Attrs{row});
+    const auto failing_table = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(base_table, failing_delta), Attrs{row});
     auto bad_ids = projections; bad_ids.row_id_projection.schema.fields[0].name = "wrong";
     check(!make<c::WriteDelta>(failing_table, condition, query, original, bad_ids)->output_resolved() && fail_metadata->reads() == 0,
         "row ID mismatch short-circuits before metadata refs are fetched");
     const auto no_refs = make<RowMetadataOperationProbe>(Op::References{}, false, std::optional<Op::Command>(Op::Command::DELETE));
     const auto empty_operation = make<DeltaOperationProbe>(no_refs, Op::References{});
-    const auto empty_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, empty_operation), Attrs{row});
+    const auto empty_table = make<c::DataSourceRelation>(make<c::connector::RowLevelOperationTable>(base_table, empty_operation), Attrs{row});
     const c::WriteDeltaProjections empty{std::nullopt, c::ProjectingInternalRow(c::PlanSchema{}, {}), std::nullopt};
     const c::WriteDeltaProjections some_empty{c::ProjectingInternalRow(c::PlanSchema{}, {}), c::ProjectingInternalRow(c::PlanSchema{}, {}), c::ProjectingInternalRow(c::PlanSchema{}, {})};
     const auto none_node = make<c::WriteDelta>(empty_table, condition, query, original, empty);
@@ -7204,7 +7204,7 @@ void update_table_source_contracts() {
     check(!make<c::UpdateTable>(make<c::LocalRelation>(Attrs{nested_target}), Assignments{make<c::Assignment>(nested_target, nested_value)}, std::optional<Expr>{})->aligned(),
         "assignment metadata uses the shared directional nested NULL contract without a second type engine");
     const auto row_provider = make<ReplaceTargetTableProbe>(true);
-    const auto source = make<c::DataSourceV2Relation>(row_provider, Attrs{column});
+    const auto source = make<c::DataSourceRelation>(row_provider, Attrs{column});
     const auto single_alias = make<c::SubqueryAlias>("one", source);
     const auto double_alias = make<c::SubqueryAlias>("two", single_alias);
     const auto source_update = make<c::UpdateTable>(source, Assignments{assignment}, std::optional<Expr>{});
@@ -7294,7 +7294,7 @@ void merge_table_source_contracts() {
     rejects([&] { retry->aligned(); }, "update output unavailable");
     check(retry->aligned() && retry_reads->reads() == 2 && cast<const c::MergeIntoTable>(retry->make_copy({retry_reads, source}))->aligned() && retry_reads->reads() == 3,
         "failed Merge aligned initialization retries and fresh copies reset lazy state");
-    const auto relation = make<c::DataSourceV2Relation>(make<ReplaceTargetTableProbe>(true), Attrs{target_attr});
+    const auto relation = make<c::DataSourceRelation>(make<ReplaceTargetTableProbe>(true), Attrs{target_attr});
     const auto alias = make<c::SubqueryAlias>("a", relation);
     const auto aliases = make<c::SubqueryAlias>("b", alias);
     const auto eligible = make<c::MergeIntoTable>(relation, source, truth, Actions{deletion}, Actions{}, Actions{}, false);

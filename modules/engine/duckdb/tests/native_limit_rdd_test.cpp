@@ -15,7 +15,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/table/parquet.hpp"
 #include <atomic>
 #include <filesystem>
@@ -78,9 +78,9 @@ e::PlanningBorrow<const e::datasources::v2::BatchScanExec> physical_scan(const T
             std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
         });
     auto table=test::native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{std::string("orders"),fixed}},split));
-    auto logical = c::DataSourceV2Relation::create(access,table);
+    auto logical = c::DataSourceRelation::create(access,table);
     auto optimized = test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
-    auto scan = test::native_rdd::cast<c::DataSourceV2ScanRelation>(optimized);
+    auto scan = test::native_rdd::cast<c::DataSourceScanRelation>(optimized);
     check(bool(scan), "actual V2 builder did not produce ScanRelation");
     return test::native_rdd::make<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
         e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);

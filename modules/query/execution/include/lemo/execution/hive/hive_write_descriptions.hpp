@@ -1,7 +1,7 @@
 // Spark 4.0.1 Hive LP descriptions; fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache-2.0.
 #pragma once
 #include "lemo/execution/command/create_data_source_table_as_select_command.hpp"
-#include "lemo/execution/datasources/v1_writes.hpp"
+#include "lemo/execution/datasources/file_write_support.hpp"
 #include "lemo/execution/datasources/file_format.hpp"
 #include <set>
 #include "lemo/execution/datasources/write_files.hpp"
@@ -22,7 +22,7 @@ class HiveHadoopConfigurationDescription : public PlanningHeapObject {
 protected: explicit HiveHadoopConfigurationDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
 class SaveAsHiveFileRole { public: virtual ~SaveAsHiveFileRole() = default; };
-// The source trait's DataWritingCommand role composes with V1WriteCommand.
+// The source trait's DataWritingCommand role composes with FileWriteCommand.
 // Hive file-format/commit/staging execution remains unavailable in this port.
 template<class Base> class SaveAsHiveFile : public Base, public SaveAsHiveFileRole {
 protected:
@@ -128,8 +128,8 @@ protected:
     size_t parameter_hash() const override { size_t hash = static_cast<size_t>(is_local()) ^ static_cast<size_t>(overwrite()); const auto &s = storage(); for (const auto &v : {s.location_uri, s.input_format, s.output_format, s.serde}) hash = hash * 31U + (v ? std::hash<std::string>{}(*v) + 1U : 0U); hash = hash * 31U + s.compressed; for (const auto &e : s.properties) hash = hash * 31U + std::hash<std::string>{}(e.first) + std::hash<std::string>{}(e.second); for (const auto &n : output_column_names()) hash = hash * 31U + std::hash<std::string>{}(n); return hash; }
 private: Fields fields_;
 };
-class InsertIntoHiveTable final : public SaveAsHiveFile<datasources::V1WriteCommand>, public V1WritesHiveUtils {
-    using Base = SaveAsHiveFile<datasources::V1WriteCommand>;
+class InsertIntoHiveTable final : public SaveAsHiveFile<datasources::FileWriteCommand>, public V1WritesHiveUtils {
+    using Base = SaveAsHiveFile<datasources::FileWriteCommand>;
 public: using PartitionMap = hive_write_description::PartitionMap;
 private:
     using StoredAttributes = std::vector<cppgc::Member<const c::Attribute>>;
@@ -164,7 +164,7 @@ public:
         } cached.emplace(std::move(result)); }
         return *cached;
     }
-    c::SortOrder::Ordering required_ordering() const override { return datasources::V1WritesUtils::get_sort_order(output_columns(), partition_columns(), bucket_spec(), options()); }
+    c::SortOrder::Ordering required_ordering() const override { return datasources::FileWriteUtils::get_sort_order(output_columns(), partition_columns(), bucket_spec(), options()); }
     inline static const c::TreeNodeTag<std::monostate> by_ctas{"by_ctas"};
     static Ptr apply(PlanningOwnerAccess &, c::CatalogTable, PartitionMap, Ptr, bool, bool, std::vector<std::string>) {
         throw c::UnsupportedMetadataOperation("Hive LP factory requires unported Hive file-format/Hadoop/temporary-path preparation; no physical Hive consumer enabled");

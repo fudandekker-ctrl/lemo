@@ -16,7 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/connector/read/scan.hpp"
 namespace lemo::catalyst {
 // Shared LP/physical scan boundary check; metadata-only, never opens input.
@@ -24,22 +24,22 @@ void validate_scan_output(const Scan &, const LogicalPlan::Attributes &);
 // Fixed DataSourceV2Relation.scala:145-167. This leaf retains its source relation
 // as a Product field, not a tree child. Unlike DataSourceV2Relation, the source
 // ScanRelation does not implement MultiInstanceRelation/newInstance.
-class DataSourceV2ScanRelation final : public LeafNode, public NamedRelation {
+class DataSourceScanRelation final : public LeafNode, public NamedRelation {
 private:
-    using Relation = PlanningBorrow<const DataSourceV2Relation>;
+    using Relation = PlanningBorrow<const DataSourceRelation>;
     using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
     using StoredExpressions = std::optional<std::vector<cppgc::Member<const Expression>>>;
     using StoredOrdering = std::optional<std::vector<cppgc::Member<const SortOrder>>>;
     struct GCArgs {
         PreparedOrigin origin;
         LeafLike<LogicalPlan>::PreparedChildren children;
-        std::tuple<cppgc::Member<const DataSourceV2Relation>, cppgc::Member<const Scan>, StoredOutput, StoredExpressions, StoredOrdering> fields;
+        std::tuple<cppgc::Member<const DataSourceRelation>, cppgc::Member<const Scan>, StoredOutput, StoredExpressions, StoredOrdering> fields;
     };
-    friend struct NodeFactory<DataSourceV2ScanRelation>;
+    friend struct NodeFactory<DataSourceScanRelation>;
     static GCArgs prepare(PlanningOwnerAccess &, Relation, Scan::Ptr, Attributes,
         std::optional<Expressions> = {}, std::optional<SortOrder::Ordering> = {});
 public:
-    DataSourceV2ScanRelation(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    DataSourceScanRelation(PlanningOwnerAccess &, GCArgs &&) noexcept;
     Relation relation() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
     Scan::Ptr scan() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
     Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<2>()); }
@@ -48,7 +48,7 @@ public:
     std::string name() const override { return relation()->name(); }
     void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     Statistics compute_stats(const StatisticsOptions &) const override;
-    std::string node_name() const override { return "DataSourceV2ScanRelation"; }
+    std::string node_name() const override { return "DataSourceScanRelation"; }
     std::string simple_string(int32_t) const override;
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
@@ -60,6 +60,6 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    PlanningFields<cppgc::Member<const DataSourceV2Relation>, cppgc::Member<const Scan>, StoredOutput, StoredExpressions, StoredOrdering> fields_;
+    PlanningFields<cppgc::Member<const DataSourceRelation>, cppgc::Member<const Scan>, StoredOutput, StoredExpressions, StoredOrdering> fields_;
 };
 } // namespace lemo::catalyst

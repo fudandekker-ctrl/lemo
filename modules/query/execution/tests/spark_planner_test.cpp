@@ -23,7 +23,7 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -228,9 +228,9 @@ public:
 void default_scan_planning() {
     auto access=c::CurrentAccess::get();
     auto table = make<PlanningTable>();
-    auto source = c::DataSourceV2Relation::create(access,table);
+    auto source = c::DataSourceRelation::create(access,table);
     auto scan = make<PlanningScan>(table->schema());
-    auto relation = make<c::DataSourceV2ScanRelation>(source, scan, source->output());
+    auto relation = make<c::DataSourceScanRelation>(source, scan, source->output());
     auto filtered = make<c::Filter>(source->output()[0], relation);
     auto alias = make<c::Alias>(source->output()[0], "result");
     auto logical = make<c::Project>(c::Project::ProjectList{alias}, filtered);

@@ -917,7 +917,7 @@ Table/Column connector 元数据接口归 Catalyst catalog（`catalog/table.hpp`
 
 TableCatalog 与 CatalogV2Util 的目录加载分派归 Catalyst catalog（`catalog/table_catalog.hpp`、`catalog/catalog_v2_util.hpp` 及对应 `.cpp`），只返回表描述；真实存储读写归 DuckDB/既有目录适配。默认异常、未接生产和DDL待办见[表加载合同](catalyst-catalog.md#table-catalog)。
 
-DataSourceV2RelationBase/DataSourceV2Relation 为 catalog 依赖的逻辑关系节点（`catalyst/plans/logical/data_source_v2_relation.hpp/.cpp`），编译归 lemo_catalyst_analysis；不增加基础 plans 到 catalog 加载库的反向依赖，不承担 Scan 或数据计算。详见[关系描述与待办](catalyst-catalog.md#data-source-v2-relation)。
+DataSourceV2RelationBase/DataSourceV2Relation 为 catalog 依赖的逻辑关系节点（`catalyst/plans/logical/data_source_relation.hpp/.cpp`），编译归 lemo_catalyst_analysis；不增加基础 plans 到 catalog 加载库的反向依赖，不承担 Scan 或数据计算。详见[关系描述与待办](catalyst-catalog.md#data-source-v2-relation)。
 
 RelationResolution 的永久 V2 batch 加载/cache、TimeTravelSpec version options 与 SessionCatalog typed raw-temp 查询接缝归 lemo_catalyst_analysis；共享 TableWritePrivilege 归 Catalyst connector 描述。完整状态/未绑定目录和拒绝分支见[关系加载 owner](catalyst-catalog.md#relation-resolution)，不增加生产读取权威。
 
@@ -1485,7 +1485,7 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/datasources/v2/v2_command_exec.hpp/.cpp` 的 V2 角色与单根组合模板、SetVariable 的 UnaryLike 适配以及 InsertAdaptiveSparkPlan 的同计划视图识别均归既有 `lemo_spark_execution`。LeafV2 继续是 LeafLike[SparkPlan]；公共模板可组合真实 LeafExecNode/UnaryExecNode，不增加模块、计划包装、执行阶段或 wire 合同。Session/完成结果仍沿原 managed Member/Trace 与原 DuckDB backend，采用已确认的显式角色→计划视图；字段、缓存、失败/复制及未编译边界见 [V2 公共组合 owner](spark-plan.md#v2-command-composition)。
 
 
-`catalyst/plans/logical/v2_resolution_plans.hpp/.cpp` 的 ResolvedTable 继续归 `lemo_catalyst_plans`，只消费既有 TableCatalog/CatalogPlugin/Table/Identifier 和受管 Attribute 描述；create schema 工厂实现归既有 `lemo_catalyst_analysis` 的 `data_source_v2_relation.cpp`，复用同处的 V2 columns→schema 元数据消费者；纯描述仍不反向链接 analysis 或查询执行，未新增模块依赖。`execution/datasources/v2/show_columns_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，组合已确认 V2 角色和实际 LeafExecNode，持有 ResolvedTable 非 child 元信息，没有新增模块或运行 provider。[元信息 owner](catalyst-catalog.md#resolved-table-definition)和 [PP owner](spark-plan.md#show-columns-definition)分别记录字段、接口与未运行边界。
+`catalyst/plans/logical/v2_resolution_plans.hpp/.cpp` 的 ResolvedTable 继续归 `lemo_catalyst_plans`，只消费既有 TableCatalog/CatalogPlugin/Table/Identifier 和受管 Attribute 描述；create schema 工厂实现归既有 `lemo_catalyst_analysis` 的 `data_source_relation.cpp`，复用同处的 V2 columns→schema 元数据消费者；纯描述仍不反向链接 analysis 或查询执行，未新增模块依赖。`execution/datasources/v2/show_columns_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，组合已确认 V2 角色和实际 LeafExecNode，持有 ResolvedTable 非 child 元信息，没有新增模块或运行 provider。[元信息 owner](catalyst-catalog.md#resolved-table-definition)和 [PP owner](spark-plan.md#show-columns-definition)分别记录字段、接口与未运行边界。
 
 
 `execution/datasources/v2/show_create_table_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 V2 角色、LeafExecNode 与 ResolvedTable；ddl_runtime 的 StringBuilder/Iterable[String] 只用于 private helper 的不透明临时引用签名，不实例化或留存于规划图，不新增模块、运行 API 或 JVM/serde 依赖。字段、十个 helper 及 mock 边界见 [ShowCreateTable owner](spark-plan.md#show-create-table-definition)。

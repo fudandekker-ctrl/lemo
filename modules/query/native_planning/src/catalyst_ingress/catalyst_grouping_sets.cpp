@@ -1,7 +1,7 @@
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include <unordered_map>
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include <algorithm>
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
@@ -365,8 +365,8 @@ c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &
             require(seed->children().size() == 1, "native grouping sets seed arity");
             seed = seed->children()[0];
         }
-        require(c::CurrentAccess::get().cast<const c::DataSourceV2Relation>(seed) ||
-            c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(seed),
+        require(c::CurrentAccess::get().cast<const c::DataSourceRelation>(seed) ||
+            c::CurrentAccess::get().cast<const c::DataSourceScanRelation>(seed),
             "native grouping sets requires its actual fixed-source input");
         auto access = c::CurrentAccess::get();
         c::Aggregate::AggregateList grouped, total;

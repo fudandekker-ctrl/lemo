@@ -36,12 +36,11 @@
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_partitioning_and_ordering.hpp"
-#include "lemo/execution/datasources/v1_writes.hpp"
 #include "lemo/execution/datasources/schema_pruning.hpp"
 #include "lemo/execution/datasources/push_variant_into_scan.hpp"
 #include "lemo/execution/datasources/prune_file_source_partitions.hpp"
 #include "lemo/execution/optimize_metadata_only_query.hpp"
-#include "lemo/execution/datasources/v2/v2_writes.hpp"
+#include "lemo/execution/datasources/v2/write_preparation.hpp"
 #include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
 #include "lemo/execution/datasources/v2/optimize_metadata_only_delete_from_table.hpp"
 #include "lemo/execution/query_execution.hpp"
@@ -63,18 +62,17 @@ SparkOptimizer::SparkOptimizer(PlanningOwnerAccess &access, GCBase &&args) noexc
 SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
     auto access = catalyst::CurrentAccess::get();
     const auto session = QueryExecutionSession::active_session();
-    // Full source group: all eight real rules retain their fixed order.
+    // One WritePreparation rule owns connector and file-output preparation.
     // Optional native adapters decide qualification inside their own boundary;
     // this list is not conditional on the earlier conservative read proof.
     return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
         catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, service_context()->collapse_project(),
             session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
-        catalyst::NodeFactory<datasources::V1Writes>::make(access),
         catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access, service_context()->collapse_project(),
             session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{},
             session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
         catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
-        catalyst::NodeFactory<datasources::v2::V2Writes>::make(access,
+        catalyst::NodeFactory<datasources::v2::WritePreparation>::make(access,
             session ? session->write_distribution_resolution() : datasources::v2::DistributionAndOrderingResolution::Ptr{}),
         catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
             service_context()->collapse_project(), service_context()->statistics()),
@@ -114,7 +112,7 @@ std::vector<std::string> SparkOptimizer::non_excludable_rules() const {
         "org.apache.spark.sql.execution.datasources.v2.GroupBasedRowLevelOperationScanPlanning",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanPartitioningAndOrdering",
-        "org.apache.spark.sql.execution.datasources.v2.V2Writes",
+        "lemo.query.WritePreparation",
         "org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition"};
     result.insert(result.end(), additional.begin(), additional.end());
     return result;

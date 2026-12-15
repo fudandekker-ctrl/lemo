@@ -4,7 +4,6 @@
 #include "lemo/execution/command/data_writing_command.hpp"
 #include "lemo/catalyst/catalog/catalog_table.hpp"
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
-#include "lemo/catalyst/rules/rule.hpp"
 #include <map>
 
 namespace lemo::execution::datasources {
@@ -13,9 +12,10 @@ class WriteFilesExecBase;
 using WriteOptions = std::map<std::string, std::string>;
 using TablePartitionSpec = std::map<std::string, std::string>;
 
-// V1Writes.scala:31-62: six required metadata methods, no Product fields
-// or default ordering. Concrete commands own descriptors and write admission.
-class V1WriteCommand : public command::DataWritingCommand {
+// File output metadata only, shared by file and Hive command descriptions.
+// This is not a separate data source generation or write preparation rule.
+// Concrete commands own descriptors and write admission.
+class FileWriteCommand : public command::DataWritingCommand {
 public:
     virtual PlanningBorrow<const FileFormat> file_format() const = 0;
     virtual Attributes partition_columns() const = 0;
@@ -30,9 +30,9 @@ protected:
 // Only construction of the exact source bucket expression crosses this native
 // expression boundary. This role must not substitute DuckDB's hash family for
 // Spark Murmur3/HashPartitioning or Hive's externally visible bucket protocol.
-class V1BucketExpressionFactory : public PlanningHeapObject {
+class FileBucketExpressionFactory : public PlanningHeapObject {
 public:
-    using Ptr = PlanningBorrow<const V1BucketExpressionFactory>;
+    using Ptr = PlanningBorrow<const FileBucketExpressionFactory>;
     using Attributes = catalyst::LogicalPlan::Attributes;
     // Pmod(BitwiseAnd(HiveHash(columns), Literal(Int.MaxValue)), Literal(buckets)).
     virtual catalyst::Expression::Ptr hive_bucket_id(const Attributes &, int32_t buckets) const;
@@ -40,7 +40,7 @@ public:
     // type/null semantics and positive modulo. The actual partitioning is kept.
     virtual catalyst::Expression::Ptr spark_bucket_id(PlanningBorrow<const catalyst::HashPartitioning>) const;
 protected:
-    explicit V1BucketExpressionFactory(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+    explicit FileBucketExpressionFactory(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
 
 class WriterBucketSpec final : public PlanningHeapObject {
@@ -60,32 +60,23 @@ private:
     const bool hive_;
 };
 
-class V1WritesUtils final {
+class FileWriteUtils final {
 public:
     using Attributes = catalyst::LogicalPlan::Attributes;
     using Expressions = catalyst::Expression::Children;
     using NamedList = std::vector<PlanningBorrow<const catalyst::NamedExpression>>;
     static WriterBucketSpec::Ptr get_writer_bucket_spec(const std::optional<catalyst::BucketSpec> &,
-        const Attributes &data_columns, const WriteOptions &, V1BucketExpressionFactory::Ptr = {});
+        const Attributes &data_columns, const WriteOptions &, FileBucketExpressionFactory::Ptr = {});
     static Attributes get_bucket_sort_columns(const std::optional<catalyst::BucketSpec> &, const Attributes &data_columns);
     static catalyst::SortOrder::Ordering get_sort_order(const Attributes &output_columns,
         const Attributes &partition_columns, const std::optional<catalyst::BucketSpec> &, const WriteOptions &,
-        int32_t num_static_partition_columns = 0, V1BucketExpressionFactory::Ptr = {});
+        int32_t num_static_partition_columns = 0, FileBucketExpressionFactory::Ptr = {});
     static NamedList convert_empty_to_null(const Attributes &output, const Attributes &partition_columns);
     static bool has_empty_to_null(const Expressions &);
     static bool is_ordering_matched(const Expressions &required_ordering, const catalyst::SortOrder::Ordering &output_ordering);
     static PlanningBorrow<const WriteFilesExecBase> get_write_files_opt(SparkPlan::Ptr child);
 };
 
-class V1Writes final : public catalyst::Rule<catalyst::LogicalPlan> {
-    struct GCArgs { std::string name; };
-    friend struct catalyst::NodeFactory<V1Writes>;
-    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.execution.datasources.V1Writes"}; }
-public:
-    V1Writes(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Rule(access, std::move(args.name)) {}
-    Ptr apply(const Ptr &) const override;
-private:
-    static catalyst::LogicalPlan::Ptr prepare_query(PlanningBorrow<const V1WriteCommand>, catalyst::LogicalPlan::Ptr);
-};
+// Internal file-output adapter used by the single write preparation rule.
+catalyst::LogicalPlan::Ptr prepare_file_writes(const catalyst::LogicalPlan::Ptr &, bool enabled);
 } // namespace lemo::execution::datasources

@@ -114,8 +114,8 @@ c::SortOrder::Ordering InsertIntoHadoopFsRelationCommand::required_ordering() co
     if (static_partitions().size() > size_t(std::numeric_limits<int32_t>::max()))
         throw std::length_error("file-relation insert static partition count exceeds source Int domain");
     const auto adapter = host();
-    return V1WritesUtils::get_sort_order(output_columns(), partition_columns(), bucket_spec(), options(),
-        int32_t(static_partitions().size()), adapter ? adapter->bucket_expression_factory() : V1BucketExpressionFactory::Ptr{});
+    return FileWriteUtils::get_sort_order(output_columns(), partition_columns(), bucket_spec(), options(),
+        int32_t(static_partitions().size()), adapter ? adapter->bucket_expression_factory() : FileBucketExpressionFactory::Ptr{});
 }
 std::map<TablePartitionSpec, std::string> InsertIntoHadoopFsRelationCommand::custom_partition_locations(
         InsertFileSystem::Ptr filesystem, const c::CatalogTable &table, const std::string &qualified_output,

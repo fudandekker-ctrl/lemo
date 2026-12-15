@@ -1,6 +1,6 @@
 // Spark 4.0.1 V2ScanRelationPushDown.scala ScanBuilderHolder; fixed 29434ea, Apache 2.0.
 #pragma once
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/expressions/attribute_map.hpp"
 #include "lemo/catalyst/connector/read/scan_builder.hpp"
 #include "lemo/catalyst/connector/read/push_down_interfaces.hpp"
@@ -17,19 +17,19 @@ class ScanBuilderHolder final : public catalyst::LeafNode {
         PreparedOrigin origin;
         catalyst::LeafLike<catalyst::LogicalPlan>::PreparedChildren children;
         StoredOutput output;
-        cppgc::Member<const catalyst::DataSourceV2Relation> relation;
+        cppgc::Member<const catalyst::DataSourceRelation> relation;
         cppgc::Member<const catalyst::ScanBuilder> builder;
     };
     friend struct catalyst::NodeFactory<ScanBuilderHolder>;
     static GCArgs prepare(PlanningOwnerAccess &, Attributes,
-        PlanningBorrow<const catalyst::DataSourceV2Relation>, PlanningBorrow<const catalyst::ScanBuilder>);
+        PlanningBorrow<const catalyst::DataSourceRelation>, PlanningBorrow<const catalyst::ScanBuilder>);
 public:
     using HolderPtr = PlanningBorrow<const ScanBuilderHolder>;
     ScanBuilderHolder(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafNode(access, std::move(args.origin), std::move(args.children)), output_(std::move(args.output)),
           relation_(args.relation), builder_(args.builder) {}
     Attributes output() const override { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredOutput>::read(access, output_); }
-    PlanningBorrow<const catalyst::DataSourceV2Relation> relation() const { return catalyst::CurrentAccess::get().local(relation_); }
+    PlanningBorrow<const catalyst::DataSourceRelation> relation() const { return catalyst::CurrentAccess::get().local(relation_); }
     PlanningBorrow<const catalyst::ScanBuilder> builder() const { return catalyst::CurrentAccess::get().local(builder_); }
     catalyst::connector::aggregate::Aggregation::Ptr pushed_aggregate() const { return catalyst::CurrentAccess::get().local(aggregate_); }
     catalyst::AttributeMap<catalyst::Expression::Ptr> pushed_aggregate_output_map() const {
@@ -57,7 +57,7 @@ protected:
     size_t parameter_hash() const override;
 private:
     mutable StoredOutput output_;
-    cppgc::Member<const catalyst::DataSourceV2Relation> relation_;
+    cppgc::Member<const catalyst::DataSourceRelation> relation_;
     cppgc::Member<const catalyst::ScanBuilder> builder_;
     mutable std::optional<int32_t> limit_, offset_;
     mutable StoredOrdering ordering_;

@@ -16,7 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/planning/operation_patterns.hpp"
 #include "lemo/execution/datasources/v2/scan_builder_holder.hpp"

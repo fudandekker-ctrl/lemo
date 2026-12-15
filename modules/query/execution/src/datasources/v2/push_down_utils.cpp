@@ -69,7 +69,7 @@ std::pair<bool, bool> PushDownUtils::push_top_n(PlanningBorrow<const c::ScanBuil
     return source && source->push_top_n(ordering, limit) ? std::make_pair(true, source->is_partially_pushed()) : std::make_pair(false, false);
 }
 c::LogicalPlan::Attributes PushDownUtils::to_output_attrs(const c::PlanSchema &schema,
-        PlanningBorrow<const c::DataSourceV2Relation> relation) {
+        PlanningBorrow<const c::DataSourceRelation> relation) {
     if (!relation) throw std::invalid_argument("toOutputAttrs requires actual source relation");
     auto access = c::CurrentAccess::get();
     std::unordered_map<std::string, c::AttributePtr> original;
@@ -85,7 +85,7 @@ c::LogicalPlan::Attributes PushDownUtils::to_output_attrs(const c::PlanSchema &s
     return output;
 }
 PushDownUtils::PrunedColumns PushDownUtils::prune_columns(PlanningBorrow<const c::ScanBuilder> builder,
-        PlanningBorrow<const c::DataSourceV2Relation> relation, const std::vector<c::NamedExpressionPtr> &projects,
+        PlanningBorrow<const c::DataSourceRelation> relation, const std::vector<c::NamedExpressionPtr> &projects,
         const Expressions &filters) {
     if (!builder || !relation) throw std::invalid_argument("pruneColumns requires its actual builder and relation");
     c::Expression::Children expressions(projects.begin(), projects.end());

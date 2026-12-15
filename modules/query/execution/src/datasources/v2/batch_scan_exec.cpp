@@ -23,7 +23,7 @@
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/v2_expression_builder.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
 namespace lemo::execution::datasources::v2 {
 namespace c = catalyst;

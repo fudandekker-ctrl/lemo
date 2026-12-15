@@ -35,7 +35,7 @@
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/catalog/table_catalog.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
@@ -176,7 +176,7 @@ static int run_contract() {
             bool rejected = false;
             try { single_pass->lookup_metadata_and_resolve(unresolved, bridge); }
             catch (const ExplicitlyUnsupportedResolverFeature &error) {
-                rejected = std::string(error.what()).find("unsupported operator: org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation") != std::string::npos;
+                rejected = std::string(error.what()).find("unsupported operator: org.apache.spark.sql.execution.datasources.v2.DataSourceRelation") != std::string::npos;
             }
             check(rejected && tables->loads() == 1, "bridge avoids metadata reload but must not invent single-pass DSv2 support");
             const auto before = bridge->relations_with_resolved_metadata().size();
@@ -202,7 +202,7 @@ static int run_contract() {
             const std::vector<std::string> target_name{"prod", "ns", "t"};
             const auto ddl = make_node<UnresolvedTable>(target_name, "COMMENT ON TABLE");
             const auto table_or_view = make_node<UnresolvedTableOrView>(target_name, "DESCRIBE TABLE", false);
-            const auto relation = access.cast<const DataSourceV2Relation>(
+            const auto relation = access.cast<const DataSourceRelation>(
                 access.cast<const SubqueryAlias>(result->child())->child());
             for (const auto &target : LogicalPlan::Children{ddl, table_or_view}) {
                 const auto resolved = access.cast<const ResolvedTable>(rule->apply(target));

@@ -214,7 +214,7 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 <a id="data-source-v2-relation"></a>
 ## DataSourceV2Relation 批处理关系描述
 
-[DataSourceV2RelationBase / DataSourceV2Relation](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_relation.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/data_source_v2_relation.cpp)对应固定 Spark 4.0.1 `execution/datasources/v2/DataSourceV2Relation.scala:43–129,235–252`。节点仍为 LeafNode + MultiInstanceRelation + NamedRelation，具体 batch 类组合 ExposesMetadataColumns；持有真实 Table、AttributeReference 输出、可选 catalog/identifier 及只读 options。这个 catalog 依赖节点编译归 lemo_catalyst_analysis，基础 plans 模块不反向依赖 catalog 加载实现。不是 LocalRelation，也不包含原生行、scan 构造或执行器。
+[DataSourceV2RelationBase / DataSourceV2Relation](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_relation.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp)对应固定 Spark 4.0.1 `execution/datasources/v2/DataSourceV2Relation.scala:43–129,235–252`。节点仍为 LeafNode + MultiInstanceRelation + NamedRelation，具体 batch 类组合 ExposesMetadataColumns；持有真实 Table、AttributeReference 输出、可选 catalog/identifier 及只读 options。这个 catalog 依赖节点编译归 lemo_catalyst_analysis，基础 plans 模块不反向依赖 catalog 加载实现。不是 LocalRelation，也不包含原生行、scan 构造或执行器。
 
 隔离全图切换中，create 显式接收 Access，关系通过真实 NodeFactory/private GCArgs 构造；base prepare 保留 Origin、Leaf children、options 准备及 table/output 校验的原次序，nothrow 父链仅消费已准备值。Table、catalog 与输出属性是 Member；Identifier 只接受固定 IdentifierImpl 元数据值并由 prepare 重建内部控制块；options 为内部独占的 native 字符串 map，公开 options() 仍返回 const&。table/catalog 的实际对象身份、输出 ExprId、大小写及逐值 options 相等/hash 不变。ScanRelation 同样保留真实 relation/Scan Member 及可空的描述序列，不把 relation 改成普通 child；原无资格的非空 key-grouped/order 报告仍拒绝。
 
@@ -226,7 +226,7 @@ name 按源选择完整 catalog.identifier（QuotingUtils.scala 的 ASCII 标识
 
 无 SupportsMetadataColumns 能力时 metadata_output 为空，with_metadata_columns 返回自身。[SupportsMetadataColumns](../../modules/query/catalyst/include/lemo/catalyst/catalog/supports_metadata_columns.hpp)接口按上游同名 Java 文件移植，MetadataColumn 已为不可变 owned 读描述；metadata_output 按固定 Spark 转成带逻辑名/JSON/comment 的实际 AttributeReference，按 resolver 冲突策略 rename/suppress，缓存经 Member 追踪，已暴露字段和 newInstance 保身份合同。范围、原生 JSON 适配和未运行断言见 [LP-BOUND-81](planning-kernel.md#bound-v2-metadata)；不含扫描元数据计算或新的 PG/PP 准入。统计保留源 testing 模式的下推前 internal error；下推前非 testing 模式的原 SupportsRead/Scan reporter fallback 及统一列统计转换已有后继源码，见[统计 owner](optimizer-statistics.md#catalyst-v2-source-statistics)，未运行验收。simpleString/code/JSON 为 C++ 诊断，不承诺 JVM 文本完全一致或计划反序列化。
 
-源码依据包括上述节点、CatalogV2Util、SupportsMetadataColumns 和 QuotingUtils 实现。已实际核读 CatalogV2UtilSuite:26–40 的 relation factory 用例，以及 MetadataColumnSuite 中 metadata 自连接/去重案例；后者的字段/冲突/去重机制已接 LP-BOUND-81 读合同，但未运行 JVM 或本地测试。[本地合同测试](../../modules/query/catalyst/tests/data_source_v2_relation_test.cpp)验证真实 Table.columns 到关系属性、复杂 native 注解/comment、名称/能力/options、clone/newInstance、表达式重建及未支持路径拒绝；不读取数据，也不证明 PG SQL、权限、真实目录、扫描统计或 Task 计划闭合。
+源码依据包括上述节点、CatalogV2Util、SupportsMetadataColumns 和 QuotingUtils 实现。已实际核读 CatalogV2UtilSuite:26–40 的 relation factory 用例，以及 MetadataColumnSuite 中 metadata 自连接/去重案例；后者的字段/冲突/去重机制已接 LP-BOUND-81 读合同，但未运行 JVM 或本地测试。[本地合同测试](../../modules/query/catalyst/tests/data_source_relation_test.cpp)验证真实 Table.columns 到关系属性、复杂 native 注解/comment、名称/能力/options、clone/newInstance、表达式重建及未支持路径拒绝；不读取数据，也不证明 PG SQL、权限、真实目录、扫描统计或 Task 计划闭合。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
@@ -616,7 +616,7 @@ StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges �
 
 四字段分别参与复制/相等/hash，catalog 和 table 沿既有 managed 服务身份、Identifier 沿现有受约束的 IdentifierImpl 值域、属性序列沿结构比较；两个同名 provider 实例不合并。native TableCatalog 为独立 mixin，prepare 校验同一对象具有 CatalogPlugin，再由它读取名字；不添加第二 catalog 或复制服务。原始表达式重写仍要求 Attribute，clone 不拿已限定 output 覆盖原始 outputAttributes。原生 graph 的 null 依赖/属性拒绝、受约束 Identifier 值域及非 JVM 字节一致的显示/JSON/hash 为既有表示边界，不宣称任意 JVM 插件自定义 equals/反射支持。
 
-companion 的 public create(catalog, identifier, table) 由既有 analysis consumer [data_source_v2_relation.cpp](../../modules/query/catalyst/src/plans/logical/data_source_v2_relation.cpp) 实现：先验证依赖，再调用一次 table.columns，经 CatalogV2Util.v2_columns_to_struct_type 保留注释、CURRENT_DEFAULT/EXISTS_DEFAULT、任意合法元信息与嵌套类型注解，逐字段生成新 ExprId 和未限定 Attribute。默认 SQL 只保存文字，已有 literal 默认值沿现有 helper 编码，不在 LP 求值。纯描述仍归 plans，不新增反向依赖或执行阶段。
+companion 的 public create(catalog, identifier, table) 由既有 analysis consumer [data_source_v2_relation.cpp](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp) 实现：先验证依赖，再调用一次 table.columns，经 CatalogV2Util.v2_columns_to_struct_type 保留注释、CURRENT_DEFAULT/EXISTS_DEFAULT、任意合法元信息与嵌套类型注解，逐字段生成新 ExprId 和未限定 Attribute。默认 SQL 只保存文字，已有 literal 默认值沿现有 helper 编码，不在 LP 求值。纯描述仍归 plans，不新增反向依赖或执行阶段。
 
 原生 VARCHAR 已是计算 String；缺少来源长度/raw-type 元信息的原生 CHAR（包括嵌套字段）明确拒绝，不能冒充完整 CharVarcharUtils 支持。Table.columns 的非空 schema 默认反向转换仍未实现；此工厂不绕过 provider columns 去读 schema。目录解析规则、生产 lookup、ShowColumns/ShowCreateTable 的执行支持没有随 LP 工厂完成。完整四字段 code/JSON 包含原始 outputAttributes 和分段 Identifier；诊断不是 JVM 反射字节格式。
 

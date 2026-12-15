@@ -64,7 +64,7 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -692,7 +692,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
     }
     require(matching_candidate,"native WindowGroupLimit has no matching ranking result in its Window");
 }
-void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation> &relation) {
+void check_source(const execution::PlanningBorrow<const c::DataSourceRelation> &relation) {
     const auto source = c::CurrentAccess::get().cast<const NativeQueryTable>(relation->table());
     if (!source) unsupported("native read analysis requires an owned PG fixed-source table");
     const auto schema = source->schema(); const auto output = relation->output();
@@ -874,8 +874,8 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             for(const auto &child:node->children())visit(child);
             return; // Union declares positional outputs, not merged input references.
         }
-        if (exact<c::DataSourceV2Relation>(*node)) {
-            check_source(c::CurrentAccess::get().cast<const c::DataSourceV2Relation>(node));
+        if (exact<c::DataSourceRelation>(*node)) {
+            check_source(c::CurrentAccess::get().cast<const c::DataSourceRelation>(node));
             // Leaf expressions declare output slots. They are not references to
             // an empty input scope and must not be compiled as executable input.
             return;
@@ -952,7 +952,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     require(expression && expression->deterministic(), "Sample input requires deterministic P/F");
                 input = input->children()[0];
             }
-            require(exact<c::DataSourceV2Relation>(*input) || exact<c::DataSourceV2ScanRelation>(*input),
+            require(exact<c::DataSourceRelation>(*input) || exact<c::DataSourceScanRelation>(*input),
                 "Sample currently requires fixed scan/PF input");
             visit(sample->child()); return;
         }

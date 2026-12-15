@@ -243,7 +243,7 @@ Boundary fixed_boundary(uint32_t port, const lemo::TableDefinition &fixed,
     auto builder=split?lemo::make_native_fixed_read_builder(access,{{"orders",fixed}},std::move(split)):
         lemo::make_native_fixed_read_builder(access,{{"orders",fixed}});
     auto table=planning_node<lemo::NativeQueryTable>(descriptor,std::move(builder));
-    auto relation = c::DataSourceV2Relation::create(access,table);
+    auto relation = c::DataSourceRelation::create(access,table);
     auto scan = table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
     return {planning_node<v::BatchScanExec>(relation->output(), scan, e::SparkPlan::Expressions{},
         std::nullopt, table), {port, "orders@fixed-snapshot", fixed.schema}, {}};

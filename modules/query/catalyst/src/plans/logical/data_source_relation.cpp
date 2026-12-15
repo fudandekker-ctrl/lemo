@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/catalog/supports_metadata_columns.hpp"
@@ -37,16 +37,16 @@ std::string quote_if_needed(const std::string &part) {
     return result + '`';
 }
 }
-DataSourceV2RelationBase::BaseGCArgs DataSourceV2RelationBase::prepare_base(PlanningOwnerAccess &access, TablePtr table, Attributes output,
+DataSourceRelationBase::BaseGCArgs DataSourceRelationBase::prepare_base(PlanningOwnerAccess &access, TablePtr table, Attributes output,
         CatalogPtr catalog, IdPtr id, CaseInsensitiveStringMap &&options) {
     Children raw_children;
     auto origin = capture_origin();
     auto children = LeafLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
     auto native_options = std::make_unique<const CaseInsensitiveStringMap>(std::move(options));
-    if (!table) throw std::invalid_argument("null DataSourceV2Relation Table");
+    if (!table) throw std::invalid_argument("null DataSourceRelation Table");
     for (const auto &attribute : output)
         if (!access.cast<const AttributeReference>(attribute))
-            throw std::invalid_argument("DataSourceV2Relation output requires AttributeReference");
+            throw std::invalid_argument("DataSourceRelation output requires AttributeReference");
     StoredOutput stored;
     stored.reserve(output.size());
     for (const auto &attribute : output) stored.push_back(access.member(attribute));
@@ -55,34 +55,34 @@ DataSourceV2RelationBase::BaseGCArgs DataSourceV2RelationBase::prepare_base(Plan
     return {std::move(origin), std::move(children), {access.member(table), std::move(stored), access.member(catalog),
         std::move(native_id), std::move(qualified_options)}};
 }
-DataSourceV2RelationBase::DataSourceV2RelationBase(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
+DataSourceRelationBase::DataSourceRelationBase(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
     : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-PlanningBorrow<const FunctionCatalog> DataSourceV2RelationBase::fun_catalog() const {
+PlanningBorrow<const FunctionCatalog> DataSourceRelationBase::fun_catalog() const {
     auto access = CurrentAccess::get(); return access.cast<const FunctionCatalog>(catalog());
 }
-std::string DataSourceV2RelationBase::name() const {
+std::string DataSourceRelationBase::name() const {
     if (!catalog() || !identifier()) return table()->name();
     std::string name = quote_if_needed(catalog()->name());
     for (const auto &part : identifier()->name_space()) name += '.' + quote_if_needed(part);
     return name + '.' + quote_if_needed(identifier()->name());
 }
-bool DataSourceV2RelationBase::skip_schema_resolution() const {
+bool DataSourceRelationBase::skip_schema_resolution() const {
     return table()->capabilities().count(TableCapability::ACCEPT_ANY_SCHEMA) != 0;
 }
-Statistics DataSourceV2RelationBase::compute_stats(const StatisticsOptions &options) const {
+Statistics DataSourceRelationBase::compute_stats(const StatisticsOptions &options) const {
     if (options.testing) throw CatalystInternalError("BUG: computeStats called before pushdown on DSv2 relation: " + name(), origin());
     const auto *readable = dynamic_cast<const SupportsRead *>(&*table());
-    if (!readable) throw UnsupportedAnalysisPath("DataSourceV2Relation statistics require SupportsRead");
+    if (!readable) throw UnsupportedAnalysisPath("DataSourceRelation statistics require SupportsRead");
     const auto builder = readable->new_scan_builder(this->options());
-    if (!builder) throw std::logic_error("DataSourceV2Relation statistics provider returned no ScanBuilder");
+    if (!builder) throw std::logic_error("DataSourceRelation statistics provider returned no ScanBuilder");
     const auto scan = builder->build();
-    if (!scan) throw std::logic_error("DataSourceV2Relation statistics provider returned no Scan");
+    if (!scan) throw std::logic_error("DataSourceRelation statistics provider returned no Scan");
     if (const auto *reporter = dynamic_cast<const SupportsReportStatistics *>(&*scan))
-        return DataSourceV2Relation::transform_v2_stats(reporter->estimate_statistics(), {},
+        return DataSourceRelation::transform_scan_stats(reporter->estimate_statistics(), {},
             options.default_size_in_bytes, output());
     return Statistics(BigInt(options.default_size_in_bytes));
 }
-Statistics DataSourceV2Relation::transform_v2_stats(const ScanStatistics &reported,
+Statistics DataSourceRelation::transform_scan_stats(const ScanStatistics &reported,
         std::optional<BigInt> default_rows, int64_t default_bytes, const Attributes &output,
         const std::optional<PlanSchema> &read_schema) {
     const auto nonnegative = [](const std::optional<int64_t> &value) {
@@ -135,8 +135,8 @@ Statistics DataSourceV2Relation::transform_v2_stats(const ScanStatistics &report
     return Statistics(BigInt(reported.size_in_bytes.value_or(default_bytes)), std::move(rows),
         AttributeMap<ColumnStat>(std::move(entries)));
 }
-std::string DataSourceV2RelationBase::simple_string(int32_t max_fields) const { return "RelationV2" + arg_string(max_fields); }
-std::string DataSourceV2RelationBase::arg_string(int32_t max_fields) const {
+std::string DataSourceRelationBase::simple_string(int32_t max_fields) const { return "Relation" + arg_string(max_fields); }
+std::string DataSourceRelationBase::arg_string(int32_t max_fields) const {
     std::string result = "[";
     for (size_t i = 0; i < this->output().size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
@@ -147,13 +147,13 @@ std::string DataSourceV2RelationBase::arg_string(int32_t max_fields) const {
     if (catalog() && identifier()) result += catalog()->name() + '.' + identifier()->to_string();
     return result + ' ' + name();
 }
-std::string DataSourceV2RelationBase::code_arguments() const {
+std::string DataSourceRelationBase::code_arguments() const {
     const auto fields = json_fields();
     std::string attributes = "[";
     for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
     return fields[0].second + ',' + attributes + "]," + fields[2].second + ',' + fields[3].second + ',' + fields[4].second;
 }
-DataSourceV2RelationBase::JsonFields DataSourceV2RelationBase::json_fields() const {
+DataSourceRelationBase::JsonFields DataSourceRelationBase::json_fields() const {
     auto access = CurrentAccess::get();
     std::string options_text = "{", attributes = "[";
     for (const auto &entry : options().as_case_sensitive_map()) {
@@ -172,15 +172,15 @@ DataSourceV2RelationBase::JsonFields DataSourceV2RelationBase::json_fields() con
         {"catalog", catalog() ? "{\"identity\":" + std::to_string(access.identity_hash(catalog())) + '}' : "null"},
         {"identifier", std::move(id)}, {"options", options_text + '}'}};
 }
-bool DataSourceV2RelationBase::same_parameters(const LogicalPlan &node) const {
-    const auto &other = static_cast<const DataSourceV2RelationBase &>(node);
+bool DataSourceRelationBase::same_parameters(const LogicalPlan &node) const {
+    const auto &other = static_cast<const DataSourceRelationBase &>(node);
     if (table() != other.table() || catalog() != other.catalog() || bool(identifier()) != bool(other.identifier()) ||
         (identifier() && !identifier()->equals(*other.identifier())) || options().entries() != other.options().entries() ||
         this->output().size() != other.output().size()) return false;
     for (size_t i = 0; i < this->output().size(); ++i) if (!this->output()[i]->fast_equals(*other.output()[i])) return false;
     return true;
 }
-size_t DataSourceV2RelationBase::parameter_hash() const {
+size_t DataSourceRelationBase::parameter_hash() const {
     auto access = CurrentAccess::get();
     size_t hash = access.identity_hash(table()) ^ access.identity_hash(catalog());
     if (identifier()) hash ^= identifier()->hash_code();
@@ -217,26 +217,26 @@ PlanningBorrow<const ResolvedTable> ResolvedTable::create(PlanningOwnerAccess &a
     }
     return NodeFactory<ResolvedTable>::make(access, std::move(catalog), std::move(identifier), std::move(table), std::move(attributes));
 }
-PlanningBorrow<const DataSourceV2Relation> DataSourceV2Relation::create(PlanningOwnerAccess &access, TablePtr table,
+PlanningBorrow<const DataSourceRelation> DataSourceRelation::create(PlanningOwnerAccess &access, TablePtr table,
         CatalogPtr catalog, IdPtr id, CaseInsensitiveStringMap options) {
-    if (!table) throw std::invalid_argument("null DataSourceV2Relation Table");
+    if (!table) throw std::invalid_argument("null DataSourceRelation Table");
     const auto schema = CatalogV2Util::v2_columns_to_struct_type(table->columns());
     Attributes output;
     for (const auto &field : schema.fields) {
         NativeQualification<duckdb::LogicalType>::validate(field.data_type);
-        qualify_v2_string_metadata_type(field.data_type, "DataSourceV2Relation.create");
+        qualify_v2_string_metadata_type(field.data_type, "DataSourceRelation.create");
         output.push_back(NodeFactory<AttributeReference>::make(access, field.name, field.data_type, field.nullable, field.metadata,
             ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
     }
-    return NodeFactory<DataSourceV2Relation>::make(access, std::move(table), std::move(output), std::move(catalog), std::move(id), std::move(options));
+    return NodeFactory<DataSourceRelation>::make(access, std::move(table), std::move(output), std::move(catalog), std::move(id), std::move(options));
 }
-LogicalPlan::Ptr DataSourceV2Relation::new_instance() const {
+LogicalPlan::Ptr DataSourceRelation::new_instance() const {
     auto access = CurrentAccess::get();
     Attributes output;
     for (const auto &attribute : this->output()) output.push_back(access.cast<const Attribute>(attribute->new_instance()));
-    return NodeFactory<DataSourceV2Relation>::make(access, table(), std::move(output), catalog(), identifier(), options());
+    return NodeFactory<DataSourceRelation>::make(access, table(), std::move(output), catalog(), identifier(), options());
 }
-LogicalPlan::Attributes DataSourceV2Relation::metadata_output() const {
+LogicalPlan::Attributes DataSourceRelation::metadata_output() const {
     auto access = CurrentAccess::get();
     auto &cached=metadata_.get<0>();
     if(!cached) {
@@ -266,28 +266,28 @@ LogicalPlan::Attributes DataSourceV2Relation::metadata_output() const {
     }
     return FieldRead<StoredOutput>::read(access,*cached);
 }
-LogicalPlan::Ptr DataSourceV2Relation::with_metadata_columns() const {
+LogicalPlan::Ptr DataSourceRelation::with_metadata_columns() const {
     auto access = CurrentAccess::get();
     const auto metadata = metadata_output();
     Attributes output = this->output();
     for (const auto &attribute : metadata) if (!output_set().contains(*attribute)) output.push_back(attribute);
     if (output.size() == this->output().size()) return self();
-    return NodeFactory<DataSourceV2Relation>::make(access, table(), std::move(output), catalog(), identifier(), options());
+    return NodeFactory<DataSourceRelation>::make(access, table(), std::move(output), catalog(), identifier(), options());
 }
-LogicalPlan::Ptr DataSourceV2Relation::copy_with_expressions(Expressions expressions) const {
+LogicalPlan::Ptr DataSourceRelation::copy_with_expressions(Expressions expressions) const {
     auto access = CurrentAccess::get();
-    if (expressions.size() != this->output().size()) throw std::invalid_argument("DataSourceV2Relation output arity");
+    if (expressions.size() != this->output().size()) throw std::invalid_argument("DataSourceRelation output arity");
     Attributes output;
     for (const auto &expression : expressions) {
         const auto attribute = access.cast<const AttributeReference>(expression);
-        if (!attribute) throw std::invalid_argument("DataSourceV2Relation output requires AttributeReference");
+        if (!attribute) throw std::invalid_argument("DataSourceRelation output requires AttributeReference");
         output.push_back(attribute);
     }
-    return NodeFactory<DataSourceV2Relation>::make(access, table(), std::move(output), catalog(), identifier(), options());
+    return NodeFactory<DataSourceRelation>::make(access, table(), std::move(output), catalog(), identifier(), options());
 }
-LogicalPlan::Ptr DataSourceV2Relation::copy_with_children(Children children) const {
+LogicalPlan::Ptr DataSourceRelation::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();
-    if (!children.empty()) throw std::invalid_argument("DataSourceV2Relation is a leaf");
-    return NodeFactory<DataSourceV2Relation>::make(access, table(), this->output(), catalog(), identifier(), options());
+    if (!children.empty()) throw std::invalid_argument("DataSourceRelation is a leaf");
+    return NodeFactory<DataSourceRelation>::make(access, table(), this->output(), catalog(), identifier(), options());
 }
 } // namespace lemo::catalyst

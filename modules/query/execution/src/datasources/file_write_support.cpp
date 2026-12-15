@@ -1,12 +1,11 @@
 // Licensed under the Apache License, Version 2.0.
 // V1Writes.scala, Spark 4.0.1, 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "lemo/execution/datasources/v1_writes.hpp"
+#include "lemo/execution/datasources/file_write_support.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
 #include "lemo/catalyst/expressions/attribute_map.hpp"
 #include "lemo/catalyst/expressions/attribute_set.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 
 namespace lemo::execution::datasources {
@@ -14,7 +13,7 @@ namespace c = catalyst;
 namespace {
 c::AttributeMap<c::AttributePtr> output_mapping(const c::LogicalPlan::Attributes &before,
         const c::LogicalPlan::Attributes &after) {
-    if (before.size() != after.size()) throw std::logic_error("V1Writes changed the write query output width");
+    if (before.size() != after.size()) throw std::logic_error("file write preparation changed the write query output width");
     c::AttributeMap<c::AttributePtr>::Entries entries;
     for (size_t i = 0; i < before.size(); ++i) entries.emplace_back(before[i], after[i]);
     return c::AttributeMap<c::AttributePtr>(std::move(entries));
@@ -31,10 +30,10 @@ c::AttributePtr column_named(const c::LogicalPlan::Attributes &columns, const st
 }
 } // namespace
 
-c::Expression::Ptr V1BucketExpressionFactory::hive_bucket_id(const Attributes &, int32_t) const {
+c::Expression::Ptr FileBucketExpressionFactory::hive_bucket_id(const Attributes &, int32_t) const {
     throw UnsupportedQueryExecutionPath("source HiveHash/BitwiseAnd/Pmod bucket expression factory unavailable");
 }
-c::Expression::Ptr V1BucketExpressionFactory::spark_bucket_id(PlanningBorrow<const c::HashPartitioning> partitioning) const {
+c::Expression::Ptr FileBucketExpressionFactory::spark_bucket_id(PlanningBorrow<const c::HashPartitioning> partitioning) const {
     if (!partitioning) throw std::invalid_argument("Spark bucket expression requires its actual HashPartitioning");
     return partitioning->partition_id_expression();
 }
@@ -53,8 +52,8 @@ std::string WriterBucketSpec::file_name_prefix(int32_t bucket_id) const {
     if (bucket_id < 0) return "-" + std::string(width - text.size(), '0') + text.substr(1) + "_0_";
     return std::string(width - text.size(), '0') + text + "_0_";
 }
-WriterBucketSpec::Ptr V1WritesUtils::get_writer_bucket_spec(const std::optional<c::BucketSpec> &spec,
-        const Attributes &data_columns, const WriteOptions &options, V1BucketExpressionFactory::Ptr factory) {
+WriterBucketSpec::Ptr FileWriteUtils::get_writer_bucket_spec(const std::optional<c::BucketSpec> &spec,
+        const Attributes &data_columns, const WriteOptions &options, FileBucketExpressionFactory::Ptr factory) {
     if (!spec) return {};
     Attributes columns;
     for (const auto &name : spec->bucket_column_names) columns.push_back(column_named(data_columns, name));
@@ -75,15 +74,15 @@ WriterBucketSpec::Ptr V1WritesUtils::get_writer_bucket_spec(const std::optional<
     }
     return c::NodeFactory<WriterBucketSpec>::make(access, expression, hive);
 }
-V1WritesUtils::Attributes V1WritesUtils::get_bucket_sort_columns(const std::optional<c::BucketSpec> &spec,
+FileWriteUtils::Attributes FileWriteUtils::get_bucket_sort_columns(const std::optional<c::BucketSpec> &spec,
         const Attributes &data_columns) {
     Attributes columns;
     if (spec) for (const auto &name : spec->sort_column_names) columns.push_back(column_named(data_columns, name));
     return columns;
 }
-c::SortOrder::Ordering V1WritesUtils::get_sort_order(const Attributes &output,
+c::SortOrder::Ordering FileWriteUtils::get_sort_order(const Attributes &output,
         const Attributes &partitions, const std::optional<c::BucketSpec> &spec, const WriteOptions &options,
-        int32_t num_static, V1BucketExpressionFactory::Ptr factory) {
+        int32_t num_static, FileBucketExpressionFactory::Ptr factory) {
     if (num_static > 0 && size_t(num_static) > partitions.size())
         throw std::invalid_argument("static partition prefix exceeds actual partition columns");
     const auto partition_set = attribute_set(partitions);
@@ -106,7 +105,7 @@ c::SortOrder::Ordering V1WritesUtils::get_sort_order(const Attributes &output,
     for (const auto &key : keys) result.push_back(c::NodeFactory<c::SortOrder>::make(access, key, c::SortDirection::ascending()));
     return result;
 }
-V1WritesUtils::NamedList V1WritesUtils::convert_empty_to_null(const Attributes &output, const Attributes &partitions) {
+FileWriteUtils::NamedList FileWriteUtils::convert_empty_to_null(const Attributes &output, const Attributes &partitions) {
     const auto partition_set = attribute_set(partitions);
     auto access = c::CurrentAccess::get();
     bool needs_conversion = false;
@@ -124,14 +123,14 @@ V1WritesUtils::NamedList V1WritesUtils::convert_empty_to_null(const Attributes &
     }
     return needs_conversion ? projects : NamedList{};
 }
-bool V1WritesUtils::has_empty_to_null(const Expressions &expressions) {
+bool FileWriteUtils::has_empty_to_null(const Expressions &expressions) {
     return std::any_of(expressions.begin(), expressions.end(), [](const auto &expression) {
         return expression->exists([](const c::Expression::Ptr &node) {
             return bool(c::CurrentAccess::get().cast<const c::Empty2Null>(node));
         });
     });
 }
-bool V1WritesUtils::is_ordering_matched(const Expressions &required, const c::SortOrder::Ordering &output) {
+bool FileWriteUtils::is_ordering_matched(const Expressions &required, const c::SortOrder::Ordering &output) {
     if (required.size() > output.size()) return false;
     auto access = c::CurrentAccess::get();
     for (size_t i = 0; i < required.size(); ++i) {
@@ -144,16 +143,16 @@ bool V1WritesUtils::is_ordering_matched(const Expressions &required, const c::So
     }
     return true;
 }
-PlanningBorrow<const WriteFilesExecBase> V1WritesUtils::get_write_files_opt(SparkPlan::Ptr child) {
+PlanningBorrow<const WriteFilesExecBase> FileWriteUtils::get_write_files_opt(SparkPlan::Ptr child) {
     if (!child) throw std::invalid_argument("write-files lookup requires its actual physical child");
     auto access = c::CurrentAccess::get();
     const auto found = child->find([&](const SparkPlan::Ptr &plan) { return bool(access.cast<const WriteFilesExecBase>(plan)); });
     return found ? access.cast<const WriteFilesExecBase>(found) : PlanningBorrow<const WriteFilesExecBase>{};
 }
 
-c::LogicalPlan::Ptr V1Writes::prepare_query(PlanningBorrow<const V1WriteCommand> write, c::LogicalPlan::Ptr query) {
+c::LogicalPlan::Ptr prepare_file_write_query(PlanningBorrow<const FileWriteCommand> write, c::LogicalPlan::Ptr query) {
     auto access = c::CurrentAccess::get();
-    const auto projects = V1WritesUtils::convert_empty_to_null(query->output(), write->partition_columns());
+    const auto projects = FileWriteUtils::convert_empty_to_null(query->output(), write->partition_columns());
     const c::LogicalPlan::Ptr converted = projects.empty() ? query : c::NodeFactory<c::Project>::make(access, projects, query);
     const auto mapping = output_mapping(query->output(), converted->output());
     c::SortOrder::Ordering required;
@@ -168,21 +167,19 @@ c::LogicalPlan::Ptr V1Writes::prepare_query(PlanningBorrow<const V1WriteCommand>
         if (!rewritten_order) throw std::logic_error("V1 write attribute remapping lost SortOrder");
         required.push_back(rewritten_order);
     }
-    V1WritesUtils::Expressions keys;
+    FileWriteUtils::Expressions keys;
     for (const auto &order : required) keys.push_back(order->child());
-    if (V1WritesUtils::is_ordering_matched(keys, converted->output_ordering())) return converted;
+    if (FileWriteUtils::is_ordering_matched(keys, converted->output_ordering())) return converted;
     return c::NodeFactory<c::Sort>::make(access, required, false, converted);
 }
-c::LogicalPlan::Ptr V1Writes::apply(const Ptr &plan) const {
-    if (!plan) throw std::invalid_argument("V1Writes requires its actual logical plan");
-    const auto configuration = conf();
-    if (!configuration) throw UnsupportedQueryExecutionPath("V1Writes requires actual SQLConf");
-    if (!configuration->planned_write_enabled()) return plan;
+c::LogicalPlan::Ptr prepare_file_writes(const c::LogicalPlan::Ptr &plan, bool enabled) {
+    if (!plan) throw std::invalid_argument("file write preparation requires its actual logical plan");
+    if (!enabled) return plan;
     auto access = c::CurrentAccess::get();
-    return plan->transform_up([&](const Ptr &node) -> std::optional<Ptr> {
-        const auto write = access.cast<const V1WriteCommand>(node);
+    return plan->transform_up([&](const c::LogicalPlan::Ptr &node) -> std::optional<c::LogicalPlan::Ptr> {
+        const auto write = access.cast<const FileWriteCommand>(node);
         if (!write || access.cast<const WriteFiles>(write->child())) return {};
-        const auto prepared = prepare_query(write, write->query());
+        const auto prepared = prepare_file_write_query(write, write->query());
         const auto mapping = output_mapping(write->query()->output(), prepared->output());
         const auto files = c::NodeFactory<WriteFiles>::make(access, prepared, write->file_format(),
             write->partition_columns(), write->bucket_spec(), write->options(), write->static_partitions());

@@ -304,8 +304,8 @@ lemo_label_tests(ut
   catalyst_resolve_catalogs
   catalyst_table_metadata
   catalyst_table_catalog
-  catalyst_data_source_v2_relation
-  catalyst_data_source_v2_scan_relation
+  catalyst_data_source_relation
+  catalyst_data_source_scan_relation
   catalyst_default_collation
   catalyst_native_collation_type_casts
   catalyst_cte_substitution
@@ -1322,8 +1322,8 @@ lemo_label_tests(plan
   catalyst_resolve_catalogs
   catalyst_table_metadata
   catalyst_table_catalog
-  catalyst_data_source_v2_relation
-  catalyst_data_source_v2_scan_relation
+  catalyst_data_source_relation
+  catalyst_data_source_scan_relation
   catalyst_default_collation
   catalyst_native_collation_type_casts
   catalyst_cte_substitution

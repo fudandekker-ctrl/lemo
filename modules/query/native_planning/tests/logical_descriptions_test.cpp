@@ -881,7 +881,7 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     rejects([&] { validate_native_optimizer_read_plan(connection, resolved_table, c::OptimizerReadPhase::After); }, "logical node family");
     if (resolved_table_provider->column_reads() != 0) throw std::runtime_error("LP refusal touched provider columns");
 
-    const auto holder_relation = c::NodeFactory<c::DataSourceV2Relation>::make(access, resolved_table_provider, c::LogicalPlan::Attributes{});
+    const auto holder_relation = c::NodeFactory<c::DataSourceRelation>::make(access, resolved_table_provider, c::LogicalPlan::Attributes{});
     const auto holder_builder = c::NodeFactory<DescriptionScanBuilder>::make(access);
     const auto scan_holder = c::NodeFactory<execution::datasources::v2::ScanBuilderHolder>::make(access, c::LogicalPlan::Attributes{}, holder_relation, holder_builder);
     rejects([&] { validate_native_analyzer_read_plan(connection, scan_holder); }, "logical node family");
@@ -1038,7 +1038,7 @@ void validate_supported_description_boundaries(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
     }
-    const auto v1_hive_role = access.cast<const execution::datasources::V1WriteCommand>(hive_insert_description);
+    const auto v1_hive_role = access.cast<const execution::datasources::FileWriteCommand>(hive_insert_description);
     if (!v1_hive_role || v1_hive_role->file_format() != hive_format || !v1_hive_role->partition_columns().empty() ||
             !v1_hive_role->static_partitions().empty() || v1_hive_role->bucket_spec() || !v1_hive_role->options().empty() ||
             !v1_hive_role->required_ordering().empty())
