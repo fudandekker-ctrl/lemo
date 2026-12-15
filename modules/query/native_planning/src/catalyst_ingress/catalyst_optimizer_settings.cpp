@@ -334,7 +334,6 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.predicate_subqueries.decorrelate_predicate_subqueries_in_join_condition=native.pullup_correlated_predicates.decorrelate_predicate_subqueries_in_join_condition;
     native.predicate_subqueries.optimize_uncorrelated_in_subqueries_in_join_condition=subquery_flag("spark.sql.optimizer.optimizeUncorrelatedInSubqueriesInJoinCondition.enabled",true);
     native.predicate_subqueries.wrap_exists_in_aggregate_function=subquery_flag("spark.sql.optimizer.wrapExistsInAggregateFunction",true);
-    native.scalar_subqueries.legacy_duplicate_between_input=subquery_flag("spark.sql.legacy.duplicateBetweenInput",false);
     native.predicate_subqueries.domain = native.decorrelation.domain;
     native.scalar_subqueries.domain = native.decorrelation.domain;
     native.predicate_subqueries.first = decltype(native.predicate_subqueries.first)::make(access, captures,

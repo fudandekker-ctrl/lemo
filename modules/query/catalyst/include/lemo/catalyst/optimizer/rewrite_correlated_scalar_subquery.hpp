@@ -28,7 +28,6 @@ namespace lemo::catalyst {
 struct ScalarSubqueryRewriteOptions {
     DomainJoinRewriteOptions domain;
     ConstantEvaluator evaluator;
-    bool legacy_duplicate_between_input = false;
     bool testing = false;
 };
 class ScalarSubqueryRewriteOptionsStored {
@@ -36,10 +35,9 @@ class ScalarSubqueryRewriteOptionsStored {
     friend struct FieldRead<ScalarSubqueryRewriteOptionsStored>;
     using S0 = typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::domain)>::Stored;
     using S1 = typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::evaluator)>::Stored;
-    using S2 = typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::legacy_duplicate_between_input)>::Stored;
-    using S3 = typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::testing)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3>;
-    explicit ScalarSubqueryRewriteOptionsStored(std::tuple<S0, S1, S2, S3> &&values) noexcept : fields_(std::move(values)) {}
+    using S2 = typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::testing)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2>;
+    explicit ScalarSubqueryRewriteOptionsStored(std::tuple<S0, S1, S2> &&values) noexcept : fields_(std::move(values)) {}
 public:
     ScalarSubqueryRewriteOptionsStored(ScalarSubqueryRewriteOptionsStored &&) noexcept = default;
     ScalarSubqueryRewriteOptionsStored(const ScalarSubqueryRewriteOptionsStored &) = default;
@@ -58,7 +56,6 @@ template<> struct FieldCodec<ScalarSubqueryRewriteOptions> {
     static Stored store(PlanningOwnerAccess &access, ScalarSubqueryRewriteOptions value) {
         return Stored({FieldCodec<decltype(ScalarSubqueryRewriteOptions::domain)>::store(access, std::move(value.domain)),
             FieldCodec<decltype(ScalarSubqueryRewriteOptions::evaluator)>::store(access, std::move(value.evaluator)),
-            FieldCodec<decltype(ScalarSubqueryRewriteOptions::legacy_duplicate_between_input)>::store(access, std::move(value.legacy_duplicate_between_input)),
             FieldCodec<decltype(ScalarSubqueryRewriteOptions::testing)>::store(access, std::move(value.testing))});
     }
 };
@@ -68,8 +65,7 @@ template<> struct FieldRead<ScalarSubqueryRewriteOptionsStored> {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::domain)>::Stored>::read(access, value.fields_.get<0>()),
             FieldRead<typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::evaluator)>::Stored>::read(access, value.fields_.get<1>()),
-            FieldRead<typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::legacy_duplicate_between_input)>::Stored>::read(access, value.fields_.get<2>()),
-            FieldRead<typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::testing)>::Stored>::read(access, value.fields_.get<3>())};
+            FieldRead<typename FieldCodec<decltype(ScalarSubqueryRewriteOptions::testing)>::Stored>::read(access, value.fields_.get<2>())};
     }
 };
 

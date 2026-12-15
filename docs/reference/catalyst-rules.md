@@ -3158,7 +3158,11 @@ RewriteLateralSubquery 沿源 ordinary LATERAL_JOIN up 遍历，先以 left/subp
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 optimizer/subquery.scala:693–1080 已全文核读。[正式 Rule](../../modules/query/catalyst/include/lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp)现为可构造的最终类，要求 query-owned 原生 ConstantEvaluator，保留原 deduplicate、splitSubquery 和空输入 helper 的单一实现。[规则主体](../../modules/query/catalyst/src/optimizer/rewrite_correlated_scalar_subquery.cpp)沿源 transformUpWithNewOutput，在 Project/Filter/Aggregate 中提取相关 ScalarSubquery，替为右侧首值列的可空属性；无关 ScalarSubquery 不在本规则降低，held 子计划由 OptimizeSubqueries 所属阶段负责。
 
-每个已提取子查询按源顺序：以当前 child 还原域→求空输入结果→考虑重复结果复用→构造 Join/修复。needSingleJoin=Some(true) 才用 LeftSingle，否则 LeftOuter；subHint 仅放右侧。默认 legacyDuplicateBetweenInput=false，以完整原属性结构相等判断当前 child 是否已持有相同 scalar 结果，不能只按显示名或 ExprId 猜测。mayHaveCountBug=false 时跳过额外修复，但保留此前空输入求值顺序；testing 模式要求 Pullup 已设置标志。缺失标量值列或错误输入明确拒绝，不退回逐行子查询或 Gather。
+每个已提取子查询按源顺序：以当前 child 还原域→求空输入结果→考虑重复结果复用→构造 Join/修复。needSingleJoin=Some(true) 才用 LeftSingle，否则 LeftOuter；subHint 仅放右侧。以完整原属性结构相等判断当前 child 是否已持有相同 scalar 结果，不能只按显示名或 ExprId 猜测。mayHaveCountBug=false 时跳过额外修复，但保留此前空输入求值顺序；testing 模式要求 Pullup 已设置标志。缺失标量值列或错误输入明确拒绝，不退回逐行子查询或 Gather。
+
+历史`spark.sql.legacy.duplicateBetweenInput`读取、Options/受管字段及绕过复用的分支已退出；SQLConf通用字符串存储仍可保存该键，但无生产消费者。结果复用始终采用当前输入的完整Attribute结构相等，保留域还原→空输入求值→复用检查的顺序、LeftSingle检查、hint及公开输出身份。不按SQL文本、名称或仅ExprId建立新缓存，也不将COUNT/HAVING产生新Alias后的结果映射扩大为通用子查询合并。固定Spark提交的subquery.scala:900–940及后续COUNT/HAVING映射已复核，保留其当前分支，有意删除历史策略选择；没有新增执行/持久化或恢复机制。
+
+本轮独立断言依据是上述原属性复用条件、SubquerySuite.scala:532–548的多行错误及SPARK-15370空输入/HAVING语义。未找到直接覆盖legacyDuplicateBetweenInput的独立上游用例；不把SubquerySuite的物理SubqueryReuse用例当成此逻辑结果复用的证据，也未运行JVM。直接规则用例覆盖Project/Filter/Aggregate的相同结果复用、同名不同身份不合并、COUNT/HAVING在去关联开/关时的映射和输出作用域。正式PG关系流程覆盖重复结果、独立同名结果、空/NULL/重复外层行、COUNT/HAVING，以及重复引用时多行错误与会话恢复。
 
 空输入求值保留 Alias/Filter/Project/Aggregate/Leaf 及通用多孩子计划分支。AttributeReference 按完整 ExprId 绑定或换 typed NULL，保留嵌套类型附件；只在 trimAliases 后 foldable 时调用 DuckDB。Filter 原生 NULL/false 清空绑定、true 保留；非 foldable 条件为各值包 If(condition,value,typed NULL)，留待原生 Task。不能将未实现 UDF 拒绝或不可求值结果伪装为空输入 NULL；原生编译、配置、取消和内部错误传播，恢复执行错误由既有 evaluator 合同承担，不吞掉错误。
 

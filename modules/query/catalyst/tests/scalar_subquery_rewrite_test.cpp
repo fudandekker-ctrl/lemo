@@ -99,9 +99,44 @@ void single_and_duplicates(Fixture&f){
  check(f.rewrite(result)==result,"already lowered scalar rule returns identity");
  auto repeated=make<Project>(Names{make<Alias>(s,"one"),make<Alias>(s,"two")},input);
  auto pulled=f.pull(repeated);check(joins(f.rewrite(pulled)).size()==1,"same original scalar result reused rather than second join");
- auto legacy=f.options;legacy.legacy_duplicate_between_input=true;check(joins(make<RewriteCorrelatedScalarSubquery>(legacy)->apply(pulled)).size()==2,"legacy duplicate option preserves source duplicate behavior");
  auto uncorrelated=host(make<ScalarSubquery>(inner),input);check(f.rewrite(uncorrelated)==uncorrelated,"uncorrelated scalar retained for its own physical consumer");
  auto unknown=host(s,input);rejects<std::logic_error>([&]{f.rewrite(unknown);},"testing mode requires Pullup count-bug annotation");
+}
+void duplicate_identity_and_hosts(Fixture &f) {
+ auto x=attr("x"),a=attr("a");auto input=relation({x});
+ auto filtered=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
+ auto first=make<Alias>(a,"same_name"),second=make<Alias>(a,"same_name");
+ auto left=scalar(make<Project>(Names{first},filtered),x);
+ auto right=scalar(make<Project>(Names{second},filtered),x);
+ auto independent=make<Project>(Names{make<Alias>(left,"one"),make<Alias>(right,"two")},input);
+ auto separate=f.rewrite(f.pull(independent));no_scalar(separate);
+ auto separate_joins=joins(separate);
+ check(separate_joins.size()==2,"equal labels and SQL structure do not merge distinct result identities");
+ for(const auto &j:separate_joins)check(bool(planning_cast<const LeftSingle>(j->join_type())),"independent unknown-cardinality results retain their single-row check");
+ auto outputs=as<Project>(separate)->project_list();
+ check(as<Attribute>(as<Alias>(outputs[0])->child())->expr_id()!=as<Attribute>(as<Alias>(outputs[1])->child())->expr_id(),"independent outputs retain distinct result identities");
+ auto condition=eq(left,left,f.services);
+ auto filter=make<Filter>(condition,input);auto rewritten_filter=f.rewrite(f.pull(filter));no_scalar(rewritten_filter);
+ check(joins(rewritten_filter).size()==1&&rewritten_filter->same_output(*filter),"Filter reuses matching result and preserves its public output");
+ auto aggregate=make<Aggregate>(Expression::Children{left},Names{make<Alias>(left,"one"),make<Alias>(left,"two")},input);
+ auto rewritten_aggregate=f.rewrite(f.pull(aggregate));no_scalar(rewritten_aggregate);
+ check(joins(rewritten_aggregate).size()==1&&rewritten_aggregate->output()[0]->expr_id()==aggregate->output()[0]->expr_id()&&rewritten_aggregate->output()[1]->expr_id()==aggregate->output()[1]->expr_id(),"Aggregate repeated result keeps one join and both public aliases");
+}
+void repeated_count_and_having_outputs(Fixture &f) {
+ auto x=attr("x"),a=attr("a");auto input=relation({x});
+ auto filtered=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
+ auto count=make<Alias>(lemo::bind_native_count(*f.connection,a)->to_aggregate_expression(),"cnt");
+ auto aggregate=make<Aggregate>(Expression::Children{},Names{count},filtered);
+ auto having=make<Filter>(gt(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(0)),f.services),aggregate);
+ for(const auto &inner:std::vector<Plan>{aggregate,having})for(bool decorrelate:{true,false}) {
+  auto sub=scalar(inner,x);auto source=make<Project>(Names{make<Alias>(sub,"one"),make<Alias>(sub,"two")},input);
+  auto result=f.rewrite(f.pull(source,decorrelate));no_scalar(result);
+  auto fields=as<Project>(result)->project_list();
+  auto one=as<Attribute>(as<Alias>(fields[0])->child()),two=as<Attribute>(as<Alias>(fields[1])->child());
+  check(one->expr_id()==two->expr_id(),"repeated COUNT/HAVING references use the same corrected result mapping");
+  check(result->output()[0]->expr_id()==source->output()[0]->expr_id()&&result->output()[1]->expr_id()==source->output()[1]->expr_id(),"COUNT correction preserves both public alias identities");
+  check(result->input_set().contains(*one)&&!result->exists([](const Plan &p){return bool(planning_cast<const DomainJoin>(p));}),"corrected repeated outputs are in scope and every domain is lowered");
+ }
 }
 void count_project_filter(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto filter=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
@@ -195,6 +230,14 @@ void with_fixture(Scenario scenario) {
 
 TEST(ScalarSubqueryRewrite, CurrentHavingCountPath) {
     with_fixture([](Fixture &f) { current_having_count_path(f); });
+}
+
+TEST(ScalarSubqueryRewrite, DuplicateIdentityAndHosts) {
+    with_fixture([](auto &f) { duplicate_identity_and_hosts(f); });
+}
+
+TEST(ScalarSubqueryRewrite, RepeatedCountAndHavingOutputs) {
+    with_fixture([](auto &f) { repeated_count_and_having_outputs(f); });
 }
 
 TEST(ScalarSubqueryRewrite, SingleAndDuplicates) {

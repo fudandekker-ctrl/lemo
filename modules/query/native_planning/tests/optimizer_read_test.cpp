@@ -2061,7 +2061,8 @@ void factory_contract(Fixture &f) {
     // keep this gate separate from the actual empty-Lease producer call above.
     rejects<std::invalid_argument>([] { NativePlanningConnection::create(nullptr); });
     // Retired keys may remain opaque SQLConf strings; the native adapter must not read them.
-    for (const auto *key : {"spark.sql.legacy.scalarSubqueryCountBugBehavior",
+    for (const auto *key : {"spark.sql.legacy.duplicateBetweenInput",
+            "spark.sql.legacy.scalarSubqueryCountBugBehavior",
             "spark.sql.optimizer.decorrelateSubqueryLegacyIncorrectCountHandling.enabled",
             "spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled"}) {
         f.conf->set_conf_string(key, "not-a-boolean");

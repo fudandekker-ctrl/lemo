@@ -662,6 +662,34 @@ def check_basic_relations(query, client):
             "AND amount IS NOT DISTINCT FROM (SELECT amount FROM orders WHERE user_id=0)",
             [["0"]],
         ),
+        (
+            "repeated_correlated_scalar",
+            "SELECT o.k,(SELECT i.v FROM (VALUES (1,10),(2,NULL::INTEGER)) i(k,v) WHERE i.k=o.k) AS one,"
+            "(SELECT i.v FROM (VALUES (1,10),(2,NULL::INTEGER)) i(k,v) WHERE i.k=o.k) AS two "
+            "FROM (VALUES (1),(2),(3),(1),(NULL::INTEGER)) o(k) ORDER BY o.k NULLS FIRST",
+            [[None, None, None], ["1", "10", "10"], ["1", "10", "10"], ["2", None, None], ["3", None, None]],
+        ),
+        (
+            "independent_correlated_scalar_same_label",
+            "SELECT o.k,(SELECT i.v AS same_name FROM (VALUES (1,10)) i(k,v) WHERE i.k=o.k),"
+            "(SELECT i.v AS same_name FROM (VALUES (1,20)) i(k,v) WHERE i.k=o.k) "
+            "FROM (VALUES (1),(2)) o(k) ORDER BY o.k",
+            [["1", "10", "20"], ["2", None, None]],
+        ),
+        (
+            "repeated_correlated_count",
+            "SELECT o.k,(SELECT count(*) FROM (VALUES (1),(1)) i(k) WHERE i.k=o.k),"
+            "(SELECT count(*) FROM (VALUES (1),(1)) i(k) WHERE i.k=o.k) "
+            "FROM (VALUES (1),(2),(NULL::INTEGER),(2)) o(k) ORDER BY o.k NULLS FIRST",
+            [[None, "0", "0"], ["1", "2", "2"], ["2", "0", "0"], ["2", "0", "0"]],
+        ),
+        (
+            "repeated_correlated_count_having",
+            "SELECT o.k,(SELECT count(*) FROM (VALUES (1),(1)) i(k) WHERE i.k=o.k HAVING count(*)=0),"
+            "(SELECT count(*) FROM (VALUES (1),(1)) i(k) WHERE i.k=o.k HAVING count(*)=0) "
+            "FROM (VALUES (1),(2),(NULL::INTEGER),(2)) o(k) ORDER BY o.k NULLS FIRST",
+            [[None, "0", "0"], ["1", None, None], ["2", "0", "0"], ["2", "0", "0"]],
+        ),
         ("correlated_scalar", "SELECT (SELECT i.amount FROM orders i WHERE i.user_id=o.user_id) AS x FROM orders o WHERE o.user_id<3 ORDER BY o.user_id", [[None], ["1"], ["2"]]),
         (
             "correlated_scalar_count_rows",
@@ -1031,6 +1059,16 @@ def check_basic_relations(query, client):
             [["2", "-1"]],
         ),
     ]
+    # Existing native scalar execution errors use XX000; duplicate use must retain the row check.
+    repeated_many = (
+        "SELECT (SELECT i.v FROM (VALUES (1,10),(1,20)) i(k,v) WHERE i.k=o.k),"
+        "(SELECT i.v FROM (VALUES (1,10),(1,20)) i(k,v) WHERE i.k=o.k) "
+        "FROM (VALUES (1)) o(k)"
+    )
+    rows, errors, _, _ = client.query(repeated_many)
+    assert not rows and errors and errors[0]['C'] == 'XX000' and 'more than one row' in errors[0]['M'].lower(), (
+        'repeated_correlated_scalar_multiple_rows', rows, errors)
+    assert query("SELECT 42") == [["42"]], 'session recovers after repeated scalar row error'
     for name, sql, expected in cases:
         if name.startswith("recursive_cte_") and expected is None:
             # These shapes can require loop execution. The terminating anchor
