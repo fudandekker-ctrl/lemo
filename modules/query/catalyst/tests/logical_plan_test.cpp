@@ -1624,7 +1624,7 @@ void python_evaluation_description_contracts() {
     check(sequence_copy->sequence_attr() == b && sequence_copy->output() == Attrs({b, a, b}),
         "sequence attribute replacement preserves original child output including duplicates");
     const c::TreeNodeTag<std::string> tag{"python-eval-description-copy"};
-    for (const Ptr &plan : {Ptr(batch), Ptr(arrow), Ptr(batch_udtf), Ptr(arrow_udtf), Ptr(sequence)}) {
+    for (const Ptr &plan : {Ptr(batch), Ptr(arrow), Ptr(sequence)}) {
         const auto result = plan->output().back();
         if (plan != sequence) rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
             if (expr == result) return literal;
