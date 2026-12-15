@@ -1446,14 +1446,17 @@ void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
     if (is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children()[0]->output_ordering(), required_input_ordering()),
         "native SortAggregate input ordering changed after qualification");
 }
-void NativeAggregatePhaseBinding::revalidate(d::Connection &connection, const e::aggregate::HashAggregateExec &node) const {
-    require(!is_sort_aggregate(), "native Hash aggregate has a Sort phase certificate"); revalidate_actual(connection, node);
+void NativeAggregatePhaseBinding::revalidate(d::Connection &connection, const e::aggregate::HashAggregateExec &node,
+        const e::SparkPlan::Attributes &current_input, const Schema &schema) const {
+    require(!is_sort_aggregate(), "native Hash aggregate has a Sort phase certificate"); revalidate_actual(connection, node, current_input, schema);
 }
-void NativeAggregatePhaseBinding::revalidate(d::Connection &connection, const e::aggregate::SortAggregateExec &node) const {
-    require(is_sort_aggregate(), "native Sort aggregate has a Hash phase certificate"); revalidate_actual(connection, node);
+void NativeAggregatePhaseBinding::revalidate(d::Connection &connection, const e::aggregate::SortAggregateExec &node,
+        const e::SparkPlan::Attributes &current_input, const Schema &schema) const {
+    require(is_sort_aggregate(), "native Sort aggregate has a Hash phase certificate"); revalidate_actual(connection, node, current_input, schema);
 }
-void NativeAggregatePhaseBinding::revalidate_actual(d::Connection &connection, const e::SparkPlan &node) const {
-    validate_actual(node, input(), std::get<6>(fields_.get<0>()).get());
+void NativeAggregatePhaseBinding::revalidate_actual(d::Connection &connection, const e::SparkPlan &node,
+        const e::SparkPlan::Attributes &current_input, const Schema &schema) const {
+    validate_actual(node, current_input, schema);
     revalidate_prepared(connection, node, actual_plan(), states(), function_input_buffers());
 }
 void NativeAggregatePhaseBinding::revalidate_prepared(d::Connection &connection, const e::SparkPlan &node,

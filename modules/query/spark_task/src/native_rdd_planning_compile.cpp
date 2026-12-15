@@ -472,16 +472,14 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             require(actual!=allowed.end(),"native aggregate has no actual RDD owner");
             const auto owner=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(actual->owner);
             require(owner && owner->phase_binding(),"native aggregate has no frozen phase binding");
-            owner->phase_binding()->validate(*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
-            owner->phase_binding()->revalidate(connection,*aggregate);
+            owner->phase_binding()->revalidate(connection,*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
         }
         if(const auto aggregate=e::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node)) {
             const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
             require(actual!=allowed.end(),"native Sort aggregate has no actual RDD owner");
             const auto owner=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(actual->owner);
             require(owner && owner->phase_binding(),"native Sort aggregate has no frozen phase binding");
-            owner->phase_binding()->validate(*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
-            owner->phase_binding()->revalidate(connection,*aggregate);
+            owner->phase_binding()->revalidate(connection,*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
         }
         if(const auto limit=e::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) {
             const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
@@ -598,13 +596,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         if (!owner || !owner->phase_binding()->prepared_distinct_input()) return NativeAggregateDistinctInput::NoDistinct;
         const auto schema=native_rdd_task_output_schema(*owner->parent());
         if (const auto *hash = dynamic_cast<const e::aggregate::HashAggregateExec *>(&node)) {
-            owner->phase_binding()->validate(*hash, owner->parent()->region()->output(), schema);
-            owner->phase_binding()->revalidate(connection, *hash);
+            owner->phase_binding()->revalidate(connection, *hash, owner->parent()->region()->output(), schema);
         } else {
             const auto *sort = dynamic_cast<const e::aggregate::SortAggregateExec *>(&node);
             require(sort, "prepared DISTINCT input requires its actual aggregate");
-            owner->phase_binding()->validate(*sort, owner->parent()->region()->output(), schema);
-            owner->phase_binding()->revalidate(connection, *sort);
+            owner->phase_binding()->revalidate(connection, *sort, owner->parent()->region()->output(), schema);
         }
         return NativeAggregateDistinctInput::PreparedByPlanner;
     };
@@ -810,7 +806,8 @@ NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregate
     const auto input_schema=native_rdd_task_output_schema(*rdd.parent());
     phase->validate(*actual,rdd.parent()->region()->output(),input_schema);
     auto session=rdd.planning_services()->open_compile_session();require(bool(session),"native aggregate core compile session unavailable");
-    auto &connection=session->connection();phase->revalidate(connection,*actual);
+    auto &connection=session->connection();
+    phase->revalidate(connection,*actual,rdd.parent()->region()->output(),input_schema);
     auto binder=d::Binder::CreateBinder(*connection.context);
     NativeTaskSource source;source.port=1;source.identity="__native_sort_aggregate_input";source.schema=input_schema;
     auto input=compile_native_boundary_input(connection,rdd.parent()->region()->output(),source,*binder,
@@ -865,9 +862,11 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
     const auto &phase=rdd.phase_binding();
     require(actual && phase && phase->is_sort_aggregate() && !phase->output_ordering().empty(),
         "native aggregate output Sort requires its actual nonempty declared order");
-    phase->validate(*actual,rdd.parent()->region()->output(),native_rdd_task_output_schema(*rdd.parent()));
+    const auto input_schema=native_rdd_task_output_schema(*rdd.parent());
+    phase->validate(*actual,rdd.parent()->region()->output(),input_schema);
     auto session=rdd.planning_services()->open_compile_session();require(bool(session),"native aggregate output Sort compile session unavailable");
-    auto &connection=session->connection();phase->revalidate(connection,*actual);
+    auto &connection=session->connection();
+    phase->revalidate(connection,*actual,rdd.parent()->region()->output(),input_schema);
     auto binder=d::Binder::CreateBinder(*connection.context);
     auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
     NativeTaskSource source;source.port=1;source.identity="__native_sort_aggregate_core";source.schema=layout->storage_schema();
