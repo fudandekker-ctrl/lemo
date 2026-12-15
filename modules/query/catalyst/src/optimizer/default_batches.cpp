@@ -133,7 +133,7 @@ Optimizer::Batch Optimizer::rewrite_with_expression_batch() const {
     return {"Rewrite With expression", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteWithExpression>::make(access, service_context()->with_expression()); }()}};
 }
 Optimizer::Batch Optimizer::eliminate_distinct_batch() const {
-    return {"Eliminate Distinct", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateDistinct>::make(access, services().distinct_keys); }()}};
+    return {"Eliminate Distinct", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateDistinct>::make(access, service_context()->distinct_keys()); }()}};
 }
 Optimizer::Batch Optimizer::inline_cte_batch() const {
     return {"Inline CTE", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<InlineCTE>::make(access); }()}};
@@ -151,13 +151,13 @@ Optimizer::Batch Optimizer::clean_up_temporary_cte_info_batch() const {
     return {"Clean Up Temporary CTE Info", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<CleanUpTempCTEInfo>::make(access); }()}};
 }
 Optimizer::Batch Optimizer::update_cte_relation_stats_batch() const {
-    return {"Update CTE Relation Stats", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateCTERelationStats>::make(access, services().statistics); }()}};
+    return {"Update CTE Relation Stats", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateCTERelationStats>::make(access, service_context()->statistics()); }()}};
 }
 Optimizer::Batch Optimizer::join_reorder_batch() const {
-    return {"Join Reorder", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<CostBasedJoinReorder>::make(access, services().join_reorder); }()}};
+    return {"Join Reorder", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<CostBasedJoinReorder>::make(access, service_context()->join_reorder()); }()}};
 }
 Optimizer::Batch Optimizer::distinct_aggregate_rewrite_batch() const {
-    return {"Distinct Aggregate Rewrite", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteDistinctAggregates>::make(access, services().distinct_aggregates); }()}};
+    return {"Distinct Aggregate Rewrite", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteDistinctAggregates>::make(access, service_context()->distinct_aggregates()); }()}};
 }
 Optimizer::Batch Optimizer::check_cartesian_products_batch() const {
     return {"Check Cartesian Products", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<CheckCartesianProducts>::make(access, service_context()->cross_join_enabled()); }()}};
@@ -260,7 +260,7 @@ Optimizer::Batch Optimizer::subquery_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeOneRowRelationSubquery>::make(access, one_row); }()}};
 }
 Optimizer::Batch Optimizer::replace_operators_batch() const {
-    const auto backend = services().set_operations;
+    const auto backend = service_context()->set_operations();
     if (!backend) throw UnsupportedOptimizerPath("Replace Operators requires native set-operation backend");
     return {"Replace Operators", optimizer_fixed_point(), {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteExceptAll>::make(access, backend); }(),
@@ -290,11 +290,12 @@ Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
 Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
     if (excluded_rules_for_assembly().count("org.apache.spark.sql.catalyst.optimizer.DecimalAggregates"))
         return {"Decimal Optimizations", optimizer_fixed_point(), {}};
-    if (!has_read_profile() && !services().decimal_aggregates)
+    const auto backend = service_context()->decimal_aggregates();
+    if (!has_read_profile() && !backend)
         throw UnsupportedOptimizerPath("DecimalAggregates requires a qualified native aggregate backend");
     auto access = CurrentAccess::get();
     return {"Decimal Optimizations", optimizer_fixed_point(),
-        {NodeFactory<DecimalAggregates>::make(access, services().decimal_aggregates)}};
+        {NodeFactory<DecimalAggregates>::make(access, backend)}};
 }
 Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
     auto access = CurrentAccess::get();

@@ -55,6 +55,8 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_decimal_aggregates.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
@@ -461,6 +463,10 @@ public:
     BatchProbe(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
     void add_extension(PlanningBorrow<const Rule<LogicalPlan>> rule)const{auto access=CurrentAccess::get();fields_.get<0>().push_back(access.member(rule));}
+    using Optimizer::eliminate_distinct_batch;
+    using Optimizer::update_cte_relation_stats_batch;
+    using Optimizer::join_reorder_batch;
+    using Optimizer::distinct_aggregate_rewrite_batch;
     using Optimizer::push_extra_predicate_through_join_batch;
     using Optimizer::rewrite_subquery_batch;
     using Optimizer::finish_analysis_batch;
@@ -3392,6 +3398,179 @@ void final_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void independent_batch_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (int mode = 0; mode < 6; ++mode) {
+        std::weak_ptr<duckdb::Connection> retained_connection, unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get(); unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            const Captures captures{qualify_native(connection)};
+            const auto evaluator = [&](lemo::NativePlanningConnection lease) {
+                return ConstantEvaluator::make(access, Captures{qualify_native(lease)},
+                    [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+            };
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = evaluator(unrelated);
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            args.distinct_keys.propagate_distinct_keys_enabled = false;
+            args.distinct_keys.default_literal = DefaultLiteralFactory::make(access, captures,
+                [](PlanningOwnerAccess &owner, const Captures &, const Expression::Ptr &key) -> PlanningBorrow<const Literal> {
+                    return NodeFactory<Literal>::make(owner, duckdb::Value(key->data_type()));
+                });
+            args.statistics.cbo_enabled = true;
+            args.statistics.default_size_in_bytes = 12345;
+            args.statistics.constant_evaluator = evaluator(connection);
+            args.join_reorder.star_schema.statistics = args.statistics;
+            args.join_reorder.join_reorder_enabled = true;
+            args.join_reorder.dp_threshold = 2;
+            args.join_reorder.cardinality_weight = 0.25;
+            args.distinct_aggregates.equality = decltype(args.distinct_aggregates.equality)::make(access, captures,
+                [](PlanningOwnerAccess &owner, const Captures &stored, const Expression::Ptr &left, const Expression::Ptr &right) {
+                    return owner.cast<const EqualTo>(lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_equality(
+                        NodeFactory<EqualTo>::make(owner, left, right)));
+                });
+            args.distinct_aggregates.max = decltype(args.distinct_aggregates.max)::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &child) -> PlanningBorrow<const AggregateFunction> {
+                    return lemo::bind_native_max(*std::get<0>(stored).get().get(), child);
+                });
+            args.distinct_aggregates.first = decltype(args.distinct_aggregates.first)::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &child, bool ignore_nulls) -> PlanningBorrow<const AggregateFunction> {
+                    return lemo::bind_native_first(*std::get<0>(stored).get().get(), child, ignore_nulls);
+                });
+            args.set_operations = make<lemo::NativeSetOperationBackend>(connection);
+            args.decimal_aggregates = make<lemo::NativeDecimalAggregateBackend>(connection);
+            OptimizerSettings settings; settings.services = make<OptimizerServices>(args);
+            args.statistics.default_size_in_bytes = 99; args.join_reorder.dp_threshold = 99;
+            args.distinct_keys.propagate_distinct_keys_enabled = true;
+            check(!settings.services->distinct_keys().propagate_distinct_keys_enabled &&
+                settings.services->statistics().cbo_enabled && settings.services->statistics().default_size_in_bytes == 12345 &&
+                settings.services->join_reorder().dp_threshold == 2 && settings.services->join_reorder().cardinality_weight == 0.25 &&
+                settings.services->join_reorder().star_schema.statistics.default_size_in_bytes == 12345,
+                "independent batches keep existing query statistics, key policy and CBO snapshots");
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] {
+                OptimizerAssemblyTrace trace;
+                switch (mode) {
+                case 0: return probe->eliminate_distinct_batch();
+                case 1: return probe->update_cte_relation_stats_batch();
+                case 2: return probe->join_reorder_batch();
+                case 3: return probe->distinct_aggregate_rewrite_batch();
+                case 4: return probe->replace_operators_batch();
+                default: return probe->decimal_optimizations_batch();
+                }
+            };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto batch = build();
+            check(operator_service_record.completed && operator_service_record.services.calls == 0 &&
+                operator_service_record.values_expression.calls == 0 && batch.rules.size() == (mode == 4 ? 7 : 1),
+                "six actual batches assemble their complete rule lists without full-service expansion");
+            if (mode == 4 || mode == 5) {
+                OptimizerSettings missing; missing.services = make<OptimizerServices>(OptimizerServices::Arguments{});
+                bool rejected = false;
+                try {
+                    auto absent = make<BatchProbe>(missing);
+                    if (mode == 4) absent->replace_operators_batch(); else absent->decimal_optimizations_batch();
+                } catch (const UnsupportedOptimizerPath &error) {
+                    rejected = std::string(error.what()).find(mode == 4 ? "set-operation backend" : "qualified native aggregate backend") != std::string::npos;
+                }
+                check(rejected, "missing backend keeps existing explicit batch rejection");
+                if (mode == 5) {
+                    Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.DecimalAggregates");
+                    auto excluded = make<BatchProbe>()->decimal_optimizations_batch();
+                    Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+                    check(excluded.rules.empty(), "excluded decimal batch does not read or require a service context");
+                }
+            }
+            return batch.rules[mode == 4 ? 6 : 0];
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "independent batch rule retains its own callbacks/backend without unrelated evaluator/window connection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root); auto connection = retained_connection.lock();
+            auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER, true);
+            auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER, true);
+            auto leaf = make<LocalRelation>(LogicalPlan::Attributes{a, b});
+            if (mode == 0) {
+                auto maximum = lemo::bind_native_max(*connection, a)->to_aggregate_expression(true);
+                auto count = lemo::bind_native_count(*connection, a)->to_aggregate_expression(true);
+                auto input = make<Aggregate>(Expression::Children{}, Aggregate::AggregateList{
+                    make<Alias>(maximum, "max"), make<Alias>(count, "count")}, leaf);
+                auto result = cast<const Aggregate>(rule->apply(input));
+                auto first = cast<const AggregateExpression>(cast<const Alias>(result->aggregate_expressions()[0])->child());
+                auto second = cast<const AggregateExpression>(cast<const Alias>(result->aggregate_expressions()[1])->child());
+                check(!first->is_distinct() && second->is_distinct() && first->aggregate_function() == maximum->aggregate_function() &&
+                    first->result_id() == maximum->result_id() && result->same_output(*input),
+                    "EliminateDistinct removes only duplicate-agnostic MAX while disabled keys keep COUNT DISTINCT");
+            } else if (mode == 1) {
+                auto source = make<Range>(0, 7, 1, std::optional<int32_t>{2});
+                auto definition = make<CTERelationDef>(source, 51);
+                auto reference = make<CTERelationRef>(51, true, source->output(), false);
+                auto input = make<WithCTE>(reference, WithCTE::Definitions{definition});
+                auto result = cast<const WithCTE>(rule->apply(input));
+                auto updated = result ? cast<const CTERelationRef>(result->plan()) : PlanningBorrow<const CTERelationRef>{};
+                check(updated && updated->stats_opt() && updated->stats_opt()->row_count == std::optional<BigInt>{BigInt(7)} &&
+                    !reference->stats_opt() && result->same_output(*input),
+                    "CTE batch transfers exact seven-row Range statistics without mutating input reference");
+            } else if (mode == 2) {
+                lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+                auto c = make<AttributeReference>("c", duckdb::LogicalType::INTEGER, true);
+                auto right = make<LocalRelation>(LogicalPlan::Attributes{c});
+                auto middle = make<LocalRelation>(LogicalPlan::Attributes{b});
+                auto first = make<Join>(make<LocalRelation>(LogicalPlan::Attributes{a}), middle, make<Inner>(),
+                    std::optional<Expression::Ptr>{compiler.bind_equality(make<EqualTo>(a, b))}, JoinHint{});
+                auto input = make<Join>(first, right, make<Inner>(), std::optional<Expression::Ptr>{compiler.bind_equality(make<EqualTo>(a, c))}, JoinHint{});
+                check(rule->apply(input)->fast_equals(*input), "captured CBO threshold two keeps a three-item join shape and predicates");
+            } else if (mode == 3) {
+                auto distinct_a = lemo::bind_native_count(*connection, a)->to_aggregate_expression(true,
+                    Expression::Ptr(make<IsNotNull>(a)));
+                auto distinct_b = lemo::bind_native_count(*connection, b)->to_aggregate_expression(true);
+                auto sum = lemo::bind_native_sum(*connection, a)->to_aggregate_expression();
+                auto input = make<Aggregate>(Expression::Children{}, Aggregate::AggregateList{
+                    make<Alias>(distinct_a, "a"), make<Alias>(distinct_b, "b"), make<Alias>(sum, "sum")}, leaf);
+                auto result = cast<const Aggregate>(rule->apply(input));
+                auto lower = result ? cast<const Aggregate>(result->child()) : PlanningBorrow<const Aggregate>{};
+                check(lower && cast<const Expand>(lower->child()) && result->same_output(*input),
+                    "retained DISTINCT max/first/equality services build two-level aggregation with Expand after GC");
+            } else if (mode == 4) {
+                auto input = make<Deduplicate>(LogicalPlan::Attributes{a}, leaf);
+                auto result = cast<const Aggregate>(rule->apply(input));
+                auto value = result ? cast<const Alias>(result->aggregate_expressions()[1]) : PlanningBorrow<const Alias>{};
+                auto call = value ? cast<const AggregateExpression>(value->child()) : PlanningBorrow<const AggregateExpression>{};
+                check(result && result->child() == leaf && result->grouping_expressions()[0] == a && call &&
+                    call->aggregate_function()->children()[0] == b && result->output()[0]->expr_id() == a->expr_id() &&
+                    result->output()[1]->name() == b->name() && result->output()[1]->data_type() == b->data_type() &&
+                    result->output()[1]->expr_id() != b->expr_id(),
+                    "actual seventh replacement rule keeps key identity and creates native First alias for nonkey output");
+                auto parent = cast<const Project>(rule->apply(make<Project>(Project::ProjectList{a, b}, input)));
+                auto child = parent ? cast<const Aggregate>(parent->child()) : PlanningBorrow<const Aggregate>{};
+                check(child && parent->output()[0]->expr_id() == a->expr_id() &&
+                    parent->output()[1]->expr_id() == child->output()[1]->expr_id(),
+                    "Deduplicate lowering maps parent references to the fresh nonkey alias identity");
+            } else {
+                auto amount = make<AttributeReference>("amount", duckdb::LogicalType::DECIMAL(4, 1), true);
+                auto source = make<LocalRelation>(LogicalPlan::Attributes{amount});
+                auto sum = lemo::bind_native_sum(*connection, amount)->to_aggregate_expression();
+                auto input = make<Aggregate>(Expression::Children{}, Aggregate::AggregateList{make<Alias>(sum, "sum")}, source);
+                auto result = cast<const Aggregate>(rule->apply(input));
+                auto value = result ? cast<const Alias>(result->aggregate_expressions()[0]) : PlanningBorrow<const Alias>{};
+                auto decimal = value ? cast<const MakeDecimal>(value->child()) : PlanningBorrow<const MakeDecimal>{};
+                check(decimal && decimal->precision() == 38 && decimal->scale() == 1 && !decimal->null_on_overflow() &&
+                    result->same_output(*input), "retained decimal backend preserves native checked Decimal(38,1) SUM finalization");
+            }
+        });
+        root.reset(); heap.collect();
+        check(retained_connection.expired(), "last independent-batch rule root releases its native capabilities");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -3417,7 +3596,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 33) {
+        if (scenario == 34) {
+            independent_batch_dependencies(heap);
+        } else if (scenario == 33) {
             final_operator_dependencies(heap);
         } else if (scenario == 32) {
             subquery_operator_dependencies(heap);
@@ -3680,4 +3861,8 @@ TEST(CatalystOptimizerFramework, OperatorSubqueryDependenciesSurviveGC) {
 
 TEST(CatalystOptimizerFramework, FinalOperatorDependenciesSurviveGC) {
     EXPECT_EQ(run_contract(33), 0);
+}
+
+TEST(CatalystOptimizerFramework, IndependentBatchDependenciesSurviveGC) {
+    EXPECT_EQ(run_contract(34), 0);
 }

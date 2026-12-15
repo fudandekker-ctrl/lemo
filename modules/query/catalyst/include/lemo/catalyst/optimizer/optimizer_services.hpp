@@ -305,6 +305,26 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S54>::read(access, fields_.get<54>());
     }
+    StatisticsOptions statistics() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S25>::read(access, fields_.get<25>());
+    }
+    CostBasedJoinReorderOptions join_reorder() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S26>::read(access, fields_.get<26>());
+    }
+    RewriteDistinctAggregateBindings distinct_aggregates() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S27>::read(access, fields_.get<27>());
+    }
+    PlanningBorrow<const SetOperationBackend> set_operations() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S47>::read(access, fields_.get<47>());
+    }
+    PlanningBorrow<const DecimalAggregateBackend> decimal_aggregates() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S56>::read(access, fields_.get<56>());
+    }
     ScalarSubqueryRewriteOptions scalar_subqueries() const {
         auto access = CurrentAccess::get();
         return FieldRead<S15>::read(access, fields_.get<15>());
