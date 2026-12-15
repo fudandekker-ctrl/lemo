@@ -440,18 +440,19 @@ e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::ada
 }
 e::adaptive::AQEOptimizerInputs NativeReadSession::adaptive_optimizer_inputs() const {
     auto access = c::CurrentAccess::get();
-    auto local = make_native_optimizer_local_services(access, fields_.get<0>().get());
+    // Reuse the Session's original graph; access still checks its native lease.
+    (void)connection();
+    (void)fields_.get<3>().get().get();
+    const auto native = access.local(fields_.get<12>());
     e::adaptive::AQEOptimizerInputs result;
-    result.local_relations = std::move(local.local_relations);
-    result.cast = std::move(local.cast);
-    result.limits = std::move(local.limits);
-    result.grouping_type_check = std::move(local.grouping_type_check);
-    // Projection options and log sink retain their existing default values.
-    // Replanning and its statistics use the same typed sentinel as the Planner.
-    result.default_literals = c::DefaultLiteralFactory::make(access, std::tuple<>{},
-        +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) -> e::PlanningBorrow<const c::Literal> {
-            return native_null_safe_join_default_literal(key);
-        });
+    result.local_relations = native->local_relations();
+    result.cast = native->cast_factory();
+    result.alias_projection = native->alias_projection();
+    result.limits = native->eliminate_limits();
+    result.grouping_type_check = c::FieldRead<Grouping>::read(access, fields_.get<13>());
+    result.log_sink = c::FieldRead<Log>::read(access, fields_.get<14>());
+    // This same typed sentinel already serves the original Optimizer's stats.
+    result.default_literals = native->distinct_keys().default_literal;
     return result;
 }
 NativeReadSession::Ptr NativeReadSession::create(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
@@ -632,13 +633,18 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
                     definition ? c::OptimizerReadPhase::Before : phase);
             });
     }
+    // Share existing collaborators, not a second Settings snapshot or result cache.
+    const auto optimizer_services = access.member(optimizer_settings.services);
+    auto grouping = c::FieldCodec<c::ExprUtils::GroupingTypeCheck>::store(access, optimizer_settings.grouping_type_check);
+    auto log = c::FieldCodec<decltype(c::OptimizerSettings::log_sink)>::store(access, optimizer_settings.log_sink);
     auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
         std::move(optimizer_settings), connection);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
     auto stored_options = options.store(access);
     return {c::qualify_native(std::move(connection)), access.member(catalog), access.member(hints), c::qualify_native(std::move(conf)),
         access.member(experimental), access.member(diagnostics), policy, std::move(stored_options), access.member(analyzer),
-        access.member(optimizer), access.member(planner), access.member(backend)};
+        access.member(optimizer), access.member(planner), access.member(backend), optimizer_services,
+        std::move(grouping), std::move(log)};
 }
 NativeReadSession::Ptr NativeReadSession::active_session() {
     if (!util::ThreadContext::is_bound() || !active_binding()) return {};
@@ -675,7 +681,7 @@ e::PlanningBorrow<const e::SparkPlanner> NativeReadSession::planner() const {
 }
 std::shared_ptr<const sql::internal::SQLConf> NativeReadSession::sql_conf() const { return fields_.get<3>().get().get(); }
 e::PlanningBorrow<const e::datasources::v2::DistributionAndOrderingResolution> NativeReadSession::write_distribution_resolution() const {
-    return options().write_resolution;
+    return e::CurrentAccess::get().local(std::get<15>(fields_.get<7>()));
 }
 e::PlanningBorrow<const e::MetadataOnlyQueryHost> NativeReadSession::metadata_only_query_host() const {
     auto access = c::CurrentAccess::get();
@@ -734,7 +740,13 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
 }
 c::StatisticsOptions NativeReadSession::cache_statistics_options() const {
     auto access = e::CurrentAccess::get();
-    return make_native_read_statistics_options(access, fields_.get<0>().get(), fields_.get<3>().get());
+    (void)connection();
+    const auto conf = fields_.get<3>().get().get();
+    const auto native = access.local(fields_.get<12>());
+    auto statistics = native->statistics();
+    // Preserve the old call-boundary snapshot, rather than freezing CBO at Session creation.
+    statistics.cbo_enabled = conf->cbo_enabled();
+    return statistics;
 }
 e::PlanningBorrow<const e::columnar::CacheRuntime> NativeReadSession::cache_runtime() const {
     return e::CurrentAccess::get().local(std::get<11>(fields_.get<7>()));

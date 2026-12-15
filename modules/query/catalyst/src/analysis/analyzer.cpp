@@ -80,47 +80,47 @@ Analyzer::BaseGCArgs Analyzer::prepare_base(PlanningOwnerAccess &access,
 }
 
 Analyzer::Batch Analyzer::substitution_batch() const {
-    CTESubstitutionSettings cte{configuration().single_pass_resolver.name_scope.name_comparator};
+    CTESubstitutionSettings cte{single_pass_resolver_settings().name_scope.name_comparator};
     return {"Substitution", analyzer_fixed_point(), {
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, configuration().update_fields_binder); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, update_fields_binder_settings()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<CTESubstitution>::make(access, std::move(cte)); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowsSubstitution>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateUnions>::make(access); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<SubstituteUnresolvedOrdinals>::make(access, configuration().unresolved_ordinals); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<SubstituteUnresolvedOrdinals>::make(access, unresolved_ordinals_settings()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateLazyExpression>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::disable_hints_batch() const {
-    if (!configuration().hint_error_handler) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
-    return {"Disable Hints", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::DisableHints>::make(access, configuration().hint_error_handler, configuration().hints.disable_hints); }()}};
+    if (!hint_error_handler_settings()) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
+    return {"Disable Hints", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::DisableHints>::make(access, hint_error_handler_settings(), hints_settings().disable_hints); }()}};
 }
 Analyzer::Batch Analyzer::hints_batch() const {
-    if (!configuration().hint_error_handler) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
-    auto hints = configuration().hints;
-    hints.resolver = configuration().single_pass_resolver.name_scope.name_comparator;
+    if (!hint_error_handler_settings()) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
+    auto hints = hints_settings();
+    hints.resolver = single_pass_resolver_settings().name_scope.name_comparator;
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> rules{
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::ResolveJoinStrategyHints>::make(access, configuration().hint_error_handler, hints); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::ResolveJoinStrategyHints>::make(access, hint_error_handler_settings(), hints); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::ResolveCoalesceHints>::make(access, std::move(hints)); }()};
     const auto extensions = hint_resolution_rules();
     rules.insert(rules.end(), extensions.begin(), extensions.end());
     return {"Hints", analyzer_fixed_point(), std::move(rules)};
 }
 Analyzer::Batch Analyzer::remove_unresolved_hints_batch() const {
-    if (!configuration().hint_error_handler) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
-    return {"Remove Unresolved Hints", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::RemoveAllHints>::make(access, configuration().hint_error_handler); }()}};
+    if (!hint_error_handler_settings()) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
+    return {"Remove Unresolved Hints", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveHints::RemoveAllHints>::make(access, hint_error_handler_settings()); }()}};
 }
 
 Analyzer::Batch Analyzer::simple_sanity_check_batch() const {
     auto manager = catalog_manager();
-    const auto &settings = configuration().single_pass_resolver;
-    if (configuration().resolution_services) {
-        const auto &native = resolution_services();
-        return {"Simple Sanity Check", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<LookupFunctions>::make(access, manager, native.relations, native.functions,
-            configuration().resolver_guard.case_sensitive_analysis, settings.lookup_catalog); }()}};
+    const auto &settings = single_pass_resolver_settings();
+    if (resolution_service_context()) {
+        const auto native = resolution_services();
+        return {"Simple Sanity Check", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<LookupFunctions>::make(access, manager, native->relations(), native->functions(),
+            resolver_guard_settings().case_sensitive_analysis, settings.lookup_catalog); }()}};
     }
     auto relations = [&] { auto access = CurrentAccess::get(); return NodeFactory<RelationResolution>::make(access, manager, settings.name_scope.name_comparator, settings.lookup_catalog); }();
-    auto functions = [&] { auto access = CurrentAccess::get(); return NodeFactory<FunctionResolution>::make(access, manager, relations, configuration().internal_function_registry, settings.lookup_catalog); }();
+    auto functions = [&] { auto access = CurrentAccess::get(); return NodeFactory<FunctionResolution>::make(access, manager, relations, internal_function_registry_settings(), settings.lookup_catalog); }();
     return {"Simple Sanity Check", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<LookupFunctions>::make(access, manager, std::move(relations), std::move(functions),
-        configuration().resolver_guard.case_sensitive_analysis, settings.lookup_catalog); }()}};
+        resolver_guard_settings().case_sensitive_analysis, settings.lookup_catalog); }()}};
 }
 Analyzer::Batch Analyzer::nondeterministic_batch() const {
     return {"Nondeterministic", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<PullOutNondeterministic>::make(access); }()}};
@@ -146,35 +146,36 @@ std::vector<Analyzer::Batch> Analyzer::batches() const {
     result.push_back(cleanup_batch());
     result.push_back(handle_special_command_batch());
     result.push_back(remove_watermark_for_batch_query_batch());
-    if (configuration().resolution_services)
+    if (resolution_service_context())
         result.erase(std::remove_if(result.begin(), result.end(), [](const Batch &batch) { return batch.rules.empty(); }), result.end());
     return result;
 }
 // These are original batch assembly boundaries, never placeholder rules.
 // The native read assembly requires its query-owned capabilities and mandatory
 // pre/post input proof; without those, the incomplete general chain refuses.
-AnalyzerResolutionServices::Arguments Analyzer::resolution_services() const {
-    if (!configuration().resolution_services)
+PlanningBorrow<const AnalyzerResolutionServices> Analyzer::resolution_services() const {
+    const auto s = resolution_service_context();
+    if (!s)
         throw UnsupportedAnalysisPath("Analyzer Resolution batch: complete source rule sequence unavailable");
-    if (configuration().hybrid_analyzer.single_pass_resolver_enabled || configuration().hybrid_analyzer.dual_run_enabled)
+    const auto hybrid = hybrid_analyzer_settings();
+    if (hybrid.single_pass_resolver_enabled || hybrid.dual_run_enabled)
         throw UnsupportedAnalysisPath("native read Analyzer requires the qualified fixed-point path");
-    const auto s = configuration().resolution_services->values();
-    if (!s.validate_read_plan || !s.columns.name_comparator || !s.relations || !s.functions || !s.collation || !s.default_collation ||
-        !s.collation_type_casts || !s.cast || !s.implicit_casts)
+    if (!s->validate_read_plan() || !s->columns().name_comparator || !s->relations() || !s->functions() || !s->collation() || !s->default_collation() ||
+        !s->collation_type_casts() || !s->cast() || !s->implicit_casts())
         throw UnsupportedAnalysisPath("Analyzer query-owned native resolution capabilities are incomplete");
-    if (conf()->ansi_enabled() ? !s.ansi_string_promotion : !s.string_promotion)
+    if (conf()->ansi_enabled() ? !s->ansi_string_promotion() : !s->string_promotion())
         throw UnsupportedAnalysisPath("Analyzer native string promotion provider unavailable for current ANSI mode");
-    if (bool(s.inline_table_types) != bool(s.inline_table_evaluator))
+    if (bool(s->inline_table_types()) != bool(s->inline_table_evaluator()))
         throw UnsupportedAnalysisPath("Analyzer inline table capabilities require both type binding and evaluation");
     return s;
 }
 LogicalPlan::Ptr Analyzer::execute_same_context(const Ptr &plan) const {
-    if (!configuration().resolution_services) return RuleExecutor<LogicalPlan>::execute(plan);
-    const auto &s = resolution_services();
+    if (!resolution_service_context()) return RuleExecutor<LogicalPlan>::execute(plan);
+    const auto s = resolution_services();
     auto read_input = plan;
     if (conf()->ansi_enabled()) {
         auto access = CurrentAccess::get();
-        const auto date_fields = NodeFactory<AnsiGetDateFieldOperations>::make(access, s.cast);
+        const auto date_fields = NodeFactory<AnsiGetDateFieldOperations>::make(access, s->cast());
         // The input proof must admit the DATE preparation that this source
         // rule performs later in the real Resolution batch. Validate a private
         // immutable view, including subqueries, without evaluating the child
@@ -185,38 +186,38 @@ LogicalPlan::Ptr Analyzer::execute_same_context(const Ptr &plan) const {
             return node->transform_expressions_up(prepare_date_fields);
         });
     }
-    s.validate_read_plan(read_input);
+    s->validate_read_plan()(read_input);
     auto result = RuleExecutor<LogicalPlan>::execute(plan);
-    s.validate_read_plan(result);
+    s->validate_read_plan()(result);
     return result;
 }
 std::vector<PlanningBorrow<const Rule<LogicalPlan>>> Analyzer::type_coercion_rules() const {
-    const auto &s = resolution_services();
+    const auto s = resolution_services();
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> result;
-    if (s.unpivot_type) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<UnpivotCoercion>::make(access, s.unpivot_type, s.cast); }());
-    if (s.set_operation_type) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<WidenSetOperationTypes>::make(access, s.set_operation_type, s.cast); }());
+    if (s->unpivot_type()) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<UnpivotCoercion>::make(access, s->unpivot_type(), s->cast()); }());
+    if (s->set_operation_type()) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<WidenSetOperationTypes>::make(access, s->set_operation_type(), s->cast()); }());
     // ProcedureArgumentCoercion has no producer in the verified read domain.
-    CombinedTypeCoercionRule::Rules combined{s.collation_type_casts};
-    if (s.in) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<InConversion>::make(access, s.in); }());
+    CombinedTypeCoercionRule::Rules combined{s->collation_type_casts()};
+    if (s->in()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<InConversion>::make(access, s->in()); }());
     const bool ansi = conf()->ansi_enabled();
-    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiPromoteStrings>::make(access, s.ansi_string_promotion); }());
-    else combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<PromoteStrings>::make(access, s.string_promotion); }());
+    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiPromoteStrings>::make(access, s->ansi_string_promotion()); }());
+    else combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<PromoteStrings>::make(access, s->string_promotion()); }());
     // Missing DecimalPrecision/BooleanEquality domains are excluded by the
     // mandatory native same-type comparison proof, never by resolved() alone.
-    if (s.function_arguments) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<FunctionArgumentConversion>::make(access, s.function_arguments); }());
-    if (s.concat) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ConcatCoercion>::make(access, s.concat); }());
+    if (s->function_arguments()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<FunctionArgumentConversion>::make(access, s->function_arguments()); }());
+    if (s->concat()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ConcatCoercion>::make(access, s->concat()); }());
     // MapZipWith/Elt producers are outside the verified native read domain.
-    if (s.case_when) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhenCoercion>::make(access, s.case_when); }());
-    if (s.if_expression) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<IfCoercion>::make(access, s.if_expression); }());
-    if (s.stack) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<StackCoercion>::make(access, s.stack); }());
-    if (s.division) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Division>::make(access, s.division); }());
-    if (s.integral_division) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<IntegralDivision>::make(access, s.integral_division); }());
-    combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ImplicitTypeCasts>::make(access, s.implicit_casts); }());
-    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiDateTimeOperations>::make(access, s.cast); }());
-    else combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<DateTimeOperations>::make(access, s.cast); }());
-    if (s.window_frame) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<WindowFrameCoercion>::make(access, s.window_frame); }());
-    if (!ansi && s.string_literal) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<StringLiteralCoercion>::make(access, s.string_literal); }());
-    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiGetDateFieldOperations>::make(access, s.cast); }());
+    if (s->case_when()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhenCoercion>::make(access, s->case_when()); }());
+    if (s->if_expression()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<IfCoercion>::make(access, s->if_expression()); }());
+    if (s->stack()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<StackCoercion>::make(access, s->stack()); }());
+    if (s->division()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Division>::make(access, s->division()); }());
+    if (s->integral_division()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<IntegralDivision>::make(access, s->integral_division()); }());
+    combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ImplicitTypeCasts>::make(access, s->implicit_casts()); }());
+    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiDateTimeOperations>::make(access, s->cast()); }());
+    else combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<DateTimeOperations>::make(access, s->cast()); }());
+    if (s->window_frame()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<WindowFrameCoercion>::make(access, s->window_frame()); }());
+    if (!ansi && s->string_literal()) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<StringLiteralCoercion>::make(access, s->string_literal()); }());
+    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiGetDateFieldOperations>::make(access, s->cast()); }());
     if (ansi) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiCombinedTypeCoercionRule>::make(access, std::move(combined)); }());
     else result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<CombinedTypeCoercionRule>::make(access, std::move(combined)); }());
     return result;
@@ -277,12 +278,12 @@ public:
             const auto analyzer = access.local(analyzer_);
             const auto value = analyzer->evaluate_constant(expression);
             if (value.IsNull()) reject("NULL", {});
-            const auto parser = analyzer->configuration().hints.parse_multipart_identifier;
+            const auto parser = analyzer->hints_settings().parse_multipart_identifier;
             if (!parser) throw UnsupportedAnalysisPath("ResolveIdentifierClause multipart identifier parser unavailable");
             const auto replacement = wrapped->plan_builder()(parser(value.GetValue<std::string>()),
                 wrapped->children().to_vector());
-            if (analyzer->configuration().resolution_services)
-                analyzer->resolution_services().validate_read_plan(replacement);
+            if (analyzer->resolution_service_context())
+                analyzer->resolution_services()->validate_read_plan()(replacement);
             return NodeFactory<EarlyBatches>::make(access, analyzer)->execute(replacement);
         });
     }
@@ -291,9 +292,10 @@ private:
 };
 
 Analyzer::Batch Analyzer::resolution_batch() const {
-    const auto &s = resolution_services();
+    const auto s = resolution_services();
+    const auto columns = s->columns();
     auto manager = catalog_manager();
-    auto aggregates = [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveAggregateFunctions>::make(access, s.collation); }();
+    auto aggregates = [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveAggregateFunctions>::make(access, s->collation()); }();
     auto access = CurrentAccess::get();
     using AnalyzerCapture = std::tuple<PlanningBorrow<const Analyzer>>;
     auto execute = ResolveSubquery::ExecuteSameContext::make(access, AnalyzerCapture{local_self<Analyzer>()},
@@ -305,9 +307,9 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         [](PlanningOwnerAccess &, const AnalyzerCapture &values, const Ptr &child) {
             std::get<0>(values)->check_analysis(child);
         });
-    using TimestampCapture = std::tuple<PlanningBorrow<const Analyzer>, decltype(s.snapshot_clock)>;
+    using TimestampCapture = std::tuple<PlanningBorrow<const Analyzer>, decltype(s->snapshot_clock())>;
     const auto evaluate_timestamp = ResolveRelations::EvaluateTimestamp::make(access,
-        TimestampCapture{local_self<Analyzer>(), s.snapshot_clock},
+        TimestampCapture{local_self<Analyzer>(), s->snapshot_clock()},
         [](PlanningOwnerAccess &owner, const TimestampCapture &values, Expression::Ptr expression) -> int64_t {
             auto prepared = EvalHelper::prepare_for_eval(expression);
             if (prepared->tree_pattern_bits().contains_pattern(TreePattern::CURRENT_LIKE)) {
@@ -323,7 +325,7 @@ Analyzer::Batch Analyzer::resolution_batch() const {
                     {{"expr", expression->sql()}}, expression->origin(), "Invalid timestamp for time travel");
             };
             if (prepared->data_type().id() != duckdb::LogicalTypeId::TIMESTAMP_TZ) {
-                const auto bind_cast = analyzer->configuration().single_pass_resolver.expression_types.bind_cast;
+                const auto bind_cast = analyzer->single_pass_resolver_settings().expression_types.bind_cast;
                 if (!bind_cast)
                     throw UnsupportedAnalysisPath("TimeTravelSpec requires a session-qualified native timestamp cast");
                 const auto request = NodeFactory<Cast>::make(owner, prepared, duckdb::LogicalType::TIMESTAMP_TZ, CastMode::Try);
@@ -341,38 +343,38 @@ Analyzer::Batch Analyzer::resolution_batch() const {
             return timestamp.value;
         });
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> rules{
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveCatalogs>::make(access, manager, configuration().single_pass_resolver.lookup_catalog); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveCatalogs>::make(access, manager, single_pass_resolver_settings().lookup_catalog); }(),
         // Insert/partition/DDL producers are rejected by the read verifier.
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveRelations>::make(access, s.relations, execute, check_view, evaluate_timestamp); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveRelations>::make(access, s->relations(), execute, check_view, evaluate_timestamp); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveReferences>::make(access, manager, s.columns, s.collation); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLateralColumnAliasReference>::make(access, s.columns.lateral_column_alias_implicit_enabled); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveReferences>::make(access, manager, columns, s->collation()); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLateralColumnAliasReference>::make(access, columns.lateral_column_alias_implicit_enabled); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveExpressionsWithNamePlaceholders>::make(access); }()};
-    if (s.up_cast) rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUpCast>::make(access, s.up_cast); }());
-    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGroupingAnalytics>::make(access, manager, s.columns, aggregates, subqueries); }());
+    if (s->up_cast()) rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUpCast>::make(access, s->up_cast()); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGroupingAnalytics>::make(access, manager, columns, aggregates, subqueries); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnpivot>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveOrdinalInOrderByAndGroupBy>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ExtractGenerator>::make(access, conf()->max_to_string_fields()); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGenerate>::make(access); }());
-    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveFunctions>::make(access, s.functions, s.named_struct); }());
-    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveAliases>::make(access, s.collation); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveFunctions>::make(access, s->functions(), s->named_struct()); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveAliases>::make(access, s->collation()); }());
     rules.push_back(subqueries);
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveSubqueryColumnAliases>::make(access); }());
-    rules.push_back(s.default_collation);
+    rules.push_back(s->default_collation());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveWindowOrder>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveWindowFrame>::make(access); }());
-    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveNaturalAndUsingJoin>::make(access, s.columns.name_comparator); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveNaturalAndUsingJoin>::make(access, columns.name_comparator); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ExtractWindowExpressions>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<GlobalAggregates>::make(access); }());
     rules.push_back(aggregates);
-    if (s.inline_table_types) rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveInlineTables>::make(access, s.inline_table_types, s.inline_table_evaluator); }());
+    if (s->inline_table_types()) rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveInlineTables>::make(access, s->inline_table_types(), s->inline_table_evaluator()); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLambdaVariables>::make(access, ResolveLambdaVariables::Options{
-        configuration().resolver_guard.case_sensitive_analysis, false}); }());
+        resolver_guard_settings().case_sensitive_analysis, false}); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveTimeZone>::make(access, ResolveTimeZone::ZoneProvider::make(access, std::tuple<>{}, [](PlanningOwnerAccess &, const std::tuple<> &) { return sql::internal::SQLConf::get()->session_local_time_zone(); })); }());
     rules.push_back(resolve_random_seed_rule());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveBinaryArithmetic>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnion>::make(access, ResolveUnion::Options{
-        configuration().resolver_guard.case_sensitive_analysis}, s.named_struct); }());
+        resolver_guard_settings().case_sensitive_analysis}, s->named_struct()); }());
     rules.push_back(NodeFactory<ResolveRowLevelCommandAssignments>::make(access));
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<MoveParameterizedQueriesDown>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<BindParameters>::make(access); }());
@@ -395,19 +397,19 @@ Analyzer::Batch Analyzer::post_hoc_resolution_batch() const {
     return {"Post-Hoc Resolution",once,std::move(rules)};
 }
 Analyzer::Batch Analyzer::scala_udf_null_handling_batch() const {
-    if (!configuration().resolution_services) throw UnsupportedAnalysisPath("Analyzer ScalaUDF Null Handling batch: native UDF/nullability adaptation unavailable");
+    if (!resolution_service_context()) throw UnsupportedAnalysisPath("Analyzer ScalaUDF Null Handling batch: native UDF/nullability adaptation unavailable");
     (void)resolution_services();
     // No ScalaUDF producer is admitted before/after this execution. Do not
     // register HandleNullInputsForUDF as an identity stand-in.
     return {"ScalaUDF Null Handling", analyzer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateAttributeNullability>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::udf_batch() const {
-    if (!configuration().resolution_services) throw UnsupportedAnalysisPath("Analyzer UDF batch: native UDF binding adaptation unavailable");
+    if (!resolution_service_context()) throw UnsupportedAnalysisPath("Analyzer UDF batch: native UDF binding adaptation unavailable");
     (void)resolution_services();
     return {"UDF", once, {}};
 }
 Analyzer::Batch Analyzer::dml_rewrite_batch() const {
-    if (!configuration().resolution_services) throw UnsupportedAnalysisPath("Analyzer DML rewrite batch: source row-level rewrites unavailable");
+    if (!resolution_service_context()) throw UnsupportedAnalysisPath("Analyzer DML rewrite batch: source row-level rewrites unavailable");
     (void)resolution_services();
     auto access = CurrentAccess::get();
     return {"DML rewrite", analyzer_fixed_point(), {NodeFactory<RewriteUpdateTable>::make(access),
@@ -424,21 +426,21 @@ LogicalPlan::Ptr Analyzer::execute_and_check(const Ptr &plan, const QueryPlannin
     // Native capability proof is currently qualified only for the fixed-point
     // path. Validate assembly before Hybrid may select another resolver, even
     // for an already-analyzed marker or an incomplete services object.
-    if (configuration().resolution_services) (void)resolution_services();
+    if (resolution_service_context()) (void)resolution_services();
     if (plan->analyzed()) {
         // The source marker avoids re-analysis, but is not evidence that an
         // arbitrary caller's tree belongs to this native backend/domain.
-        if (configuration().resolution_services) resolution_services().validate_read_plan(plan);
+        if (resolution_service_context()) resolution_services()->validate_read_plan()(plan);
         return plan;
     }
     return AnalysisHelperContext::mark_in_analyzer([&] {
-        auto hybrid_settings = configuration().hybrid_analyzer;
+        auto hybrid_settings = hybrid_analyzer_settings();
         // One query-owned RuleExecutor snapshot applies to both paths.
-        hybrid_settings.resolver_runner.rule_executor = configuration().rule_executor;
+        hybrid_settings.resolver_runner.rule_executor = rule_executor_settings();
         auto access = CurrentAccess::get();
-        auto guard = NodeFactory<ResolverGuard>::make(access, catalog_manager(), configuration().resolver_guard);
+        auto guard = NodeFactory<ResolverGuard>::make(access, catalog_manager(), resolver_guard_settings());
         auto resolver = NodeFactory<Resolver>::make(access, catalog_manager(), single_pass_resolver_extensions(),
-            single_pass_metadata_resolver_extensions(), configuration().single_pass_resolver);
+            single_pass_metadata_resolver_extensions(), single_pass_resolver_settings());
         auto hybrid = NodeFactory<HybridAnalyzer>::make(access, local_self<Analyzer>(), std::move(guard), std::move(resolver),
             std::vector<CheckAnalysis::ExtendedCheck>{}, true, std::move(hybrid_settings));
         return hybrid->apply(plan, tracker);

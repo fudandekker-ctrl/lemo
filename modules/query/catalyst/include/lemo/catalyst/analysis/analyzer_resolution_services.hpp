@@ -146,6 +146,119 @@ public:
     AnalyzerResolutionServices(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+    // Read the requested existing dependency group in this owner frame.
+    decltype(Arguments::ansi_string_promotion) ansi_string_promotion() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S9>::read(access, fields_.get<9>());
+    }
+    decltype(Arguments::case_when) case_when() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S20>::read(access, fields_.get<20>());
+    }
+    decltype(Arguments::cast) cast() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S6>::read(access, fields_.get<6>());
+    }
+    decltype(Arguments::collation) collation() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S3>::read(access, fields_.get<3>());
+    }
+    decltype(Arguments::collation_type_casts) collation_type_casts() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S5>::read(access, fields_.get<5>());
+    }
+    decltype(Arguments::columns) columns() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S0>::read(access, fields_.get<0>());
+    }
+    decltype(Arguments::concat) concat() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S19>::read(access, fields_.get<19>());
+    }
+    decltype(Arguments::default_collation) default_collation() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S4>::read(access, fields_.get<4>());
+    }
+    decltype(Arguments::division) division() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S23>::read(access, fields_.get<23>());
+    }
+    decltype(Arguments::function_arguments) function_arguments() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S18>::read(access, fields_.get<18>());
+    }
+    decltype(Arguments::functions) functions() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S2>::read(access, fields_.get<2>());
+    }
+    decltype(Arguments::if_expression) if_expression() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S21>::read(access, fields_.get<21>());
+    }
+    decltype(Arguments::implicit_casts) implicit_casts() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S7>::read(access, fields_.get<7>());
+    }
+    decltype(Arguments::in) in() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S17>::read(access, fields_.get<17>());
+    }
+    decltype(Arguments::inline_table_evaluator) inline_table_evaluator() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S13>::read(access, fields_.get<13>());
+    }
+    decltype(Arguments::inline_table_types) inline_table_types() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S12>::read(access, fields_.get<12>());
+    }
+    decltype(Arguments::integral_division) integral_division() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S24>::read(access, fields_.get<24>());
+    }
+    decltype(Arguments::named_struct) named_struct() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S14>::read(access, fields_.get<14>());
+    }
+    decltype(Arguments::relations) relations() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S1>::read(access, fields_.get<1>());
+    }
+    decltype(Arguments::set_operation_type) set_operation_type() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S16>::read(access, fields_.get<16>());
+    }
+    decltype(Arguments::snapshot_clock) snapshot_clock() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S27>::read(access, fields_.get<27>());
+    }
+    decltype(Arguments::stack) stack() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S22>::read(access, fields_.get<22>());
+    }
+    decltype(Arguments::string_literal) string_literal() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S26>::read(access, fields_.get<26>());
+    }
+    decltype(Arguments::string_promotion) string_promotion() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S8>::read(access, fields_.get<8>());
+    }
+    decltype(Arguments::unpivot_type) unpivot_type() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S15>::read(access, fields_.get<15>());
+    }
+    decltype(Arguments::up_cast) up_cast() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S11>::read(access, fields_.get<11>());
+    }
+    decltype(Arguments::validate_read_plan) validate_read_plan() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S10>::read(access, fields_.get<10>());
+    }
+    decltype(Arguments::window_frame) window_frame() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S25>::read(access, fields_.get<25>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),
