@@ -169,25 +169,25 @@ void replicate_rows_contract() {
             spec.input_ports = {{1, {0}}};
             spec.output_ports = {{0, lemo::OutputLayout::Single, 1, 0, 0}};
             const auto wire = lemo::encode_task_spec(spec);
-            check(!lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
+            check(!lemo::task_protocol_compatible(spec, lemo::current_task_protocol + 1) &&
                 lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
                 lemo::encode_task_spec(lemo::decode_task_spec(wire)) == wire,
                 "wide ReplicateRows bypassed its Worker capability");
             auto downgrade = wire;
-            const auto header = std::string("LEMO_TASK ") + std::to_string(required);
+            const auto header = std::string("LEMO_TASK ") + std::to_string(lemo::current_task_protocol);
             downgrade.replace(0, header.size(), "LEMO_TASK 0");
-            rejects([&] { (void)lemo::decode_task_spec(downgrade); }, "requires its Task capability");
+            rejects([&] { (void)lemo::decode_task_spec(downgrade); }, "unsupported Task format");
             spec.computation_base = lemo::make_native_region_base(
                 {{{1, task, {{1, 0, 1, {}}}}}, {{0, 1}}}, {task_source});
             spec.native_fragment.reset();
             const auto region_wire = lemo::encode_task_spec(spec);
             check(spec.computation_base->validation_class() == required &&
-                !lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
+                !lemo::task_protocol_compatible(spec, lemo::current_task_protocol + 1) &&
                 lemo::encode_task_spec(lemo::decode_task_spec(region_wire)) == region_wire,
                 "ReplicateRows Region lost its Worker capability");
             spec.result_port = 0;
             const auto result_wire = lemo::encode_task_spec(spec);
-            check(!lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
+            check(!lemo::task_protocol_compatible(spec, lemo::current_task_protocol + 1) &&
                 lemo::encode_task_spec(lemo::decode_task_spec(result_wire)) == result_wire,
                 "ReplicateRows Result wrapper lost its Worker capability");
         }

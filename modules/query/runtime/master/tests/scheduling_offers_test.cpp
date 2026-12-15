@@ -711,7 +711,7 @@ TEST(SchedulerOfferBoundaries, BackendSnapshotPreservesIndicesAndCopiesCurrentCa
     EXPECT_TRUE(backend.workers()[1].alive); EXPECT_FALSE(backend.workers()[1].outputs_lost);
     EXPECT_FALSE(backend.workers()[1].schedulable);
     EXPECT_EQ(current.endpoint.str(),second.endpoint.str()); EXPECT_EQ(current.slots,9u);
-    EXPECT_TRUE(current.task_status_updates); EXPECT_EQ(current.task_protocol,124u);
+    EXPECT_TRUE(current.task_status_updates); EXPECT_EQ(current.task_protocol,lemo::current_task_protocol);
     EXPECT_EQ(current.worker_id,"current-worker"); EXPECT_EQ(current.scan_preparation_protocol,3u);
     EXPECT_EQ(current.task_result_protocol,4u); EXPECT_EQ(current.task_definition_protocol,1u);
     EXPECT_EQ(current.broadcast_metadata_protocol,1u); EXPECT_EQ(current.remote_protocol,2u);

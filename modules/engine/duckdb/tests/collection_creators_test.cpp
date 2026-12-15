@@ -243,8 +243,24 @@ void current_collection_policies() {
         auto result=connection.Query("SELECT "+sql); if(result->HasError())result->ThrowError();
         auto batch=result->Fetch(); check(batch&&batch->size()==1,"collection policy oracle"); return batch->GetValue(0,0);
     };
+    // Exercise normal native execution: runtime error/lambda nodes need not
+    // satisfy the separate constant-folding admission contract.
+    auto execute = [&](const Expr &expression) {
+        auto native = compiler.compile(expression);
+        d::Value value;
+        connection.context->RunFunctionInTransaction([&] {
+            d::DataChunk input;
+            input.Initialize(d::Allocator::DefaultAllocator(), {});
+            input.SetCardinality(1);
+            d::ExpressionExecutor executor(*connection.context, *native);
+            d::Vector output(expression->data_type());
+            executor.ExecuteExpression(input, output);
+            value = output.GetValue(0);
+        });
+        return value;
+    };
     auto compare=[&](const Expr &expression,const std::string &sql) {
-        check(d::Value::NotDistinctFrom(compiler.evaluate_constant(expression),scalar(sql)),"current collection value differs from independent oracle");
+        check(d::Value::NotDistinctFrom(execute(expression),scalar(sql)),"current collection value differs from independent oracle");
         check(expression->clone()->fast_equals(*expression) && expression->clone()->hash_code()==expression->hash_code(),"collection clone/hash keeps current semantics");
     };
     auto input=array({number(1),number(2),number(4)});
@@ -254,22 +270,22 @@ void current_collection_policies() {
     compare(planning_node<c::ArrayAppend>(input,number(9)),"[1,2,4,9]");
     compare(planning_node<c::ArrayPrepend>(input,number(9)),"[9,1,2,4]");
     compare(planning_node<c::ArrayInsert>(input,number(-1),lit(d::Value(d::LogicalType::INTEGER))),"[1,2,4,NULL]");
-    rejects([&]{compiler.evaluate_constant(planning_node<c::ArrayInsert>(input,number(0),number(9)));},"INVALID_INDEX_OF_ZERO");
+    rejects([&]{execute(planning_node<c::ArrayInsert>(input,number(0),number(9)));},"INVALID_INDEX_OF_ZERO");
     const auto pair=[](double key,int value) { return d::Value::STRUCT({{"key",d::Value::DOUBLE(key)},{"value",d::Value::INTEGER(value)}}); };
     auto first=pair(-0.0,1), last=pair(0.0,2);
     auto entries=lit(d::Value::LIST(first.type(),{first,last}));
     auto map_last=planning_node<c::MapFromEntries>(entries,true);
     check(map_last->data_type()==d::LogicalType::MAP(d::LogicalType::DOUBLE,d::LogicalType::INTEGER),"map output uses the ordinary Native MAP type");
     compare(map_last,"map([0.0::DOUBLE],[2])");
-    const auto normalized=compiler.evaluate_constant(map_last);
+    const auto normalized=execute(map_last);
     const auto &normalized_key=d::StructValue::GetChildren(d::MapValue::GetChildren(normalized).at(0)).at(0);
     check(!std::signbit(normalized_key.GetValue<double>()),"signed zero map key is normalized to positive zero");
-    rejects([&]{compiler.evaluate_constant(planning_node<c::MapFromEntries>(entries,false));},"DUPLICATED_MAP_KEY");
+    rejects([&]{execute(planning_node<c::MapFromEntries>(entries,false));},"DUPLICATED_MAP_KEY");
     compare(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{})),false),"map([]::DOUBLE[],[]::INTEGER[])");
     compare(planning_node<c::MapFromEntries>(lit(d::Value(d::LogicalType::LIST(first.type()))),false),"NULL::MAP(DOUBLE,INTEGER)");
     compare(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{d::Value(first.type())})),false),"NULL::MAP(DOUBLE,INTEGER)");
     auto null_key=d::Value::STRUCT({{"key",d::Value(d::LogicalType::DOUBLE)},{"value",d::Value::INTEGER(1)}});
-    rejects([&]{compiler.evaluate_constant(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{null_key})),false));},"NULL_MAP_KEY");
+    rejects([&]{execute(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{null_key})),false));},"NULL_MAP_KEY");
     compare(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{null_key,d::Value(first.type())})),false),"NULL::MAP(DOUBLE,INTEGER)");
 }
 

@@ -42,7 +42,7 @@ template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
 using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
 void check(bool v,const char*m){if(!v)throw std::runtime_error(m);}
-template<class T,class U>auto as(const PlanningBorrow<const U>&p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected scalar rewrite shape");return r;}
+template<class T,class U>auto as(const PlanningBorrow<const U>&p){auto r=planning_cast<const T>(p);if(!r)throw std::runtime_error("unexpected scalar rewrite shape: " + p->tree_string());return r;}
 template<class Error,class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const Error&){bad=true;}check(bad,m);}
 auto attr(const std::string&n){return make<AttributeReference>(n,duckdb::LogicalType::INTEGER,true);}
 auto lit(int n){return make<Literal>(duckdb::Value::INTEGER(n));}
@@ -193,7 +193,11 @@ void filter_zero_tuple_condition(Fixture &f, int mode) {
         auto subquery = make<ScalarSubquery>(having, Expression::Children{x}, ExprId::new_expr_id(),
             Expression::Children{}, nullptr, true, false);
         prepared = host(subquery, input);
-    } else prepared = f.pull(host(scalar(having, x), input), true);
+    } else {
+        // Exercise this rule's zero-tuple handling before DecorrelateInnerQuery
+        // performs its own COUNT correction.
+        prepared = f.pull(host(scalar(having, x), input), false);
+    }
     auto calls = make<ZeroEvaluationCalls>();
     auto options = f.options;
     options.evaluator = counted_evaluator(f, calls);
@@ -231,8 +235,9 @@ void filter_zero_tuple_condition(Fixture &f, int mode) {
             }
         }
     }
-    check(calls->value() == (mode >= 4 ? 0u : 1u),
-        "Filter forwards literal conditions and computes only nonliteral foldable conditions");
+    if (calls->value() != (mode >= 4 ? 0u : 1u))
+        throw std::runtime_error("Filter native evaluator calls: mode=" + std::to_string(mode) +
+            " actual=" + std::to_string(calls->value()));
 }
 void project_zero_tuple_value(Fixture &f, int mode) {
     auto x = attr("outer_key"), a = attr("inner_value");
@@ -260,7 +265,8 @@ void project_zero_tuple_value(Fixture &f, int mode) {
         projected = make<Project>(Names{first}, projected);
         projected = make<Project>(Names{make<Alias>(first->to_attribute(), "forwarded_twice")}, projected);
     }
-    auto prepared = f.pull(host(scalar(projected, x), input), true);
+    // Retain the uncorrected aggregate for this rule's Project forwarding path.
+    auto prepared = f.pull(host(scalar(projected, x), input), false);
     auto calls = make<ZeroEvaluationCalls>();
     auto options = f.options;
     options.evaluator = counted_evaluator(f, calls);

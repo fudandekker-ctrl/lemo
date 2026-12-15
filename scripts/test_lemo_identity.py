@@ -125,7 +125,7 @@ class Identity(unittest.TestCase):
         self.assertIn('heartbeat', result.stderr)
         self.assertNotIn('unknown', result.stderr)
         result = self.run_cli('frontend', 'pg', 'init', 'unused',
-                              '--frontend-pg-port', '1', '--port', '2')
+                              '--frontend-pg-port', '1', '--frontend-pg-port', '2')
         self.assertIn('duplicate', result.stderr)
 
     def test_generated_spelling_table_is_current(self):

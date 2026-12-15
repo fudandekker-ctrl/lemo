@@ -453,7 +453,7 @@ void cleanup_isolation(const fs::path &root) {
     std::atomic<bool> entered{false},release{false};
     std::atomic<unsigned> inventories{0},closed{0};
     NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
-    const std::string wire="LEMO_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
+    const std::string wire="LEMO_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" " + std::to_string(lemo::current_task_protocol) + " 10 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
     WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
         if (command==worker_rpc::inventory_command) { ++inventories;return RpcResponse{0,wire}; }
         check(command==worker_rpc::close_query_command,"unexpected cleanup fixture command");entered=true;
@@ -573,7 +573,7 @@ void resource_persistence_failure(const fs::path &root) {
         check(command==worker_rpc::inventory_command,"unexpected persistence fixture request");
         std::lock_guard<std::mutex> lock(view_mutex);
         std::ostringstream wire;
-        wire << "LEMO_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" "
+        wire << "LEMO_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" " << lemo::current_task_protocol << " 10 \"duckdb_hash_2_0_0\" "
             << current.effective.slots << ' ' << current.effective.threads << ' ' << current.effective.memory_bytes
             << " 0 " << current.revision << ' ' << (current.state=="applied" || current.state=="failed") << ' '
             << std::quoted(encode_worker_resources(current.effective)) << " 1 1";
@@ -635,7 +635,7 @@ void concurrent_registration(const fs::path &root) {
         std::promise<void> entered,release;auto reading=entered.get_future();auto resume=release.get_future().share();
         std::atomic<bool> pause_old{false};
         std::ostringstream inventory;
-        inventory << "LEMO_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+        inventory << "LEMO_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" " << lemo::current_task_protocol << " 10 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
             << std::quoted(encode_worker_resources(WorkerResourceConfig{})) << " 1 1";
         NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/(existing?"existing":"initial"));
         WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &payload) {

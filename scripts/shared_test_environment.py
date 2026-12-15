@@ -104,6 +104,22 @@ class SharedEnvironment:
         if self.closed:
             return
         self.closed = True
+        receipt = Path(self.root) / 'environment-cleanup.json' if hasattr(self, 'root') else None
+
+        def cleanup_receipt_confirmed():
+            if receipt is None:
+                return False
+            try:
+                record = json.loads(receipt.read_text())
+                return isinstance(record, dict) and record.get('cleanup_confirmed') is True
+            except (OSError, ValueError):
+                # Missing or partially written evidence never prevents disposal.
+                return False
+
+        def needs_disposal():
+            self.cleanup_confirmed = cleanup_receipt_confirmed()
+            return self.process.poll() is None or not self.cleanup_confirmed
+
         try:
             if self.process:
                 try:
@@ -116,22 +132,28 @@ class SharedEnvironment:
                         except subprocess.TimeoutExpired:
                             pass
                     try:
-                        os.killpg(self.process.pid, signal.SIGINT)
+                        if needs_disposal():
+                            os.killpg(self.process.pid, signal.SIGINT)
                     except ProcessLookupError:
                         pass
+                    except PermissionError:
+                        if needs_disposal():
+                            raise
                     try:
                         self.process.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         pass
                 finally:
                     try:
-                        os.killpg(self.process.pid, signal.SIGKILL)
+                        if needs_disposal():
+                            os.killpg(self.process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+                    except PermissionError:
+                        if needs_disposal():
+                            raise
                     self.process.wait(timeout=5)
-            receipt = Path(self.root) / 'environment-cleanup.json' if hasattr(self, 'root') else None
-            if receipt and receipt.is_file():
-                self.cleanup_confirmed = json.loads(receipt.read_text()).get('cleanup_confirmed') is True
+            self.cleanup_confirmed = cleanup_receipt_confirmed()
             self.save('discarded' if self.cleanup_confirmed else 'cleanup-unconfirmed')
         finally:
             self.release_handles()

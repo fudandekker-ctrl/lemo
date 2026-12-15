@@ -644,7 +644,7 @@ def main():
             join_restarts += 1
             arguments = list(coordinator_args)
             arguments[2] = master_ep
-            options = [] if enabled else ['--iceberg-join-partition-pruning', 'off']
+            options = [] if enabled else ['--query-iceberg-join-partition-pruning-enabled', 'off']
             master, _ = start(arguments + options, 'coordinator', coordinator_env)
             join_log = Path(logs[-1].name)
             workers = [start([binary, 'worker', master_ep, '127.0.0.1:0',

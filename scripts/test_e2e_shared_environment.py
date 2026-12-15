@@ -442,6 +442,46 @@ class SharedProcess(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
+    def test_exited_fixture_with_cleanup_receipt_does_not_signal_retired_group(self):
+        env = shared.SharedEnvironment([sys.executable, str(self.worker)])
+        self.addCleanup(env.abort)
+        env.send({'shutdown': True})
+        env.process.wait(timeout=10)
+        env.root = str(self.root)
+        receipt = Path(env.root) / 'environment-cleanup.json'
+        receipt.write_text(json.dumps({'cleanup_confirmed': True}))
+        with patch('shared_test_environment.os.killpg', side_effect=PermissionError) as kill_group:
+            env.abort()
+        kill_group.assert_not_called()
+        self.assertTrue(env.cleanup_confirmed)
+        self.assertEqual(json.loads((env.directory / 'environment.json').read_text())['status'], 'discarded')
+
+    def test_cleanup_acknowledged_exit_racing_with_signal_is_not_a_cleanup_failure(self):
+        env = shared.SharedEnvironment([sys.executable, str(self.worker)])
+        self.addCleanup(env.abort)
+        env.send({'shutdown': True})
+        env.process.wait(timeout=10)
+        env.root = str(self.root)
+        (self.root / 'environment-cleanup.json').write_text(json.dumps({'cleanup_confirmed': True}))
+        with patch.object(env.process, 'poll', side_effect=[None, 0, 0]), \
+                patch('shared_test_environment.os.killpg', side_effect=PermissionError) as kill_group:
+            env.abort()
+        kill_group.assert_called_once()
+        self.assertTrue(env.cleanup_confirmed)
+
+    def test_invalid_cleanup_receipt_does_not_prevent_owned_process_disposal(self):
+        for contents in ('{', '[]', '{"cleanup_confirmed": false}'):
+            with self.subTest(contents=contents):
+                env = shared.SharedEnvironment([sys.executable, str(self.worker)])
+                self.addCleanup(env.abort)
+                env.root = str(self.root)
+                (self.root / 'environment-cleanup.json').write_text(contents)
+                env.abort()
+                self.assertIsNotNone(env.process.poll())
+                self.assertFalse(env.cleanup_confirmed)
+                self.assertEqual(json.loads((env.directory / 'environment.json').read_text())['status'],
+                                 'cleanup-unconfirmed')
+
     def test_join_adapter_aggregates_startup_wait_but_restores_per_request_budget(self):
         cmd=[sys.executable, str(ROOT/'scripts/test_pg_iceberg.py'), '--shared-family', 'join',
              '--shared-join-cases', json.dumps(['first', 'second'])]

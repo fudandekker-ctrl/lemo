@@ -145,7 +145,7 @@ class DeploymentContracts(unittest.TestCase):
                     deploy.node_action(config, config['nodes'][0], 'initialize', 'a')
                     init, = events
                     self.assertIn('init', init)
-                    self.assertEqual(init[init.index('--listen')+1], config['control'])
+                    self.assertEqual(init[init.index('--frontend-pg-listen-address')+1], config['control'])
                     self.assertEqual(init[-4:], ['--frontend-pg-allowed-host-network', 'samehost', '--frontend-pg-allowed-host-network', 'samenet'])
                     events.clear()
                     deploy.node_action(config, config['nodes'][0], 'start', 'a')
@@ -190,7 +190,7 @@ class DeploymentContracts(unittest.TestCase):
             shutil.copy2(ROOT/'modules/application/runtime/parameter_names.json',release/'modules/application/runtime/parameter_names.json')
             driver=release/'deploy_cluster.py';shutil.copy2(ROOT/'modules/application/deployment/deploy_cluster.py',driver)
             payload=("import runpy; ns=runpy.run_path("+repr(str(driver))+"); "
-                     "assert ns['role_configuration']({'control': 'master', 'master_port': 1},{'host': 'worker', 'slots': 1, 'threads': 2, 'memory_bytes': 3},'worker',None)['worker_engine_threads']==2")
+                     "assert ns['role_configuration']({'control': 'master', 'master_port': 1, 'worker_port': 2},{'host': 'worker', 'slots': 1, 'threads': 2, 'memory_bytes': 3},'worker',None)['worker_engine_threads']==2")
             run=subprocess.run([sys.executable,'-I','-c',payload],cwd=directory,
                                text=True,capture_output=True,timeout=15)
             self.assertEqual(run.returncode,0,run.stderr)

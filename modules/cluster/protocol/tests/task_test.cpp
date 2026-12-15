@@ -687,20 +687,23 @@ TEST(TaskProtocol, StructuredEnvelopeAndExactGeneration) {
     const auto mapped = decode_task_spec(encode_task_spec(reading));
     require(mapped.inputs.front().parquet_read_schema == reading.inputs.front().parquet_read_schema,
             "mapped input must retain its explicit read Schema");
-    // Identity partition sources use the public uint32 field-ID domain. The
-    // fixed Iceberg partition specification has its own narrower contract.
-    auto high = reading;
-    auto high_fragment = *high.native_fragment;
-    high_fragment.format_version = 1;
-    high_fragment.output_lineage.clear();
-    high_fragment.output_schema.front().id = 0x80000000u;
-    high.native_fragment = std::move(high_fragment);
-    high.inputs.front().parquet_read_schema.clear();
-    high.table_output = TableOutput{0, high.native_fragment->output_schema, "/iceberg/data/operation"};
+    // Table partition sources refer to target fields in the signed format domain.
+    auto boundary = reading;
+    auto boundary_fragment = *boundary.native_fragment;
+    boundary_fragment.format_version = 2;
+    boundary_fragment.output_lineage.clear();
+    boundary_fragment.output_schema.front().id = INT32_MAX;
+    boundary.native_fragment = std::move(boundary_fragment);
+    boundary.inputs.front().parquet_read_schema.clear();
+    boundary.table_output = TableOutput{0, boundary.native_fragment->output_schema, "/iceberg/data/operation"};
+    boundary.table_output->identity_partition_source = INT32_MAX;
+    validate_task_spec(boundary);
+    require(decode_task_spec(encode_task_spec(boundary)).table_output->identity_partition_source == INT32_MAX,
+            "identity partition source lost the maximum signed field ID");
+    auto high = boundary;
+    high.table_output->schema.front().id = 0x80000000u;
     high.table_output->identity_partition_source = 0x80000000u;
-    validate_task_spec(high);
-    require(decode_task_spec(encode_task_spec(high)).table_output->identity_partition_source == 0x80000000u,
-            "identity partition source lost its uint32 field-ID domain");
+    rejects([&] { validate_task_spec(high); });
     auto missing = result;
     const auto at = missing.find("result_port 1 0\n");
     missing.erase(at, std::string("result_port 1 0\n").size());
@@ -875,9 +878,14 @@ TEST(TaskProtocol, RegionGraphCapabilitiesAndReceipts) {
             if (cached) { selected.computation_base = make_task_computation_base(tail); selected.native_fragment.reset(); }
             require(required_task_protocol(selected) == lemo::current_task_protocol && !task_protocol_compatible(selected, lemo::current_task_protocol + 1), "Tail admitted old Worker");
             result_port_roundtrip(selected);
-            auto unsupported_mapped=selected;
-            unsupported_mapped.inputs.front().parquet_read_schema=tail.sources.front().schema;
-            rejects([&] { (void)decode_task_spec(encode_task_spec(unsupported_mapped)); });
+            auto mapped=selected;
+            mapped.inputs.front().parquet_read_schema=tail.sources.front().schema;
+            require(decode_task_spec(encode_task_spec(mapped)).inputs.front().parquet_read_schema ==
+                mapped.inputs.front().parquet_read_schema, "Tail lost its ordinary input read mapping");
+            auto invalid_mapping=mapped;
+            invalid_mapping.inputs.front().parquet_read_schema.push_back(
+                invalid_mapping.inputs.front().parquet_read_schema.front());
+            rejects([&] { (void)decode_task_spec(encode_task_spec(invalid_mapping)); });
             const auto wire = encode_task_spec(selected);
             require(encode_task_spec(decode_task_spec(wire)) == wire &&
                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected))) == wire &&

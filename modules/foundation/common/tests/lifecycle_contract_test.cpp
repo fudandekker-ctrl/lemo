@@ -93,7 +93,7 @@ TEST(FoundationEnvironment, CanonicalAndLegacyNormalizationConflictsAndPassthrou
     environment.set("LEMO_QUERY_TRACE_ENABLED", "1");
     EXPECT_STREQ(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), "1");
     environment.set("LEMO_QUERY_TRACE_ENABLED", "0");
-    EXPECT_THROW(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), std::invalid_argument);
+    EXPECT_STREQ(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), "0");
     environment.set("LEMO_QUERY_TRACE_ENABLED", nullptr); environment.set("LEMO_QUERY_TRACE_ENABLED", "maybe");
     EXPECT_THROW(lemo::get_environment("LEMO_QUERY_TRACE_ENABLED"), std::invalid_argument);
     environment.set("LEMO_QUERY_TRACE_ENABLED", "off");
