@@ -325,6 +325,42 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S56>::read(access, fields_.get<56>());
     }
+    PredicateSubqueryRewriteOptions predicate_subqueries() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S29>::read(access, fields_.get<29>());
+    }
+    DecorrelateInnerQueryServices decorrelation() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S34>::read(access, fields_.get<34>());
+    }
+    PullupCorrelatedPredicatesOptions pullup_correlated_predicates() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S35>::read(access, fields_.get<35>());
+    }
+    bool optimize_one_row_relation_subquery() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S36>::read(access, fields_.get<36>());
+    }
+    bool always_inline_one_row_relation_subquery() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S37>::read(access, fields_.get<37>());
+    }
+    bool pull_out_nested_data_outer_ref_expressions_enabled() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S38>::read(access, fields_.get<38>());
+    }
+    InferFiltersFromConstraintsOptions infer_filters() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S39>::read(access, fields_.get<39>());
+    }
+    InferFiltersFromGenerateOptions::ComparisonBinder generate_comparison() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S40>::read(access, fields_.get<40>());
+    }
+    bool legacy_size_of_null() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S41>::read(access, fields_.get<41>());
+    }
     ScalarSubqueryRewriteOptions scalar_subqueries() const {
         auto access = CurrentAccess::get();
         return FieldRead<S15>::read(access, fields_.get<15>());

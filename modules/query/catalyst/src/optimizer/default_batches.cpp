@@ -244,18 +244,18 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
 }
 
 Optimizer::Batch Optimizer::pullup_correlated_expressions_batch() const {
-    const auto &native = services();
-    OptimizeOneRowRelationSubqueryOptions one_row{native.optimize_one_row_relation_subquery,
-        native.always_inline_one_row_relation_subquery, native.collapse_project, native.alias_projection};
+    const auto native = service_context();
+    OptimizeOneRowRelationSubqueryOptions one_row{native->optimize_one_row_relation_subquery(),
+        native->always_inline_one_row_relation_subquery(), native->collapse_project(), native->alias_projection()};
     return {"Pullup Correlated Expressions", once, {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeOneRowRelationSubquery>::make(access, one_row); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<PullOutNestedDataOuterRefExpressions>::make(access, native.pull_out_nested_data_outer_ref_expressions_enabled, native.alias_projection); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<PullupCorrelatedPredicates>::make(access, native.decorrelation, native.pullup_correlated_predicates); }()}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<PullOutNestedDataOuterRefExpressions>::make(access, native->pull_out_nested_data_outer_ref_expressions_enabled(), native->alias_projection()); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<PullupCorrelatedPredicates>::make(access, native->decorrelation(), native->pullup_correlated_predicates()); }()}};
 }
 Optimizer::Batch Optimizer::subquery_batch() const {
-    const auto &native = services();
-    OptimizeOneRowRelationSubqueryOptions one_row{native.optimize_one_row_relation_subquery,
-        native.always_inline_one_row_relation_subquery, native.collapse_project, native.alias_projection};
+    const auto native = service_context();
+    OptimizeOneRowRelationSubqueryOptions one_row{native->optimize_one_row_relation_subquery(),
+        native->always_inline_one_row_relation_subquery(), native->collapse_project(), native->alias_projection()};
     return {"Subquery", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeSubqueries>::make(access, *this); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeOneRowRelationSubquery>::make(access, one_row); }()}};
 }
@@ -272,11 +272,12 @@ Optimizer::Batch Optimizer::replace_operators_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceDeduplicateWithAggregate>::make(access, backend); }()}};
 }
 Optimizer::Batch Optimizer::infer_filters_batch() const {
-    const auto &native = services();
-    InferFiltersFromGenerateOptions generate{native.infer_filters.constraints, native.infer_filters.conjunction,
-        native.infer_filters.projection, native.legacy_size_of_null, native.generate_comparison};
+    const auto native = service_context();
+    const auto filters = native->infer_filters();
+    InferFiltersFromGenerateOptions generate{filters.constraints, filters.conjunction,
+        filters.projection, native->legacy_size_of_null(), native->generate_comparison()};
     return {"Infer Filters", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<InferFiltersFromGenerate>::make(access, generate); }(),
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<InferFiltersFromConstraints>::make(access, native.infer_filters); }()}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<InferFiltersFromConstraints>::make(access, filters); }()}};
 }
 Optimizer::Batch Optimizer::push_extra_predicate_through_join_batch() const {
     const auto options = service_context()->predicate_comparisons();
@@ -309,7 +310,7 @@ Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
 }
 Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
     return {"RewriteSubquery", once, {
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<RewritePredicateSubquery>::make(access, services().predicate_subqueries); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<RewritePredicateSubquery>::make(access, service_context()->predicate_subqueries()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<PushPredicateThroughJoin>::make(access, service_context()->predicate_comparisons()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDown>::make(access, service_context()->limit_push_down()); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ColumnPruning>::make(access, service_context()->column_pruning()); }(),

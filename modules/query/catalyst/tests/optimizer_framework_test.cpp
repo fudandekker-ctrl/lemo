@@ -48,6 +48,9 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/catalyst/expressions/lateral_subquery.hpp"
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -463,6 +466,9 @@ public:
     BatchProbe(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
     void add_extension(PlanningBorrow<const Rule<LogicalPlan>> rule)const{auto access=CurrentAccess::get();fields_.get<0>().push_back(access.member(rule));}
+    using Optimizer::pullup_correlated_expressions_batch;
+    using Optimizer::subquery_batch;
+    using Optimizer::infer_filters_batch;
     using Optimizer::eliminate_distinct_batch;
     using Optimizer::update_cte_relation_stats_batch;
     using Optimizer::join_reorder_batch;
@@ -2302,9 +2308,9 @@ void shared_batch_service_options(lemo::execution::PlanningHeapHost &heap) {
             operator_service_record.values_expression.calls == 0,
             "extra predicate batch has no full-service expansion");
         auto rewrite = [&] { OptimizerAssemblyTrace trace; return probe->rewrite_subquery_batch(); }();
-        check(operator_service_record.completed && operator_service_record.services.calls == 1 &&
-            operator_service_record.values_expression.calls == 1,
-            "rewrite batch retains wide read only for predicate subqueries");
+        check(operator_service_record.completed && operator_service_record.services.calls == 0 &&
+            operator_service_record.values_expression.calls == 0,
+            "rewrite batch reads predicate subqueries without full-service expansion");
         check(extra.rules.size() == 2 && rewrite.rules.size() == 7 &&
             extra.rules[0]->rule_name().find("PushExtraPredicateThroughJoin") != std::string::npos &&
             rewrite.rules[1]->rule_name().find("PushPredicateThroughJoin") != std::string::npos &&
@@ -2722,8 +2728,8 @@ void simple_batch_configuration(lemo::execution::PlanningHeapHost &heap) {
             auto selected = std::find_if(operators.begin(), operators.end(), [&](const auto &rule) { return rule->rule_name() == name; });
             check(selected != operators.end(), "actual Operator alias rule exists");
             auto rewrite = [&] { OptimizerAssemblyTrace trace; return probe->rewrite_subquery_batch(); }();
-            check(operator_service_record.services.calls == 1 && operator_service_record.values_expression.calls == 1,
-                "subquery batch retains only predicate-subquery wide dependency");
+            check(operator_service_record.services.calls == 0 && operator_service_record.values_expression.calls == 0,
+                "subquery batch reads predicate rewrite without full-service expansion");
             auto cartesian = [&] { OptimizerAssemblyTrace trace; return probe->check_cartesian_products_batch(); }();
             check(operator_service_record.completed && operator_service_record.services.calls == 0,
                 "Cartesian check reads only its stored boolean");
@@ -3571,6 +3577,162 @@ void independent_batch_dependencies(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void composite_batch_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (int mode = 0; mode < 8; ++mode) {
+        std::weak_ptr<duckdb::Connection> retained_connection, unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get(); unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            const Captures captures{qualify_native(connection)};
+            const auto evaluator = [&](lemo::NativePlanningConnection lease) {
+                return ConstantEvaluator::make(access, Captures{qualify_native(lease)},
+                    [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+            };
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = evaluator(unrelated);
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            args.collapse_project.constant_evaluator = evaluator(connection);
+            args.alias_projection = AliasProjectionOptions{17, true};
+            args.optimize_one_row_relation_subquery = true;
+            args.always_inline_one_row_relation_subquery = false;
+            args.pull_out_nested_data_outer_ref_expressions_enabled = false;
+            args.pullup_correlated_predicates.scalar_subquery_use_single_join = false;
+            args.decorrelation.domain.bind_comparison = CorrelationComparisonBinder::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &stored, PlanningBorrow<const BinaryComparison> request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_comparison(request);
+                });
+            args.predicate_subqueries.domain = args.decorrelation.domain;
+            args.predicate_subqueries.optimize_uncorrelated_in_subqueries_in_join_condition = false;
+            args.predicate_subqueries.first = decltype(args.predicate_subqueries.first)::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &stored, Expression::Ptr child) -> PlanningBorrow<const AggregateFunction> {
+                    return lemo::bind_native_first(*std::get<0>(stored).get().get(), child, false);
+                });
+            args.infer_filters.constraints.constraint_propagation_enabled = false;
+            args.infer_filters.constraints.null_safe_equality = ConstraintOptions::EqualityFactory::make(access, captures,
+                [](PlanningOwnerAccess &owner, const Captures &stored, const Expression::Ptr &left, const Expression::Ptr &right) {
+                    return owner.cast<const EqualNullSafe>(lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_equality(
+                        NodeFactory<EqualNullSafe>::make(owner, left, right)));
+                });
+            args.infer_filters.projection = args.alias_projection;
+            args.infer_filters.conjunction.multi_commutative_op_threshold = 2;
+            args.legacy_size_of_null = true;
+            args.generate_comparison = InferFiltersFromGenerateOptions::ComparisonBinder::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &stored, PlanningBorrow<const BinaryComparison> request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_comparison(request);
+                });
+            OptimizerSettings settings; settings.services = make<OptimizerServices>(args);
+            args.always_inline_one_row_relation_subquery = true;
+            args.infer_filters.constraints.constraint_propagation_enabled = true;
+            check(settings.services->optimize_one_row_relation_subquery() && !settings.services->always_inline_one_row_relation_subquery() &&
+                !settings.services->pull_out_nested_data_outer_ref_expressions_enabled() &&
+                !settings.services->pullup_correlated_predicates().scalar_subquery_use_single_join &&
+                !settings.services->predicate_subqueries().optimize_uncorrelated_in_subqueries_in_join_condition &&
+                !settings.services->infer_filters().constraints.constraint_propagation_enabled &&
+                settings.services->infer_filters().projection.candidate_limit == 17 && settings.services->legacy_size_of_null(),
+                "composite batch readers preserve existing nondefault query snapshots");
+            auto probe = make<BatchProbe>(settings);
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto batch = [&] {
+                OptimizerAssemblyTrace trace;
+                if (mode == 0 || mode == 1 || mode == 6) return probe->pullup_correlated_expressions_batch();
+                if (mode == 2 || mode == 7) return probe->subquery_batch();
+                if (mode == 3) return probe->rewrite_subquery_batch();
+                return probe->infer_filters_batch();
+            }();
+            check(operator_service_record.completed && operator_service_record.services.calls == 0 &&
+                operator_service_record.values_expression.calls == 0 && batch.rules.size() ==
+                    ((mode == 0 || mode == 1 || mode == 6) ? 3 : mode == 3 ? 7 : 2),
+                "four actual complete composite batches assemble without full-service expansion");
+            const size_t index = mode == 0 ? 2 : (mode == 2 || mode == 5 || mode == 6) ? 1 : 0;
+            return batch.rules[index];
+        });
+        heap.collect();
+        check(retained_connection.expired() == (mode == 6) && unrelated_connection.expired() == (mode != 7),
+            "standalone rules retain only required services; recursive OptimizeSubqueries intentionally keeps its optimizer owner");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root);
+            auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER, true);
+            auto left = make<LocalRelation>(LogicalPlan::Attributes{a});
+            if (mode == 6 || mode == 7) {
+                check(rule->apply(left) == left, "disabled nested extraction or unrelated recursive-subquery root preserves input");
+                return;
+            }
+            auto connection = retained_connection.lock();
+            lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+            if (mode == 0) {
+                auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER, true);
+                auto right = make<LocalRelation>(LogicalPlan::Attributes{b});
+                auto condition = compiler.bind_comparison(make<EqualTo>(b, make<OuterReference>(a)));
+                auto sub = make<Exists>(make<Filter>(condition, right), Expression::Children{a});
+                auto input = make<Project>(Project::ProjectList{make<Alias>(sub, "exists")}, left);
+                auto result = cast<const Project>(rule->apply(input));
+                auto rewritten = cast<const Exists>(cast<const Alias>(result->project_list()[0])->child());
+                check(rewritten && rewritten->expr_id() == sub->expr_id() && rewritten->join_cond().size() == 1 &&
+                    !SubExprUtils::has_outer_references(*rewritten->plan()),
+                    "actual Pullup keeps subquery identity while lifting native correlated equality after GC");
+            } else if (mode == 1 || mode == 2) {
+                auto inner = make<Project>(Project::ProjectList{make<Alias>(make<OuterReference>(a), "inner")}, make<OneRowRelation>());
+                auto sub = make<ScalarSubquery>(inner, Expression::Children{a});
+                auto alias = make<Alias>(sub, "value");
+                auto input = make<Project>(Project::ProjectList{alias}, left);
+                auto result = cast<const Project>(rule->apply(input));
+                auto output = cast<const Alias>(result->project_list()[0]);
+                check(output && !SubqueryExpression<LogicalPlan>::has_subquery(*output->child()) &&
+                    !SubExprUtils::contains_outer(*output->child()) && output->expr_id() == alias->expr_id() && result->child() == left,
+                    "both actual OneRow consumers inline simple outer attribute with output identity and no outer wrapper");
+            } else if (mode == 3) {
+                auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER, true);
+                auto right = make<LocalRelation>(LogicalPlan::Attributes{b});
+                auto list = make<ListQuery>(right, Expression::Children{}, ExprId::new_expr_id(), 1);
+                auto predicate = compiler.bind_in_subquery(make<InSubquery>(Expression::Children{a}, list));
+                auto input = make<Filter>(predicate, left);
+                auto result = rule->apply(input);
+                auto join = cast<const Join>(result);
+                if (auto project = cast<const Project>(result)) join = cast<const Join>(project->child());
+                auto equality = join && join->condition() ? cast<const EqualTo>(*join->condition()) : PlanningBorrow<const EqualTo>{};
+                check(join && cast<const LeftSemi>(join->join_type()) && equality && equality->binding_matches_input() &&
+                    equality->left() == a && equality->right() == b && result->same_output(*input),
+                    "actual predicate rewrite uses retained domain comparison binder for IN semi join");
+            } else if (mode == 4) {
+                auto array = make<AttributeReference>("items", duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER), true);
+                auto source = make<LocalRelation>(LogicalPlan::Attributes{array});
+                auto generator = make<Explode>(array);
+                auto element = make<AttributeReference>("element", duckdb::LogicalType::INTEGER, true);
+                auto input = make<Generate>(generator, std::vector<int32_t>{0}, false,
+                    std::optional<std::string>{}, LogicalPlan::Attributes{element}, source);
+                auto result = cast<const Generate>(rule->apply(input));
+                auto filter = result ? cast<const Filter>(result->child()) : PlanningBorrow<const Filter>{};
+                check(filter && filter->child() == source && filter->projection_options().candidate_limit == 17 &&
+                    !filter->projection_options().empty_to_null_ordering_compatible,
+                    "actual generator inference preserves captured projection limit and existing ordering override");
+                bool positive = false, nonnull = false;
+                const auto terms = PredicateHelper::split_conjunctive_predicates(filter->condition());
+                for (const auto &term : terms) {
+                    if (auto comparison = cast<const GreaterThan>(term)) {
+                        auto size = cast<const Size>(comparison->left());
+                        positive = size && size->child() == array && size->legacy_size_of_null() && comparison->binding_matches_input() &&
+                            cast<const Literal>(comparison->right())->value() == duckdb::Value::INTEGER(0);
+                    }
+                    if (auto check_null = cast<const IsNotNull>(term)) nonnull = check_null->child() == array;
+                }
+                check(terms.size() == 2 && positive && nonnull, "retained generate binder creates exactly Size(items)>0 and nonnull predicates with captured legacy mode");
+            } else {
+                auto predicate = compiler.bind_comparison(make<EqualTo>(a, literal(1)));
+                auto input = make<Filter>(predicate, left);
+                check(rule->apply(input) == input, "captured disabled constraint propagation keeps actual filter unchanged");
+            }
+        });
+        root.reset(); heap.collect();
+        check(retained_connection.expired() && unrelated_connection.expired(),
+            "last composite rule root releases required services including recursive owner graph");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -3596,7 +3758,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 34) {
+        if (scenario == 35) {
+            composite_batch_dependencies(heap);
+        } else if (scenario == 34) {
             independent_batch_dependencies(heap);
         } else if (scenario == 33) {
             final_operator_dependencies(heap);
@@ -3865,4 +4029,8 @@ TEST(CatalystOptimizerFramework, FinalOperatorDependenciesSurviveGC) {
 
 TEST(CatalystOptimizerFramework, IndependentBatchDependenciesSurviveGC) {
     EXPECT_EQ(run_contract(34), 0);
+}
+
+TEST(CatalystOptimizerFramework, CompositeBatchDependenciesSurviveGC) {
+    EXPECT_EQ(run_contract(35), 0);
 }
