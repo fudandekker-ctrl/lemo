@@ -7093,7 +7093,7 @@
         "acceptance": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "note": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -7108,17 +7108,10 @@
         "implementation_files": [],
         "completed_scope": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "goal": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/native_planning/src/fixed_scan.cpp:22",
-          "modules/query/native_planning/src/fixed_scan.cpp:49",
-          "modules/query/spark_task/src/scan.cpp:22",
-          "modules/query/native_planning/src/task.cpp:770"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [
           {
             "report": "/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-direct-source-boundary-r1/report.json",
@@ -7194,7 +7187,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -7301,7 +7294,7 @@
         "acceptance": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "note": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -7316,17 +7309,10 @@
         "implementation_files": [],
         "completed_scope": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "goal": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "需逐域核V1专属能力和列式/运行时filter的适配，既有PG/file扫描报告只认证其原范围。"
-        ],
-        "consumers": [
-          "modules/query/native_planning/src/fixed_scan.cpp:22",
-          "modules/query/native_planning/src/fixed_scan.cpp:49",
-          "modules/query/spark_task/src/scan.cpp:22",
-          "modules/query/native_planning/src/task.cpp:770"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [
           {
             "report": "/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-direct-source-boundary-r1/report.json",
@@ -7449,7 +7435,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -7697,7 +7683,7 @@
         "acceptance": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
         "note": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -7710,17 +7696,10 @@
         "implementation_files": [],
         "completed_scope": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
         "goal": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -7774,7 +7753,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -8994,7 +8973,7 @@
         "acceptance": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "note": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -9007,18 +8986,10 @@
         "implementation_files": [],
         "completed_scope": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "goal": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp:84"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -9065,7 +9036,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -11518,7 +11489,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": true,
-        "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 1 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -11526,24 +11497,16 @@
           "/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-registered-consumers-r5/report.json"
         ],
         "depends_on": [],
-        "related_task_ids": [
-          "OP-ADAPTATION-GAPS"
-        ],
+        "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/ObjectHashAggregateExec.scala:60",
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "逐函数证明对象状态/输入/空域/fallback语义；不能因没有ObjectHash类判所有聚合缺失。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/replace_hash_with_sort_agg.cpp:65",
-          "modules/query/integration/src/native_read_session.cpp:122",
-          "modules/query/spark_task/src/native_rdd_planning_bindings.cpp:608"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [
           {
             "report": "/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-registered-consumers-r5/report.json",
@@ -11622,7 +11585,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26035,7 +25998,7 @@
           "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
         ],
         "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
+          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_planner.cpp:34",
@@ -26187,7 +26150,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -26200,19 +26163,10 @@
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52",
-          "modules/query/catalyst/src/plans/logical/object.cpp:51",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp:67"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -26268,7 +26222,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26358,7 +26312,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -26371,17 +26325,10 @@
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -26433,7 +26380,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26505,7 +26452,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -26518,17 +26465,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -26586,7 +26526,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26693,7 +26633,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -26706,17 +26646,10 @@
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -26775,7 +26708,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -26878,7 +26811,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -26891,19 +26824,10 @@
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52",
-          "modules/query/catalyst/src/plans/logical/object.cpp:103",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp:67"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -26959,7 +26883,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27049,7 +26973,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -27062,17 +26986,10 @@
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -27131,7 +27048,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27207,7 +27124,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -27220,17 +27137,10 @@
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -27295,7 +27205,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27375,7 +27285,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -27388,17 +27298,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -27471,7 +27374,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27582,7 +27485,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -27595,17 +27498,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -27676,7 +27572,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27791,7 +27687,7 @@
         "acceptance": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "note": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -27804,17 +27700,10 @@
         "implementation_files": [],
         "completed_scope": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
         "goal": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -27880,7 +27769,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -27960,7 +27849,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -27973,17 +27862,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -28074,7 +27956,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -28185,7 +28067,7 @@
           "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
         ],
         "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
+          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_planner.cpp:34",
@@ -28302,7 +28184,7 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；先按现行产品范围确认必要职责。",
+        "next": "按 UDTF owner 先分离原生表函数职责与 Python 专属提取/执行外壳；后续独立清理外壳，不默认补跨语言 provider。",
         "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
         "note": "复核结论：确认当前主链缺少承接；固定源职责：Python表函数的Arrow runner与每输入多行/requiredChildOutput语义。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52、modules/query/catalyst/include/lemo/catalyst/plans/logical/udtf.hpp:23；本轮静态复核，未修改实现或运行测试。 本轮：PythonEvals 保留 eval type 与 child 输出选择；缺 Arrow UDTF provider、逐输入输出关联和终结。 未编译或运行测试。",
         "published": false,
@@ -28324,13 +28206,13 @@
           "modules/query/catalyst/include/lemo/catalyst/plans/logical/udtf.hpp"
         ],
         "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "核对 ArrowEvalPythonUDTFExec 在当前批处理产品范围内的必要职责及唯一承接者，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "goal": "保留原生表函数的类型、变行数、输入与结束输出关联职责；Python 运行器不属产品目标。现有外壳的移除及元描述归属另行形成最小范围。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
           "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
         ],
         "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
+          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_planner.cpp:34",
@@ -28496,7 +28378,7 @@
           "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
         ],
         "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
+          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_planner.cpp:34",
@@ -28690,7 +28572,7 @@
           "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
         ],
         "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
+          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_planner.cpp:34",
@@ -28808,7 +28690,7 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；先按现行产品范围确认必要职责。",
+        "next": "按 UDTF owner 先分离原生表函数职责与 Python 专属提取/执行外壳；后续独立清理外壳，不默认补跨语言 provider。",
         "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
         "note": "复核结论：确认当前主链缺少承接；固定源职责：pickle Python UDTF的结果iterator/child输出与多行schema。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52、modules/query/catalyst/include/lemo/catalyst/plans/logical/udtf.hpp:23；本轮静态复核，未修改实现或运行测试。 本轮：PythonEvals 保留 UDTF、child 列和结果属性；缺批 UDTF provider、逐输入输出关联和终结。 未编译或运行测试。",
         "published": false,
@@ -28830,13 +28712,13 @@
           "modules/query/catalyst/include/lemo/catalyst/plans/logical/udtf.hpp"
         ],
         "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "核对 BatchEvalPythonUDTFExec 在当前批处理产品范围内的必要职责及唯一承接者，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "goal": "保留原生表函数的类型、变行数、输入与结束输出关联职责；Python 运行器不属产品目标。现有外壳的移除及元描述归属另行形成最小范围。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
           "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
         ],
         "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
+          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_planner.cpp:34",
@@ -28972,7 +28854,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -28985,17 +28867,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -29039,7 +28914,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -29137,7 +29012,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -29150,17 +29025,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -29204,7 +29072,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -29302,7 +29170,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -29315,17 +29183,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -29371,7 +29232,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -29469,7 +29330,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -29482,17 +29343,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -29536,7 +29390,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -29634,7 +29488,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -29647,17 +29501,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -29703,7 +29550,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -29801,7 +29648,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -29814,17 +29661,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -29870,7 +29710,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -29968,7 +29808,7 @@
         "acceptance": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "note": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -29981,17 +29821,10 @@
         "implementation_files": [],
         "completed_scope": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
         "goal": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
-        "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -30043,7 +29876,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -30416,7 +30249,7 @@
         "acceptance": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "note": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -30429,18 +30262,10 @@
         "implementation_files": [],
         "completed_scope": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
         "goal": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
-        "pre_audit_note": "主体：待核C++直接或等价承接；执行：待核实际消费者；验证：尚未对齐专项证据。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52",
-          "modules/query/catalyst/src/analysis/deduplicate_relations.cpp:84"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -30498,7 +30323,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -30572,7 +30397,7 @@
         "acceptance": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "note": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -30585,16 +30410,10 @@
         "implementation_files": [],
         "completed_scope": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
         "goal": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。",
-        "pre_audit_note": "主体：待核C++直接或等价承接；执行：待核实际消费者；验证：尚未对齐专项证据。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
+        "pre_audit_note": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。",
         "confirmed_gaps": [],
-        "pending_verification": [
-          "本批最终源码未编译或运行；需后续按明确执行范围选择验证。"
-        ],
-        "consumers": [
-          "modules/query/integration/src/native_read_planning.cpp:91",
-          "modules/query/native_planning/src/task.cpp:736",
-          "modules/query/native_planning/src/fixed_scan.cpp:49"
-        ],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -30675,7 +30494,7 @@
         },
         "basic_implementation": {
           "classification": "范围外",
-          "basis": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。"
+          "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -33054,9 +32873,9 @@
           "scope": "excluded",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "限定等价基础已确认"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "FileSourceScanExec",
@@ -33078,9 +32897,9 @@
           "scope": "excluded",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "限定等价基础已确认"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "EmptyRelationExec",
@@ -33141,9 +32960,9 @@
           "scope_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "RDDScanExec",
@@ -33378,9 +33197,9 @@
           "scope_reason": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "PlanLater",
@@ -33821,9 +33640,9 @@
           "scope": "excluded",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "SortAggregateExec",
@@ -36285,9 +36104,9 @@
           "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "MapPartitionsExec",
@@ -36311,9 +36130,9 @@
           "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "MapPartitionsInRWithArrowExec",
@@ -36336,9 +36155,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "MapElementsExec",
@@ -36363,9 +36182,9 @@
           "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "AppendColumnsExec",
@@ -36388,9 +36207,9 @@
           "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "AppendColumnsWithObjectExec",
@@ -36413,9 +36232,9 @@
           "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "MapGroupsExec",
@@ -36439,9 +36258,9 @@
           "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "FlatMapGroupsInRExec",
@@ -36465,9 +36284,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "FlatMapGroupsInRWithArrowExec",
@@ -36490,9 +36309,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "CoGroupExec",
@@ -36516,9 +36335,9 @@
           "scope_reason": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "AggregateInPandasExec",
@@ -36542,9 +36361,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "ArrowEvalPythonExec",
@@ -36593,7 +36412,7 @@
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope_reason": "原生表函数职责保留，Python 专属执行形态待独立清理；不把缺 provider 直接等同于职责可删。",
           "basic_implementation": {
             "classification": "确认当前主链缺少承接",
             "at": "2026-11-25T18:44:55+08:00",
@@ -36676,7 +36495,7 @@
           "abstract": false,
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
-          "scope_reason": "批处理跨语言/对象/辅助职责必须承接，具体适配由执行者形成。",
+          "scope_reason": "原生表函数职责保留，Python 专属执行形态待独立清理；不把缺 provider 直接等同于职责可删。",
           "basic_implementation": {
             "classification": "确认当前主链缺少承接",
             "at": "2026-11-25T18:44:55+08:00",
@@ -36706,9 +36525,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "FlatMapCoGroupsInPandasExec",
@@ -36731,9 +36550,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "FlatMapGroupsInArrowExec",
@@ -36756,9 +36575,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "FlatMapGroupsInPandasExec",
@@ -36781,9 +36600,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "MapInArrowExec",
@@ -36806,9 +36625,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "MapInPandasExec",
@@ -36831,9 +36650,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "WindowInPandasExec",
@@ -36857,9 +36676,9 @@
           "scope_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "确认当前主链缺少承接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "FlatMapGroupsInPandasWithStateExec",
@@ -37313,9 +37132,9 @@
           "scope_reason": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         },
         {
           "name": "HiveTableScanExec",
@@ -37337,9 +37156,9 @@
           "scope": "excluded",
           "basic_implementation": {
             "classification": "范围外",
-            "basis": "独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。"
+            "basis": "按现行产品范围退出，源码删除不记为执行实现完成。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "范围外；不再安排实现或运行验收，来源身份和排除理由保留。"
         }
       ],
       "scope_note": "固定 Spark 源继承清单仍为157个具体节点、53个抽象基础；其中19个纯streaming具体节点明确不翻译，保留在范围排除记录。活动具体节点138个，27个批处理跨语言/对象/辅助节点必须承接。数量为清单范围，不是完成比例；抽象基础未逐项验收。",

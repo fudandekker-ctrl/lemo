@@ -23,23 +23,19 @@
 
 
 <a id="batch-pp-definitions-20261203"></a>
-## 非 streaming PP 缺失定义与必要依赖
+## 批处理物理节点的现行范围
 
-2026-12-03 源码批次按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 补入原缺失的 **26 个具体 PP 定义**。本批不涉及 streaming，不把定义存在记为算子执行完成；按用户要求仅写代码，没有编译、运行测试或独立 review，未提交/发布。
+物理节点按[产品迁移范围](../design/planning/spark-framework.md#算子迁移范围)维护，不再以历史补入的节点数或 BasicOperators 分支数表示当前能力。
 
-| 源码族 | 本批写入 | 明确剩余边界 |
-|---|---|---|
-| 扫描与生成（4） | RowDataSourceScan、ExternalRDDScan、Generate、HiveTableScan；源字段和实际父类/角色，V1 Filter Set去重/无序比较，eager扫描metadata，metrics定义、canonicalize和Hive输出ExprId回溯。 | V1/Hive读取、对象RDD仍明确拒绝；数组/Map Generator后续已补[原生接线](#native-collection-generate)，其余通用Generator仍拒绝；没有从V2固定扫描或ReplicateRows推导完整等价。DataSourceScan公共展示/redact及原生metric回传仍沿既有缺口。 |
-| V2分区命令（6） | Add/Drop/Rename/Show/ShowTable/TruncatePartition；SupportsPartitionManagement/SupportsAtomicPartitionManagement接口保留native单行分区身份、原子批量合同和默认拒绝。 | 后续已写四个命令控制流程及 typed-empty 原生结果，见[行为批次](#basic-pp-behavior-20261203)；两个 SHOW 格式化、真实 provider 和默认策略仍未接通。 |
-| V2写入（6） | Append/OverwriteByExpression/OverwritePartitionsDynamic/ReplaceData/WriteDelta/WriteToDataSourceV2；复用原写父类及eager指标，保留DeltaWrite类型；三类row-level writing任务角色及Replace/Delta选择、Delta lazy身份。 | writeWithV2、postDriverMetrics及行级任务write依赖仍未闭合；未新增通用行对象、codec、Task协议或提交权威。 |
-| 对象/R（4） | MapElements及三类R PP；函数/数组身份、Schema、输出、分布/排序和必要CodegenSupport角色。 | 实际对象、R和Arrow执行未安装；代码生成/行执行缺口保持明确。 |
-| 批处理Python（6） | MapInPandas/Arrow、FlatMapGroupsInPandas/Arrow、FlatMapCoGroupsInPandas/Arrow及三个共享父类；PythonSQLMetrics、空group的AllTuples、分组排序、双侧输入、eval type、Arrow STRUCT envelope及barrier/profile元信息。 | 实际batch/group/cogroup evaluator、runner配置及作业制品承接仍未安装；没有宣称任意Python函数可执行。 |
+| 范围 | 当前边界 |
+|---|---|
+| Generate 与普通批处理叶子 | 保留已有原生生成器、固定扫描、LocalTable、EmptyRelation 和 RDD 合同；资格见各自 owner，不从邻接节点推导支持。 |
+| 分区命令与写入描述 | 保留实际目录/表操作所需描述；策略、provider、Worker 和提交是否闭合逐项判断，详见下方具名节点。 |
+| 旧 Hive/V1 扫描及 ExternalRDD | 专属节点、策略和已无消费者的公共抽象已删除，不再补齐旧 reader 或任意对象来源。 |
+| Dataset Map/Group/Append、R、Pandas 批处理 | 已退出产品范围，专属逻辑/物理模型及接线已删除；原生函数和必要的 TypedFilter/serde 适配另按真实职责保留。 |
+| 原生标量与表函数 | 标量已沿 NativeScalarEval 接入现有原生编译边界；UDTF 的现行接线和待决定范围见[函数 owner](#python-evals)。 |
 
-BasicOperators顺手接入上述11类LP选择：Generate（保留ReplicateRows专项）、ExternalRDD、三类R及六类批处理Python。仅建立对应PP选择；原Analyzer/native-ready和Worker能力门禁未放宽。MapElements的函数描述→实际函数、V1/Hive扫描及V2命令/写入的完整策略不在本批接通。
-
-实现集中在[新增PP实现单元](../../modules/query/execution/src/batch_pp_definitions.cpp)、对应execution公共头及[原构建声明](../../modules/query/physical/execution.cmake)；元描述/connector仍归Catalyst，未增加库依赖。重复字段处理、属性及原生运行态沿既有所有者；source Write字段只由公共父类持有一次，Task不持有PP/LP。
-
-**实际源码依据：** 核读归档内对应25个源文件，覆盖DataSourceScanExec/ExistingRDD/GenerateExec/HiveTableScanExec、六个分区命令、WriteToDataSourceV2Exec、objects及批处理Python节点；共同Planner/SparkStrategies/QueryPlan与分区管理Java接口、DataSourceMetricsMixin/ExternalEngineDatasourceRDD亦按固定源核读。上游测试依据为PlannerSuite、DataFrameSuite、DatasetSuite和DataSourceV2SQLSuite相关断言/入口；没有执行或穷尽这些测试，跨语言运行器、Hive reader和DuckDB完整等价机制未在本批迁移。源对象/UnsafeRow执行适配为既有native批次交接；不以源码定义、方法声明或旧报告认证新节点执行。
+源码定义、生产接线与运行验证分别记录。本轮只修正文档及迁移清单，未编译、未运行测试，不复用历史定义批次认证当前源码。
 
 <a id="basic-operator-contract-matrix"></a>
 ## 基础算子的输入、组合、属性与空域
@@ -337,10 +333,10 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 122 | 范围外（跨语言） | FlatMapGroupsInRWithArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:533 | UnaryExecNode | 用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 |
 | 123 | 范围外（对象 API） | CoGroupExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:617 | BinaryExecNode, ObjectProducerExec | 范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。 |
 | 124 | 范围外（跨语言） | AggregateInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/AggregateInPandasExec.scala:45 | UnaryExecNode, PythonSQLMetrics | 用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 |
-| 125 | 待讨论 | NativeArrowScalarEvalExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonExec.scala:64 | NativeScalarEvalExec, PythonSQLMetrics | **源码已接，逐输入域验收。** **源码策略与限定原生计算已接线，未运行验收**；物理身份保留 Eval，qualified NativeScalarFunction 经原 narrow RDD→Task 内参数/函数链/输出投影；Named 参数和非实际 eager native binding 仍拒绝。未编译/测试/review，PG 生产函数映射未验收。详见[原 owner](#native-scalar-eval)。 本轮源码核对：PythonEvals 保留 eval type；合资格 NativeScalarFunction 通过 narrow 投影交给 DuckDB，普通 Python Arrow callable 缺 provider。；OPERATOR-NativeArrowScalarEvalExec |
+| 125 | 待讨论 | NativeArrowScalarEvalExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonExec.scala:64 | NativeScalarEvalExec, PythonSQLMetrics | **源码已接，逐输入域验收。** **源码策略与限定原生计算已接线，未运行验收**；物理身份保留 Eval，qualified NativeScalarFunction 经原 narrow RDD→Task 内参数/函数链/输出投影；Named 参数和非实际 eager native binding 仍拒绝。未编译/测试/review，PG 生产函数映射未验收。详见[原 owner](#native-scalar-eval)。 本轮源码核对：PythonEvals 保留 eval type；合资格 NativeScalarFunction 通过 narrow 投影交给 DuckDB，普通 Python Arrow callable 缺 provider。；OPERATOR-ArrowEvalPythonExec |
 | 126 | 待讨论 | ArrowEvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonUDTFExec.scala:42 | EvalPythonUDTFExec, PythonSQLMetrics | **对象输入、宿主或跨语言执行待接。** **源码物理节点与策略已接入，原生计算未接**；PythonEvals 按固定源映射逻辑节点，保字段、输出身份、复制与 execute→typed RDD 边界；函数链/具名参数/偏移元数据已翻译。实际 NativeSparkPlanRDDBackend 尚未提供 Eval Task lowering，缺 provider 明确失败，未编译/测试/review；不计运行验收。详见[原 owner](#python-evals)。 本轮源码核对：PythonEvals 保留 eval type 与 child 输出选择；缺 Arrow UDTF provider、逐输入输出关联和终结。；OPERATOR-ArrowEvalPythonUDTFExec |
 | 127 | 待讨论 | AttachDistributedSequenceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala:36 | UnaryExecNode | BasicOperators 已接序号属性与 child；缺按分区计数并分配全局连续偏移的执行能力。；OPERATOR-AttachDistributedSequenceExec |
-| 128 | 待讨论 | NativeBatchScalarEvalExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonExec.scala:37 | NativeScalarEvalExec, PythonSQLMetrics | **源码已接，逐输入域验收。** **源码策略与限定原生计算已接线，未运行验收**；物理身份保留 Eval，qualified NativeScalarFunction 经原 narrow RDD→Task 内参数/函数链/输出投影；Named 参数和非实际 eager native binding 仍拒绝。未编译/测试/review，PG 生产函数映射未验收。详见[原 owner](#native-scalar-eval)。 本轮源码核对：PythonEvals 已选型；合资格 NativeScalarFunction 通过 narrow 投影交给 DuckDB，普通 Python 批回调缺 provider。；OPERATOR-NativeBatchScalarEvalExec |
+| 128 | 待讨论 | NativeBatchScalarEvalExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonExec.scala:37 | NativeScalarEvalExec, PythonSQLMetrics | **源码已接，逐输入域验收。** **源码策略与限定原生计算已接线，未运行验收**；物理身份保留 Eval，qualified NativeScalarFunction 经原 narrow RDD→Task 内参数/函数链/输出投影；Named 参数和非实际 eager native binding 仍拒绝。未编译/测试/review，PG 生产函数映射未验收。详见[原 owner](#native-scalar-eval)。 本轮源码核对：PythonEvals 已选型；合资格 NativeScalarFunction 通过 narrow 投影交给 DuckDB，普通 Python 批回调缺 provider。；OPERATOR-BatchEvalPythonExec |
 | 129 | 待讨论 | BatchEvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonUDTFExec.scala:46 | EvalPythonUDTFExec, PythonSQLMetrics | **对象输入、宿主或跨语言执行待接。** **源码物理节点与策略已接入，原生计算未接**；PythonEvals 按固定源映射逻辑节点，保字段、输出身份、复制与 execute→typed RDD 边界；函数链/具名参数/偏移元数据已翻译。实际 NativeSparkPlanRDDBackend 尚未提供 Eval Task lowering，缺 provider 明确失败，未编译/测试/review；不计运行验收。详见[原 owner](#python-evals)。 本轮源码核对：PythonEvals 保留 UDTF、child 列和结果属性；缺批 UDTF provider、逐输入输出关联和终结。；OPERATOR-BatchEvalPythonUDTFExec |
 | 130 | 范围外（跨语言） | FlatMapCoGroupsInArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapCoGroupsInArrowExec.scala:44 | FlatMapCoGroupsInBatchExec | 用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 |
 | 131 | 范围外（跨语言） | FlatMapCoGroupsInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapCoGroupsInPandasExec.scala:44 | FlatMapCoGroupsInBatchExec | 用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 |
@@ -2160,7 +2156,12 @@ SparkOptimizer.early_scan_push_down_rules 现无条件返回七条规则：Schem
 
 
 <a id="python-evals"></a>
+
+
+
 ## PythonEvals 与四类物理 Eval
+
+UDTF 范围决策：保留原生表函数的 Schema、每输入对应的变行数输出、required child columns、空输出及结束输出关联职责，不能等价为普通 Project。当前 ExtractPythonUDTFs、Batch/ArrowEvalPythonUDTF 和物理 EvalPythonUDTFExec 仍有描述及策略，eval_python_udtf 只有默认拒绝，没有生产 backend override；不表示 Python 或原生 UDTF 已运行支持。建议后续独立移除 Python 专属提取/执行外壳，再按真实原生消费者决定 NativeTableFunction 身份描述的归属；本轮未修改这些接口，也不预建新的表函数框架。
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SparkStrategies.PythonEvals 完整四分支已翻译，SparkPlanner 按源相对顺序将它放在 DataSourceV2Strategy 前，仍保实验/扩展策略优先。Arrow/Batch scalar、Batch/Arrow UDTF 分别生成对应具体物理节点，child 使用 plan_later，不由 BasicOperators 或整查询原生回退替代。
 
@@ -2172,13 +2173,13 @@ EvalPythonEvaluatorFactory.collectFunctions 的纯表达式机制已翻译为 fr
 
 物理描述、纯参数机制、策略和 typed 执行边界已接入；scalar Eval 的 NativeSparkPlanRDDBackend/closed Task 编译已按[原生 scalar owner](#native-scalar-eval)接续，但未运行验收。UDTF provider 仍沿默认明确拒绝，变行数/结束输出不能等价为普通 Project。Analyzer/原生函数资格、TABLE/多态分析及 provider 仍归[提取与类型 owner](optimizer-framework.md#python-udtf-extraction)和后续原生接线，不升级为 PG/多 Worker 已支持。
 
-来源实读固定 SparkStrategies.scala:848–862、SparkPlanner.scala:31–59；[EvalPythonExec.scala](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/python/EvalPythonExec.scala)、EvalPythonEvaluatorFactory.scala、EvalPythonUDTFExec.scala 及 NativeBatchScalarEvalExec/NativeArrowScalarEvalExec/BatchEvalPythonUDTFExec/ArrowEvalPythonUDTFExec 全文，区分节点/表达式机制与依赖 Python runner 的计算边界。本项目实读 SparkPlan/UnaryExecNode、RDD backend、NativeNarrow/Project 编译与函数恢复路径。测试源码依据为已读固定 ExtractPythonUDFsSuite 的物理节点合并/分批、确定性/非确定性、Limit/剪枝案例，以及 PythonUDTFSuite:121–177 的基础/Lateral/相关/Arrow/非确定性案例；未运行上游或本项目测试。按用户要求未编译、测试、新增 tests 或独立 review；没有生产执行或 collector 验证证据。
+来源实读固定 SparkStrategies.scala:848–862、SparkPlanner.scala:31–59；[EvalPythonExec.scala](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/python/EvalPythonExec.scala)、EvalPythonEvaluatorFactory.scala、EvalPythonUDTFExec.scala 及 BatchEvalPythonExec/ArrowEvalPythonExec/BatchEvalPythonUDTFExec/ArrowEvalPythonUDTFExec 全文，区分节点/表达式机制与依赖 Python runner 的计算边界。本项目实读 SparkPlan/UnaryExecNode、RDD backend、NativeNarrow/Project 编译与函数恢复路径。测试源码依据为已读固定 ExtractPythonUDFsSuite 的物理节点合并/分批、确定性/非确定性、Limit/剪枝案例，以及 PythonUDTFSuite:121–177 的基础/Lateral/相关/Arrow/非确定性案例；未运行上游或本项目测试。按用户要求未编译、测试、新增 tests 或独立 review；没有生产执行或 collector 验证证据。
 
 
 <a id="native-scalar-eval"></a>
 ## Scalar Eval 的原生 RDD 与 Task 计算边界
 
-已把 NativeBatchScalarEvalExec/NativeArrowScalarEvalExec 的 scalar 形状接入 NativeSparkPlanRDDBackend.eval_native_scalar → 原 NativeNarrowPlanningRDD → closed native Task 编译链，来源仍为固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 NativeScalarEvalExec/EvalPythonEvaluatorFactory。只承接通过实际 NativeScalarFunction 绑定的计算；不生成 Python 进程、不解释 Python 字节码、不把 UDTF 按 scalar 行数处理。新实现未编译/测试/review，源码接线不是 PG/多 Worker 运行验收。
+已把 NativeBatchScalarEvalExec/NativeArrowScalarEvalExec 的 scalar 形状接入 NativeSparkPlanRDDBackend.eval_native_scalar → 原 NativeNarrowPlanningRDD → closed native Task 编译链，来源仍为固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 EvalPythonExec/EvalPythonEvaluatorFactory。只承接通过实际 NativeScalarFunction 绑定的计算；不生成 Python 进程、不解释 Python 字节码、不把 UDTF 按 scalar 行数处理。新实现未编译/测试/review，源码接线不是 PG/多 Worker 运行验收。
 
 `scalar_eval.hpp/.cpp` 拥有必要的原生计算适配。is_native_projection 只识别既有 Project 和两种具体 scalar Eval；native_project_view 是临时元数据视图，列为原 child 属性后接 Alias(原 PythonUDF, 原 resultAttrs)，完整保 name/ExprId/qualifier/metadata/NULL/type annotations，并按结构核对公开输出。它既不执行也不替换 RDD.region；narrow RDD 仍 clone/封存原 Eval，实际父 RDD、Context/Services、分区依赖、结果绑定及失败缓存保持原 owner。只在确需列来源/排序映射或 Task 编译时构建视图，普通角色检查不分配代理。
 
@@ -2188,7 +2189,7 @@ Task 内按源 input_layout 建立三个原生计算层次：先把所有输入�
 
 资格检查要求 scalar 类型属于源四项、UDF 与 resultAttrs 数量/实际类型/nullable/附件匹配，function 的实际输入/结果 AnnotatedType 和声明的 udfDeterministic 一致，输入已解析。实际函数沿原 restore_native_scalar_function 的固定 build/version/environment 校验恢复；内层函数输出是下一层单一输入，函数槽位/类型和公开结果分别核验。当前只接受真实 eager BoundFunctionExpression，且每个参数均被实际绑定使用；若 type-only binder 产生 literal/rewrite 或丢弃参数则明确拒绝，避免优化掉源要求预先求值的输入。NamedArgumentExpression 尚无合格的 native 参数重排映射，明确拒绝，不能按同类型位置猜测 kwargs。新增 DuckDB 函数仍通过已有 native 注册/绑定入口生成真实定义，不按显示名字造函数。
 
-值计算、volatile/throw/null 行为、向量化、优化、内存与 spill 沿 DuckDB；现存父域对非确定性 Project 的限制同样作用于 Eval，不声明所有父域/函数均已支持。Scalar 的一输入一结果由 native projection 形状承接，原 Task 取消、失败与结果发布机制没有第二份权威。UDF Python-specific profiler/worker 配置未复制，实际 SQL 可达映射、Arrow101 UDT 分类插件、复杂语义/UDF 映射和所有运行验证仍未闭合。UDTF provider/变行数/terminate 继续作为独立完整模块推进。
+值计算、volatile/throw/null 行为、向量化、优化、内存与 spill 沿 DuckDB；现存父域对非确定性 Project 的限制同样作用于 Eval，不声明所有父域/函数均已支持。Scalar 的一输入一结果由 native projection 形状承接，原 Task 取消、失败与结果发布机制没有第二份权威。UDF Python-specific profiler/worker 配置未复制，实际 SQL 可达映射、Arrow101 UDT 分类插件、复杂语义/UDF 映射和所有运行验证仍未闭合。UDTF 的原生职责和 Python 专属外壳按下述边界分开决定，不自动补齐跨语言运行器。
 
 来源依据：已读固定 NativeScalarEvalExec/EvalPythonEvaluatorFactory 的 input projection、chain/参数偏移与 child execute；本项目 NativeNarrow 父域/分区/身份、region 编译、原生函数 snapshot 恢复、列来源与已有 Project 编译路径。计算核据固定 DuckDB2.0.0（scripts/bootstrap_duckdb.py VERSION）现有依赖源码 bound_function_expression.cpp 的 IsVolatile/IsConsistent/IsFoldable/CanThrow，cse_optimizer.cpp 的 volatile 排除及 BoundFunctionExpression 结构；本轮只读现存 source fixture，不改依赖。测试源码读固定 Spark ExtractPythonUDFsSuite 的链/类型分批/非确定性主题及 DuckDB test_cse.test 基本案例、remove_redundant_order_keys_side_effects.test 的异常/side-effect 主题，仅用于来源理解，未执行。实际 Source→EP、优化开关、volatile/异常/取消、collector 和多 Worker 证据均未取得。
 
@@ -2576,7 +2577,7 @@ run 明确抛出 definition-only 未实现错误，不读取 catalog 或调用�
 
 固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `PythonSQLMetrics.scala` 全文、`SparkPlan.scala:65–68,100–107` 构造 Session/复制合同、`SQLMetrics.scala:142–176` 工厂和注册，以及 `SQLMetricsSuite.scala:938–967` 初值/更新用例。原始算子清单的 53 项按继承声明提取；本 trait 使用 `self: SparkPlan =>`，在此补充对应导航，不把它当作新增具体 PP 或扩增 157 节点分母。
 
-[PythonSQLMetrics](../../modules/query/execution/include/lemo/execution/python/python_sql_metrics.hpp)保留源 self-type 约束，使用封闭角色与 `PythonSQLMetricsNode<Base>` 组合：Base 必须是 SparkPlan 子类，具体节点保持原 unary/binary/leaf 家族和唯一树/GC 根。组合 helper 是 C++ 适配工具，不是新的 Spark PP。当前 [WindowInPandasExec 定义](#window-in-pandas-definition)已实际组合该 trait；旧 NativeScalarEvalExec/UDTF 尚未组合，MapInBatch/FlatMapGroupsInBatch 仍待翻译，不能从该组合推断 Python 执行可用。
+[PythonSQLMetrics](../../modules/query/execution/include/lemo/execution/python/python_sql_metrics.hpp)保留源 self-type 约束，使用封闭角色与 `PythonSQLMetricsNode<Base>` 组合：Base 必须是 SparkPlan 子类，具体节点保持原 unary/binary/leaf 家族和唯一树/GC 根。组合 helper 是 C++ 适配工具，不是新的 Spark PP。Window/Map/Group Pandas 消费者已移除；该指标角色的剩余引用按实际消费者维护，不能据元描述断言 Python 执行可用。
 
 | companion 描述分组 | key → 描述 | 工厂 / 原始初值 |
 |---|---|---|
