@@ -54,6 +54,7 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
@@ -1770,6 +1771,85 @@ void window_operator_threshold(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void window_operator_backend(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    std::weak_ptr<duckdb::Connection> retained_connection;
+    std::weak_ptr<duckdb::Connection> unrelated_connection;
+    auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+        using Conf = lemo::sql::internal::SQLConf;
+        Conf::ExistingScope scope(std::make_shared<Conf>());
+        const std::string name = "org.apache.spark.sql.catalyst.optimizer.OptimizeWindowFunctions";
+        auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        retained_connection = connection.get();
+        unrelated_connection = unrelated.get();
+        using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+        OptimizerServices::Arguments args;
+        args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(unrelated)},
+            [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+            });
+        args.eliminate_outer_join.evaluate = args.constant_evaluator;
+        args.scalar_subqueries.evaluator = args.constant_evaluator;
+        args.window_functions = lemo::make_native_window_functions_backend(access, connection);
+        OptimizerSettings settings;
+        settings.services = make<OptimizerServices>(args);
+        auto probe = make<BatchProbe>(settings);
+        const auto build = [&] {
+            OptimizerAssemblyTrace trace;
+            return probe->operator_optimization_rule_set();
+        };
+        OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+        const auto rules = build();
+        const auto included = operator_service_record;
+        Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+        const auto excluded = build();
+        const auto omitted = operator_service_record;
+        Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+        check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+            included.values_expression.calls == omitted.values_expression.calls,
+            "enabling native window consumer adds no full-service expansion");
+        const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+        check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+            std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+            "native window rule honors actual construction-time exclusion");
+        return *selected;
+    });
+    heap.collect();
+    check(!retained_connection.expired() && unrelated_connection.expired(),
+        "independent window rule retains its native backend connection only");
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        auto rule = access.borrow(root);
+        auto connection = retained_connection.lock();
+        auto value = make<AttributeReference>("v", duckdb::LogicalType::INTEGER);
+        auto key = make<AttributeReference>("k", duckdb::LogicalType::INTEGER);
+        auto leaf = make<LocalRelation>(LogicalPlan::Attributes{value, key});
+        lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({value, key}));
+        auto order = compiler.bind_order(make<SortOrder>(key, SortDirection::ascending(), NullOrdering::nulls_last()));
+        for (bool ignore_nulls : {false, true}) {
+            auto first = lemo::bind_native_first(*connection, value, ignore_nulls);
+            for (bool following : {false, true}) {
+                Expression::Ptr upper = following ? Expression::Ptr(make<UnboundedFollowing>()) : Expression::Ptr(make<CurrentRow>());
+                auto frame = make<SpecifiedWindowFrame>(RowFrame, make<UnboundedPreceding>(), upper);
+                auto spec = make<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{order}, frame);
+                auto alias = make<Alias>(make<WindowExpression>(first->to_aggregate_expression(), spec), "result");
+                auto input = make<Window>(Window::WindowExpressions{alias}, Expression::Children{}, SortOrder::Ordering{order}, leaf);
+                auto result = cast<const Window>(rule->apply(input));
+                auto result_alias = result ? cast<const Alias>(result->window_expressions()[0]) : PlanningBorrow<const Alias>{};
+                auto expression = result_alias ? cast<const WindowExpression>(result_alias->child()) : PlanningBorrow<const WindowExpression>{};
+                auto nth = expression ? cast<const NthValue>(expression->window_function()) : PlanningBorrow<const NthValue>{};
+                check(nth && nth->resolved() && nth->binding_matches_input() && nth->input() == value &&
+                    nth->ignore_nulls() == ignore_nulls && IntegerLiteral::unapply(*nth->offset()) == 1 &&
+                    expression->window_spec() == spec && result->same_output(*input) && result->child() == leaf,
+                    "retained backend performs qualified First to bound NthValue rewrite after GC");
+            }
+        }
+    });
+    root.reset();
+    heap.collect();
+    check(retained_connection.expired(), "last window rule root releases its native backend connection");
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1795,7 +1875,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 20) {
+        if (scenario == 21) {
+            window_operator_backend(heap);
+        } else if (scenario == 20) {
             window_operator_threshold(heap);
         } else if (scenario == 19) {
             predicate_operator_options(heap);
@@ -1980,4 +2062,8 @@ int main(int argc, char **argv) {
 
 TEST(CatalystOptimizerFramework, OperatorWindowThresholdIsScalarAndSurvivesGC) {
     EXPECT_EQ(run_contract(20), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorWindowBackendOwnsOnlyRequiredConnection) {
+    EXPECT_EQ(run_contract(21), 0);
 }

@@ -193,7 +193,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("GenerateOptimization", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<GenerateOptimization>::make(access); }(); });
     append("CollapseRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseRepartition>::make(access); }(); });
     append("CollapseProject", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseProject>::make(access, service_context()->collapse_project()); }(); });
-    append("OptimizeWindowFunctions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeWindowFunctions>::make(access, services().window_functions); }(); });
+    append("OptimizeWindowFunctions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeWindowFunctions>::make(access, service_context()->window_functions()); }(); });
     append("CollapseWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseWindow>::make(access); }(); });
     append("EliminateOffsets", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateOffsets>::make(access, service_context()->eliminate_offsets()); }(); });
     append("EliminateLimits", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateLimits>::make(access, service_context()->eliminate_limits()); }(); });

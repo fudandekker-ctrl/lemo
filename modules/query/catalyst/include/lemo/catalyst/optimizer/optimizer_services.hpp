@@ -306,6 +306,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S32>::read(access, fields_.get<32>());
     }
+    PlanningBorrow<const OptimizeWindowFunctionsBackend> window_functions() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S43>::read(access, fields_.get<43>());
+    }
     int32_t window_top_k_sort_fallback_threshold() const {
         auto access = CurrentAccess::get();
         return FieldRead<S44>::top_k_sort_fallback_threshold(access, fields_.get<44>());
