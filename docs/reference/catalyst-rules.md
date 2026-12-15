@@ -2772,11 +2772,11 @@ C++规则借用所属query Optimizer，生命周期不得超过owner；这是Sca
 |---|---|
 | `expressions/datetimeExpressions.scala:48–71,114–157,183–257` | [五类当前时间节点及共同trait](catalyst-expressions.md#current-time)、时区resolved与两类pattern |
 | `analysis/timeZoneAnalysis.scala:30–46` / ResolveTimeZone | 缺时区设置为查询配置；已有时区不改；ListQuery专属递归；resolveExpressionsWithPruning及表达式独立prepare入口 |
-| `optimizer/finishAnalysis.scala:111–142` / ComputeCurrentTime | 每apply捕获一次时钟，timestamp/now复用一个Literal；date/local timestamp分别按时区缓存；包含子查询的下行遍历内执行表达式改写 |
+| `optimizer/finishAnalysis.scala:101–129` / ComputeCurrentTime | 源在遍历前抓取一次时钟；Lemo经确认改为首次命中时间节点时抓取，同次apply共享，timestamp/now复用一个Literal；date/local timestamp分别按时区缓存；包含子查询的下行遍历内执行表达式改写 |
 | `analysis/resolver/ExpressionResolutionValidator.scala:58–61,93–104,115–118` | binary时区表达式在验证左右子及输入类型后检查timezone；其他时区表达式验证children并检查timezone，不能被generic分支静默接受 |
 | `optimizer/ComputeCurrentTimeSuite.scala` 全suite；`analysis/ResolveInlineTablesSuite.scala:100–113` | 读取时间范围/同值、时区/本地时间、跨子查询、不同函数及cache对象复用；CURRENT_LIKE延后并在时钟规则后物化 |
 
-[分析规则](../../modules/query/catalyst/src/analysis/resolve_time_zone.cpp)复用源RuleId与解析边界；[时钟规则](../../modules/query/catalyst/src/optimizer/compute_current_time.cpp)复用源普通优化遍历（不因analyzed跳过）、unknownRuleId和包含子查询的QueryPlan API。每次apply内共享snapshot和缓存，下一次apply重新捕获；已有Literal不被重新取时替换。时间值类型和非NULL在native边界显式核对，不添加执行状态、gather或普通算子物化。
+[分析规则](../../modules/query/catalyst/src/analysis/resolve_time_zone.cpp)复用源RuleId与解析边界；[时钟规则](../../modules/query/catalyst/src/optimizer/compute_current_time.cpp)复用源普通优化遍历（不因analyzed跳过）、unknownRuleId和包含子查询的QueryPlan API。每次apply首次命中 CurrentTimestamp/Now、CurrentDate、LocalTimestamp 或 CurrentTimeZone 时才捕获snapshot，同次调用及其子查询共享快照和原有按时区的局部Literal复用；另一次调用若仍有目标则重新捕获。普通计划、已有Literal以及仅含用户/目录类CURRENT_LIKE的计划不调用时钟provider，也不触发其异常或原生事务取时；这明确区别于源在遍历前抓取时间的调用时机，不改变命中后的DuckDB事务时间语义。必需provider仍在规则/FinishAnalysis组装时检查；命中后的空快照、非法值、provider错误和取消沿原路径拒绝/传播，不静默跳过。时间值类型和非NULL在native边界显式核对，不添加执行状态、gather或普通算子物化。
 
 必要原生适配：[NativeCurrentTimeProvider/不可变快照](../../modules/query/native_planning/src/catalyst_binding/catalyst_current_time.cpp)在DuckDB事务内读取MetaTransaction.start_timestamp和当前TimeZone设置；这与固定原生`extension/core_functions/scalar/date/current.cpp`中的GetTransactionTimestamp/CurrentTimestampFunction相同（已实际读取），保留DuckDB显式事务时间语义，而非Spark Instant.now的墙上时钟。Spark的一次快照及替换/缓存机制保持；时钟值由已有DuckDB事务权威提供。显式时区转换调用原生timezone(VARCHAR,TIMESTAMPTZ)，日期再由native Cast从本地TIMESTAMP取得；已核读固定`extension/icu/icu-timezone.cpp`的ICUToNaiveTimestamp及timezone签名。缺少设置/函数或无效时区直接抛错，不回退成本机C++时区、字符串或固定偏移算法。连接由快照保活，调用者须按既有原生绑定合同提供查询拥有的空闲连接；不承诺跨实例传递快照句柄。
 

@@ -18,6 +18,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/native_planning/catalyst_current_time.hpp"
 #include "lemo/catalyst/expressions/current_time.hpp"
+#include "lemo/catalyst/expressions/current_context.hpp"
+#include "lemo/common/cancelled.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/list_query.hpp"
@@ -47,16 +49,58 @@ Expression::Ptr selected(const LogicalPlan::Ptr &plan,size_t index=0) {
     auto a=CurrentAccess::get().cast<const Alias>(p->project_list()[index]); check(bool(a),"Alias expected"); return a->child();
 }
 auto literal(const Expression::Ptr &e) { auto result=CurrentAccess::get().cast<const Literal>(e); check(bool(result),"Literal expected");return result; }
-class FixedProvider final:public CurrentTimeProvider {
-    struct GCArgs{std::tuple<cppgc::Member<const CurrentTimeSnapshot>,size_t> fields;};friend struct lemo::catalyst::NodeFactory<FixedProvider>;static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CurrentTimeSnapshot> snapshot){return {{access.member(snapshot),0}};}
-public:FixedProvider(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CurrentTimeProvider(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{CurrentTimeProvider::Trace(v);fields_.Trace(v);}PlanningBorrow<const CurrentTimeSnapshot> capture()const override{++fields_.get<1>();auto access=CurrentAccess::get();return access.local(fields_.get<0>());}size_t captures()const{return fields_.get<1>();}
-private:mutable PlanningFields<cppgc::Member<const CurrentTimeSnapshot>,size_t> fields_;
+class FixedProvider final : public CurrentTimeProvider {
+    struct GCArgs { std::tuple<cppgc::Member<const CurrentTimeSnapshot>, int> fields; };
+    friend struct lemo::catalyst::NodeFactory<FixedProvider>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CurrentTimeSnapshot> snapshot, int failure = 0) {
+        return {{access.member(snapshot), failure}};
+    }
+public:
+    FixedProvider(PlanningOwnerAccess &access, GCArgs &&args) noexcept : CurrentTimeProvider(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { CurrentTimeProvider::Trace(visitor); fields_.Trace(visitor); }
+    PlanningBorrow<const CurrentTimeSnapshot> capture() const override {
+        ++captures_;
+        if (fields_.get<1>() == 1) throw std::runtime_error("clock capture failed");
+        if (fields_.get<1>() == 2) throw lemo::Cancelled();
+        auto access = CurrentAccess::get();
+        return access.local(fields_.get<0>());
+    }
+    size_t captures() const { return captures_; }
+private:
+    PlanningFields<cppgc::Member<const CurrentTimeSnapshot>, int> fields_;
+    mutable size_t captures_ = 0;
 };
 class ZoneReads final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<ZoneReads>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:ZoneReads(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
 private:mutable PlanningFields<int> fields_;
 };
+// Approved Lemo adaptation: absence of clock targets is not a clock operation.
+// A hit retains the original capture/null/error contract and has no fallback.
+void demand_and_failure(int failure) {
+    auto provider = make_node<FixedProvider>(PlanningBorrow<const CurrentTimeSnapshot>{}, failure);
+    auto compute = make_node<ComputeCurrentTime>(provider);
+    for (const auto &input : {LogicalPlan::Ptr(make_node<OneRowRelation>()),
+            LogicalPlan::Ptr(project({make_node<Literal>(d::Value(1))})),
+            LogicalPlan::Ptr(project({make_node<CurrentDatabase>(), make_node<CurrentCatalog>(), make_node<CurrentUser>()}))}) {
+        check(compute->apply(input) == input && provider->captures() == 0,
+            "ordinary and non-clock CURRENT_LIKE plans never invoke the clock provider");
+    }
+    bool failed = false;
+    try { (void)compute->apply(project({make_node<CurrentTimestamp>()})); }
+    catch (const lemo::Cancelled &) { failed = failure == 2; }
+    catch (const std::runtime_error &error) {
+        failed = failure == 1 && std::string(error.what()) == "clock capture failed";
+    }
+    catch (const std::logic_error &error) {
+        failed = failure == 0 && std::string(error.what()) == "native current-time provider returned no snapshot";
+    }
+    check(failed && provider->captures() == 1, "clock hit preserves the original provider failure category");
+    bool missing = false;
+    try { (void)make_node<ComputeCurrentTime>(PlanningBorrow<const CurrentTimeProvider>{}); }
+    catch (const std::invalid_argument &) { missing = true; }
+    check(missing, "provider remains mandatory at rule assembly even for ordinary plans");
+}
 void contracts(lemo::NativePlanningConnection owner) {
     auto connection=owner.get();auto access=CurrentAccess::get();
     auto oracle=connection->Query("SELECT TIMESTAMPTZ '2020-03-08 00:30:00.123456+00', "
@@ -102,7 +146,20 @@ void contracts(lemo::NativePlanningConnection owner) {
     check(selected(output,6)==selected(output,7) && literal(selected(output,6))->value()==expected->GetValue(2,0),"per-zone date cache and native previous-day conversion");
     auto nested=CurrentAccess::get().cast<const ScalarSubquery>(selected(output,8));
     check(nested && nested->expr_id()==scalar->expr_id() && selected(nested->plan())==selected(output,4),"subquery uses same snapshot and literal object");
-    check(compute->apply(output)==output && fixed->captures()==2,"new apply captures fresh context without replacing existing literals");
+    check(compute->apply(output)==output && fixed->captures()==1,"already replaced literals do not request a new clock snapshot");
+    auto fresh_output = compute->apply(input);
+    check(fixed->captures() == 2 && selected(fresh_output, 0) != selected(output, 0),
+        "a separate invocation on clock expressions creates its own snapshot literals");
+    auto only_scalar = project({make_node<ScalarSubquery>(project({make_node<CurrentTimestamp>()}))});
+    auto scalar_output = compute->apply(only_scalar);
+    auto scalar_clock = CurrentAccess::get().cast<const ScalarSubquery>(selected(scalar_output));
+    check(fixed->captures() == 3 && scalar_clock && literal(selected(scalar_clock->plan()))->value() == expected->GetValue(0,0),
+        "subquery-only scalar clock still captures and rewrites");
+    auto only_list = project({make_node<ListQuery>(project({make_node<CurrentTimestamp>()}))});
+    auto list_output = compute->apply(only_list);
+    auto list_clock = CurrentAccess::get().cast<const ListQuery>(selected(list_output));
+    check(fixed->captures() == 4 && list_clock && literal(selected(list_clock->plan()))->value() == expected->GetValue(0,0),
+        "subquery-only ListQuery clock still captures and rewrites");
     auto list=make_node<ListQuery>(project({make_node<CurrentDate>()}));
     auto resolved_list=CurrentAccess::get().cast<const ListQuery>(resolve->resolve_time_zones(list));
     check(resolved_list && CurrentAccess::get().cast<const CurrentDate>(selected(resolved_list->plan()))->resolved(),"source ListQuery special recursion resolves held timezone");
@@ -145,6 +202,16 @@ TEST(CatalystComputeCurrentTime, UtcPlanningAndNativeTimeEvaluation) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([&](PlanningOwnerAccess &){contracts(owner);});
 }
+
+class ClockCaptureFailure : public testing::TestWithParam<int> {};
+TEST_P(ClockCaptureFailure, NoTargetSkipsAndHitRejects) {
+    lemo::execution::PlanningHeapHost heap;
+    heap.invoke([&](PlanningOwnerAccess &) { demand_and_failure(GetParam()); });
+}
+INSTANTIATE_TEST_SUITE_P(OnDemand, ClockCaptureFailure, testing::Values(0, 1, 2),
+    [](const testing::TestParamInfo<int> &info) {
+        return info.param == 0 ? "NullSnapshot" : info.param == 1 ? "ProviderError" : "Cancellation";
+    });
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
