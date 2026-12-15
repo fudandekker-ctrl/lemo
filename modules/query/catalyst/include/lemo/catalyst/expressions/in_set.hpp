@@ -76,23 +76,22 @@ template<> struct NativeQualification<NativeLiteralValueSetPayload> {
     }
 };
 class InSet final : public Predicate<UnaryExpression> {
-    using Fields = PlanningFields<QualifiedNative<NativeLiteralValueSetPayload>, bool,
+    using Fields = PlanningFields<QualifiedNative<NativeLiteralValueSetPayload>,
         std::optional<QualifiedNative<NativeInBinding>>>;
     struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
     struct Prepared { GCArgs args; Children pins; };
     friend struct NodeFactory<InSet>;
     static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, std::shared_ptr<const LiteralValueSet>,
-                            bool = false, std::optional<NativeInBinding> = {});
+                            std::optional<NativeInBinding> = {});
     static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, NativeLiteralValueSetPayload,
-                            bool, std::optional<NativeInBinding>);
+                            std::optional<NativeInBinding>);
     static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, LiteralValueSet,
-                            bool = false, std::optional<NativeInBinding> = {});
+                            std::optional<NativeInBinding> = {});
 public:
     InSet(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Predicate(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const LiteralValueSet &hset() const { return *hset_ptr(); }
     const std::shared_ptr<const LiteralValueSet> &hset_ptr() const { return fields_.get<0>().get().value(); }
-    bool legacy_null_in_empty_behavior() const { return fields_.get<1>(); }
     bool nullable() const override { return child()->nullable() || hset().has_null(); }
     void Trace(cppgc::Visitor *v) const override { Predicate<UnaryExpression>::Trace(v); fields_.Trace(v); }
     bool deterministic() const override;
@@ -100,7 +99,7 @@ public:
     bool throwable() const override;
     TypeCheckResult check_input_data_types() const override;
     bool binding_matches_input() const;
-    std::optional<NativeInBinding> native_binding() const { const auto &b = fields_.get<2>(); return b ? std::optional<NativeInBinding>(b->get()) : std::nullopt; }
+    std::optional<NativeInBinding> native_binding() const { const auto &b = fields_.get<1>(); return b ? std::optional<NativeInBinding>(b->get()) : std::nullopt; }
     execution::PlanningBorrow<const InSet> with_native_binding(NativeInBinding) const;
     std::string node_name() const override { return "InSet"; }
     std::string arg_string(int32_t fields) const override;

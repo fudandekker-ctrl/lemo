@@ -89,8 +89,8 @@ void list_contracts_and_execution() {
         check(batch->execute(result)->fast_equals(*result), "source type coercion fixed point before parent preparation");
     }
     auto same_type = planning_node<In>(integer(1), Expression::Children{integer(2)});
-    auto empty = planning_node<In>(integer(1), Expression::Children{}, true);
-    check(helper->apply(same_type) == same_type && helper->apply(empty) == empty, "same types and empty list unchanged, configuration retained");
+    auto empty = planning_node<In>(integer(1), Expression::Children{});
+    check(helper->apply(same_type) == same_type && helper->apply(empty) == empty, "same types and empty list unchanged, binding retained");
     auto waiting = project(planning_node<In>(integer(1), Expression::Children{planning_node<UnresolvedAttribute>(std::vector<std::string>{"x"}), real(2)}));
     check(rule->apply(waiting)->fast_equals(*waiting), "unresolved member waits before helper type access");
     auto waiting_value = project(planning_node<In>(planning_node<UnresolvedAttribute>(std::vector<std::string>{"x"}), Expression::Children{integer(1)}));
@@ -117,7 +117,7 @@ void subquery_rewrite_and_consumers() {
     auto original = planning_node<InSubquery>(Expression::Children{lhs}, query, true);
     auto converted = as<InSubquery>(value(rule->apply(project(original)))); auto projected = as<Project>(converted->query()->plan()); auto alias = as<Alias>(projected->project_list()[0]);
     check(converted->values()[0] == lhs && as<Cast>(alias->child())->child() == rhs && alias->name() == rhs->name() && alias->expr_id() != rhs->expr_id(), "RHS-only Cast has original name and new Alias identity");
-    check(projected->child() == right && converted->query()->expr_id() == query->expr_id() && converted->query()->num_cols() == 1 && converted->legacy_in_subquery_nullability(), "Project has original child, ListQuery identity and configuration retained");
+    check(projected->child() == right && converted->query()->expr_id() == query->expr_id() && converted->query()->num_cols() == 1 && converted->legacy_in_subquery_nullability(), "Project has original child, ListQuery identity and binding retained");
     check(!converted->native_binding() && !converted->resolved(), "rewritten subquery requires separate native row/order preparation");
     auto bound = compiler.bind_in_subquery(converted); check(bound->resolved(), "actual native IN-subquery preparation consumes coerced types");
     check(helper->apply(bound) == bound && helper->apply(converted) == converted, "resolved and same-typed unbound subqueries do not grow Projects");

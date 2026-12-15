@@ -275,7 +275,7 @@ TEST(CatalystResolveReferences, StarContainersRetainFieldsAndRejectInvalidOperat
         EXPECT_EQ(CurrentAccess::get().cast<const Literal>(expanded_struct->children()[4])->value(), duckdb::Value("b"));
         EXPECT_EQ(expanded_struct->get_tag_value(tag), 11);
         EXPECT_EQ(structure->children()[3], star);
-        const auto in = make_node<In>(literal, Expression::Children{star}, true);
+        const auto in = make_node<In>(literal, Expression::Children{star});
         in->set_tag_value(tag, 12);
         const auto filter = make_node<Filter>(in, data);
         const auto expanded_filter = CurrentAccess::get().cast<const Filter>(rule->apply(filter));
@@ -284,7 +284,6 @@ TEST(CatalystResolveReferences, StarContainersRetainFieldsAndRejectInvalidOperat
         ASSERT_TRUE(expanded_in);
         EXPECT_EQ(expanded_in->value(), literal);
         EXPECT_EQ(expanded_in->list().to_vector(), Expression::Children({a, b}));
-        EXPECT_TRUE(expanded_in->legacy_null_in_empty_behavior());
         EXPECT_EQ(expanded_in->get_tag_value(tag), 12);
         EXPECT_EQ(expanded_filter->child(), data);
         const auto metrics = make_node<CollectMetrics>("observation", CollectMetrics::Metrics{star}, data, 123);

@@ -2,6 +2,7 @@
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -52,15 +53,13 @@ void contracts(d::Connection &connection) {
     check(planning_cast<const c::In>(bound->canonicalized())->list().size() == 3,
         "canonicalization does not perform OptimizeIn deduplication");
     rejects([&] { bound->with_new_children({one, two}); }, "Incorrect number of children");
-    auto changed_count = planning_node<c::In>(one, Children{two}, false, bound->native_binding());
+    auto changed_count = planning_node<c::In>(one, Children{two}, bound->native_binding());
     check(!changed_count->resolved() && !changed_count->deterministic() && changed_count->throwable(), "list cardinality changes invalidate type probe facts");
     auto changed_type = bound->with_new_children({one, literal(d::Value::BIGINT(2)), one, one});
     check(!changed_type->resolved() && changed_type->check_input_data_types().message == "DATA_DIFF_TYPES", "type mismatch precedes native binding check");
     rejects([&] { compiler.bind_in(planning_cast<const c::In>(changed_type)); }, "identically typed");
     auto stale = *bound->native_binding(); stale.can_throw = !stale.can_throw;
     rejects([&] { compiler.compile(bound->with_native_binding(stale)); }, "binding changed after analysis");
-    auto legacy = compiler.bind_in(planning_node<c::In>(one, Children{two, one, one}, true));
-    check(!bound->fast_equals(*legacy), "captured SQL configuration participates in node identity");
     auto constant_expression = planning_node<c::Coalesce>(Children{one, two});
     check(constant_expression->foldable() && !planning_node<c::In>(one, Children{constant_expression})->in_set_convertible(),
         "inSetConvertible requires Literal, not just foldable");
@@ -75,16 +74,16 @@ void contracts(d::Connection &connection) {
 void constants(d::Connection &connection) {
     lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     auto null = literal(d::Value(d::LogicalType::INTEGER));
-    for (bool legacy : {false, true}) {
+    {
         auto evaluate = [&](Expr value, Children list) {
-            return compiler.evaluate_constant(compiler.bind_in(planning_node<c::In>(value, std::move(list), legacy)));
+            return compiler.evaluate_constant(compiler.bind_in(planning_node<c::In>(value, std::move(list))));
         };
         check(evaluate(null, {integer(1), integer(2)}).IsNull(), "NULL input with a nonempty list");
         check(evaluate(integer(1), {integer(1), null}).GetValue<bool>(), "match wins over list NULL");
         check(evaluate(integer(2), {integer(1), null}).IsNull(), "miss with list NULL");
         check(!evaluate(integer(3), {integer(1), integer(2)}).GetValue<bool>(), "nonempty list miss");
         auto empty_null = evaluate(null, {});
-        check(legacy ? empty_null.IsNull() : !empty_null.GetValue<bool>(), "captured legacy empty-list NULL policy");
+        check(!empty_null.IsNull() && !empty_null.GetValue<bool>(), "empty list is FALSE even for NULL");
         check(!evaluate(integer(1), {}).GetValue<bool>(), "non-NULL empty list is false in both configurations");
     }
     auto evaluate = [&](d::Value value, std::vector<d::Value> list) {
@@ -205,8 +204,8 @@ void observable_inputs(d::Connection &connection) {
     check(bad_in->throwable(), "native potentially failing RHS remains throwable");
     check(compiler.evaluate_for_folding(bad_in).error() != nullptr, "native RHS error is classified by the shared folding boundary");
     check(!compiler.evaluate_constant(compiler.bind_in(planning_node<c::In>(bad_cast, Children{}))).GetValue<bool>(), "current empty list skips throwing value");
-    check(compiler.evaluate_for_folding(compiler.bind_in(planning_node<c::In>(bad_cast, Children{}, true))).error() != nullptr,
-        "legacy empty list evaluates throwing value to test NULL");
+    check(compiler.evaluate_constant(planning_node<c::Not>(compiler.bind_in(planning_node<c::In>(bad_cast, Children{})))).GetValue<bool>(),
+        "NOT IN empty is TRUE and skips the throwing probe");
 }
 }
 int main() {

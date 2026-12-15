@@ -615,6 +615,22 @@ def check_basic_relations(query, client):
             )
         ),
         ("subquery_alias_shadowing", "SELECT o.user_id FROM orders o WHERE o.user_id=1 AND EXISTS (SELECT 1 FROM orders o WHERE o.user_id=2)", [["1"]]),
+        (
+            "null_and_value_membership_empty_subquery",
+            "SELECT NULL::BIGINT IN (SELECT amount FROM orders WHERE user_id<0),"
+            "NULL::BIGINT NOT IN (SELECT amount FROM orders WHERE user_id<0),"
+            "1::BIGINT IN (SELECT amount FROM orders WHERE user_id<0),"
+            "1::BIGINT NOT IN (SELECT amount FROM orders WHERE user_id<0)",
+            [["f", "t", "f", "t"]],
+        ),
+        (
+            "null_membership_nonempty_subquery",
+            "SELECT NULL::BIGINT IN (SELECT amount FROM orders WHERE user_id=1),"
+            "NULL::BIGINT NOT IN (SELECT amount FROM orders WHERE user_id=1),"
+            "1::BIGINT IN (SELECT amount FROM orders WHERE user_id=0),"
+            "1::BIGINT NOT IN (SELECT amount FROM orders WHERE user_id=0)",
+            [[None, None, None, None]],
+        ),
         ("scalar_subquery", "SELECT (SELECT amount FROM orders WHERE user_id=1) AS x", [["1"]]),
         ("scalar_subquery_empty", "SELECT (SELECT amount FROM orders WHERE user_id<0) AS x", [[None]]),
         ("scalar_subquery_one_null", "SELECT (SELECT amount FROM orders WHERE user_id=0) AS x", [[None]]),

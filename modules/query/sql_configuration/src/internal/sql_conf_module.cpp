@@ -81,7 +81,6 @@ SQLConfModule::SQLConfModule(std::optional<bool> testing)
       legacy_disable_map_key_normalization(declaration("spark.sql.legacy.disableMapKeyNormalization", "Preserve legacy floating map keys without zero normalization.", "4.0.0", true)->boolean_conf().create_with_default(false)),
       legacy_negative_index_in_array_insert(declaration("spark.sql.legacy.negativeIndexInArrayInsert", "Use zero-based negative insertion indexes; -1 inserts before the last element.", "3.4.2", true)->boolean_conf().create_with_default(false)),
       chunk_base64_string_enabled(declaration("spark.sql.chunkBase64String.enabled", "Whether Base64 strings are chunked into lines of at most 76 characters.", "3.5.2", false)->boolean_conf().create_with_default(true)),
-      legacy_null_in_empty_list_behavior(declaration("spark.sql.legacy.nullInEmptyListBehavior", "Restores the legacy NULL result for NULL IN an empty list; when unset defaults to the inverse of ANSI mode.", "3.5.0", true)->boolean_conf().create_optional()),
       plan_change_log_level(declaration("spark.sql.planChangeLog.level", "Configures the log level for logging the change from the original plan to the new plan after a rule or batch is applied. The value can be 'trace', 'debug', 'info', 'warn', or 'error'. The default log level is 'trace'.", "3.1.0", true)->string_conf().transform(root_upper).check_value([](const std::string &value) { return std::set<std::string>{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}.count(value) != 0; }, "Invalid value for 'spark.sql.planChangeLog.level'. Valid values are 'trace', 'debug', 'info', 'warn' and 'error'.").create_with_default("trace")),
       plan_change_log_rules(declaration("spark.sql.planChangeLog.rules", "Configures a list of rules for logging plan changes, in which the rules are specified by their rule names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
       plan_change_log_batches(declaration("spark.sql.planChangeLog.batches", "Configures a list of batches for logging plan changes, in which the batches are specified by their batch names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
@@ -360,9 +359,6 @@ bool SQLConf::chunk_base64_string_enabled() const { return get_conf(*SQLConfModu
 std::string SQLConf::map_key_dedup_policy() const { return get_conf(*SQLConfModule::get().map_key_dedup_policy); }
 bool SQLConf::legacy_disable_map_key_normalization() const { return get_conf(*SQLConfModule::get().legacy_disable_map_key_normalization); }
 bool SQLConf::legacy_negative_index_in_array_insert() const { return get_conf(*SQLConfModule::get().legacy_negative_index_in_array_insert); }
-bool SQLConf::legacy_null_in_empty_behavior() const {
-    return get_conf(*SQLConfModule::get().legacy_null_in_empty_list_behavior).value_or(!ansi_enabled());
-}
 std::optional<std::string> SQLConf::optimizer_excluded_rules() const { return get_conf(*SQLConfModule::get().optimizer_excluded_rules); }
 bool SQLConf::ansi_enabled() const { return get_conf(*SQLConfModule::get().ansi_enabled); }
 bool SQLConf::case_sensitive_analysis() const { return get_conf(*SQLConfModule::get().case_sensitive_analysis); }

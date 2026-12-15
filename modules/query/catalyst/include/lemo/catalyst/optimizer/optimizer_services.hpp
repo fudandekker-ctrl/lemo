@@ -67,7 +67,6 @@ public:
     OptimizeJoinCondition::EqualityFactory join_condition_equality;
     EliminateOffsetsOptions eliminate_offsets;
     NullPropagation::Bindings null_propagation;
-    NullPropagation::Options null_propagation_options;
     OptimizeIn::Bindings optimize_in;
     int32_t in_set_conversion_threshold = 10;
     EliminateAggregateFilter::EmptyEvaluator empty_aggregate;
@@ -128,59 +127,58 @@ private:
     using S4 = typename FieldCodec<decltype(Arguments::join_condition_equality)>::Stored;
     using S5 = typename FieldCodec<decltype(Arguments::eliminate_offsets)>::Stored;
     using S6 = typename FieldCodec<decltype(Arguments::null_propagation)>::Stored;
-    using S7 = typename FieldCodec<decltype(Arguments::null_propagation_options)>::Stored;
-    using S8 = typename FieldCodec<decltype(Arguments::optimize_in)>::Stored;
-    using S9 = typename FieldCodec<decltype(Arguments::in_set_conversion_threshold)>::Stored;
-    using S10 = typename FieldCodec<decltype(Arguments::empty_aggregate)>::Stored;
-    using S11 = typename FieldCodec<decltype(Arguments::prune_filters)>::Stored;
-    using S12 = typename FieldCodec<decltype(Arguments::simplify_casts)>::Stored;
-    using S13 = typename FieldCodec<decltype(Arguments::case_conversion)>::Stored;
-    using S14 = typename FieldCodec<decltype(Arguments::combine_concats)>::Stored;
-    using S15 = typename FieldCodec<decltype(Arguments::scalar_subqueries)>::Stored;
-    using S16 = typename FieldCodec<decltype(Arguments::like_simplification)>::Stored;
-    using S17 = typename FieldCodec<decltype(Arguments::normalize_floating_numbers)>::Stored;
-    using S18 = typename FieldCodec<decltype(Arguments::finish_analysis)>::Stored;
-    using S19 = typename FieldCodec<decltype(Arguments::with_expression)>::Stored;
-    using S20 = typename FieldCodec<decltype(Arguments::collapse_project)>::Stored;
-    using S21 = typename FieldCodec<decltype(Arguments::distinct_keys)>::Stored;
-    using S22 = typename FieldCodec<decltype(Arguments::local_relations)>::Stored;
-    using S23 = typename FieldCodec<decltype(Arguments::cast)>::Stored;
-    using S24 = typename FieldCodec<decltype(Arguments::alias_projection)>::Stored;
-    using S25 = typename FieldCodec<decltype(Arguments::statistics)>::Stored;
-    using S26 = typename FieldCodec<decltype(Arguments::join_reorder)>::Stored;
-    using S27 = typename FieldCodec<decltype(Arguments::distinct_aggregates)>::Stored;
-    using S28 = typename FieldCodec<decltype(Arguments::partition_expression_options)>::Stored;
-    using S29 = typename FieldCodec<decltype(Arguments::predicate_subqueries)>::Stored;
-    using S30 = typename FieldCodec<decltype(Arguments::limit_push_down)>::Stored;
-    using S31 = typename FieldCodec<decltype(Arguments::column_pruning)>::Stored;
-    using S32 = typename FieldCodec<decltype(Arguments::predicate_comparisons)>::Stored;
-    using S33 = typename FieldCodec<decltype(Arguments::exclude_subquery_refs_from_remove_redundant_aliases)>::Stored;
-    using S34 = typename FieldCodec<decltype(Arguments::decorrelation)>::Stored;
-    using S35 = typename FieldCodec<decltype(Arguments::pullup_correlated_predicates)>::Stored;
-    using S36 = typename FieldCodec<decltype(Arguments::optimize_one_row_relation_subquery)>::Stored;
-    using S37 = typename FieldCodec<decltype(Arguments::always_inline_one_row_relation_subquery)>::Stored;
-    using S38 = typename FieldCodec<decltype(Arguments::pull_out_nested_data_outer_ref_expressions_enabled)>::Stored;
-    using S39 = typename FieldCodec<decltype(Arguments::infer_filters)>::Stored;
-    using S40 = typename FieldCodec<decltype(Arguments::generate_comparison)>::Stored;
-    using S41 = typename FieldCodec<decltype(Arguments::legacy_size_of_null)>::Stored;
-    using S42 = typename FieldCodec<decltype(Arguments::cross_join_enabled)>::Stored;
-    using S43 = typename FieldCodec<decltype(Arguments::window_functions)>::Stored;
-    using S44 = typename FieldCodec<decltype(Arguments::window_group_limit)>::Stored;
-    using S45 = typename FieldCodec<decltype(Arguments::constant_evaluator)>::Stored;
-    using S46 = typename FieldCodec<decltype(Arguments::bind_least)>::Stored;
-    using S47 = typename FieldCodec<decltype(Arguments::set_operations)>::Stored;
-    using S48 = typename FieldCodec<decltype(Arguments::associative_arithmetic)>::Stored;
-    using S49 = typename FieldCodec<decltype(Arguments::unwrap_comparison)>::Stored;
-    using S50 = typename FieldCodec<decltype(Arguments::unwrap_in)>::Stored;
-    using S51 = typename FieldCodec<decltype(Arguments::unwrap_in_set)>::Stored;
-    using S52 = typename FieldCodec<decltype(Arguments::unwrap_numeric_literal)>::Stored;
-    using S53 = typename FieldCodec<decltype(Arguments::unwrap_numeric_qualification)>::Stored;
-    using S54 = typename FieldCodec<decltype(Arguments::unwrap_temporal_literal)>::Stored;
-    using S55 = typename FieldCodec<decltype(Arguments::format_expressions)>::Stored;
-    using S56 = typename FieldCodec<decltype(Arguments::decimal_aggregates)>::Stored;
-    using S57 = typename FieldCodec<decltype(Arguments::random_range)>::Stored;
-    using S58 = typename FieldCodec<decltype(Arguments::materialize_nonempty_zero_column_relations)>::Stored;
-    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57, S58> fields; };
+    using S7 = typename FieldCodec<decltype(Arguments::optimize_in)>::Stored;
+    using S8 = typename FieldCodec<decltype(Arguments::in_set_conversion_threshold)>::Stored;
+    using S9 = typename FieldCodec<decltype(Arguments::empty_aggregate)>::Stored;
+    using S10 = typename FieldCodec<decltype(Arguments::prune_filters)>::Stored;
+    using S11 = typename FieldCodec<decltype(Arguments::simplify_casts)>::Stored;
+    using S12 = typename FieldCodec<decltype(Arguments::case_conversion)>::Stored;
+    using S13 = typename FieldCodec<decltype(Arguments::combine_concats)>::Stored;
+    using S14 = typename FieldCodec<decltype(Arguments::scalar_subqueries)>::Stored;
+    using S15 = typename FieldCodec<decltype(Arguments::like_simplification)>::Stored;
+    using S16 = typename FieldCodec<decltype(Arguments::normalize_floating_numbers)>::Stored;
+    using S17 = typename FieldCodec<decltype(Arguments::finish_analysis)>::Stored;
+    using S18 = typename FieldCodec<decltype(Arguments::with_expression)>::Stored;
+    using S19 = typename FieldCodec<decltype(Arguments::collapse_project)>::Stored;
+    using S20 = typename FieldCodec<decltype(Arguments::distinct_keys)>::Stored;
+    using S21 = typename FieldCodec<decltype(Arguments::local_relations)>::Stored;
+    using S22 = typename FieldCodec<decltype(Arguments::cast)>::Stored;
+    using S23 = typename FieldCodec<decltype(Arguments::alias_projection)>::Stored;
+    using S24 = typename FieldCodec<decltype(Arguments::statistics)>::Stored;
+    using S25 = typename FieldCodec<decltype(Arguments::join_reorder)>::Stored;
+    using S26 = typename FieldCodec<decltype(Arguments::distinct_aggregates)>::Stored;
+    using S27 = typename FieldCodec<decltype(Arguments::partition_expression_options)>::Stored;
+    using S28 = typename FieldCodec<decltype(Arguments::predicate_subqueries)>::Stored;
+    using S29 = typename FieldCodec<decltype(Arguments::limit_push_down)>::Stored;
+    using S30 = typename FieldCodec<decltype(Arguments::column_pruning)>::Stored;
+    using S31 = typename FieldCodec<decltype(Arguments::predicate_comparisons)>::Stored;
+    using S32 = typename FieldCodec<decltype(Arguments::exclude_subquery_refs_from_remove_redundant_aliases)>::Stored;
+    using S33 = typename FieldCodec<decltype(Arguments::decorrelation)>::Stored;
+    using S34 = typename FieldCodec<decltype(Arguments::pullup_correlated_predicates)>::Stored;
+    using S35 = typename FieldCodec<decltype(Arguments::optimize_one_row_relation_subquery)>::Stored;
+    using S36 = typename FieldCodec<decltype(Arguments::always_inline_one_row_relation_subquery)>::Stored;
+    using S37 = typename FieldCodec<decltype(Arguments::pull_out_nested_data_outer_ref_expressions_enabled)>::Stored;
+    using S38 = typename FieldCodec<decltype(Arguments::infer_filters)>::Stored;
+    using S39 = typename FieldCodec<decltype(Arguments::generate_comparison)>::Stored;
+    using S40 = typename FieldCodec<decltype(Arguments::legacy_size_of_null)>::Stored;
+    using S41 = typename FieldCodec<decltype(Arguments::cross_join_enabled)>::Stored;
+    using S42 = typename FieldCodec<decltype(Arguments::window_functions)>::Stored;
+    using S43 = typename FieldCodec<decltype(Arguments::window_group_limit)>::Stored;
+    using S44 = typename FieldCodec<decltype(Arguments::constant_evaluator)>::Stored;
+    using S45 = typename FieldCodec<decltype(Arguments::bind_least)>::Stored;
+    using S46 = typename FieldCodec<decltype(Arguments::set_operations)>::Stored;
+    using S47 = typename FieldCodec<decltype(Arguments::associative_arithmetic)>::Stored;
+    using S48 = typename FieldCodec<decltype(Arguments::unwrap_comparison)>::Stored;
+    using S49 = typename FieldCodec<decltype(Arguments::unwrap_in)>::Stored;
+    using S50 = typename FieldCodec<decltype(Arguments::unwrap_in_set)>::Stored;
+    using S51 = typename FieldCodec<decltype(Arguments::unwrap_numeric_literal)>::Stored;
+    using S52 = typename FieldCodec<decltype(Arguments::unwrap_numeric_qualification)>::Stored;
+    using S53 = typename FieldCodec<decltype(Arguments::unwrap_temporal_literal)>::Stored;
+    using S54 = typename FieldCodec<decltype(Arguments::format_expressions)>::Stored;
+    using S55 = typename FieldCodec<decltype(Arguments::decimal_aggregates)>::Stored;
+    using S56 = typename FieldCodec<decltype(Arguments::random_range)>::Stored;
+    using S57 = typename FieldCodec<decltype(Arguments::materialize_nonempty_zero_column_relations)>::Stored;
+    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields; };
     friend struct NodeFactory<OptimizerServices>;
     static GCArgs prepare(PlanningOwnerAccess &access, Arguments args) {
         return {{FieldCodec<decltype(Arguments::update_fields_binder)>::store(access, std::move(args.update_fields_binder)),
@@ -190,7 +188,6 @@ private:
             FieldCodec<decltype(Arguments::join_condition_equality)>::store(access, std::move(args.join_condition_equality)),
             FieldCodec<decltype(Arguments::eliminate_offsets)>::store(access, std::move(args.eliminate_offsets)),
             FieldCodec<decltype(Arguments::null_propagation)>::store(access, std::move(args.null_propagation)),
-            FieldCodec<decltype(Arguments::null_propagation_options)>::store(access, std::move(args.null_propagation_options)),
             FieldCodec<decltype(Arguments::optimize_in)>::store(access, std::move(args.optimize_in)),
             FieldCodec<decltype(Arguments::in_set_conversion_threshold)>::store(access, std::move(args.in_set_conversion_threshold)),
             FieldCodec<decltype(Arguments::empty_aggregate)>::store(access, std::move(args.empty_aggregate)),
@@ -251,7 +248,7 @@ public:
     // The query-owned service graph remains the single owner; no snapshot cache.
     FinishAnalysisServices finish_analysis() const {
         auto access = CurrentAccess::get();
-        return FieldRead<S18>::read(access, fields_.get<18>());
+        return FieldRead<S17>::read(access, fields_.get<17>());
     }
     Arguments values() const {
         auto access = CurrentAccess::get();
@@ -312,10 +309,9 @@ public:
             FieldRead<S54>::read(access, fields_.get<54>()),
             FieldRead<S55>::read(access, fields_.get<55>()),
             FieldRead<S56>::read(access, fields_.get<56>()),
-            FieldRead<S57>::read(access, fields_.get<57>()),
-            FieldRead<S58>::read(access, fields_.get<58>())};
+            FieldRead<S57>::read(access, fields_.get<57>())};
     }
 private:
-    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57, S58> fields_;
+    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields_;
 };
 } // namespace lemo::catalyst

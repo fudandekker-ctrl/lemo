@@ -237,9 +237,9 @@ execution::PlanningBorrow<const c::In> CatalystExpressionCompiler::bind_in(const
         if (!type.EqualsIncludingCollation(child->data_type())) throw std::invalid_argument("In binding requires identically typed operands");
         probes.push_back(d::make_uniq<d::BoundReferenceExpression>(type, probes.size()));
     }
-    auto native = bind_native_in(connection_, std::move(probes), expression->legacy_null_in_empty_behavior());
+    auto native = bind_native_in(connection_, std::move(probes));
     const auto facts = native_expression_properties(*native);
-    return expression->with_native_binding({type, expression->list().size(), expression->legacy_null_in_empty_behavior(),
+    return expression->with_native_binding({type, expression->list().size(),
         facts.consistent, facts.volatile_expression, facts.can_throw});
 }
 execution::PlanningBorrow<const c::InSet> CatalystExpressionCompiler::bind_in_set(const execution::PlanningBorrow<const c::InSet> &expression) const {
@@ -254,9 +254,9 @@ execution::PlanningBorrow<const c::InSet> CatalystExpressionCompiler::bind_in_se
         // is a non-evaluated slot probe.
         probes.push_back(d::make_uniq<d::BoundConstantExpression>(value));
     }
-    auto native = bind_native_in(connection_, std::move(probes), expression->legacy_null_in_empty_behavior());
+    auto native = bind_native_in(connection_, std::move(probes));
     const auto facts = native_expression_properties(*native);
-    return expression->with_native_binding({type, expression->hset().size(), expression->legacy_null_in_empty_behavior(),
+    return expression->with_native_binding({type, expression->hset().size(),
         facts.consistent, facts.volatile_expression, facts.can_throw});
 }
 execution::PlanningBorrow<const c::SpecifiedWindowFrame> CatalystExpressionCompiler::bind_window_frame(
@@ -1860,7 +1860,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         d::vector<d::unique_ptr<d::Expression>> children;
         children.push_back(compile_child(in_set->child()));
         for (const auto &value : in_set->hset()) children.push_back(d::make_uniq<d::BoundConstantExpression>(value));
-        result = bind_native_in(connection_, std::move(children), in_set->legacy_null_in_empty_behavior());
+        result = bind_native_in(connection_, std::move(children));
     } else if (auto in = access.cast<const c::In>(expression)) {
         const auto rebound = bind_in(in);
         if (!(rebound->native_binding() == in->native_binding())) throw std::invalid_argument("In native binding changed after analysis");
@@ -1875,7 +1875,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         if (in->list().empty() || eager_safe) {
             // Total, pure candidates have no observable skipped work. Keep the
             // native IN operator, including its normal optimizer/hash lowering.
-            result = bind_native_in(connection_, std::move(children), in->legacy_null_in_empty_behavior());
+            result = bind_native_in(connection_, std::move(children));
         } else {
             // Spark predicates.scala In evaluates value once, then reaches each
             // candidate in order until a match; NULL value skips the whole list.
@@ -1893,7 +1893,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
                 d::vector<d::unique_ptr<d::Expression>> pair;
                 pair.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
                 pair.push_back(std::move(candidates[i - 1]));
-                auto matched = bind_native_in(connection_, std::move(pair), in->legacy_null_in_empty_behavior());
+                auto matched = bind_native_in(connection_, std::move(pair));
                 // The continuation executes inside [match, outer slots...].
                 // Native iterators leave nested lambda-local references alone.
                 d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(remaining, [&](auto &reference, auto &node) {

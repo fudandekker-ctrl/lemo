@@ -218,7 +218,6 @@ public:
     bool lazy_set_operator_output() const;
     bool legacy_array_exists_follows_three_valued_logic() const;
     bool chunk_base64_string_enabled() const;
-    bool legacy_null_in_empty_behavior() const;
     std::string map_key_dedup_policy() const;
     bool legacy_disable_map_key_normalization() const;
     bool legacy_negative_index_in_array_insert() const;

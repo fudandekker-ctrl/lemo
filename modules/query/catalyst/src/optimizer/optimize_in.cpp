@@ -30,11 +30,7 @@ std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expre
     const auto &list = node->list();
     // Keep the exact source case order. Current empty-list behavior does not
     // evaluate value, even if its native computation is volatile or throws.
-    if (list.empty()) {
-        if (!node->legacy_null_in_empty_behavior()) return Literal::false_literal();
-        return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, value); }(), Literal::false_literal(),
-            [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN)); }()); }();
-    }
+    if (list.empty()) return Literal::false_literal();
     if (!node->in_set_convertible()) return {};
     const ExpressionSet distinct(list.to_vector());
     const auto &new_list = distinct.iterator();
@@ -56,20 +52,20 @@ std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expre
             // Never evaluate an arbitrary foldable expression in this rule.
             values.push_back(static_cast<const Literal &>(*item).value());
         }
-        auto candidate = [&] { auto access = CurrentAccess::get(); return NodeFactory<InSet>::make(access, value, LiteralValueSet(std::move(values)), node->legacy_null_in_empty_behavior()); }();
+        auto candidate = [&] { auto access = CurrentAccess::get(); return NodeFactory<InSet>::make(access, value, LiteralValueSet(std::move(values))); }();
         if (!bindings_value().in_set) throw std::logic_error("OptimizeIn requires native InSet binding");
         auto bound = bindings_value().in_set(candidate);
         if (!bound || bound->child() != value || bound->hset_ptr() != candidate->hset_ptr() ||
-            bound->legacy_null_in_empty_behavior() != node->legacy_null_in_empty_behavior() || !bound->binding_matches_input())
+            !bound->binding_matches_input())
             throw std::logic_error("OptimizeIn received invalid native InSet binding");
         return bound;
     }
     if (new_list.size() < list.size()) {
-        auto candidate = [&] { auto access = CurrentAccess::get(); return NodeFactory<In>::make(access, value, new_list, node->legacy_null_in_empty_behavior()); }();
+        auto candidate = [&] { auto access = CurrentAccess::get(); return NodeFactory<In>::make(access, value, new_list); }();
         if (!bindings_value().in) throw std::logic_error("OptimizeIn requires native In binding");
         auto bound = bindings_value().in(candidate);
         if (!bound || bound->value() != value || bound->list().to_vector() != new_list ||
-            bound->legacy_null_in_empty_behavior() != node->legacy_null_in_empty_behavior() || !bound->binding_matches_input())
+            !bound->binding_matches_input())
             throw std::logic_error("OptimizeIn received invalid native In binding");
         return bound;
     }

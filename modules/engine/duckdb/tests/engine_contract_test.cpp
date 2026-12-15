@@ -256,9 +256,9 @@ TEST_F(EngineContract, StructComparisonAndInPreserveNullSemantics) {
     EXPECT_TRUE(evaluate(equal).GetValue<bool>());
     EXPECT_THROW(bind_native_comparison(connection,value(d::Value::INTEGER(1)),value(d::Value::BIGINT(1)),d::ExpressionType::COMPARE_EQUAL),std::invalid_argument);
     d::vector<Expr> empty;empty.push_back(value(d::Value(d::LogicalType::INTEGER)));
-    EXPECT_TRUE(evaluate(bind_native_in(connection,std::move(empty),true)).IsNull());
+    EXPECT_FALSE(evaluate(bind_native_in(connection,std::move(empty))).GetValue<bool>());
     d::vector<Expr> modern;modern.push_back(value(d::Value(d::LogicalType::INTEGER)));
-    EXPECT_FALSE(evaluate(bind_native_in(connection,std::move(modern),false)).GetValue<bool>());
+    EXPECT_FALSE(evaluate(bind_native_in(connection,std::move(modern))).GetValue<bool>());
     d::vector<Expr> options;options.push_back(value(d::Value::INTEGER(2))); options.push_back(value(d::Value::INTEGER(1)));options.push_back(value(d::Value(d::LogicalType::INTEGER)));
     EXPECT_TRUE(evaluate(bind_native_in(connection,std::move(options))).IsNull());
     EXPECT_THROW(bind_native_in(connection,{}),std::invalid_argument);

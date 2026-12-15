@@ -201,7 +201,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("OptimizeRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRepartition>::make(access); }(); });
     append("EliminateWindowPartitions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateWindowPartitions>::make(access); }(); });
     append("TransposeWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<TransposeWindow>::make(access, services().alias_projection); }(); });
-    append("NullPropagation", [&] { auto access = CurrentAccess::get(); return NodeFactory<NullPropagation>::make(access, services().cast, services().null_propagation, services().null_propagation_options); });
+    append("NullPropagation", [&] { auto access = CurrentAccess::get(); return NodeFactory<NullPropagation>::make(access, services().cast, services().null_propagation); });
     append("RewriteNonCorrelatedExists", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteNonCorrelatedExists>::make(access); }(); });
     append("NullDownPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<NullDownPropagation>::make(access); }(); });
     append("ConstantPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantPropagation>::make(access); }(); });

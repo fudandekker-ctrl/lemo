@@ -36,20 +36,20 @@ void combine_hash(size_t &hash, size_t value) { hash ^= value + 0x9e3779b9 + (ha
 }
 bool NativeInBinding::operator==(const NativeInBinding &other) const {
     return input_type.EqualsIncludingCollation(other.input_type) && list_size == other.list_size &&
-        legacy_null_in_empty_behavior == other.legacy_null_in_empty_behavior && consistent == other.consistent &&
+        consistent == other.consistent &&
         volatile_expression == other.volatile_expression && can_throw == other.can_throw;
 }
 size_t NativeInBinding::hash_code() const {
     size_t hash = input_type.Hash();
     combine_hash(hash, list_size);
-    for (bool value : {legacy_null_in_empty_behavior, consistent, volatile_expression, can_throw}) combine_hash(hash, value);
+    for (bool value : {consistent, volatile_expression, can_throw}) combine_hash(hash, value);
     return hash;
 }
-In::Prepared In::prepare(execution::PlanningOwnerAccess &access, Ptr value, Children list, bool legacy,
+In::Prepared In::prepare(execution::PlanningOwnerAccess &access, Ptr value, Children list,
                         std::optional<NativeInBinding> binding) {
-    return prepare(access, join_children(std::move(value), std::move(list)), legacy, std::move(binding));
+    return prepare(access, join_children(std::move(value), std::move(list)), std::move(binding));
 }
-In::Prepared In::prepare(execution::PlanningOwnerAccess &access, Children pins, bool legacy,
+In::Prepared In::prepare(execution::PlanningOwnerAccess &access, Children pins,
                         std::optional<NativeInBinding> binding) {
     auto origin = capture_origin();
     auto list = list_children(pins);
@@ -59,7 +59,7 @@ In::Prepared In::prepare(execution::PlanningOwnerAccess &access, Children pins, 
     for (const auto &child : list) stored_list.push_back(access.member(child));
     std::optional<QualifiedNative<NativeInBinding>> native;
     if (binding) native.emplace(qualify_native(std::move(*binding)));
-    Fields fields(std::make_tuple(std::move(children), std::move(stored_list), legacy, std::move(native)));
+    Fields fields(std::make_tuple(std::move(children), std::move(stored_list), std::move(native)));
     return {{std::move(origin), std::move(fields)}, std::move(pins)};
 }
 bool In::in_set_convertible() const {
@@ -69,8 +69,7 @@ bool In::nullable() const {
     return std::any_of(this->children().begin(), this->children().end(), [](const auto &child) { return child->nullable(); });
 }
 bool In::binding_matches_input() const {
-    if (!children_resolved() || !native_binding() || native_binding()->list_size != this->list().size() ||
-        native_binding()->legacy_null_in_empty_behavior != legacy_null_in_empty_behavior()) return false;
+    if (!children_resolved() || !native_binding() || native_binding()->list_size != this->list().size()) return false;
     return std::all_of(this->children().begin(), this->children().end(), [&](const auto &child) {
         return child->data_type().EqualsIncludingCollation(native_binding()->input_type);
     });
@@ -94,23 +93,23 @@ bool In::throwable() const { return !binding_matches_input() || native_binding()
 execution::PlanningBorrow<const In> In::with_native_binding(NativeInBinding binding) const {
     auto access = execution::CurrentAccess::get();
     auto result = CurrentOrigin::with_origin(origin(), [&] {
-        return NodeFactory<In>::make(access, Children(this->children().begin(), this->children().end()), legacy_null_in_empty_behavior(), std::move(binding));
+        return NodeFactory<In>::make(access, Children(this->children().begin(), this->children().end()), std::move(binding));
     });
     result->copy_tags_from(*this);
     return result;
 }
 bool In::same_parameters(const Expression &other) const {
     const auto &that = static_cast<const In &>(other);
-    return legacy_null_in_empty_behavior() == that.legacy_null_in_empty_behavior() && native_binding() == that.native_binding();
+    return native_binding() == that.native_binding();
 }
 size_t In::parameter_hash() const {
-    size_t hash = legacy_null_in_empty_behavior();
+    size_t hash = 0;
     combine_hash(hash, native_binding() ? native_binding()->hash_code() ^ 1 : 0);
     return hash;
 }
 Expression::Ptr In::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<In>::make(access, std::move(children), legacy_null_in_empty_behavior(), native_binding());
+    return NodeFactory<In>::make(access, std::move(children), native_binding());
 }
 Expression::Ptr In::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();
@@ -120,7 +119,7 @@ Expression::Ptr In::compute_canonicalized() const {
     std::stable_sort(canonical_list.begin(), canonical_list.end(), [](const auto &left, const auto &right) {
         return left->hash_code() < right->hash_code();
     });
-    return NodeFactory<In>::make(access, canonical_value, std::move(canonical_list), legacy_null_in_empty_behavior(), native_binding());
+    return NodeFactory<In>::make(access, canonical_value, std::move(canonical_list), native_binding());
 }
 std::string In::arg_string(int32_t fields) const {
     std::string result = value()->simple_string(fields) + " IN (";
@@ -137,13 +136,12 @@ std::string In::sql() const {
 std::string In::code_arguments() const {
     std::string result = value()->as_code() + ",[";
     for (size_t i = 0; i < this->list().size(); ++i) { if (i) result += ','; result += this->list()[i]->as_code(); }
-    return result + "]," + (legacy_null_in_empty_behavior() ? "true" : "false");
+    return result + "]";
 }
 AnyTreeNode::JsonFields In::json_fields() const {
     std::string list = "[";
     for (size_t i = 0; i < this->list().size(); ++i) { if (i) list += ','; list += this->list()[i]->to_json(); }
     return {{"value", value()->to_json()}, {"list", list + ']'},
-        {"legacyNullInEmptyBehavior", legacy_null_in_empty_behavior() ? "true" : "false"},
         {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
 } // namespace lemo::catalyst

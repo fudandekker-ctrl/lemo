@@ -62,7 +62,7 @@ struct Fixture {
     e::PlanningBorrow<const c::AttributeReference>a=attr("a"),b=attr("b",false);Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
     auto casts(){return native_casts(owner);}
     auto counts(){return native_counts(owner);}
-    auto rule(c::NullPropagation::Options options={}){return planning_node<c::NullPropagation>(casts(),counts(),options);}
+    auto rule(){return planning_node<c::NullPropagation>(casts(),counts());}
 };
 void scalar_shapes(Fixture &f){
     auto rule=f.rule();
@@ -159,40 +159,39 @@ void count_elimination_qualification(Fixture &f) {
         "Count(NULL) retains existing protection for a deterministic throwable native FILTER");
 }
 class InExecutor final:public c::RuleExecutor<c::LogicalPlan> {
-    struct GCArgs{std::tuple<NativeCapture,bool> fields;};friend struct c::NodeFactory<InExecutor>;
-    static GCArgs prepare(e::PlanningOwnerAccess &,Fixture &fixture,bool legacy){return {{c::qualify_native(fixture.owner),legacy}};}
+    struct GCArgs{std::tuple<NativeCapture> fields;};friend struct c::NodeFactory<InExecutor>;
+    static GCArgs prepare(e::PlanningOwnerAccess &,Fixture &fixture){return {{c::qualify_native(fixture.owner)}};}
 public:
     InExecutor(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *visitor)const override{RuleExecutor::Trace(visitor);fields_.Trace(visitor);}
 protected:
     std::string name()const override{return "SourceOptimizeInBatch";}
-    std::vector<Batch> batches()const override{auto access=c::CurrentAccess::get();const auto &capture=fields_.get<0>();c::NullPropagation::Options options;options.legacy_null_in_empty_behavior=fields_.get<1>();
+    std::vector<Batch> batches()const override{auto access=c::CurrentAccess::get();const auto &capture=fields_.get<0>();
         c::OptimizeIn::Bindings in;
         in.equality=decltype(in.equality)::make(access,capture,[](e::PlanningOwnerAccess &,const NativeCapture &value,const Expr &l,const Expr &r)->e::PlanningBorrow<const c::EqualTo>{return planning_cast<const c::EqualTo>(compiler_for(value).bind_equality(planning_node<c::EqualTo>(l,r)));});
         in.in=decltype(in.in)::make(access,capture,[](e::PlanningOwnerAccess &,const NativeCapture &value,const e::PlanningBorrow<const c::In> &node)->e::PlanningBorrow<const c::In>{return compiler_for(value).bind_in(node);});
         in.in_set=decltype(in.in_set)::make(access,capture,[](e::PlanningOwnerAccess &,const NativeCapture &value,const e::PlanningBorrow<const c::InSet> &node)->e::PlanningBorrow<const c::InSet>{return compiler_for(value).bind_in_set(node);});
-        return {{"EliminateSubqueryAliases",once,{planning_node<c::EliminateSubqueryAliases>()}},{"ConstantFolding",fixed_point(10),{planning_node<c::NullPropagation>(native_casts(capture.get()),native_counts(capture.get()),options),planning_node<c::ConstantFolding>(native_evaluator(capture.get())),planning_node<c::BooleanSimplification>(),planning_node<c::OptimizeIn>(10,in)}}};
+        return {{"EliminateSubqueryAliases",once,{planning_node<c::EliminateSubqueryAliases>()}},{"ConstantFolding",fixed_point(10),{planning_node<c::NullPropagation>(native_casts(capture.get()),native_counts(capture.get())),planning_node<c::ConstantFolding>(native_evaluator(capture.get())),planning_node<c::BooleanSimplification>(),planning_node<c::OptimizeIn>(10,in)}}};
     }
-private:c::PlanningFields<NativeCapture,bool> fields_;
+private:c::PlanningFields<NativeCapture> fields_;
 };
 void source_in_batch(Fixture &f){
-    for(bool legacy:{false,true})for(bool empty:{false,true}){
-        auto in=f.compiler.bind_in(planning_node<c::In>(null(),empty?c::Expression::Children{}:c::Expression::Children{number(1)},legacy));
-        auto result=value(planning_node<InExecutor>(f,legacy)->execute(project(in,f.leaf)));
-        check(result->fast_equals(*(empty&&!legacy?Expr(c::Literal::false_literal()):Expr(planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN))))),"source four-rule IN batch converges for NULL/empty/legacy matrix");
+    for(bool empty:{false,true}){
+        auto in=f.compiler.bind_in(planning_node<c::In>(null(),empty?c::Expression::Children{}:c::Expression::Children{number(1)}));
+        auto result=value(planning_node<InExecutor>(f)->execute(project(in,f.leaf)));
+        check(result->fast_equals(*(empty?Expr(c::Literal::false_literal()):Expr(planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN))))),"source four-rule IN batch converges for NULL/empty matrix");
     }
-    auto in=f.compiler.bind_in(planning_node<c::In>(f.a,c::Expression::Children{number(1),number(1)},false));
-    auto result=value(planning_node<InExecutor>(f,false)->execute(project(in,f.leaf)));
+    auto in=f.compiler.bind_in(planning_node<c::In>(f.a,c::Expression::Children{number(1),number(1)}));
+    auto result=value(planning_node<InExecutor>(f)->execute(project(in,f.leaf)));
     check(dynamic_cast<const c::EqualTo *>((&*result))&&result->resolved(),"source IN batch deduplicates and rebinds singleton equality");
 }
 void in_shapes(Fixture &f){
-    for(bool ansi:{false,true})for(const auto explicit_legacy:std::vector<std::optional<bool>>{{},false,true}){
-        c::NullPropagation::Options options;options.ansi_enabled=ansi;options.legacy_null_in_empty_behavior=explicit_legacy;auto rule=f.rule(options);bool legacy=explicit_legacy.value_or(!ansi);
-        for(bool empty:{false,true}){auto in=f.compiler.bind_in(planning_node<c::In>(null(),empty?c::Expression::Children{}:c::Expression::Children{number(1)},legacy));auto result=value(rule->apply(project(in,f.leaf)));
-            check(result->fast_equals(*(empty&&!legacy?Expr(c::Literal::false_literal()):Expr(planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN))))),"query ANSI/default/explicit legacy NULL-IN matrix");}
+    for(bool empty:{false,true}) {
+        auto in=f.compiler.bind_in(planning_node<c::In>(null(),empty?c::Expression::Children{}:c::Expression::Children{number(1)}));
+        auto result=value(f.rule()->apply(project(in,f.leaf)));
+        check(result->fast_equals(*(empty?Expr(c::Literal::false_literal()):Expr(planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN))))),"NULL IN empty is FALSE and NULL IN nonempty is UNKNOWN");
     }
-    auto in=f.compiler.bind_in(planning_node<c::In>(f.a,c::Expression::Children{},false));auto no_signal=project(in,f.leaf);check(f.rule()->apply(no_signal)==no_signal,"source exact pruning does not independently add IN pattern");
-    auto mismatch=f.compiler.bind_in(planning_node<c::In>(null(),c::Expression::Children{},true));rejects([&]{f.rule()->apply(project(mismatch,f.leaf));},"configuration differ");
+    auto in=f.compiler.bind_in(planning_node<c::In>(f.a,c::Expression::Children{}));auto no_signal=project(in,f.leaf);check(f.rule()->apply(no_signal)==no_signal,"source exact pruning does not independently add IN pattern");
     auto inner=planning_node<c::LocalRelation>(Attrs{attr("v")});auto hint=std::make_shared<c::HintInfo>(c::HintInfo{c::BROADCAST});
     auto q=planning_node<c::ListQuery>(inner,c::Expression::Children{},c::ExprId::new_expr_id(),1,c::Expression::Children{},hint);
     auto predicate=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},q));
@@ -201,12 +200,7 @@ void in_shapes(Fixture &f){
     check(dynamic_cast<const c::Literal *>((&*result->true_value()))&&result->true_value()->nullable()&&result->false_value()->fast_equals(*c::Literal::false_literal()),"NULL IN subquery distinguishes empty result via conditional NULL/false");
     auto correlated=planning_node<c::ListQuery>(inner,c::Expression::Children{},c::ExprId::new_expr_id(),1,c::Expression::Children{c::Literal::true_literal()});
     auto protected_in=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},correlated));auto protected_plan=project(protected_in,f.leaf);check(f.rule()->apply(protected_plan)==protected_plan,"new behavior keeps IN subquery with join conditions");
-    // Rule ineffectiveness is query-scoped, so a different SQLConf snapshot needs a fresh tree.
-    auto legacy_query=planning_node<c::ListQuery>(inner,c::Expression::Children{},c::ExprId::new_expr_id(),1,c::Expression::Children{c::Literal::true_literal()});
-    auto legacy_in=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},legacy_query));
-    c::NullPropagation::Options legacy;legacy.legacy_null_in_empty_behavior=true;
-    auto legacy_plan=project(legacy_in,f.leaf);
-    check(f.rule(legacy)->apply(legacy_plan)==legacy_plan,"legacy NULL IN subquery retains join conditions");
+
 }
 // Structural rule qualification only: these cases do not execute a Window or subquery backend.
 void window_and_subquery_qualification(Fixture &f) {
@@ -238,7 +232,7 @@ void window_and_subquery_qualification(Fixture &f) {
             planning_cast<const c::Cast>(ordinary) && f.compiler.evaluate_constant(ordinary).GetValue<int64_t>() == 0,
             "skipping a Window does not mark its shared Count ineffective outside that Window");
         const auto fresh_window = planning_node<c::WindowExpression>(count_null, spec);
-        const auto fixed = planning_node<InExecutor>(f, false)->execute(project(fresh_window, f.leaf));
+        const auto fixed = planning_node<InExecutor>(f)->execute(project(fresh_window, f.leaf));
         const auto fixed_window = planning_cast<const c::WindowExpression>(value(fixed));
         check(fixed_window && fixed_window->window_function() == count_null && fixed_window->window_spec() == spec,
             "original four-rule fixed point does not leave Window(Cast(0L), spec)");
@@ -269,8 +263,8 @@ void window_and_subquery_qualification(Fixture &f) {
     }
     const auto inner = planning_node<c::LocalRelation>(Attrs{attr("v")});
     const auto volatile_plan = project(random, inner);
-    for (bool legacy : {false, true}) {
-        c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
+    {
+
         for (int shape = 0; shape < 4; ++shape) {
             const Plan plan = shape == 3 ? Plan(volatile_plan) : Plan(inner);
             const auto id = c::ExprId::new_expr_id();
@@ -282,18 +276,14 @@ void window_and_subquery_qualification(Fixture &f) {
             const Expr probe = shape == 3 ? literal(d::Value(d::LogicalType::DOUBLE)) : null();
             const auto membership = f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{probe}, query));
             const auto input = project(membership, f.leaf);
-            const auto rewritten = f.rule(options)->apply(input);
+            const auto rewritten = f.rule()->apply(input);
             if (shape != 0) {
-                check(rewritten == input && f.rule(options)->apply(rewritten) == rewritten,
-                    "both legacy modes retain correlated, conditioned and volatile NULL-probe subqueries");
+                check(rewritten == input && f.rule()->apply(rewritten) == rewritten,
+                    "current semantics retain correlated, conditioned and volatile NULL-probe subqueries");
                 const auto fresh_membership = f.compiler.bind_in_subquery(
                     planning_node<c::InSubquery>(c::Expression::Children{probe}, query));
                 const auto negated = project(planning_node<c::Not>(fresh_membership), f.leaf);
-                check(f.rule(options)->apply(negated) == negated, "fresh NOT wrapper cannot bypass subquery qualification");
-            } else if (legacy) {
-                const auto result = value(rewritten);
-                check(planning_cast<const c::Literal>(result) && result->data_type() == d::LogicalType::BOOLEAN &&
-                    f.compiler.evaluate_constant(result).IsNull(), "qualified legacy NULL IN subquery still folds to BOOLEAN NULL");
+                check(f.rule()->apply(negated) == negated, "fresh NOT wrapper cannot bypass subquery qualification");
             } else {
                 const auto result = planning_cast<const c::If>(value(rewritten));
                 check(bool(result), "qualified nonlegacy subquery retains existence-based result");
@@ -326,9 +316,9 @@ void subquery_expression_error_qualification(Fixture &f) {
     const Plan safe_project = project(number(7), inner);
     const Plan safe_nested = project(planning_node<c::ScalarSubquery>(
         project(planning_node<c::ScalarSubquery>(safe_project), inner)), inner);
-    for (bool legacy : {false, true}) {
-        c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
-        auto rule = f.rule(options);
+    {
+
+        auto rule = f.rule();
         for (const Plan &plan : {bad_project, bad_filter, nested_once, nested_twice, nested_exists}) {
             const auto query = planning_node<c::ListQuery>(plan, c::Expression::Children{}, c::ExprId::new_expr_id(), 1);
             check(!query->is_correlated() && query->join_cond().empty() && query->deterministic(),
@@ -339,7 +329,7 @@ void subquery_expression_error_qualification(Fixture &f) {
                 const auto input = project(negate ? Expr(planning_node<c::Not>(membership)) : membership, f.leaf);
                 const auto retained = rule->apply(input);
                 check(retained == input && rule->apply(retained) == retained,
-                    "both legacy modes retain direct and nested subquery errors under fresh IN/NOT wrappers");
+                    "current semantics retain direct and nested subquery errors under fresh IN/NOT wrappers");
             }
         }
         for (const Plan &plan : {safe_project, safe_nested}) {
@@ -349,10 +339,7 @@ void subquery_expression_error_qualification(Fixture &f) {
             const auto input = project(membership, f.leaf);
             const auto optimized = rule->apply(input);
             const auto result = value(optimized);
-            if (legacy) {
-                check(optimized == input && rule->apply(optimized) == optimized,
-                    "legacy NULL folding retains non-leaf subqueries even if their expressions are safe");
-            } else {
+            {
                 const auto conditional = planning_cast<const c::If>(result);
                 const auto predicate = conditional ? planning_cast<const c::Exists>(conditional->predicate()) : nullptr;
                 check(predicate && predicate->plan() == plan && predicate->expr_id() != query->expr_id() &&
@@ -378,25 +365,25 @@ void null_probe_qualification(Fixture &f) {
         check(observed, "a non-NULL probe must evaluate the reachable candidate");
     };
     const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
-    for (bool legacy : {false, true}) {
-        c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
-        const auto membership = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}, legacy));
-        const auto reachable = f.compiler.bind_in(planning_node<c::In>(number(1), c::Expression::Children{bad}, legacy));
+    {
+
+        const auto membership = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}));
+        const auto reachable = f.compiler.bind_in(planning_node<c::In>(number(1), c::Expression::Children{bad}));
         conversion_error([&] { (void)f.compiler.evaluate_constant(reachable); });
         check(membership->deterministic() && membership->throwable(), "determinism alone does not qualify native IN elimination");
         for (bool negated : {false, true}) {
             const Expr expression = negated ? Expr(planning_node<c::Not>(membership)) : Expr(membership);
             const auto input = project(expression, f.leaf);
-            const auto unchanged = f.rule(options)->apply(input);
-            check(unchanged == input && f.rule(options)->apply(unchanged) == unchanged,
+            const auto unchanged = f.rule()->apply(input);
+            check(unchanged == input && f.rule()->apply(unchanged) == unchanged,
                 "unsafe NULL-probe IN/NOT IN is retained without eager evaluation and remains stable");
             check(f.compiler.evaluate_constant(expression).IsNull(), "original native NULL probe skips its candidate");
             check(f.compiler.evaluate_constant(value(unchanged)).IsNull(), "NullPropagation preserves native NULL-probe behavior");
-            const auto optimized = planning_node<InExecutor>(f, legacy)->execute(input);
+            const auto optimized = planning_node<InExecutor>(f)->execute(input);
             check(f.compiler.evaluate_constant(value(optimized)).IsNull(), "fixed-point batch preserves lazy NULL-probe behavior");
         }
-        const auto safe = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{number(1), null()}, legacy));
-        const auto folded = value(f.rule(options)->apply(project(safe, f.leaf)));
+        const auto safe = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{number(1), null()}));
+        const auto folded = value(f.rule()->apply(project(safe, f.leaf)));
         check(planning_cast<const c::Literal>(folded) && folded->data_type() == d::LogicalType::BOOLEAN &&
             f.compiler.evaluate_constant(folded).IsNull(), "qualified nonempty list retains source typed-NULL optimization");
     }
@@ -412,7 +399,7 @@ void null_probe_qualification(Fixture &f) {
     const auto dangerous = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}));
     const auto unreachable = planning_node<c::If>(c::Literal::false_literal(), dangerous,
         literal(d::Value(d::LogicalType::BOOLEAN)));
-    const auto optimized = value(planning_node<InExecutor>(f, false)->execute(project(unreachable, f.leaf)));
+    const auto optimized = value(planning_node<InExecutor>(f)->execute(project(unreachable, f.leaf)));
     check(optimized->data_type() == d::LogicalType::BOOLEAN && f.compiler.evaluate_constant(optimized).IsNull(),
         "unreachable IN error remains unreachable through the original fixed-point batch");
 }
@@ -460,7 +447,7 @@ void scalar_elimination_qualification(Fixture &f) {
             reachable = comparison;
             conversion_error([&] { (void)f.compiler.evaluate_constant(comparison); });
             conversion_error([&] { (void)f.compiler.evaluate_constant(value(retained)); });
-            conversion_error([&] { (void)planning_node<InExecutor>(f, false)->execute(input); });
+            conversion_error([&] { (void)planning_node<InExecutor>(f)->execute(input); });
         }
     }
     const auto text = attr("text", true, d::LogicalType::VARCHAR);
@@ -510,7 +497,7 @@ void scalar_elimination_qualification(Fixture &f) {
         f.compiler.evaluate_constant(folded).IsNull(), "qualified scalar comparison still folds to typed NULL");
     const auto unreachable = planning_node<c::If>(c::Literal::false_literal(), reachable,
         literal(d::Value(d::LogicalType::BOOLEAN)));
-    const auto optimized = value(planning_node<InExecutor>(f, false)->execute(project(unreachable, f.leaf)));
+    const auto optimized = value(planning_node<InExecutor>(f)->execute(project(unreachable, f.leaf)));
     check(optimized->data_type() == d::LogicalType::BOOLEAN && f.compiler.evaluate_constant(optimized).IsNull(),
         "unreachable scalar conversion stays unreachable through the original fixed point");
 }
@@ -662,10 +649,10 @@ void native_scalars(Fixture &f){
     for(const auto &entry:cases){auto original=project(entry.first,f.leaf);auto result=rule->apply(original);
         check(execute_branch(f,original,f.leaf,rows)==entry.second&&execute_branch(f,result,f.leaf,rows)==entry.second,
             "native scalar Tasks match fixed NULL/duplicate values independently of rewriting");}
-    for(bool legacy:{false,true}){c::NullPropagation::Options options;options.legacy_null_in_empty_behavior=legacy;for(bool empty:{false,true}){
-        auto in=f.compiler.bind_in(planning_node<c::In>(null(),empty?c::Expression::Children{}:c::Expression::Children{f.a},legacy));auto original=project(in,f.leaf);
-        const std::vector<std::string> expected(rows.size(),empty&&!legacy?"false":"NULL");
-        check(execute_branch(f,original,f.leaf,rows)==expected&&execute_branch(f,f.rule(options)->apply(original),f.leaf,rows)==expected,"native IN Tasks match fixed NULL/empty legacy truth values");}}
+    {for(bool empty:{false,true}){
+        auto in=f.compiler.bind_in(planning_node<c::In>(null(),empty?c::Expression::Children{}:c::Expression::Children{f.a}));auto original=project(in,f.leaf);
+        const std::vector<std::string> expected(rows.size(),empty?"false":"NULL");
+        check(execute_branch(f,original,f.leaf,rows)==expected&&execute_branch(f,f.rule()->apply(original),f.leaf,rows)==expected,"native IN Tasks match fixed NULL/empty truth values");}}
 }
 void native_aggregates(Fixture &f){
     auto g=attr("g"),v=attr("v",false);auto leaf=planning_node<c::LocalRelation>(Attrs{g,v});

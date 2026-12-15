@@ -80,7 +80,7 @@ void branches(const lemo::NativePlanningConnection &owner) {
     auto b = planning_node<c::AttributeReference>("b", d::LogicalType::INTEGER);
     lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a,b}));
     const auto native = bindings(owner,{a,b});
-    auto make = [&](Children list, bool legacy = false) { return compiler.bind_in(planning_node<c::In>(a, std::move(list), legacy)); };
+    auto make = [&](Children list) { return compiler.bind_in(planning_node<c::In>(a, std::move(list))); };
     auto optimize = [&](Expr expression, int32_t threshold = 10) { return result(planning_node<c::OptimizeIn>(threshold, native)->apply(project(expression))); };
     auto small = make(sequence(2));
     check(optimize(small) == small, "small unique literal list keeps original expression identity");
@@ -89,13 +89,11 @@ void branches(const lemo::NativePlanningConnection &owner) {
     auto long_in = make(sequence(11));
     auto set = planning_cast<const c::InSet>(optimize(long_in));
     check(set && set->child() == a && set->hset().size() == 11 && set->resolved(), "eleven items convert into a permanently bound InSet");
-    check(planning_cast<const c::InSet>(optimize(make(sequence(11),true)))->legacy_null_in_empty_behavior(), "InSet conversion retains captured legacy configuration");
     Children duplicates{number(1),number(1),number(2),number(2),number(1),number(2)};
     auto deduplicated = planning_cast<const c::In>(optimize(make(duplicates)));
     check(deduplicated && deduplicated->list().size() == 2 && deduplicated->resolved() && deduplicated->value() == a,
         "ExpressionSet removes repeated literals and rebinds the smaller In");
     check(deduplicated->list()[0] == duplicates[0] && deduplicated->list()[1] == duplicates[2], "dedup retains existing literal representatives");
-    check(planning_cast<const c::In>(optimize(make(duplicates,true)))->legacy_null_in_empty_behavior(), "dedup-only rewrite retains captured legacy configuration");
     Children repeated; for (int i = 0; i < 20; ++i) repeated.push_back(number(i % 2));
     check(planning_cast<const c::In>(optimize(make(repeated)))->list().size() == 2, "threshold uses deduplicated size, not raw list length");
     auto singleton = planning_cast<const c::EqualTo>(optimize(make({number(1),number(1)}), -1));
@@ -151,15 +149,15 @@ void empty_and_execution(const lemo::NativePlanningConnection &owner) {
         connection.context->RunFunctionInTransaction([&] { d::ExpressionExecutor executor(*connection.context,*compiled); executor.ExecuteExpression(input,output); });
         std::vector<d::Value> results; for (d::idx_t i = 0; i < values.size(); ++i) results.push_back(output.GetValue(i)); return results;
     };
-    for (bool legacy : {false,true}) for (bool enabled : {false,true}) {
-        auto raw = compiler.bind_in(planning_node<c::In>(a,Children{},legacy));
+    for (bool enabled : {false,true}) {
+        auto raw = compiler.bind_in(planning_node<c::In>(a,Children{}));
         auto optimized = result(planning_node<Executor>(native,c::ConstantEvaluator{},enabled)->execute(project(raw)));
-        if (enabled) check(legacy ? bool(planning_cast<const c::If>(optimized)) : bool(planning_cast<const c::Literal>(optimized)),
+        if (enabled) check(bool(planning_cast<const c::Literal>(optimized)),
             "OptimizeIn alone retains exact source empty-list branch shape");
         else check(optimized == raw, "rule exclusion keeps the original valid native In");
         auto values = execute(optimized);
         for (size_t i = 0; i < values.size(); ++i)
-            check(i == 2 && legacy ? values[i].IsNull() : !values[i].IsNull() && !values[i].GetValue<bool>(), "legacy/rule-enabled matrix has exact native results");
+            check(!values[i].IsNull() && !values[i].GetValue<bool>(), "rule-enabled/disabled matrix has exact native results");
     }
     for (int size : {1,2,10,11}) {
         auto list = sequence(size); list.push_back(literal(d::Value(d::LogicalType::INTEGER)));
@@ -179,13 +177,6 @@ void empty_and_execution(const lemo::NativePlanningConnection &owner) {
     auto bad = compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")),d::LogicalType::INTEGER));
     auto empty = compiler.bind_in(planning_node<c::In>(bad,Children{}));
     check(!compiler.evaluate_constant(result(planning_node<c::OptimizeIn>()->apply(project(empty)))).GetValue<bool>(), "empty first branch skips throwing probe without needing native factories");
-    auto legacy = compiler.bind_in(planning_node<c::In>(bad,Children{},true));
-    auto legacy_result = result(planning_node<c::OptimizeIn>()->apply(project(legacy)));
-    check(compiler.evaluate_for_folding(legacy_result).error() != nullptr, "legacy empty branch still evaluates the probe");
-    auto nonnull = compiler.bind_in(planning_node<c::In>(number(1),Children{},true));
-    check(bool(planning_cast<const c::If>(result(planning_node<c::OptimizeIn>()->apply(project(nonnull))))), "legacy nonnullable probe is not prematurely simplified by this rule");
-    auto folded = result(planning_node<Executor>(native,evaluator,true,true)->execute(project(nonnull)));
-    check(planning_cast<const c::Literal>(folded) && !compiler.evaluate_constant(folded).GetValue<bool>(), "later ConstantFolding simplifies legacy nonnullable If");
     auto constant = compiler.bind_in(planning_node<c::In>(number(1),Children{number(1),number(2)}));
     auto folded_constant = result(planning_node<Executor>(native,evaluator,true,true)->execute(project(constant)));
     check(bool(planning_cast<const c::Literal>(folded_constant)) && compiler.evaluate_constant(folded_constant).GetValue<bool>(), "source OptimizeIn/ConstantFolding combination folds constant membership");
@@ -247,9 +238,9 @@ void traversal_and_failures(const lemo::NativePlanningConnection &owner) {
     rejects([&]{planning_node<c::OptimizeIn>(10,invalid)->apply(singleton());},"native-binding-failure");
     invalid = bindings(owner,{a}); invalid.in = decltype(invalid.in)::make(access,capture(owner,{a}),[](c::PlanningOwnerAccess &,const Capture &value,const c::PlanningBorrow<const c::In> &node)->c::PlanningBorrow<const c::In>{return compiler_for(value).bind_in(planning_node<c::In>(node->value(),Children{number(8),number(9)}));});
     rejects([&]{planning_node<c::OptimizeIn>(10,invalid)->apply(project(compiler.bind_in(planning_node<c::In>(a,Children{number(1),number(1),number(2)}))));},"invalid native In binding");
-    invalid = bindings(owner,{a}); invalid.in_set = decltype(invalid.in_set)::make(access,capture(owner,{a}),[](c::PlanningOwnerAccess &,const Capture &value,const c::PlanningBorrow<const c::InSet> &node)->c::PlanningBorrow<const c::InSet>{return compiler_for(value).bind_in_set(planning_node<c::InSet>(node->child(),node->hset_ptr(),!node->legacy_null_in_empty_behavior()));});
+    invalid = bindings(owner,{a}); invalid.in_set = decltype(invalid.in_set)::make(access,capture(owner,{a}),[](c::PlanningOwnerAccess &,const Capture &value,const c::PlanningBorrow<const c::InSet> &node)->c::PlanningBorrow<const c::InSet>{return compiler_for(value).bind_in_set(planning_node<c::InSet>(node->child(),node->hset_ptr()));});
     rejects([&]{planning_node<c::OptimizeIn>(0,invalid)->apply(project(compiler.bind_in(planning_node<c::In>(a,sequence(2)))));},"invalid native InSet binding");
-    invalid = bindings(owner,{a}); invalid.in_set = decltype(invalid.in_set)::make(access,capture(owner,{a}),[](c::PlanningOwnerAccess &,const Capture &value,const c::PlanningBorrow<const c::InSet> &node)->c::PlanningBorrow<const c::InSet>{return compiler_for(value).bind_in_set(planning_node<c::InSet>(node->child(),c::LiteralValueSet({d::Value::INTEGER(8),d::Value::INTEGER(9)}),node->legacy_null_in_empty_behavior()));});
+    invalid = bindings(owner,{a}); invalid.in_set = decltype(invalid.in_set)::make(access,capture(owner,{a}),[](c::PlanningOwnerAccess &,const Capture &value,const c::PlanningBorrow<const c::InSet> &node)->c::PlanningBorrow<const c::InSet>{return compiler_for(value).bind_in_set(planning_node<c::InSet>(node->child(),c::LiteralValueSet({d::Value::INTEGER(8),d::Value::INTEGER(9)})));});
     rejects([&]{planning_node<c::OptimizeIn>(0,invalid)->apply(project(compiler.bind_in(planning_node<c::In>(a,sequence(2)))));},"invalid native InSet binding");
     rejects([&]{planning_node<c::OptimizeIn>()->apply({});},"null OptimizeIn plan");
     auto relation = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{a});

@@ -24,7 +24,6 @@ namespace lemo::catalyst {
 struct NativeInBinding {
     duckdb::LogicalType input_type;
     size_t list_size = 0;
-    bool legacy_null_in_empty_behavior = false;
     bool consistent = false, volatile_expression = true, can_throw = true;
     bool operator==(const NativeInBinding &) const;
     size_t hash_code() const;
@@ -41,7 +40,7 @@ template<> struct NativeQualification<NativeInBinding> {
 };
 class In final : public Predicate<Expression> {
     using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>,
-        std::vector<cppgc::Member<const Expression>>, bool, std::optional<QualifiedNative<NativeInBinding>>>;
+        std::vector<cppgc::Member<const Expression>>, std::optional<QualifiedNative<NativeInBinding>>>;
     struct GCArgs {
         PreparedOrigin origin; Fields fields;
         GCArgs(PreparedOrigin &&o, Fields &&f) noexcept : origin(std::move(o)), fields(std::move(f)) {}
@@ -50,9 +49,9 @@ class In final : public Predicate<Expression> {
     };
     struct Prepared { GCArgs args; Children pins; };
     friend struct NodeFactory<In>;
-    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, Children, bool = false,
+    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, Children,
                             std::optional<NativeInBinding> = {});
-    static Prepared prepare(execution::PlanningOwnerAccess &, Children, bool = false,
+    static Prepared prepare(execution::PlanningOwnerAccess &, Children,
                             std::optional<NativeInBinding> = {});
 public:
     In(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -62,14 +61,13 @@ public:
     PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
     void Trace(cppgc::Visitor *v) const override { Predicate<Expression>::Trace(v); fields_.Trace(v); }
     bool in_set_convertible() const;
-    bool legacy_null_in_empty_behavior() const { return fields_.get<2>(); }
     bool nullable() const override;
     bool deterministic() const override;
     bool foldable() const override;
     bool throwable() const override;
     TypeCheckResult check_input_data_types() const override;
     bool binding_matches_input() const;
-    std::optional<NativeInBinding> native_binding() const { const auto &b = fields_.get<3>(); return b ? std::optional<NativeInBinding>(b->get()) : std::nullopt; }
+    std::optional<NativeInBinding> native_binding() const { const auto &b = fields_.get<2>(); return b ? std::optional<NativeInBinding>(b->get()) : std::nullopt; }
     execution::PlanningBorrow<const In> with_native_binding(NativeInBinding) const;
     std::string node_name() const override { return "In"; }
     std::string arg_string(int32_t fields) const override;

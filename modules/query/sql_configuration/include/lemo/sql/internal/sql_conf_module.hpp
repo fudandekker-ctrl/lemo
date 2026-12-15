@@ -37,7 +37,6 @@ public:
     const Entry<bool> legacy_disable_map_key_normalization;
     const Entry<bool> legacy_negative_index_in_array_insert;
     const Entry<bool> chunk_base64_string_enabled;
-    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<bool>> legacy_null_in_empty_list_behavior;
     const Entry<std::string> plan_change_log_level;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> plan_change_log_rules;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> plan_change_log_batches;

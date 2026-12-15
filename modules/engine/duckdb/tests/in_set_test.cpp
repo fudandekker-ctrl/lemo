@@ -118,7 +118,7 @@ void contracts(d::Connection &connection) {
     check(!changed->resolved() && changed->check_input_data_types().message == "DATA_DIFF_TYPES", "child type changes invalidate hset binding");
     auto stale = *bound->native_binding(); stale.can_throw = !stale.can_throw;
     rejects([&] { compiler.compile(bound->with_native_binding(stale)); }, "binding changed after analysis");
-    auto different_count = planning_node<c::InSet>(attribute, c::LiteralValueSet({d::Value::INTEGER(1)}), false, bound->native_binding());
+    auto different_count = planning_node<c::InSet>(attribute, c::LiteralValueSet({d::Value::INTEGER(1)}), bound->native_binding());
     check(!different_count->resolved(), "hset cardinality mismatch invalidates native facts");
     auto typed_wrong = planning_node<c::InSet>(attribute, c::LiteralValueSet({d::Value::BIGINT(1)}));
     rejects([&] { compiler.bind_in_set(typed_wrong); }, "identically typed");
@@ -134,20 +134,20 @@ void contracts(d::Connection &connection) {
 }
 void native_execution(d::Connection &connection) {
     lemo::CatalystExpressionCompiler constants(connection, c::AttributeSeq({}));
-    auto evaluate = [&](d::Value value, std::vector<d::Value> set, bool legacy = false) {
-        auto expression = constants.bind_in_set(planning_node<c::InSet>(planning_node<c::Literal>(std::move(value)), c::LiteralValueSet(std::move(set)), legacy));
+    auto evaluate = [&](d::Value value, std::vector<d::Value> set) {
+        auto expression = constants.bind_in_set(planning_node<c::InSet>(planning_node<c::Literal>(std::move(value)), c::LiteralValueSet(std::move(set))));
         check(expression->foldable(), "constant InSet uses native folding capability");
         return constants.evaluate_constant(expression);
     };
-    for (bool legacy : {false, true}) {
+    {
         auto null = d::Value(d::LogicalType::INTEGER);
-        check(evaluate(null, {d::Value::INTEGER(1)}, legacy).IsNull(), "NULL probe with a nonempty set");
-        check(evaluate(d::Value::INTEGER(1), {null, d::Value::INTEGER(1)}, legacy).GetValue<bool>(), "match wins over set NULL");
-        check(evaluate(d::Value::INTEGER(2), {null, d::Value::INTEGER(1)}, legacy).IsNull(), "miss with set NULL");
-        check(!evaluate(d::Value::INTEGER(3), {d::Value::INTEGER(1), d::Value::INTEGER(2)}, legacy).GetValue<bool>(), "nonempty set miss");
-        auto empty = evaluate(null, {}, legacy);
-        check(legacy ? empty.IsNull() : !empty.GetValue<bool>(), "captured source empty-set configuration");
-        check(!evaluate(d::Value::INTEGER(1), {}, legacy).GetValue<bool>(), "non-NULL empty set is false");
+        check(evaluate(null, {d::Value::INTEGER(1)}).IsNull(), "NULL probe with a nonempty set");
+        check(evaluate(d::Value::INTEGER(1), {null, d::Value::INTEGER(1)}).GetValue<bool>(), "match wins over set NULL");
+        check(evaluate(d::Value::INTEGER(2), {null, d::Value::INTEGER(1)}).IsNull(), "miss with set NULL");
+        check(!evaluate(d::Value::INTEGER(3), {d::Value::INTEGER(1), d::Value::INTEGER(2)}).GetValue<bool>(), "nonempty set miss");
+        auto empty = evaluate(null, {});
+        check(!empty.IsNull() && !empty.GetValue<bool>(), "empty set is FALSE even for NULL");
+        check(!evaluate(d::Value::INTEGER(1), {}).GetValue<bool>(), "non-NULL empty set is false");
     }
     check(evaluate(d::Value(), {d::Value()}).IsNull(), "native NULL type");
     const auto nan = d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN());
@@ -195,8 +195,8 @@ void errors_and_volatility(d::Connection &connection) {
     check(nonempty->throwable() && compiler.evaluate_for_folding(nonempty).error() != nullptr, "native probe failure reaches the shared folding error boundary");
     auto empty = compiler.bind_in_set(planning_node<c::InSet>(bad, c::LiteralValueSet{}));
     check(!compiler.evaluate_constant(empty).GetValue<bool>(), "current empty set skips throwing probe at runtime");
-    auto legacy = compiler.bind_in_set(planning_node<c::InSet>(bad, c::LiteralValueSet{}, true));
-    check(compiler.evaluate_for_folding(legacy).error() != nullptr, "legacy empty set evaluates probe to test NULL");
+    auto empty_throwing = compiler.bind_in_set(planning_node<c::InSet>(bad, c::LiteralValueSet{}));
+    check(!compiler.evaluate_constant(empty_throwing).GetValue<bool>(), "empty set skips the throwing probe");
     auto function = lemo::bind_native_callable(connection, "main", "error", c::AnnotatedType(d::LogicalType::VARCHAR));
     auto error = planning_node<c::ApplyFunctionExpression>(function, c::Expression::Children{planning_node<c::Literal>(d::Value("inset-probe-error"))});
     auto cast = compiler.bind_cast(planning_node<c::Cast>(error, d::LogicalType::INTEGER));

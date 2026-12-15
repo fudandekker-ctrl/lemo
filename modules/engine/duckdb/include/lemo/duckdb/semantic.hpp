@@ -88,11 +88,9 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_comparison(
     duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression> left,
     duckdb::unique_ptr<duckdb::Expression> right, duckdb::ExpressionType operation);
 // Inputs have explicit, identical native types. Uses the native IN binder's
-// type/cast/collation preparation; an empty list is lowered to native CASE or
-// false without constructing an invalid one-child COMPARE_IN.
+// type/cast/collation preparation; an empty list is lowered to native false without constructing an invalid one-child COMPARE_IN.
 duckdb::unique_ptr<duckdb::Expression> bind_native_in(
-    duckdb::Connection &, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> children,
-    bool legacy_null_in_empty_behavior = false);
+    duckdb::Connection &, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> children);
 // Builds native invoke/lambda/CASE nodes. Collection and ordinal are each
 // evaluated once; a NULL collection skips ordinal evaluation. Index conversion
 // uses native BIGINT rules, with zero-based nonnegative access.

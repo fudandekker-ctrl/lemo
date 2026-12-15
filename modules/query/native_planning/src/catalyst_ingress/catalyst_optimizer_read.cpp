@@ -386,8 +386,6 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
             compile_in_scope(expression);
     } else if (exact<c::In>(*expression)) {
         const auto in = c::CurrentAccess::get().cast<const c::In>(expression);
-        require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
-            "native read IN legacy mode differs from query SQLConf");
         require(in->binding_matches_input(), "native read IN requires its analyzed native binding");
         const auto rebound = compiler.bind_in(in);
         require(rebound->native_binding() == in->native_binding(),
@@ -397,8 +395,6 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
             compile_in_scope(in);
     } else if (exact<c::InSet>(*expression)) {
         const auto in = c::CurrentAccess::get().cast<const c::InSet>(expression);
-        require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
-            "native read InSet legacy mode differs from query SQLConf");
         require(in->binding_matches_input(), "native read InSet requires its analyzed native binding");
         const auto rebound = compiler.bind_in_set(in);
         require(rebound->native_binding() == in->native_binding(),

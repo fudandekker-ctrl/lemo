@@ -80,7 +80,7 @@ struct Fixture {
             [](Access &,const Captures &values,Expr child)->e::PlanningBorrow<const c::AggregateFunction>{return lemo::bind_native_count(*std::get<0>(values).get().get(),child);});
         return {is_count,count};
     }
-    e::PlanningBorrow<const c::NullPropagation> rule(c::NullPropagation::Options options={}){return planning_node<c::NullPropagation>(casts(),counts(),options);}
+    e::PlanningBorrow<const c::NullPropagation> rule(){return planning_node<c::NullPropagation>(casts(),counts());}
 
 };
 class Input final:public e::LeafExecNode{

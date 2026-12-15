@@ -18,6 +18,8 @@
 既有外连接源码依据为固定 DuckDB 2.0.0 的 `physical_hash_join.cpp`（空 build 与 full outer 未匹配行输出）、`plan_joinref.cpp`（RIGHT 换边）、`pushdown_left_join.cpp`、`pushdown_outer_join.cpp` 和 `empty_result_pullup.cpp`；相关测试为 `test_left_join_filter_pushdown.test`、`hash_join_residual_predicates.test`、`test_full_outer_join.test`、`test_right_outer.test` 与 `right_join_complex_null.test`。PG 17.4 的 `parse_clause.c::markRelsAsNulledBy`、`parse_relation.c::markNullableIfNeeded`、`primnodes.h` 和 `join.sql` 提供绑定及可空性依据。采用原生匹配、重复次数和补 NULL 约束，不在 lemo 新建 Join 内核；当前分布与完整域资格见[物理计划](../design/physical-plan.md)。此处归位既有源码依据，未重新审计或运行上游测试。
 
 Mark/IN/NOT IN 保留右侧全局空/NULL 域与 SQL 三值逻辑；非等值外连接仍须完整匹配域。USING/NATURAL 沿 PG 合并列和列序，FULL 合并键保留 COALESCE。
+显式空列表的IN恒为FALSE，NOT IN恒为TRUE，包括NULL探针；不受ANSI模式影响。`spark.sql.legacy.nullInEmptyListBehavior`已退出配置注册和所有生产消费者。In/InSet及原生绑定不保存该历史模式，空列表不运行探针；非空列表继续沿DuckDB原生绑定和既有资格检查执行，异常/易变表达式及NULL子查询的既有保护保留。空子查询的IN/NOT IN仍沿原子查询/mark合同，不把非空含NULL与真正空输入混同。
+
 
 UNION ALL 保留分支袋与各层排序/LIMIT，自身不声明顺序。DISTINCT/UNION DISTINCT 使用分组等价类；INTERSECT/EXCEPT ALL 按完整行重复次数计算，NULL 属同一等价类。共同 DECIMAL 精度超过 38 时拒绝，不以有损转换掩盖。
 

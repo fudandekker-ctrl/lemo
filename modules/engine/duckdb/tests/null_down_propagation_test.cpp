@@ -62,7 +62,7 @@ struct Fixture {
     e::PlanningBorrow<const c::AttributeReference>a=attr("a"),b=attr("b",false);Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
     auto casts(){return native_casts(owner);}
     auto counts(){return native_counts(owner);}
-    auto rule(c::NullPropagation::Options options={}){return planning_node<c::NullPropagation>(casts(),counts(),options);}
+    auto rule(){return planning_node<c::NullPropagation>(casts(),counts());}
 };
 class Input final:public e::LeafExecNode {
     using Stored=c::FieldCodec<Attrs>::Stored;

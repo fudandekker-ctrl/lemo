@@ -349,21 +349,14 @@ d::unique_ptr<d::Expression> bind_native_comparison(d::Connection &connection, d
     return result;
 }
 d::unique_ptr<d::Expression> bind_native_in(d::Connection &connection,
-    d::vector<d::unique_ptr<d::Expression>> children, bool legacy_null_in_empty_behavior) {
+    d::vector<d::unique_ptr<d::Expression>> children) {
     require(!children.empty(), "native In requires a value expression");
     require(bool(children[0]), "native In value is missing");
     const auto type = children[0]->GetReturnType();
     require(type.IsComplete(), "native In input type is incomplete");
     for (const auto &child : children)
         require(bool(child) && type.EqualsIncludingCollation(child->GetReturnType()), "native In requires identically typed operands");
-    if (children.size() == 1) {
-        auto falsity = d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false));
-        if (!legacy_null_in_empty_behavior) return std::move(falsity);
-        auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
-        is_null->GetChildrenMutable().push_back(std::move(children[0]));
-        return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
-            d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::BOOLEAN)), std::move(falsity));
-    }
+    if (children.size() == 1) return d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false));
     d::unique_ptr<d::Expression> result;
     connection.context->RunFunctionInTransaction([&] {
         auto binder = d::Binder::CreateBinder(*connection.context);

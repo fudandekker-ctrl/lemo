@@ -511,22 +511,20 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     if (in) {
         Expression::Children list;
         for (const auto &value : nulls) list.push_back(NodeFactory<Literal>::make(access, value));
-        const auto request = NodeFactory<In>::make(access, source, list, in->legacy_null_in_empty_behavior());
+        const auto request = NodeFactory<In>::make(access, source, list);
         const auto bind = FieldRead<InStored>::read(access, fields_.get<1>());
         if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native In binding");
         const auto result = bind(request);
         if (!result || result->value() != source || !result->binding_matches_input() ||
-                result->legacy_null_in_empty_behavior() != request->legacy_null_in_empty_behavior() ||
                 result->list().to_vector() != list || !result->resolved() || !result->deterministic() || result->throwable())
             throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native In binding");
         return result;
     }
-    const auto request = NodeFactory<InSet>::make(access, source, LiteralValueSet(std::move(nulls)), set->legacy_null_in_empty_behavior());
+    const auto request = NodeFactory<InSet>::make(access, source, LiteralValueSet(std::move(nulls)));
     const auto bind = FieldRead<InSetStored>::read(access, fields_.get<2>());
     if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native InSet binding");
     const auto result = bind(request);
     if (!result || result->child() != source || !result->binding_matches_input() ||
-            result->legacy_null_in_empty_behavior() != request->legacy_null_in_empty_behavior() ||
             !(result->hset() == request->hset()) || !result->resolved() || !result->deterministic() || result->throwable())
         throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native InSet binding");
     return result;

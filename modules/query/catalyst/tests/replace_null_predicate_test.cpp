@@ -138,16 +138,15 @@ void native_qualification() {
     // Source matches a NULL probe even for empty membership. Native default
     // IN(empty) is FALSE, hence NOT is TRUE; determinism/non-throwing alone
     // is insufficient qualification for the single-rule candidate.
-    for (bool legacy : {false,true}) {
-        auto empty_in = compiler.bind_in(make<In>(nil,Expression::Children{},legacy));
-        auto empty_set = compiler.bind_in_set(make<InSet>(nil,LiteralValueSet{},legacy));
+    {
+        auto empty_in = compiler.bind_in(make<In>(nil,Expression::Children{}));
+        auto empty_set = compiler.bind_in_set(make<InSet>(nil,LiteralValueSet{}));
         for (const Expression::Ptr &membership : Expression::Children{empty_in,empty_set}) {
             check(membership->deterministic() && !membership->throwable(),"empty membership passes determinism/throwability checks");
             auto original = make<Not>(membership);
             guard_rejects(original);
             const auto result = compiler.evaluate_constant(original);
-            if (legacy) check(result.IsNull(),"captured legacy NULL-in-empty remains UNKNOWN under NOT");
-            else check(!result.IsNull() && result.GetValue<bool>(),"native default NOT IN(empty) accepts the NULL-probe row unlike source FALSE candidate");
+            check(!result.IsNull() && result.GetValue<bool>(),"native default NOT IN(empty) accepts the NULL-probe row unlike source FALSE candidate");
         }
     }
     std::cout << "native NOT IN/INSET cast error versus fixed-source FALSE candidate confirmed\n";

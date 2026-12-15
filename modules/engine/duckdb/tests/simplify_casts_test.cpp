@@ -375,15 +375,15 @@ void unwrap_complete_rule(Fixture &f) {
             check(complete->apply(rewritten) == rewritten, "complete numeric comparison reaches fixed point");
             equivalent(before, value(rewritten), Attrs{column}, rows);
         }
-        for (bool hashed : {false, true}) for (bool legacy : {false, true}) {
+        for (bool hashed : {false, true}) {
             std::vector<d::Value> values{d::Value(pair.second)};
             values.insert(values.end(), constants.begin(), constants.end());
             Expr before;
-            if (hashed) before = f.compiler.bind_in_set(planning_node<c::InSet>(conversion, c::LiteralValueSet(values), legacy));
+            if (hashed) before = f.compiler.bind_in_set(planning_node<c::InSet>(conversion, c::LiteralValueSet(values)));
             else {
                 c::Expression::Children list;
                 for (const auto &v : values) list.push_back(literal(v));
-                before = f.compiler.bind_in(planning_node<c::In>(conversion, list, legacy));
+                before = f.compiler.bind_in(planning_node<c::In>(conversion, list));
             }
             const auto original = project(before, local);
             const auto rewritten = complete->apply(original);
@@ -578,12 +578,12 @@ void unwrap_integral_comparisons(Fixture &f) {
             {missing,target_value(maxima[source_index]+1)},
             {missing,target_value(1),target_value(maxima[source_index]+1)},
             {target_value(minima[source_index]),target_value(maxima[source_index])}};
-        for(bool legacy:{false,true}) for(bool hashed:{false,true}) for(const auto &list:lists) {
+        for(bool hashed:{false,true}) for(const auto &list:lists) {
             Expr membership;
-            if(hashed) membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(list),legacy));
+            if(hashed) membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(list)));
             else {
                 c::Expression::Children items;for(const auto &item:list)items.push_back(literal(item));
-                membership=f.compiler.bind_in(planning_node<c::In>(conversion,items,legacy));
+                membership=f.compiler.bind_in(planning_node<c::In>(conversion,items));
             }
             for(bool negate:{false,true}) {
                 const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
@@ -591,7 +591,7 @@ void unwrap_integral_comparisons(Fixture &f) {
                 check(original->same_output(*rewritten) && after->resolved(),"membership rewrite preserves output and valid native bindings");
                 size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*source))++uses;});
                 check(uses==1,"membership and NOT retain exactly one static source evaluation site");
-                if(list.empty())check(after==before,"empty IN/INSET retains original legacy evaluation behavior");
+                if(list.empty())check(after==before,"empty IN/INSET retains original empty-list evaluation behavior");
                 else check(!after->fast_equals(*before),"nonempty signed membership actually removes widening Cast");
                 const auto expected=execute(before),actual=execute(after);
                 check(expected->size()==actual->size(),"membership retains native cardinality");
@@ -691,13 +691,13 @@ void unwrap_integral_comparisons(Fixture &f) {
             const auto fresh=[&]{return project(comparison(0,conversion,literal(numeric(0.5))),local);};
             rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,invalid_order)->apply(fresh());},"invalid Boolean floating order proof");
         }
-        const auto make_membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy) -> Expr {
-            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+        const auto make_membership=[&](const std::vector<d::Value> &items,bool hashed) -> Expr {
+            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items)));
             c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
-            return f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));
+            return f.compiler.bind_in(planning_node<c::In>(conversion,values));
         };
-        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
-            const Expr membership=make_membership(lists[shape],hashed,legacy);
+        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool negate:{false,true}) {
+            const Expr membership=make_membership(lists[shape],hashed);
             const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
             const auto original=project(before,local);const auto rewritten=boolean_rule->apply(original);const auto after=value(rewritten);
             check(original->same_output(*rewritten) && after->resolved(),"Boolean membership retains output identity and native binding");
@@ -706,17 +706,17 @@ void unwrap_integral_comparisons(Fixture &f) {
             if(shape==6 || shape==10)check(result->node_name()=="And","all out-of-range Boolean items retain NULL via falseIfNotNull");
             const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Boolean membership cardinality");
             for(size_t row=0;row<4;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
-                "Boolean IN/INSET/NOT preserves NULL/false/true, duplicates and legacy semantics");
+                "Boolean IN/INSET/NOT preserves NULL/false/true, duplicates and empty-list semantics");
             size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});
             check(uses==1,"Boolean membership retains a single static source evaluation site");
             check(boolean_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean membership is stable");
         }
         for(bool hashed:{false,true}) {
-            const auto original=project(make_membership({v(0),v(1)},hashed,false),local);
+            const auto original=project(make_membership({v(0),v(1)},hashed),local);
             check(endpoint_rule->apply(original)==original,"Boolean membership without qualification remains unchanged");
         }
         if(fp) for(bool hashed:{false,true}) {
-            const auto missing_order=project(make_membership({missing},hashed,false),local);
+            const auto missing_order=project(make_membership({missing},hashed),local);
             check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean)->apply(missing_order)==missing_order,
                 "Boolean floating NULL-only membership still requires native range proof");
         }
@@ -729,7 +729,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         const auto fresh=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
         rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean,boolean_order)->apply(fresh);},"boolean-proof-failure");
         for(bool hashed:{false,true}) {
-            const auto input=project(make_membership({missing},hashed,false),local);
+            const auto input=project(make_membership({missing},hashed),local);
             rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean,boolean_order)->apply(input);},"boolean-proof-failure");
         }
         const auto nonliteral=project(f.compiler.bind_in(planning_node<c::In>(conversion,c::Expression::Children{
@@ -795,13 +795,13 @@ void unwrap_integral_comparisons(Fixture &f) {
         const auto overflow=d::Value(overflow_values[index]).DefaultCastAs(pair.second);
         const std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{typed("0"),typed("1.2"),typed("1.2")},
             {nonexact},{overflow},{nonexact,overflow},{missing,nonexact,overflow},{missing,typed("-1.2"),nonexact,overflow}};
-        const auto membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy) -> Expr {
-            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+        const auto membership=[&](const std::vector<d::Value> &items,bool hashed) -> Expr {
+            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items)));
             c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
-            return f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));
+            return f.compiler.bind_in(planning_node<c::In>(conversion,values));
         };
-        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
-            const Expr member=membership(lists[shape],hashed,legacy);const Expr before=negate?Expr(planning_node<c::Not>(member)):member;
+        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool negate:{false,true}) {
+            const Expr member=membership(lists[shape],hashed);const Expr before=negate?Expr(planning_node<c::Not>(member)):member;
             const auto original=project(before,local);const auto rewritten=decimal_rule->apply(original);const auto after=value(rewritten);
             check(shape==0?after==before:!after->fast_equals(*before),"only nonempty qualified Decimal membership unwraps");
             check(after->resolved() && original->same_output(*rewritten),"Decimal membership binding and output identity");
@@ -810,16 +810,16 @@ void unwrap_integral_comparisons(Fixture &f) {
             size_t uses=0;after->foreach([&](const Expr &node){if(node->fast_equals(*column))++uses;});
             check(uses==1,"Decimal membership does not duplicate input evaluation");
             const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Decimal membership cardinality");
-            for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Decimal IN/INSET/NOT retain native NULL, precision, duplicate and legacy results");
+            for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Decimal IN/INSET/NOT retain native NULL, precision, duplicate and empty-list results");
             check(decimal_rule->apply(rewritten)->fast_equals(*rewritten),"Decimal membership converges");
         }
         for(bool hashed:{false,true}) {
-            const auto original=project(membership({missing},hashed,false),local);
+            const auto original=project(membership({missing},hashed),local);
             check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal)->apply(original)==original,
                 "NULL-only Decimal membership requires separate lossless column qualification");
             auto failed_qualification=Rule::DecimalQualification::make(access,std::tuple<>{},
                 [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>)->bool{throw std::runtime_error("decimal-column-proof-failure");});
-            const auto fresh=project(membership({typed("1.2")},hashed,false),local);
+            const auto fresh=project(membership({typed("1.2")},hashed),local);
             rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal,failed_qualification)->apply(fresh);},"decimal-column-proof-failure");
         }
         const std::vector<std::vector<std::string>> thresholds{
@@ -912,10 +912,10 @@ void unwrap_integral_comparisons(Fixture &f) {
             for(size_t row=0;row<3;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Boolean Decimal comparison preserves actual native p=s mapping");
         }
         const std::vector<std::vector<d::Value>> lists{{},{d::Value(target)},{low,high,high},{half},{negative},{d::Value(target),half,low,high}};
-        for(const auto &items:lists)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
+        for(const auto &items:lists)for(bool hashed:{false,true})for(bool negate:{false,true}) {
             Expr membership;
-            if(hashed)membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
-            else {c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));membership=f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));}
+            if(hashed)membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items)));
+            else {c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));membership=f.compiler.bind_in(planning_node<c::In>(conversion,values));}
             const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
             const auto original=project(before,local);const auto rewritten=boolean_decimal_rule->apply(original);const auto after=value(rewritten);
             check(items.empty()?after==before:!after->fast_equals(*before),"nonempty Boolean Decimal membership actually rewrites");
@@ -963,13 +963,13 @@ void unwrap_integral_comparisons(Fixture &f) {
         const std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{valid,valid},{nonexact},{overflow},
             {nonexact,overflow},{missing,nonexact,overflow},{missing,valid,nonexact,overflow},
             {d::Value::BIGINT(lows[index]).DefaultCastAs(target),d::Value::BIGINT(highs[index]).DefaultCastAs(target)}};
-        const auto membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy)->Expr {
-            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+        const auto membership=[&](const std::vector<d::Value> &items,bool hashed)->Expr {
+            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items)));
             c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
-            return f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));
+            return f.compiler.bind_in(planning_node<c::In>(conversion,values));
         };
-        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
-            const Expr member=membership(lists[shape],hashed,legacy),before=negate?Expr(planning_node<c::Not>(member)):member;
+        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool negate:{false,true}) {
+            const Expr member=membership(lists[shape],hashed),before=negate?Expr(planning_node<c::Not>(member)):member;
             const auto original=project(before,local);const auto rewritten=decimal_rule->apply(original);const auto after=value(rewritten);
             check(shape==0?after==before:!after->fast_equals(*before),"qualified nonempty integral Decimal membership actually unwraps");
             check(after->resolved() && original->same_output(*rewritten),"integral Decimal membership binding and identity");
@@ -978,7 +978,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});check(uses==1,"integral Decimal membership retains one source use");
             const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"integral Decimal membership cardinality");
             for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
-                "integral Decimal IN/INSET/NOT preserves full-range native NULL/duplicate/legacy semantics");
+                "integral Decimal IN/INSET/NOT preserves full-range native NULL/duplicate/empty-list semantics");
             check(decimal_rule->apply(rewritten)->fast_equals(*rewritten),"integral Decimal membership converges");
         }
         auto false_qualification=Rule::DecimalQualification::make(access,std::tuple<>{},
@@ -986,15 +986,15 @@ void unwrap_integral_comparisons(Fixture &f) {
         auto failing_literal=Rule::DecimalLiteral::make(access,std::tuple<>{},
             [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)->std::optional<d::Value>{throw std::runtime_error("integral-decimal-literal-error");});
         for(bool hashed:{false,true}) {
-            const auto no_service=project(membership({missing},hashed,false),local);
+            const auto no_service=project(membership({missing},hashed),local);
             check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal)->apply(no_service)==no_service,
                 "integral Decimal NULL-only membership requires separate column qualification");
-            const auto rejected=project(membership({valid},hashed,false),local);
+            const auto rejected=project(membership({valid},hashed),local);
             check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failing_literal,false_qualification)->apply(rejected)==rejected,
                 "unqualified column cannot call constant proof or discard items");
-            const auto bad=project(membership({valid},hashed,false),local);
+            const auto bad=project(membership({valid},hashed),local);
             rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failing_literal,decimal_qualification)->apply(bad);},"integral-decimal-literal-error");
-            const auto only_null=project(membership({missing},hashed,false),local);
+            const auto only_null=project(membership({missing},hashed),local);
             check(value(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failing_literal,decimal_qualification)->apply(only_null))->resolved(),
                 "qualified NULL-only list does not invoke nonnull literal proof");
         }
@@ -1099,12 +1099,12 @@ void unwrap_integral_comparisons(Fixture &f) {
             {missing,target(std::numeric_limits<double>::quiet_NaN()),target(1.5),target(0.1)},
             {target(double(std::numeric_limits<float>::max())),target(0.1)},
             {target(double(std::numeric_limits<float>::denorm_min()))}};
-        for(size_t shape=0;shape<lists.size();++shape) for(bool legacy:{false,true}) for(bool hashed:{false,true}) {
+        for(size_t shape=0;shape<lists.size();++shape) for(bool hashed:{false,true}) {
             Expr membership;
-            if(hashed) membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(lists[shape]),legacy));
+            if(hashed) membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(lists[shape])));
             else {
                 c::Expression::Children items;for(const auto &v:lists[shape])items.push_back(literal(v));
-                membership=f.compiler.bind_in(planning_node<c::In>(conversion,items,legacy));
+                membership=f.compiler.bind_in(planning_node<c::In>(conversion,items));
             }
             for(bool negate:{false,true}) {
                 const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
@@ -1169,21 +1169,21 @@ void unwrap_integral_comparisons(Fixture &f) {
     check(unwrap->apply(constant)==constant,"foldable source is left to constant folding");
     const auto widened=cast(f,source,d::LogicalType::BIGINT);
     const auto make_in = [&] { return project(f.compiler.bind_in(planning_node<c::In>(widened,
-        c::Expression::Children{literal(d::Value::BIGINT(7))},true)),leaf); };
+        c::Expression::Children{literal(d::Value::BIGINT(7))})),leaf); };
     const auto make_set = [&] { return project(f.compiler.bind_in_set(planning_node<c::InSet>(widened,
-        c::LiteralValueSet({d::Value::BIGINT(7)}),true)),leaf); };
+        c::LiteralValueSet({d::Value::BIGINT(7)}))),leaf); };
     rejects([&]{planning_node<Rule>(binder)->apply(make_in());},"requires native In binding");
     rejects([&]{planning_node<Rule>(binder)->apply(make_set());},"requires native InSet binding");
     auto wrong_in=Rule::InBinder::make(access,c::qualify_native(f.owner),
         [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::In> request)
                 -> e::PlanningBorrow<const c::In> {
-            return compiler_for(capture).bind_in(planning_node<c::In>(request->value(),request->list().to_vector(),false));
+            return compiler_for(capture).bind_in(planning_node<c::In>(request->value(),c::Expression::Children{literal(d::Value::SMALLINT(8))}));
         });
     auto wrong_set=Rule::InSetBinder::make(access,c::qualify_native(f.owner),
         [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::InSet> request)
                 -> e::PlanningBorrow<const c::InSet> {
             return compiler_for(capture).bind_in_set(planning_node<c::InSet>(request->child(),
-                c::LiteralValueSet({d::Value::SMALLINT(8)}),request->legacy_null_in_empty_behavior()));
+                c::LiteralValueSet({d::Value::SMALLINT(8)})));
         });
     rejects([&]{planning_node<Rule>(binder,wrong_in,set_binder)->apply(make_in());},"incompatible native In binding");
     rejects([&]{planning_node<Rule>(binder,in_binder,wrong_set)->apply(make_set());},"incompatible native InSet binding");

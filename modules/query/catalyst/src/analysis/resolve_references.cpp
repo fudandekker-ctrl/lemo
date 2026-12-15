@@ -160,8 +160,7 @@ Expression::Ptr ResolveReferences::expand_star_expression(const Expression::Ptr 
         // Murmur3Hash/XxHash64 await their permanent native expression classes;
         // do not identify them by node_name or substitute a different hash.
         if (const auto in = access.cast<const In>(e); in && contains_star(in->children().to_vector())) {
-            const auto result = NodeFactory<In>::make(access, in->value(), expand_arguments(in->list().to_vector()),
-                in->legacy_null_in_empty_behavior());
+            const auto result = NodeFactory<In>::make(access, in->value(), expand_arguments(in->list().to_vector()));
             result->copy_tags_from(*in);
             return result;
         }
