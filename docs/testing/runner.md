@@ -98,6 +98,30 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。COW 零行写入仍产生 Attempt 文件与 GC 回执，使用独立夹具，不进入只读种子池。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
 
+### 手动原生分配诊断
+
+`native_allocation_probe` 是需要显式输入的诊断程序，不注册为 CTest，
+不属于 UT/IT/E2E 或 check，也不进入 `--suite all` 的计数。
+通过原准备入口只构建工具并保存制品回执：
+
+```sh
+python3 scripts/run_tests.py --tests module_boundaries --prepare-target native_allocation_probe --prepare-only --build-type Release --build-jobs 4
+```
+
+`module_boundaries` 在这里用于选择正式主工程配置；`--prepare-only` 不运行测试。
+构建成功后显式执行诊断程序，例如读取调用方提供的编码计划及其 Stage：
+
+```sh
+LEMO_DIAGNOSTIC_PLAN=/absolute/plan.txt LEMO_DIAGNOSTIC_STAGE=39 LEMO_DIAGNOSTIC_OUTPUT=/absolute/fresh-output build/test-runner/native_allocation_probe
+```
+
+默认 `LEMO_DIAGNOSTIC_MODE=dump` 导出片段及原生逻辑子树。计划、Stage 和诊断输出
+由调用者指定；没有计划或原生 Shuffle 专项选择时返回错误，不产生“跳过测试”。
+`LEMO_DIAGNOSTIC_NATIVE_SHUFFLE`、`LEMO_DIAGNOSTIC_NATIVE_BUCKETS` 和
+`LEMO_DIAGNOSTIC_WORKER_NATIVE_SHUFFLE` 仍可分别选择原有自带输入的诊断模式，
+其值为尚不存在的输出目录。观测结果不计作自动 IT 验收或性能收益证明；
+普通回归继续使用已有原生规划、Shuffle 和 Worker 合同测试。
+
 ### 本机测试资源采样
 
 显式添加 `--sample-test-resources`，在每个所选执行层记录 runner 子进程树的 CPU 时间、RSS 和进程数。依赖准备与构建不计入；共享夹具的启动、case 执行和清理均计入。原始样本写入报告目录的 `resources-<layer>.jsonl`，汇总位于 `report.json` 的 `execution_phases[].resources`。一次选择多个入口时只报告整层进程树，不能将层峰值归给某个入口；需要单项归因时单独选择该入口。
@@ -207,7 +231,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
 | `--rerun-failed REPORT_JSON` | 只重跑该报告的失败/跳过/未运行项；核对所属 checkout，保留原报告，产生新报告。具名 case 会保留 |
 | `--build-dir PATH` | 默认为本 checkout 的 build/test-runner；拒绝外部路径和已有未受管构建 |
-| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（lemo、lemo_pg、cluster_membership_server_fixture、cluster_service_fixture 或 output_benchmark）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
+| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（lemo、lemo_pg、cluster_membership_server_fixture、cluster_service_fixture、output_benchmark 或 native_allocation_probe）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
 | `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 7200 秒（2 小时）；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |

@@ -500,7 +500,7 @@ def parser():
     modes.add_argument('--prepare-materials-only', action='store_true', help='Explicitly fetch and register fixed cppgc source materials; never compile')
     modes.add_argument('--execute-only', action='store_true', help='Execute tests using verified existing dependencies and build')
     result.add_argument('--pg-source-archive', type=Path, help='Read-only PostgreSQL source archive for offline preparation')
-    result.add_argument('--prepare-target', action='append', choices=['lemo', 'lemo_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
+    result.add_argument('--prepare-target', action='append', choices=['lemo', 'lemo_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark', 'native_allocation_probe'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')

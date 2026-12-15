@@ -1703,6 +1703,24 @@ class Contracts(unittest.TestCase):
         self.assertIn('native', runtime.report['features'])
         self.assertEqual(runtime.build.name, 'test-runner')
 
+    def test_allocation_probe_is_a_manual_build_target_not_a_test(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        self.assertNotIn('native_allocation_probe', commands)
+        self.assertNotIn('native_allocation_probe', tiers)
+        for suite in ('all', 'it', 'tooling'):
+            selected = runner.select_tests(commands, tiers, suite, [])
+            self.assertNotIn('native_allocation_probe', selected['main'])
+        with self.assertRaisesRegex(environment.EnvironmentError, 'Unknown test names'):
+            runner.select_tests(commands, tiers, 'all', ['native_allocation_probe'])
+        args = runner.parser().parse_args(['--tests', 'module_boundaries',
+            '--prepare-target', 'native_allocation_probe', '--list'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            instance = runner.Runner(runner.ROOT, args)
+            self.assertEqual(instance.run(), 0)
+        self.assertEqual(instance.report['prepare_targets'], ['native_allocation_probe'])
+        self.assertIn('native', instance.report['features'])
+        self.assertEqual(instance.report['selection']['main'], ['module_boundaries'])
+
     def test_local_tpcds_observation_requires_explicit_selection(self):
         commands, tiers = runner.source_tests(runner.ROOT)
         for suite in ('all', 'e2e'):

@@ -18218,52 +18218,6 @@
     },
     {
       "review_state": "reviewed",
-      "decision": "independent",
-      "reason": "诊断入口按模式测量RSS/分配与fresh目录，显式资源额度和环境开关属于被测条件；共享热引擎/缓存会改变测量基线，保留独立。",
-      "evidence": [
-        "modules/query/native_planning/tests/allocation_probe.cpp::main/probe_native_shuffle/probe_worker_native_shuffle"
-      ],
-      "implementation_state": "unchanged",
-      "validation": "not_run_by_user_instruction",
-      "name": "native_allocation_probe",
-      "namespace": "main",
-      "command": "lemo_it_scenario_test native_allocation_probe 77 -- $<TARGET_FILE:native_allocation_probe_test>",
-      "sources": [
-        "modules/query/native_planning/tests/allocation_probe.cpp"
-      ],
-      "source_sha256": {
-        "modules/query/native_planning/tests/allocation_probe.cpp": "4bedbdbd8c70070aab2f7d9f045c1bb406642140948c2fecf32652a6cb2244ec"
-      },
-      "admission_sha256": null,
-      "review_scope": "环境准备与生命周期；非SQL正确性全量审计",
-      "correctness_review": {
-        "state": "static_reviewed",
-        "baseline": "7d04ff6b8cea8ba895765d1cbe45e04f0b6b8daf",
-        "method": "static_only_no_build_or_tests",
-        "source_sha256": {
-          "modules/query/native_planning/tests/allocation_probe.cpp": "4bedbdbd8c70070aab2f7d9f045c1bb406642140948c2fecf32652a6cb2244ec"
-        },
-        "scenarios": [
-          {
-            "id": "native_allocation_probe/full-entry",
-            "location": "modules/query/native_planning/tests/allocation_probe.cpp:1-422",
-            "conclusion": "All source read including env branches: worker-native-shuffle/native-buckets/native-shuffle precede plan diagnostic. Default no plan returns77 and registration main.cmake:2378-2382 explicitly skip77. Native file/segment checks digest and EXCEPT ALL, 32 buckets total and bag; worker branch executes producer/consumer bag and total. Plan modes dump/generate are diagnostic, discard/encode measure not semantic oracle; native-state checks finalize/combine and supplied expected row count. Output directories require fresh for shuffle helpers, default diagnostic out reused; not advertised generic isolation. No default pass claimed when absent input; static audit completed, performance/diagnostic modes not execution validation.",
-            "review": {
-              "method": "static_only_no_build_or_tests",
-              "independent_review": "completed",
-              "reviewer": "/root/remaining_runtime"
-            }
-          }
-        ],
-        "remaining": [
-          "Static only; no execution."
-        ],
-        "static_findings": [],
-        "validation": "No build or execution. Historical fixture hashes retained; hashes identify actual command paths reviewed."
-      }
-    },
-    {
-      "review_state": "reviewed",
       "decision": "share",
       "reason": "复用相同a/b固定输入生成；aqe_private数据宿主只准备一次，再复制到每场景私有根，保留原路径、源码断言及故障删除边界。原Worker、file-backed配置、planning owner、query/result生命周期均独立，不共用mutable恢复状态。",
       "evidence": [
@@ -34143,10 +34097,10 @@
     }
   ],
   "progress": {
-    "total": 363,
-    "reviewed": 300,
+    "total": 362,
+    "reviewed": 299,
     "implemented": 79,
-    "keep_independent_or_no_merge": 221,
+    "keep_independent_or_no_merge": 220,
     "remaining_review": 63,
     "static_review_pending": 0,
     "share_pending_implementation": 0
@@ -34170,11 +34124,11 @@
     "execution": "no_build_no_test_execution"
   },
   "correctness_progress": {
-    "total_entries": 363,
+    "total_entries": 362,
     "pending": 0,
     "partial": 0,
-    "static_reviewed": 363,
+    "static_reviewed": 362,
     "needs_recheck": 0,
-    "distinct_reviewed_scenarios": 1442
+    "distinct_reviewed_scenarios": 1441
   }
 }
