@@ -157,8 +157,6 @@ SQLConfModule::SQLConfModule(std::optional<bool> testing)
       tvf_allow_multiple_table_arguments_enabled(declaration("spark.sql.tvf.allowMultipleTableArguments.enabled", "Allow multiple table arguments, receiving their cartesian product.", "3.5.0", false)->boolean_conf().create_with_default(false)),
       allow_star_with_single_table_identifier_in_count(declaration("spark.sql.legacy.allowStarWithSingleTableIdentifierInCount", "Allow count(table.*) expansion.", "3.2", true)->boolean_conf().create_with_default(false)),
       hive_case_sensitive_inference_mode(declaration("spark.sql.hive.caseSensitiveInferenceMode", "Action for case-sensitive Hive schema inference.", "2.1.1", true)->string_conf().transform(root_upper).check_values({"INFER_AND_SAVE", "INFER_ONLY", "NEVER_INFER"}).create_with_default("NEVER_INFER")),
-      legacy_inline_cte_in_commands(declaration("spark.sql.legacy.inlineCTEInCommands", "Always inline CTEs in commands under legacy semantics.", "4.0.0", true)->boolean_conf().create_with_default(false)),
-      legacy_cte_precedence_policy(declaration("spark.sql.legacy.ctePrecedencePolicy", "Precedence of nested CTE definitions.", "3.0.0", true)->string_conf().transform(root_upper).check_values({"LEGACY", "EXCEPTION", "CORRECTED"}).create_with_default("CORRECTED")),
       view_schema_binding_enabled(declaration("spark.sql.legacy.viewSchemaBindingMode", "Enable view schema binding modes.", "4.0.0", true)->boolean_conf().create_with_default(true)),
       view_schema_compensation(declaration("spark.sql.legacy.viewSchemaCompensation", "Allow compensation casts for legacy view schemas.", "4.0.0", true)->boolean_conf().create_with_default(true)),
       v1_identifier_no_catalog(declaration("spark.sql.legacy.v1IdentifierNoCatalog", "Omit the catalog from V1 identifiers in command output.", "3.4.0", true)->boolean_conf().create_with_default(false)),
@@ -302,8 +300,6 @@ int32_t SQLConf::default_num_shuffle_partitions() const { return get_conf(*SQLCo
 bool SQLConf::tvf_allow_multiple_table_arguments() const { return get_conf(*SQLConfModule::get().tvf_allow_multiple_table_arguments_enabled); }
 bool SQLConf::allow_star_with_single_table_identifier_in_count() const { return get_conf(*SQLConfModule::get().allow_star_with_single_table_identifier_in_count); }
 std::string SQLConf::hive_case_sensitive_inference_mode() const { return get_conf(*SQLConfModule::get().hive_case_sensitive_inference_mode); }
-bool SQLConf::legacy_inline_cte_in_commands() const { return get_conf(*SQLConfModule::get().legacy_inline_cte_in_commands); }
-std::string SQLConf::legacy_cte_precedence_policy() const { return get_conf(*SQLConfModule::get().legacy_cte_precedence_policy); }
 bool SQLConf::view_schema_binding_enabled() const { return get_conf(*SQLConfModule::get().view_schema_binding_enabled); }
 bool SQLConf::view_schema_compensation() const { return get_conf(*SQLConfModule::get().view_schema_compensation); }
 bool SQLConf::v1_identifier_no_catalog() const { return get_conf(*SQLConfModule::get().v1_identifier_no_catalog); }

@@ -54,16 +54,6 @@ std::vector<PlanningBorrow<const CTERelationRef>> refs(const Plan &p) {
 PlanningBorrow<const WithCTE> grouped(const Plan &p) {
     auto result = cast<const WithCTE>(p); check(bool(result), "expected WithCTE"); return result;
 }
-Plan legacy_fixed_point(Plan plan) {
-    CTESubstitutionSettings settings; settings.precedence_policy = LegacyBehaviorPolicy::LEGACY;
-    auto rule=make<CTESubstitution>(settings);
-    for (int i = 0; i != 10; ++i) {
-        auto next = rule->apply(plan);
-        if (next->fast_equals(*plan)) return next;
-        plan = next;
-    }
-    throw std::runtime_error("legacy substitution did not converge");
-}
 void order_visibility_and_identity() {
     auto rule=make<CTESubstitution>();
     auto untouched = value(1); check(rule->apply(untouched) == untouched, "no UNRESOLVED_WITH returns original");
@@ -92,23 +82,11 @@ void grouping_and_precedence() {
     auto nested = with(table("b"), {{"a", value(1)}, {"b", with(table("a"), {{"a", value(2)}})}});
     auto result = grouped(rule->apply(nested)); auto defs = result->cte_defs();
     check(defs.size() == 3 && refs(defs[2]).at(0)->cte_id() == defs[1]->id(), "inner definition shadows earlier outer definition");
-    auto legacy = legacy_fixed_point(nested);
-    check(!legacy->tree_pattern_bits().contains_pattern(TreePattern::CTE) && !legacy->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_WITH) && refs(legacy).empty(),
-          "legacy path inlines and converges instead of gathering WithCTE");
-    std::vector<int32_t> values;
-    legacy->foreach([&](const Plan &p) {
-        for (const auto &e : p->expressions()) e->foreach([&](const Expression::Ptr &x) {
-            if (auto literal = dynamic_cast<const Literal *>([&] { const auto local = x; return local ? &*local : nullptr; }())) values.push_back(literal->value().GetValue<int32_t>());
-        });
-    });
-    check(values == std::vector<int32_t>{1}, "legacy outer definition wins nested conflict");
-    CTESubstitutionSettings exception; exception.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
-    try { make<CTESubstitution>(exception)->apply(nested); throw std::runtime_error("nested conflict accepted"); }
-    catch (const AnalysisException &e) { check(e.condition == "AMBIGUOUS_ALIAS_IN_NESTED_CTE" && e.sql_state == "42KD0" &&
-        e.parameters.at("name") == "`a`" && e.parameters.at("config") == "\"spark.sql.legacy.ctePrecedencePolicy\"" &&
-        e.parameters.at("docroot") == "https://spark.apache.org/docs/latest", "source ambiguous alias condition"); }
     auto from = with(make<SubqueryAlias>("from", with(table("a"), {{"a", value(2)}})), {{"a", value(1)}});
-    check(bool(make<CTESubstitution>(exception)->apply(from)), "EXCEPTION permits nested FROM scope as source startOfQuery false");
+    auto from_result = grouped(rule->apply(from));
+    check(from_result->cte_defs().size() == 2 &&
+          refs(from_result->plan()).at(0)->cte_id() == from_result->cte_defs()[1]->id(),
+          "inner FROM definition shadows outer definition");
     auto both = make<Union>(LogicalPlan::Children{with(table("a"), {{"a", value(1)}}), with(table("b"), {{"b", value(2)}})});
     auto placed = cast<const SubqueryAlias>(rule->apply(make<SubqueryAlias>("root", both)));
     check(placed && grouped(placed->child())->cte_defs().size() == 2 &&
@@ -145,9 +123,6 @@ void commands_and_recursion() {
     check(!forced->tree_pattern_bits().contains_pattern(TreePattern::CTE), "non-CTEInChildren command forces inline");
     auto command_in_def = rule->apply(with(table("a"), {{"a", make<CommandFixture<false>>(value(1))}}));
     check(!command_in_def->tree_pattern_bits().contains_pattern(TreePattern::CTE), "SPARK-51625 command within definition also forces inline");
-    CTESubstitutionSettings settings; settings.legacy_inline_cte_in_commands = true;
-    check(!make<CTESubstitution>(settings)->apply(with(make<CommandFixture<true>>(table("a")), {{"a", value(1)}}))->tree_pattern_bits().contains_pattern(TreePattern::CTE),
-          "legacy command configuration forces inline even CTEInChildren");
     auto multi = rule->apply(with(make<Union>(LogicalPlan::Children{
         make<CommandFixture<true>>(table("a")), make<CommandFixture<true>>(table("a"))}), {{"a", value(1)}}));
     check(!multi->tree_pattern_bits().contains_pattern(TreePattern::CTE), "multiple commands force inline independently of marker");
@@ -155,9 +130,6 @@ void commands_and_recursion() {
     auto defs = recursive->cte_defs(); auto self = refs(defs.at(0));
     check(self.size() == 1 && self[0]->recursive() && self[0]->cte_id() == defs[0]->id() &&
           !refs(recursive->plan()).at(0)->recursive(), "self reference has definition identity and recursive marker; external reference ordinary");
-    settings.precedence_policy = LegacyBehaviorPolicy::LEGACY;
-    try { make<CTESubstitution>(settings)->apply(with(table("r"), {{"r", table("r")}}, true)); throw std::runtime_error("recursive legacy accepted"); }
-    catch (const AnalysisException &e) { check(e.condition == "RECURSIVE_CTE_IN_LEGACY_MODE", "legacy recursive error identity"); }
     try { rule->apply(with(make<CommandFixture<false>>(table("r")), {{"r", table("r")}}, true)); throw std::runtime_error("forced recursive accepted"); }
     catch (const AnalysisException &e) { check(e.condition == "RECURSIVE_CTE_WHEN_INLINING_IS_FORCED", "forced recursive error identity"); }
 }
@@ -192,7 +164,7 @@ TEST(CatalystCteSubstitution, CommandsAndRecursion) {
     heap.invoke([](PlanningOwnerAccess &) { commands_and_recursion(); });
 }
 
-TEST(CatalystCteSubstitution, ConfiguredResolverControlsReferenceMatchingAndNestedConflicts) {
+TEST(CatalystCteSubstitution, ConfiguredResolverControlsReferenceMatchingAndNestedShadowing) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) {
         const auto input = with(table("MiXeD"), {{"mixed", value(1)}});
@@ -213,16 +185,9 @@ TEST(CatalystCteSubstitution, ConfiguredResolverControlsReferenceMatchingAndNest
         EXPECT_FALSE(input->analyzed());
         const auto nested = with(table("inner"), {
             {"mixed", value(1)}, {"inner", with(table("MIXED"), {{"MIXED", value(2)}})}});
-        CTESubstitutionSettings insensitive_conflict;
-        insensitive_conflict.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
-        try {
-            (void)make<CTESubstitution>(insensitive_conflict)->apply(nested);
-            FAIL() << "expected resolver-based nested CTE conflict";
-        } catch (const AnalysisException &error) {
-            EXPECT_EQ(error.condition, "AMBIGUOUS_ALIAS_IN_NESTED_CTE");
-            EXPECT_EQ(error.sql_state, "42KD0");
-        }
-        exact.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
+        const auto shadowed = grouped(make<CTESubstitution>()->apply(nested));
+        ASSERT_EQ(shadowed->cte_defs().size(), 3U);
+        EXPECT_EQ(refs(shadowed->cte_defs()[2])[0]->cte_id(), shadowed->cte_defs()[1]->id());
         const auto distinct_names = grouped(make<CTESubstitution>(exact)->apply(nested));
         ASSERT_EQ(distinct_names->cte_defs().size(), 3U);
         EXPECT_EQ(refs(distinct_names->cte_defs()[2])[0]->cte_id(), distinct_names->cte_defs()[1]->id());

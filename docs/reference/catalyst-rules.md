@@ -1575,7 +1575,7 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 
 [ResolverGuard](../../modules/query/catalyst/include/lemo/catalyst/analysis/resolver/resolver_guard.hpp)及[实现](../../modules/query/catalyst/src/analysis/resolver/resolver_guard.cpp)对应固定Spark4.0.1 ResolverGuard.scala全文；同时核读ResolverGuardSuite.scala及SQLConf.scala中CASE_SENSITIVE、HIVE_CASE_SENSITIVE_INFERENCE、LEGACY_INLINE_CTE_IN_COMMANDS和LEGACY_CTE_PRECEDENCE_POLICY的定义/默认值。原入口保持`checkConfValues && checkVariables && checkOperator`的短路次序，不查询目录、不绑定表达式、不改写计划，也不标记analyzed。源one-shot使用约定保留；没有人为增加重复调用异常。
 
-配置使用与现有Analyzer/Resolver一致的查询快照适配：ResolverGuardSettings保留四组源配置的typed值及原默认值（false、NEVER_INFER、false、CORRECTED）。非默认的case-sensitive、Hive inference、legacy inline CTE或LEGACY/EXCEPTION CTE优先级均拒绝；尚未建立全局SQLConf，后续查询配置装配者须保证Guard和实际解析器使用同一配置权威。配置不合格时不读取变量。合格后检查CatalogManager的真实TempVariableManager，再检查Catalyst局部变量context；任一非空即拒绝，即使查询没有引用该变量。变量读取失败原样传播，不转换成无变量或普通false。状态生命周期见[变量owner](catalyst-catalog.md#variable-manager)。
+配置使用与现有Analyzer/Resolver一致的查询快照适配：ResolverGuardSettings只保留case-sensitive与Hive inference的typed值及默认值（false、NEVER_INFER）。非默认的case-sensitive或Hive inference均拒绝；CTE统一当前作用域语义，历史内联/优先级开关与对应门禁已删除，详见[CTE合同](#cte-substitution)。尚未建立全局SQLConf，后续查询配置装配者须保证Guard和实际解析器使用同一配置权威。配置不合格时不读取变量。合格后检查CatalogManager的真实TempVariableManager，再检查Catalyst局部变量context；任一非空即拒绝，即使查询没有引用该变量。变量读取失败原样传播，不转换成无变量或普通false。状态生命周期见[变量owner](catalyst-catalog.md#variable-manager)。
 
 ### 与固定源码的节点对应
 
@@ -1592,7 +1592,7 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 
 ### 本批验证和现有待办
 
-[catalyst_resolver_guard](../../modules/query/catalyst/tests/resolver_guard_test.cpp)覆盖六种配置拒绝/变量读取短路与错误传播、真实会话与局部变量状态、当前算子/表达式白名单、深层/未引用CTE拒绝、Union flags、limit输入、首段属性名字/大小写/PLAN_ID_TAG、子查询和未知resolved节点拒绝；用真实ResolverRunner验证当前literal/alias子集的解析→validator→cleanup交接。目录fixture故意拒绝lookup，以证明guard没有发起目录查询；没有运行Spark JVM、PG SQL或完整双路比较。其余accepted形状只验证Guard判定，不冒称其Resolver语义通过。
+[catalyst_resolver_guard](../../modules/query/catalyst/tests/resolver_guard_test.cpp)覆盖三种配置拒绝/变量读取短路与错误传播、真实会话与局部变量状态、当前算子/表达式白名单、深层/未引用CTE拒绝、Union flags、limit输入、首段属性名字/大小写/PLAN_ID_TAG、子查询和未知resolved节点拒绝；用真实ResolverRunner验证当前literal/alias子集的解析→validator→cleanup交接。目录fixture故意拒绝lookup，以证明guard没有发起目录查询；没有运行Spark JVM、PG SQL或完整双路比较。其余accepted形状只验证Guard判定，不冒称其Resolver语义通过。
 
 | 待办 / 所属模块 | 影响和完成条件 |
 |---|---|
@@ -1622,7 +1622,7 @@ HybridAnalyzerSettings按现有query快照模式提供源开关：dual/solo默�
 
 Scala NonFatal在C++中只捕获普通std::exception参与双路仲裁；std::bad_alloc（内存耗尽）、现有lemo::Cancelled（本项目中断映射，异常身份提取到纯标准库common/cancelled.hpp，原cancellation.hpp继续转包含）及非std控制流抛出均立即透传，不继续另一条分析路径，bridge仍恢复。JVM专属VirtualMachineError/ThreadDeath/LinkageError没有被引入为C++运行依赖。这一适配不新增取消权威、轮询或重试。
 
-[QueryCompilationErrors](../../modules/query/catalyst/include/lemo/catalyst/errors/query_compilation_errors.hpp)及[实现](../../modules/query/catalyst/src/errors/query_compilation_errors.cpp)移植上述三个Hybrid工厂、CTESubstitution的nested-alias工厂、WindowsSubstitution的missing-window工厂、下节ResolveHints四个工厂及注册表UNRESOLVED_ROUTINE工厂，不宣称完整错误对象迁移。[AnalysisException](../../modules/query/catalyst/include/lemo/catalyst/analysis/analysis_exception.hpp)新增默认空的optional exception_ptr cause，原构造调用保持兼容，Extended包装保留cause。错误condition/SQLSTATE/参数名/附带plan和优先级保持源合同。schema错误诊断显示DuckDB原生类型名及完整列metadata，metadata格式化仅用于编译错误，不是SQL数据行codec/计算。复杂类型附加TypeAnnotations参与精确比较，但错误参数中尚未展开其额外嵌套NULL/metadata文字；该诊断细节保留待办，不会改变比较或接受不一致schema。
+[QueryCompilationErrors](../../modules/query/catalyst/include/lemo/catalyst/errors/query_compilation_errors.hpp)及[实现](../../modules/query/catalyst/src/errors/query_compilation_errors.cpp)移植上述三个Hybrid工厂、WindowsSubstitution的missing-window工厂、下节ResolveHints四个工厂及注册表UNRESOLVED_ROUTINE工厂，不宣称完整错误对象迁移。[AnalysisException](../../modules/query/catalyst/include/lemo/catalyst/analysis/analysis_exception.hpp)新增默认空的optional exception_ptr cause，原构造调用保持兼容，Extended包装保留cause。错误condition/SQLSTATE/参数名/附带plan和优先级保持源合同。schema错误诊断显示DuckDB原生类型名及完整列metadata，metadata格式化仅用于编译错误，不是SQL数据行codec/计算。复杂类型附加TypeAnnotations参与精确比较，但错误参数中尚未展开其额外嵌套NULL/metadata文字；该诊断细节保留待办，不会改变比较或接受不一致schema。
 
 ### 验证与边界
 
@@ -1656,22 +1656,20 @@ Hybrid同步借用`const Analyzer&`，生命周期由调用方保证；继承的
 
 | 源机制 | 当前合同 |
 |---|---|
-| apply/forceInline | 没有UNRESOLVED_WITH时返回原对象；按源收集普通children及WITH定义内的Command，但不擅自将表达式子查询的Command计入外层。单Command按legacy开关或是否CTEInChildren决定内联，多Command强制内联 |
-| CORRECTED | 自上而下先处理内层WITH，再替换外层引用；定义按顺序解析、前置新名称以遮蔽外层、保存拓扑顺序，保留未引用定义；不允许前向名称提前绑定。只有单部UnresolvedRelation按配置比较器匹配 |
-| LEGACY | 自下而上替换、alwaysInline；定义内的WITH留给后续固定点迭代，使外层名称优先。不是一次强制递归简化成CORRECTED，递归WITH按源RECURSIVE_CTE_IN_LEGACY_MODE拒绝 |
-| EXCEPTION | 按startOfQuery区分合法FROM嵌套和旧版本可出现的定义/表达式子查询冲突，检查继承名称及大小写比较，不把向前同名当已可见冲突。保留AMBIGUOUS_ALIAS_IN_NESTED_CTE的name/config/docroot参数；固定error-conditions规定SQLSTATE为42KD0，错误工厂及断言保留该分类 |
+| apply/forceInline | 没有UNRESOLVED_WITH时返回原对象；按源收集普通children及WITH定义内的Command，但不擅自将表达式子查询的Command计入外层。单Command按是否CTEInChildren决定内联，多Command强制内联 |
+| 当前作用域语义 | 自上而下先处理内层WITH，再替换外层引用；定义按顺序解析、前置新名称以遮蔽外层、保存拓扑顺序，保留未引用定义；不允许前向名称提前绑定。只有单部UnresolvedRelation按配置比较器匹配 |
 | 递归引用 | allowRecursion时先排除当前同名外层定义，预建当前Def身份，自引用优先于已有名称并置recursive=true；普通引用仍false。强制内联时以RECURSIVE_CTE_WHEN_INLINING_IS_FORCED拒绝。保留Def id，不把该标记当递归UnionLoop分析/执行完成 |
 | 子查询与放置 | 表达式SubqueryExpression独立调用本规则收集本地WithCTE，并保留可见外层引用。WithCTE放在源首次替换点或多个CTE分支的首个共同父节点；CTEInChildren将定义放到各child，保持Command为根 |
 
-CTESubstitutionSettings承载CORRECTED默认优先级、false默认legacy command inline和查询名称比较器；默认沿既有DuckDB Identifier比较，调用者可注入同一查询的确切比较器。共享LegacyBehaviorPolicy归源对应的[SQL internal头](../../modules/query/sql_configuration/include/lemo/sql/internal/legacy_behavior_policy.hpp)，原Catalyst头仅同一类型别名，ResolverGuard继续使用同一枚举，没有第二份配置权威。
+CTESubstitutionSettings只承载查询名称比较器；默认沿既有DuckDB Identifier比较，调用者可注入同一查询的确切比较器。本项目处于开发阶段，已删除CTE的LEGACY/EXCEPTION路线、专属错误工厂以及`spark.sql.legacy.ctePrecedencePolicy`、`spark.sql.legacy.inlineCTEInCommands`的SQLConf注册、typed getter和Spark SQL CLI入口；旧配置不再选择解析行为。SQLConf仍按通用合同允许保存未注册字符串，但没有CTE消费者，CLI对这两个保留命名空间中的未知设置拒绝SET/RESET。其他功能仍使用的LegacyBehaviorPolicy不在本次删除范围。
 
 C++的[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/cte_operators.hpp)以与现有Predicate相同的marker加模板表达源trait运行时分类，with_cte_defs仍只有原children包装职责；未增加DML执行、提交或数据读写。ParsedStatement、InsertIntoDir、RelationTimeTravel和PlanWithUnresolvedIdentifier当前未定义，因此相应原case尚未移植；尤其后两者的time-travel拒绝与延迟planBuilder包装，必须在引入对应永久节点时补齐后再启用，不能用节点名字符串或泛型fixture冒充。真实SQL入口和默认Analyzer仍未接入，本规则当前不表示支持这些SQL路径。
 
 ### 固定测试与验证范围
 
-实际核读CTEInlineSuite.scala:463–554的拓扑顺序/WithCTE共同父节点放置及:839–848的SPARK-51625（Command在CTE定义中触发inline），以及SQL inputs `cte-nested.sql`、`cte-legacy.sql`、`cte-nonlegacy.sql`、`cte-command.sql`。QueryCompilationErrors的nested-alias工厂、对应error-conditions及`build/spark-build-info`的docroot=latest已核对。未运行上游JVM、PG SQL或这些SQL文件。
+本次核读固定Spark 4.0.1提交`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的[CTESubstitution.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/CTESubstitution.scala)的apply、历史分支与traverse/resolveCTERelations，以及ResolverGuard.scala的配置门禁；[CTEInlineSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/CTEInlineSuite.scala)的拓扑顺序、共同父节点放置和SPARK-51625命令案例，及`cte-nonlegacy.sql`的EXCEPTION配置指令。保留CORRECTED正常替换/定义身份、放置与必要命令内联机制；有意不保留上游用于旧版本迁移的策略选择及诊断。强制内联的递归拒绝原样保留；本规则无持久化/恢复阶段。未运行上游JVM，也不据此宣称完整SQL或递归执行。
 
-[catalyst_cte_substitution](../../modules/query/catalyst/tests/cte_substitution_test.cpp)验证依赖顺序/未引用保留、前向引用不提前解析、限定名不匹配、兄弟范围隔离、内外优先级与LEGACY固定点、EXCEPTION错误、WithCTE共同父节点、单/多Command及定义内Command策略、CTEInChildren child包装、递归id/marker及错误、表达式子查询独立收集/继承外层引用，并交给真实InlineCTE验证已解析定义的消费。Command fixture仅提供永久Command/CTEInChildren形状，未执行DML或目录操作。现有Guard聚焦验证共享枚举移动未改变其配置门禁。
+[catalyst_cte_substitution](../../modules/query/catalyst/tests/cte_substitution_test.cpp)验证依赖顺序/未引用保留、前向引用不提前解析、限定名不匹配、兄弟范围隔离、当前内层遮蔽与FROM嵌套作用域、WithCTE共同父节点、单/多Command及定义内Command策略、CTEInChildren child包装、递归id/marker及错误、表达式子查询独立收集/继承外层引用，并交给真实InlineCTE验证已解析定义的消费。Command fixture仅提供永久Command/CTEInChildren形状，未执行DML或目录操作。Guard保留case-sensitive/Hive配置门禁及其变量短路断言；SQLConf验证两个旧配置不再注册。Spark SQL会话用例验证定义/FROM/表达式子查询中的内层遮蔽及旧设置入口拒绝。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
@@ -1688,7 +1686,7 @@ C++的[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/l
 | 顺序与固定源 | 当前接口/合同 |
 |---|---|
 | OptimizeUpdateFields；optimizer/UpdateFields.scala全文、OptimizeWithFieldsSuite全文 | [原实现](#optimize-update-fields)不复制；为保持analysis→plans、optimizer→analysis无环，同一optimizer/update_fields.cpp改由analysis编译，optimizer沿现有PUBLIC依赖取得两规则符号。仅Optimize进入首批；ReplaceUpdateFieldsExpression保留原优化阶段职责，不放进Analyzer scope |
-| CTESubstitution；独立同名文件全文 | [原CTE合同](#cte-substitution)，配置的precedence/legacy-inline/name resolver直接来自Analyzer已有Guard/Resolver查询快照，避免另设CTE配置权威 |
+| CTESubstitution；独立同名文件全文 | [原CTE合同](#cte-substitution)，name resolver直接来自Analyzer已有Resolver查询快照，避免另设CTE配置权威 |
 | WindowsSubstitution；Analyzer.scala:555–572 | [规则](../../modules/query/catalyst/include/lemo/catalyst/analysis/windows_substitution.hpp)保留后序pruning，在WithWindowDefinition处移除wrapper并将UnresolvedWindowExpression(name)替为WindowExpression(child,spec)。Map精确名称查找，缺失抛MISSING_WINDOW_SPECIFICATION/42P20及源参数；普通SQL用child.resolveExpressions（递归且跳过analyzed），forPipeSQL用child.transformExpressions（仅该child表达式字段），两者不能互换 |
 | EliminateUnions；Analyzer.scala:4113–4119 | [规则](../../modules/query/catalyst/include/lemo/catalyst/analysis/eliminate_unions.hpp)只消除单child Union，不复用CombineUnions/RemoveNoopUnion的其他优化，也不引入重分区或Gather |
 | SubstituteUnresolvedOrdinals；同名源码及Suite全文 | [规则/配置](../../modules/query/catalyst/include/lemo/catalyst/analysis/substitute_unresolved_ordinals.hpp)保留ORDER_BY_ORDINAL/GROUP_BY_ORDINAL默认true、Literal+Sort/Aggregate pruning；当前Sort主键/直接grouping的非NULL INTEGER字面量变成UnresolvedOrdinal，保留Origin、排序方向/NULL顺序/sameOrderExpressions/global/hint。BIGINT、NULL、函数/算术内部字面量不变，0和负数留给后续ResolveOrdinal检查，不在本层误拒绝 |

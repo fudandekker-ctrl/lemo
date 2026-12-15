@@ -25,6 +25,13 @@ public:
     int32_t read_from(const c::ConfigReader &) const override { throw std::runtime_error("unregistered entry was read"); }
     std::optional<std::string> default_value_string() const override { return "0"; }
 };
+TEST(SQLConf, RetiredCteSettingsAreNotRegistered) {
+    SQLConf conf;
+    for (const auto *key : {"spark.sql.legacy.ctePrecedencePolicy", "spark.sql.legacy.inlineCTEInCommands"}) {
+        EXPECT_FALSE(SQLConf::get_config_entry(key));
+        EXPECT_THROW(conf.get_conf_string(key), std::out_of_range);
+    }
+}
 void missing_file_policy() {
     SQLConf conf;
     check(!conf.ignore_missing_files(), "fixed Spark missing-file default is strict");

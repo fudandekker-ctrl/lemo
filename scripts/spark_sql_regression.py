@@ -15,8 +15,7 @@ def regression_manifest(path, input_name):
     assert manifest['spark_baseline_commit'] == SPARK_COMMIT and manifest['file_index_verified']
     suite = next(item for item in manifest['inputs'] if item['input'] == input_name)
     configurations = suite['directive_configuration_sets']
-    supported_directives = {'spark.sql.binaryOutputStyle', 'spark.sql.ansi.doubleQuotedIdentifiers',
-                            'spark.sql.legacy.ctePrecedencePolicy'}
+    supported_directives = {'spark.sql.binaryOutputStyle', 'spark.sql.ansi.doubleQuotedIdentifiers'}
     assert len(configurations) == 1 and all(key in supported_directives for key, _ in configurations[0]), configurations
     directives = dict(configurations[0])
     golden = next(item for item in suite['execution_golden_files'] if item['path'].endswith('.out'))

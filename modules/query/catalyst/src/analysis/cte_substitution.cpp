@@ -18,7 +18,6 @@
 #include "lemo/catalyst/analysis/cte_substitution.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
-#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include <algorithm>
 #include <tuple>
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
@@ -39,22 +38,9 @@ LogicalPlan::Ptr CTESubstitution::apply(const Ptr &plan) const {
     LogicalPlan::Children commands;
     collect_commands(plan, commands);
     const bool force_inline = commands.size() > 1 || (commands.size() == 1 &&
-        (settings_value().legacy_inline_cte_in_commands || !dynamic_cast<const CTEInChildrenMarker *>([&] { const auto command = commands.front(); return command ? &*command : nullptr; }())));
+        (!dynamic_cast<const CTEInChildrenMarker *>([&] { const auto command = commands.front(); return command ? &*command : nullptr; }())));
     Definitions definitions;
-    Ptr substituted, first;
-    switch (settings_value().precedence_policy) {
-    case LegacyBehaviorPolicy::EXCEPTION:
-        assert_no_name_conflicts(plan);
-        std::tie(substituted, first) = traverse(plan, force_inline, {}, definitions);
-        break;
-    case LegacyBehaviorPolicy::LEGACY:
-        substituted = legacy_traverse(plan, definitions);
-        break;
-    case LegacyBehaviorPolicy::CORRECTED:
-        std::tie(substituted, first) = traverse(plan, force_inline, {}, definitions);
-        break;
-    default: throw std::invalid_argument("invalid LegacyBehaviorPolicy");
-    }
+    auto [substituted, first] = traverse(plan, force_inline, {}, definitions);
     if (definitions.empty()) return substituted;
     if (!first) throw std::logic_error("CTE definitions without first substituted WITH");
     if (substituted == first) return with_cte_defs(substituted, definitions);
@@ -70,34 +56,6 @@ LogicalPlan::Ptr CTESubstitution::apply(const Ptr &plan) const {
             return {};
         });
 }
-void CTESubstitution::assert_no_name_conflicts(const Ptr &plan, std::vector<std::string> outer, bool start) const {
-    if (const auto *with = dynamic_cast<const UnresolvedWith *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-        auto names = outer;
-        for (const auto &entry : with->cte_relations()) {
-            const auto &name = entry.first;
-            const auto &relation = entry.second;
-            if (start && std::any_of(outer.begin(), outer.end(), [&](const std::string &prior) { return settings_value().resolver(prior, name); })) {
-                throw QueryCompilationErrors::ambiguous_relation_alias_name_in_nested_cte_error(name);
-            }
-            assert_no_name_conflicts(relation->child(), names);
-            names.push_back(name);
-        }
-        assert_no_name_conflicts(with->child(), names, false);
-    } else {
-        for (const auto &subquery : plan->subqueries()) assert_no_name_conflicts(subquery, outer);
-        for (const auto &child : plan->children()) assert_no_name_conflicts(child, outer, false);
-    }
-}
-LogicalPlan::Ptr CTESubstitution::legacy_traverse(const Ptr &plan, Definitions &defs) const {
-    return plan->resolve_operators_up([&](const Ptr &p) -> std::optional<Ptr> {
-        if (const auto *with = dynamic_cast<const UnresolvedWith *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-            if (with->allow_recursion()) throw AnalysisException("RECURSIVE_CTE_IN_LEGACY_MODE", "42836", {}, with->origin(), "Recursive CTE in legacy mode");
-            const auto relations = resolve_cte_relations(with->cte_relations(), true, false, {}, defs, false);
-            return substitute_cte(with->child(), true, relations, {});
-        }
-        return {};
-    });
-}
 std::pair<LogicalPlan::Ptr, LogicalPlan::Ptr> CTESubstitution::traverse(const Ptr &plan, bool force_inline,
     const Relations &outer, Definitions &defs) const {
     Ptr first;
@@ -106,7 +64,7 @@ std::pair<LogicalPlan::Ptr, LogicalPlan::Ptr> CTESubstitution::traverse(const Pt
     }, unknown_rule_id, [&](const Ptr &p) -> std::optional<Ptr> {
         if (const auto *with = dynamic_cast<const UnresolvedWith *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (with->allow_recursion() && force_inline) throw AnalysisException("RECURSIVE_CTE_WHEN_INLINING_IS_FORCED", "42836", {}, with->origin(), "Recursive CTE when inlining is forced");
-            auto relations = resolve_cte_relations(with->cte_relations(), false, force_inline, outer, defs, with->allow_recursion());
+            auto relations = resolve_cte_relations(with->cte_relations(), force_inline, outer, defs, with->allow_recursion());
             relations.insert(relations.end(), outer.begin(), outer.end());
             auto substituted = substitute_cte(traverse(with->child(), force_inline, relations, defs).first, force_inline, relations, {});
             if (!first) first = substituted;
@@ -123,20 +81,17 @@ std::pair<LogicalPlan::Ptr, LogicalPlan::Ptr> CTESubstitution::traverse(const Pt
     return {result, first};
 }
 CTESubstitution::Relations CTESubstitution::resolve_cte_relations(const UnresolvedWith::Relations &relations,
-    bool legacy, bool force_inline, const Relations &outer, Definitions &defs, bool allow_recursion) const {
-    const bool always_inline = legacy || force_inline;
+    bool force_inline, const Relations &outer, Definitions &defs, bool allow_recursion) const {
+    const bool always_inline = force_inline;
     Relations resolved = always_inline ? Relations{} : outer;
     for (const auto &entry : relations) {
         const auto &name = entry.first;
         const auto &relation = entry.second;
-        Ptr inner = relation;
-        if (!legacy) {
-            auto nonconflicting = resolved;
-            if (allow_recursion) nonconflicting.erase(std::remove_if(nonconflicting.begin(), nonconflicting.end(), [&](const auto &r) {
-                return settings_value().resolver(r.first, name);
-            }), nonconflicting.end());
-            inner = traverse(relation, force_inline, nonconflicting, defs).first;
-        }
+        auto nonconflicting = resolved;
+        if (allow_recursion) nonconflicting.erase(std::remove_if(nonconflicting.begin(), nonconflicting.end(), [&](const auto &r) {
+            return settings_value().resolver(r.first, name);
+        }), nonconflicting.end());
+        const auto inner = traverse(relation, force_inline, nonconflicting, defs).first;
         Recursive recursive;
         if (allow_recursion) recursive = std::make_pair(name, [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(access, relation); }());
         auto substituted = substitute_cte(inner, always_inline, resolved, recursive);

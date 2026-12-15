@@ -364,12 +364,6 @@ constexpr std::string_view binary_style_setting = "spark.sql.binaryOutputStyle";
 constexpr std::string_view timestamp_type_setting = "spark.sql.timestampType";
 constexpr std::string_view time_zone_setting = "spark.sql.session.timeZone";
 constexpr std::string_view store_assignment_setting = "spark.sql.storeAssignmentPolicy";
-constexpr std::string_view cte_precedence_setting = "spark.sql.legacy.ctePrecedencePolicy";
-
-const char *cte_precedence_name(const SessionOptions &options) {
-    return options.cte_precedence_exception.value_or(false) ? "EXCEPTION" : "CORRECTED";
-}
-
 const char *timestamp_type_name(const SessionOptions &options) {
     return options.timestamp_ntz.value_or(false) ? "TIMESTAMP_NTZ" : "TIMESTAMP_LTZ";
 }
@@ -563,7 +557,7 @@ public:
             if (if_exists && !keyword("EXISTS")) fail("expected EXISTS after IF");
             statement = DropTempView{temp_view_name(), if_exists};
         } else {
-            parse_ctes(0, true, 0);
+            parse_ctes(0, 0);
             std::optional<Select> from;
             if (keyword("FROM")) {
                 from.emplace();
@@ -572,7 +566,7 @@ public:
             if (keyword("INSERT")) {
                 statement = insert_statement(std::move(from));
             } else {
-                const auto root = query_body(0, true, from ? from_first(std::move(*from)) : 0);
+                const auto root = query_body(0, from ? from_first(std::move(*from)) : 0);
                 finish_ctes(0, root);
                 statement = std::move(terms_);
             }
@@ -729,7 +723,6 @@ private:
             if (options_.store_assignment_policy) {
                 rows.emplace_back(store_assignment_setting, *options_.store_assignment_policy);
             }
-            if (options_.cte_precedence_exception) rows.emplace_back(cte_precedence_setting, cte_precedence_name(options_));
             for (const auto &entry : session_settings) {
                 if (const auto value = options_.*entry.value) rows.emplace_back(entry.name, *value ? "true" : "false");
             }
@@ -741,16 +734,6 @@ private:
         const std::string key = hive_variable ? requested_key.substr(8) : requested_key;
         if (hive_variable && end_of_statement()) {
             return {{requested_key, "<undefined>"}};
-        }
-        if (key == cte_precedence_setting) {
-            if (!take('=')) return {{key, cte_precedence_name(options_)}};
-            const auto value = ascii_lower(identifier());
-            if (value != "exception" && value != "corrected") {
-                fail("Spark SQL CTE precedence currently supports CORRECTED and EXCEPTION");
-            }
-            if (!end_of_statement()) fail("unexpected syntax after spark.sql.legacy.ctePrecedencePolicy");
-            options_.cte_precedence_exception = value == "exception";
-            return {{requested_key, cte_precedence_name(options_)}};
         }
         if (key == timestamp_type_setting) {
             if (!take('=')) return {{key, timestamp_type_name(options_)}};
@@ -860,7 +843,6 @@ private:
         else if (key == timestamp_type_setting) options_.timestamp_ntz.reset();
         else if (key == time_zone_setting) options_.time_zone.reset();
         else if (key == store_assignment_setting) options_.store_assignment_policy.reset();
-        else if (key == cte_precedence_setting) options_.cte_precedence_exception.reset();
         else if (const auto *entry = boolean_setting(key)) (options_.*entry->value).reset();
         else if (!custom_setting_key(key)) fail("unsupported Spark SQL session setting");
         else options_.custom_settings.erase(key);
@@ -905,7 +887,7 @@ private:
         return append(std::move(term));
     }
 
-    uint32_t primary(unsigned depth, bool start_of_query) {
+    uint32_t primary(unsigned depth) {
         if (keyword("FROM")) {
             Select from;
             from_clause(from, depth);
@@ -924,7 +906,7 @@ private:
             return append({NativeQueryKind::Select, 0, 0, std::move(statement)});
         }
         if (take('(')) {
-            const auto root = query(depth + 1, start_of_query);
+            const auto root = query(depth + 1);
             if (!take(')')) fail("expected closing query parenthesis");
             return root;
         }
@@ -937,11 +919,11 @@ private:
         return distinct;
     }
 
-    uint32_t intersect(unsigned depth, bool start_of_query, uint32_t first = 0) {
-        auto left = first ? first : primary(depth, start_of_query);
+    uint32_t intersect(unsigned depth, uint32_t first = 0) {
+        auto left = first ? first : primary(depth);
         while (keyword("INTERSECT")) {
             const auto kind = set_quantifier(NativeQueryKind::IntersectAll, NativeQueryKind::IntersectDistinct);
-            left = append({kind, left, primary(depth, false), {}});
+            left = append({kind, left, primary(depth), {}});
         }
         return left;
     }
@@ -1006,7 +988,7 @@ private:
                                     policy == "strict" ? StoreAssignmentPolicy::Strict : StoreAssignmentPolicy::Ansi};
     }
 
-    void parse_ctes(unsigned depth, bool start_of_query, size_t outer_count) {
+    void parse_ctes(unsigned depth, size_t outer_count) {
         if (keyword("WITH")) {
             if (keyword("RECURSIVE")) fail("recursive CTE is not supported");
             do {
@@ -1014,10 +996,6 @@ private:
                 const auto local = ctes_.begin() + outer_count;
                 if (std::any_of(local, ctes_.end(), [&](const auto &entry) { return entry.first == name; })) {
                     fail("duplicate CTE name");
-                }
-                if (start_of_query && options_.cte_precedence_exception.value_or(false) &&
-                    std::any_of(ctes_.begin(), local, [&](const auto &entry) { return entry.first == name; })) {
-                    throw std::invalid_argument("42KD0: [AMBIGUOUS_ALIAS_IN_NESTED_CTE] ambiguous nested CTE alias: " + name);
                 }
                 const auto after_name = sql_;
                 const bool opening = take('(');
@@ -1040,24 +1018,24 @@ private:
         ctes_.resize(outer_count);
     }
 
-    uint32_t query(unsigned depth, bool start_of_query = true) {
+    uint32_t query(unsigned depth) {
         if (depth >= 24) fail("query nesting limit exceeded");
         const auto outer_depth = query_depth_;
         query_depth_ = depth;
         const auto outer_count = ctes_.size();
-        parse_ctes(depth, start_of_query, outer_count);
-        const auto root = query_body(depth, start_of_query);
+        parse_ctes(depth, outer_count);
+        const auto root = query_body(depth);
         finish_ctes(outer_count, root);
         query_depth_ = outer_depth;
         return root;
     }
 
-    uint32_t query_body(unsigned depth, bool start_of_query, uint32_t first = 0) {
+    uint32_t query_body(unsigned depth, uint32_t first = 0) {
         const bool legacy = options_.legacy_set_precedence.value_or(false);
-        const auto factor = [&](bool starts_query) {
-            return legacy ? primary(depth, starts_query) : intersect(depth, starts_query);
+        const auto factor = [&] {
+            return legacy ? primary(depth) : intersect(depth);
         };
-        auto left = first ? (legacy ? first : intersect(depth, start_of_query, first)) : factor(start_of_query);
+        auto left = first ? (legacy ? first : intersect(depth, first)) : factor();
         for (;;) {
             NativeQueryKind kind;
             if (keyword("UNION")) {
@@ -1069,7 +1047,7 @@ private:
             } else {
                 break;
             }
-            left = append({kind, left, factor(false), {}});
+            left = append({kind, left, factor(), {}});
         }
         Select terminal;
         parse_terminal(terminal);
@@ -3296,7 +3274,7 @@ private:
         if (take('(')) {
             space();
             if (query_start_ahead() || (!sql_.empty() && sql_.front() == '(')) {
-                result.query = query(depth + 1, false);
+                result.query = query(depth + 1);
                 result.alias = "__auto_generated_subquery_name_" + std::to_string(result.query);
             } else {
                 if (depth + 1 >= 24) fail("relation nesting limit exceeded");

@@ -72,7 +72,6 @@ public:
     static AnalysisException invalid_coalesce_hint_parameter_error(const std::string &);
     static AnalysisException invalid_repartition_expressions_error(const Expression::Children &);
     static AnalysisException window_specification_not_defined_error(const std::string &);
-    static AnalysisException ambiguous_relation_alias_name_in_nested_cte_error(const std::string &);
     static PlanningFailure::Ptr fixed_point_failed_single_pass_succeeded(PlanningOwnerAccess &, const LogicalPlan::Ptr &, PlanningFailure::Ptr);
     static AnalysisException hybrid_analyzer_output_schema_comparison_mismatch(const PlanSchema &, const PlanSchema &);
     static AnalysisException hybrid_analyzer_logical_plan_comparison_mismatch(const LogicalPlan::Ptr &, const LogicalPlan::Ptr &);

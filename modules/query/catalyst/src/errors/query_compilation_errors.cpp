@@ -236,11 +236,6 @@ AnalysisException QueryCompilationErrors::window_specification_not_defined_error
     return AnalysisException("MISSING_WINDOW_SPECIFICATION", "42P20",
         {{"windowName", name}, {"docroot", "https://spark.apache.org/docs/latest"}}, Origin{}, "Window specification is not defined: " + name);
 }
-AnalysisException QueryCompilationErrors::ambiguous_relation_alias_name_in_nested_cte_error(const std::string &name) {
-    return AnalysisException("AMBIGUOUS_ALIAS_IN_NESTED_CTE", "42KD0",
-        {{"name", quote_resolution_name({name})}, {"config", "\"spark.sql.legacy.ctePrecedencePolicy\""},
-         {"docroot", "https://spark.apache.org/docs/latest"}}, Origin{}, "Ambiguous alias in nested CTE: " + name);
-}
 PlanningFailure::Ptr QueryCompilationErrors::fixed_point_failed_single_pass_succeeded(
     PlanningOwnerAccess &access, const LogicalPlan::Ptr &single_pass, PlanningFailure::Ptr fixed_point_exception) {
     const AnalysisException error("HYBRID_ANALYZER_EXCEPTION.FIXED_POINT_FAILED_SINGLE_PASS_SUCCEEDED", "XX000",

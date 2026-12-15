@@ -450,20 +450,18 @@ def view_metadata(binary, root, settings):
     ], (view_metadata.stdout, view_metadata.stderr)
 
 
-def cte_precedence(binary, root, settings):
-    cte_settings = subprocess.run(
+def cte_shadowing(binary, root, settings):
+    result = subprocess.run(
         [str(binary), 'frontend', 'spark-sql', '-e',
-         'SET spark.sql.legacy.ctePrecedencePolicy; SET spark.sql.legacy.ctePrecedencePolicy=exception; '
-         'SET; WITH t AS (SELECT 1) SELECT * FROM ((WITH t AS (SELECT 2) SELECT * FROM t)) q; '
-         'RESET spark.sql.legacy.ctePrecedencePolicy; SET spark.sql.legacy.ctePrecedencePolicy; '
+         'WITH t AS (SELECT 1), u AS (WITH t AS (SELECT 2) SELECT * FROM t) SELECT * FROM u; '
+         'WITH t AS (SELECT 1) SELECT * FROM ((WITH t AS (SELECT 2) SELECT * FROM t)) q; '
          'WITH t AS (SELECT 1) SELECT (WITH t AS (SELECT 2) SELECT * FROM t)'],
         env=settings, capture_output=True, text=True, timeout=30)
-    assert cte_settings.returncode == 0 and cte_settings.stdout.splitlines() == [
-        'spark.sql.legacy.ctePrecedencePolicy\tCORRECTED',
-        'spark.sql.legacy.ctePrecedencePolicy\tEXCEPTION',
-        'spark.sql.legacy.ctePrecedencePolicy\tEXCEPTION', '2',
-        'spark.sql.legacy.ctePrecedencePolicy\tCORRECTED', '2',
-    ], (cte_settings.stdout, cte_settings.stderr)
+    assert result.returncode == 0 and result.stdout.splitlines() == ['2', '2', '2'], (
+        result.stdout, result.stderr)
+    for key in ('spark.sql.legacy.ctePrecedencePolicy', 'spark.sql.legacy.inlineCTEInCommands'):
+        for statement in (f'SET {key}', f'SET {key}=true', f'RESET {key}'):
+            check_cli_failure(binary, settings, statement, [], 'unsupported Spark SQL session setting')
 
 
 def list_reset_config(binary, root, settings):
@@ -1838,7 +1836,7 @@ SESSION_ENTRY_CASES = {
         dynamic_identifiers,
         variable_substitution,
         quoted_identifiers,
-        cte_precedence,
+        cte_shadowing,
         list_reset_config,
         cyclic_substitution,
         unauthorized_substitution,

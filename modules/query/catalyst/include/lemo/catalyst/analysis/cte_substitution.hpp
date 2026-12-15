@@ -19,12 +19,9 @@
 #include "lemo/catalyst/trees/planning_callable.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
-#include "lemo/catalyst/internal/legacy_behavior_policy.hpp"
 namespace lemo::catalyst {
 class UnresolvedRelation;
 struct CTESubstitutionSettings {
-    LegacyBehaviorPolicy precedence_policy = LegacyBehaviorPolicy::CORRECTED;
-    bool legacy_inline_cte_in_commands = false;
     using Resolver = PlanningClosure<bool(const std::string &, const std::string &)>;
     Resolver resolver = [] {
         auto access = CurrentAccess::get();
@@ -37,11 +34,9 @@ struct CTESubstitutionSettings {
 class CTESubstitutionSettingsStored {
     friend struct FieldCodec<CTESubstitutionSettings>;
     friend struct FieldRead<CTESubstitutionSettingsStored>;
-    using S0 = typename FieldCodec<decltype(CTESubstitutionSettings::precedence_policy)>::Stored;
-    using S1 = typename FieldCodec<decltype(CTESubstitutionSettings::legacy_inline_cte_in_commands)>::Stored;
-    using S2 = typename FieldCodec<decltype(CTESubstitutionSettings::resolver)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2>;
-    explicit CTESubstitutionSettingsStored(std::tuple<S0, S1, S2> &&values) noexcept : fields_(std::move(values)) {}
+    using S0 = typename FieldCodec<decltype(CTESubstitutionSettings::resolver)>::Stored;
+    using Fields = PlanningFields<S0>;
+    explicit CTESubstitutionSettingsStored(std::tuple<S0> &&values) noexcept : fields_(std::move(values)) {}
 public:
     CTESubstitutionSettingsStored(CTESubstitutionSettingsStored &&) noexcept = default;
     CTESubstitutionSettingsStored(const CTESubstitutionSettingsStored &) = default;
@@ -58,18 +53,14 @@ template<> struct PlanningFieldTraits<CTESubstitutionSettingsStored> {
 template<> struct FieldCodec<CTESubstitutionSettings> {
     using Stored = CTESubstitutionSettingsStored;
     static Stored store(PlanningOwnerAccess &access, CTESubstitutionSettings value) {
-        return Stored({FieldCodec<decltype(CTESubstitutionSettings::precedence_policy)>::store(access, std::move(value.precedence_policy)),
-            FieldCodec<decltype(CTESubstitutionSettings::legacy_inline_cte_in_commands)>::store(access, std::move(value.legacy_inline_cte_in_commands)),
-            FieldCodec<decltype(CTESubstitutionSettings::resolver)>::store(access, std::move(value.resolver))});
+        return Stored({FieldCodec<decltype(CTESubstitutionSettings::resolver)>::store(access, std::move(value.resolver))});
     }
 };
 template<> struct FieldRead<CTESubstitutionSettingsStored> {
     using Local = CTESubstitutionSettings;
     static Local read(PlanningOwnerAccess &access, const CTESubstitutionSettingsStored &value) {
         value.pin_into(access);
-        return {FieldRead<typename FieldCodec<decltype(CTESubstitutionSettings::precedence_policy)>::Stored>::read(access, value.fields_.get<0>()),
-            FieldRead<typename FieldCodec<decltype(CTESubstitutionSettings::legacy_inline_cte_in_commands)>::Stored>::read(access, value.fields_.get<1>()),
-            FieldRead<typename FieldCodec<decltype(CTESubstitutionSettings::resolver)>::Stored>::read(access, value.fields_.get<2>())};
+        return {FieldRead<typename FieldCodec<decltype(CTESubstitutionSettings::resolver)>::Stored>::read(access, value.fields_.get<0>())};
     }
 };
 
@@ -93,10 +84,8 @@ private:
     using Relations = std::vector<std::pair<std::string, Def>>;
     using Recursive = std::optional<std::pair<std::string, Def>>;
     using Definitions = WithCTE::Definitions;
-    void assert_no_name_conflicts(const Ptr &, std::vector<std::string> outer = {}, bool start_of_query = true) const;
-    Ptr legacy_traverse(const Ptr &, Definitions &) const;
     std::pair<Ptr, Ptr> traverse(const Ptr &, bool force_inline, const Relations &, Definitions &) const;
-    Relations resolve_cte_relations(const UnresolvedWith::Relations &, bool legacy, bool force_inline,
+    Relations resolve_cte_relations(const UnresolvedWith::Relations &, bool force_inline,
                                    const Relations &, Definitions &, bool allow_recursion) const;
     Ptr resolve_with_cte_relations(const std::string &, bool always_inline, const Relations &,
                                   const Recursive &, const PlanningBorrow<const UnresolvedRelation> &) const;

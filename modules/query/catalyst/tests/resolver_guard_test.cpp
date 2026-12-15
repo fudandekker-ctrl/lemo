@@ -93,13 +93,10 @@ auto project(Expression::Ptr expression, LogicalPlan::Ptr child = one_row()) {
 VariableDefinition definition() { return {Identifier::of({"session"}, "v"), "1", integer()}; }
 void configuration_and_variables() {
     Fixture f;
-    std::vector<ResolverGuardSettings> rejected(6);
+    std::vector<ResolverGuardSettings> rejected(3);
     rejected[0].case_sensitive_analysis = true;
     rejected[1].case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::INFER_ONLY;
     rejected[2].case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::INFER_AND_SAVE;
-    rejected[3].legacy_inline_cte_in_commands = true;
-    rejected[4].legacy_cte_precedence_policy = LegacyBehaviorPolicy::LEGACY;
-    rejected[5].legacy_cte_precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
     f.catalog->set_fail(true);
     for (auto settings : rejected) check(!f.accepts(one_row(), settings), "each unsupported conf gate short circuits before state read");
     check(f.catalog->reads() == 0, "configuration rejection does not inspect variables");

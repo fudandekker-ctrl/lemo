@@ -113,8 +113,6 @@ public:
     const Entry<bool> tvf_allow_multiple_table_arguments_enabled;
     const Entry<bool> allow_star_with_single_table_identifier_in_count;
     const Entry<std::string> hive_case_sensitive_inference_mode;
-    const Entry<bool> legacy_inline_cte_in_commands;
-    const Entry<std::string> legacy_cte_precedence_policy;
     const Entry<bool> view_schema_binding_enabled;
     const Entry<bool> view_schema_compensation;
     const Entry<bool> v1_identifier_no_catalog;

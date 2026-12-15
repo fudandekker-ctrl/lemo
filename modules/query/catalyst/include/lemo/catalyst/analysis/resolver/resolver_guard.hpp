@@ -17,7 +17,6 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
-#include "lemo/catalyst/internal/legacy_behavior_policy.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 namespace lemo::catalyst {
 // Typed values of the corresponding SQLConf entries; the query owner supplies
@@ -27,18 +26,14 @@ struct ResolverGuardSettings {
     static ResolverGuardSettings from_current_sql_conf();
     bool case_sensitive_analysis = false;
     HiveCaseSensitiveInferenceMode case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::NEVER_INFER;
-    bool legacy_inline_cte_in_commands = false;
-    LegacyBehaviorPolicy legacy_cte_precedence_policy = LegacyBehaviorPolicy::CORRECTED;
 };
 class ResolverGuardSettingsStored {
     friend struct FieldCodec<ResolverGuardSettings>;
     friend struct FieldRead<ResolverGuardSettingsStored>;
     using S0 = typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_analysis)>::Stored;
     using S1 = typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::Stored;
-    using S2 = typename FieldCodec<decltype(ResolverGuardSettings::legacy_inline_cte_in_commands)>::Stored;
-    using S3 = typename FieldCodec<decltype(ResolverGuardSettings::legacy_cte_precedence_policy)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3>;
-    explicit ResolverGuardSettingsStored(std::tuple<S0, S1, S2, S3> &&values) noexcept : fields_(std::move(values)) {}
+    using Fields = PlanningFields<S0, S1>;
+    explicit ResolverGuardSettingsStored(std::tuple<S0, S1> &&values) noexcept : fields_(std::move(values)) {}
 public:
     ResolverGuardSettingsStored(ResolverGuardSettingsStored &&) noexcept = default;
     ResolverGuardSettingsStored(const ResolverGuardSettingsStored &) = default;
@@ -56,9 +51,7 @@ template<> struct FieldCodec<ResolverGuardSettings> {
     using Stored = ResolverGuardSettingsStored;
     static Stored store(PlanningOwnerAccess &access, ResolverGuardSettings value) {
         return Stored({FieldCodec<decltype(ResolverGuardSettings::case_sensitive_analysis)>::store(access, std::move(value.case_sensitive_analysis)),
-            FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::store(access, std::move(value.case_sensitive_inference_mode)),
-            FieldCodec<decltype(ResolverGuardSettings::legacy_inline_cte_in_commands)>::store(access, std::move(value.legacy_inline_cte_in_commands)),
-            FieldCodec<decltype(ResolverGuardSettings::legacy_cte_precedence_policy)>::store(access, std::move(value.legacy_cte_precedence_policy))});
+            FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::store(access, std::move(value.case_sensitive_inference_mode))});
     }
 };
 template<> struct FieldRead<ResolverGuardSettingsStored> {
@@ -66,9 +59,7 @@ template<> struct FieldRead<ResolverGuardSettingsStored> {
     static Local read(PlanningOwnerAccess &access, const ResolverGuardSettingsStored &value) {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_analysis)>::Stored>::read(access, value.fields_.get<0>()),
-            FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::Stored>::read(access, value.fields_.get<1>()),
-            FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::legacy_inline_cte_in_commands)>::Stored>::read(access, value.fields_.get<2>()),
-            FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::legacy_cte_precedence_policy)>::Stored>::read(access, value.fields_.get<3>())};
+            FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::Stored>::read(access, value.fields_.get<1>())};
     }
 };
 

@@ -59,14 +59,6 @@ ResolverGuardSettings ResolverGuardSettings::from_current_sql_conf() {
     else if (inference == "INFER_ONLY") result.case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::INFER_ONLY;
     else if (inference == "INFER_AND_SAVE") result.case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::INFER_AND_SAVE;
     else throw std::invalid_argument("unknown Hive case-sensitive inference mode");
-    if (result.case_sensitive_inference_mode != HiveCaseSensitiveInferenceMode::NEVER_INFER) return result;
-    result.legacy_inline_cte_in_commands = conf->legacy_inline_cte_in_commands();
-    if (result.legacy_inline_cte_in_commands) return result;
-    const auto precedence = conf->legacy_cte_precedence_policy();
-    if (precedence == "CORRECTED") result.legacy_cte_precedence_policy = LegacyBehaviorPolicy::CORRECTED;
-    else if (precedence == "LEGACY") result.legacy_cte_precedence_policy = LegacyBehaviorPolicy::LEGACY;
-    else if (precedence == "EXCEPTION") result.legacy_cte_precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
-    else throw std::invalid_argument("unknown CTE precedence policy");
     return result;
 }
 ResolverGuard::BaseGCArgs ResolverGuard::prepare_base(PlanningOwnerAccess &access,
@@ -85,9 +77,7 @@ bool ResolverGuard::apply(const LogicalPlan::Ptr &plan) const {
 }
 bool ResolverGuard::check_conf_values() const {
     return !settings().case_sensitive_analysis &&
-        settings().case_sensitive_inference_mode == HiveCaseSensitiveInferenceMode::NEVER_INFER &&
-        !settings().legacy_inline_cte_in_commands &&
-        settings().legacy_cte_precedence_policy == LegacyBehaviorPolicy::CORRECTED;
+        settings().case_sensitive_inference_mode == HiveCaseSensitiveInferenceMode::NEVER_INFER;
 }
 bool ResolverGuard::check_variables() const {
     if (!catalog_manager()->temp_variable_manager()->is_empty()) return false;
