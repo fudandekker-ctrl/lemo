@@ -48,6 +48,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "planner_conf_fixture.hpp"
 #include <iostream>
@@ -1272,6 +1273,95 @@ void project_consumer_ownership(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void arithmetic_consumer_ownership(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for(const auto &name:std::vector<std::string>{"ConstantFolding","ReorderAssociativeOperator"}) {
+        for(const bool prevent_count_bug:{false,true}) {
+            if(name=="ReorderAssociativeOperator" && prevent_count_bug) continue;
+            std::weak_ptr<duckdb::Connection> lifetime;
+            auto rule_root=heap.export_root([&](PlanningOwnerAccess &access) {
+                using Conf=lemo::sql::internal::SQLConf;
+                Conf::ExistingScope conf_scope(std::make_shared<Conf>());
+                auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+                lifetime=connection.get();
+                using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+                const Captures captures{qualify_native(connection)};
+                OptimizerServices::Arguments args;
+                args.constant_evaluator=ConstantEvaluator::make(access,captures,
+                    [](PlanningOwnerAccess &,const Captures &captures,const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+                args.associative_arithmetic=ReorderAssociativeOperator::Binder::make(access,captures,
+                    [](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryArithmetic> request) {
+                        return lemo::bind_native_binary_arithmetic(*std::get<0>(captures).get().get(),request);
+                    });
+                args.eliminate_outer_join.evaluate=args.constant_evaluator;
+                args.scalar_subqueries.evaluator=args.constant_evaluator;
+                args.window_functions=lemo::make_native_window_functions_backend(access,connection);
+                OptimizerSettings settings;
+                settings.services=make<OptimizerServices>(std::move(args));
+                settings.prevent_constant_folding_for_count_bug=prevent_count_bug;
+                auto probe=make<BatchProbe>(std::move(settings));
+                const auto rules=probe->operator_optimization_rule_set();
+                const auto full_name="org.apache.spark.sql.catalyst.optimizer."+name;
+                const auto found=std::find_if(rules.begin(),rules.end(),[&](const auto &rule){return rule->rule_name()==full_name;});
+                check(found!=rules.end(),"actual Operator assembly publishes the arithmetic consumer");
+                const auto selected=*found;
+                Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules",full_name);
+                const auto excluded=probe->operator_optimization_rule_set();
+                check(excluded.size()+1==rules.size() && std::none_of(excluded.begin(),excluded.end(),
+                    [&](const auto &rule){return rule->rule_name()==full_name;}),
+                    "arithmetic consumer exclusion stays before construction");
+                return selected;
+            });
+            heap.collect();
+            check(!lifetime.expired(),"arithmetic rule alone retains its native callback graph after optimizer collection");
+            heap.invoke([&](PlanningOwnerAccess &access) {
+                auto rule=access.borrow(rule_root);
+                auto input_connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+                auto connection=input_connection.get();
+                lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
+                const auto selected=[&](Expression::Ptr expression) {
+                    auto result=cast<const Project>(rule->apply(project(expression)));
+                    check(bool(result),"actual arithmetic consumer retains its Project");
+                    return cast<const Alias>(result->project_list()[0])->child();
+                };
+                if(name=="ConstantFolding") {
+                    auto sum=lemo::bind_native_binary_arithmetic(*connection,make<Add>(literal(2),literal(3)));
+                    auto value=cast<const Literal>(selected(sum));
+                    check(value && value->value()==duckdb::Value::INTEGER(5),"actual retained constant folder yields the independently expected sum");
+                    auto measure=make<AttributeReference>("measure",duckdb::LogicalType::DOUBLE);
+                    auto decimal=compiler.bind_cast(make<Cast>(make<Literal>(duckdb::Value("1.2")),duckdb::LogicalType::DECIMAL(2,1)));
+                    auto original=lemo::bind_native_binary_arithmetic(*connection,make<Multiply>(measure,decimal));
+                    auto folded=cast<const BinaryArithmetic>(selected(original));
+                    auto factor=folded ? cast<const Literal>(folded->right()) : PlanningBorrow<const Literal>{};
+                    check(folded && folded->resolved() && folded->binding_matches_input() && factor &&
+                        factor->value()==duckdb::Value::DOUBLE(1.2),"actual retained constant folder invokes its native rebind callback after folding an operand");
+                    auto empty=make<GlobalLimit>(literal(0),make<LocalLimit>(literal(0),project(literal(1))));
+                    auto scalar=make<ScalarSubquery>(empty,Expression::Children{},ExprId::new_expr_id(),Expression::Children{},nullptr,true);
+                    auto scalar_result=selected(scalar);
+                    if(prevent_count_bug) check(scalar_result==scalar,"enabled COUNT bug guard preserves the scalar subquery");
+                    else {
+                        auto null_value=cast<const Literal>(scalar_result);
+                        check(null_value && null_value->value().IsNull() && null_value->data_type()==duckdb::LogicalType::INTEGER,
+                            "disabled COUNT bug guard permits the typed zero-row scalar NULL");
+                    }
+                } else {
+                    auto a=make<AttributeReference>("a",duckdb::LogicalType::INTEGER);
+                    auto identity=lemo::bind_native_binary_arithmetic(*connection,make<Add>(a,literal(0)));
+                    check(selected(identity)==a,"actual retained arithmetic rule removes qualified addition by zero");
+                    auto inner=lemo::bind_native_binary_arithmetic(*connection,make<Add>(a,literal(1)));
+                    auto sensitive=lemo::bind_native_binary_arithmetic(*connection,make<Add>(inner,literal(-1)));
+                    check(!sensitive->function()->can_reassociate() && selected(sensitive)->fast_equals(*sensitive),
+                        "actual arithmetic rule preserves checked overflow-sensitive grouping");
+                }
+            });
+            rule_root={};heap.collect();
+            check(lifetime.expired(),"last arithmetic consumer root releases its native callback connection");
+        }
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1297,7 +1387,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 15) {
+        if (scenario == 16) {
+            arithmetic_consumer_ownership(heap);
+        } else if (scenario == 15) {
             project_consumer_ownership(heap);
         } else if (scenario == 14) {
             empty_relation_service_ownership(heap);
@@ -1436,6 +1528,13 @@ TEST(CatalystOptimizerFramework, EmptyRelationServiceOwnershipAcrossCollection) 
 
 TEST(CatalystOptimizerFramework, ProjectConsumersOwnershipAcrossCollection) {
     const int status = run_contract(15);
+    if (!HasFailure()) {
+        EXPECT_EQ(status, 0);
+    }
+}
+
+TEST(CatalystOptimizerFramework, ArithmeticConsumersOwnershipAcrossCollection) {
+    const int status = run_contract(16);
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }

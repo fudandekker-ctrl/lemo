@@ -277,6 +277,14 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S20>::read(access, fields_.get<20>());
     }
+    ConstantEvaluator constant_evaluator() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S45>::read(access, fields_.get<45>());
+    }
+    ReorderAssociativeOperator::Binder associative_arithmetic() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S48>::read(access, fields_.get<48>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),

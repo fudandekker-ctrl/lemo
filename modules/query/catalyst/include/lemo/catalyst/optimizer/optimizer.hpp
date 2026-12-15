@@ -198,7 +198,10 @@ protected:
     // Construction-time native adaptation of the same excludedRules contract.
     // Only explicitly excluded, non-protected rules may avoid construction.
     std::set<std::string> excluded_rules_for_assembly() const;
-    bool prevent_constant_folding_for_count_bug() const { return configuration().prevent_constant_folding_for_count_bug; }
+    bool prevent_constant_folding_for_count_bug() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<OptimizerSettingsStored::S1>::read(access, fields_.get<1>().fields_.get<1>());
+    }
     std::vector<Batch> batches() const final;
     std::string name() const override { return "org.apache.spark.sql.catalyst.optimizer.Optimizer"; }
     RuleExecutorSettings settings() const override { auto access = CurrentAccess::get(); return PlanningRuleExecutorSettings::read(access, fields_.get<1>().fields_.get<3>()); }

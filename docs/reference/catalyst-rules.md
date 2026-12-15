@@ -220,6 +220,8 @@ Optimizer 服务按需访问先覆盖 `finish_analysis_batch`：`Optimizer::serv
 
 Operator Optimization 中的 `CollapseProject`、`CombineUnions`、`PushdownPredicatesAndPruneColumnsForCTEDef` 在各自排除判断之后按需读取现有 `CollapseProjectOptions`，不展开整包服务。规则及其内部 CollapseProject/PhysicalOperation 继续自行保活回调，前后两轮仍共享原规则对象；非默认选项、各消费者的实际行为、独立规则根跨 GC 使用/末根释放由 framework 用例承接。CombineUnions 显式采用的保守内联策略保持，其他字段消费者和其他 batch 的访问未随之迁移。
 
+同组 `ConstantFolding` 与 `ReorderAssociativeOperator` 在排除判断后仅读取已有常量 evaluator/算术 binder；COUNT bug 保护开关直接读取保存的标量，不重建完整 Settings。规则仍保存自身受管回调，配置捕获时机和三态求值/错误分类不变。framework 的实际组装用例承接成功折叠、折叠后重新绑定、COUNT 开关两值、原生加零简化、溢出敏感重排保留及独立根跨 GC 使用/末根释放；原生算术仍声明 `can_reassociate=false`，此迁移不放开重排。常量折叠的条件失败、能力拒绝与致命错误传播继续由既有 `catalyst_constant_folding` 场景承接，运行状态以正式报告为准。
+
 AQE 的 `NativeReadSession::adaptive_optimizer_inputs()` 使用窄原生计算服务工厂，只创建 LocalRelation evaluator、Cast、常量求值、Least 绑定和分组类型检查；不再创建普通 Optimizer 的整包服务、配置快照和未使用的 read-plan 校验闭包。两类优化器共享这几项回调的创建实现，AQE 仍在原调用时机新建自己的依赖，投影选项与日志入口保留原默认值。AQEOptimizer 原有构造时迭代预算、执行时配置作用域及实时排除规则不变；Session 交接、原生回调行为与独立 optimizer 根跨 GC 使用/末根释放由 `native_read_session` 承接，配置策略由 `spark_aqe_optimizer` 承接，运行范围以实际报告为准。此处不引入 execution → native 或 native → execution 的新模块依赖，也不表示已测得 AQE 延迟收益。
 
 `FinishAnalysis::prepare` 仅接收 CatalogManager 的当前帧借用和该组服务参数，不依赖整个 Optimizer。batch 从原受管 Catalog 字段取得借用；缺服务仍先拒绝，缺 Catalog 仍在构造 ReplaceCurrentLike 的原位置抛出 `UnsupportedOptimizerPath`。规则继续自行以 Member 保活 Catalog，17 条规则及其顺序不变。 FinishAnalysis 外层仅保存子规则序列；HintErrorHandler 由实际使用它的 EliminateResolvedHint 通过 Member 保活，不在外层重复持有，准备时的必需服务检查保留。直接规则夹具可在不构造 Optimizer 的情况下供给 Catalog；具体运行范围以报告为准。
