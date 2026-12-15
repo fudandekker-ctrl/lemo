@@ -114,7 +114,6 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     };
     result.subquery_validation.scalar_subquery_use_single_join=subquery_flag("spark.sql.optimizer.scalarSubqueryUseSingleJoin",true);
     result.subquery_validation.decorrelate_inner_query_enabled=subquery_flag("spark.sql.optimizer.decorrelateInnerQuery.enabled",true);
-    result.subquery_validation.decorrelate_inner_query_enabled_for_exists_in=!subquery_flag("spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled",false);
     result.subquery_validation.decorrelate_set_ops_enabled=subquery_flag("spark.sql.optimizer.decorrelateSetOps.enabled",true);
     result.subquery_validation.decorrelate_limit_enabled=subquery_flag("spark.sql.optimizer.decorrelateLimit.enabled",true);
     result.subquery_validation.decorrelate_offset_enabled=subquery_flag("spark.sql.optimizer.decorrelateOffset.enabled",true);

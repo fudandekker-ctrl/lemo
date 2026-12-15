@@ -23,6 +23,7 @@
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_set_operations.hpp"
@@ -85,7 +86,7 @@ struct Fixture {
   using ZeroEvaluator=decltype(services.eval_aggregate_on_zero_tuples);
   services.eval_aggregate_on_zero_tuples=closure<ZeroEvaluator>(std::tuple{options.evaluator},[](PlanningOwnerAccess &,const std::tuple<ConstantEvaluator> &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
  }
- Plan pull(const Plan&p,bool legacy_count=false)const{PullupCorrelatedPredicatesOptions settings;settings.legacy_scalar_subquery_count_bug_handling=legacy_count;return make<PullupCorrelatedPredicates>(services,settings)->apply(p);}
+ Plan pull(const Plan&p,bool decorrelate=true)const{PullupCorrelatedPredicatesOptions settings;settings.decorrelate_inner_query_enabled=decorrelate;return make<PullupCorrelatedPredicates>(services,settings)->apply(p);}
  Plan rewrite(const Plan&p)const{return make<RewriteCorrelatedScalarSubquery>(options)->apply(p);}
 };
 void single_and_duplicates(Fixture&f){
@@ -118,15 +119,14 @@ void count_project_filter(Fixture&f){
  auto sum_projection=as<Project>(as<Project>(sum_result)->child());check(bool(planning_cast<const Attribute>(sum_projection->project_list().back())),"NULL empty-input SUM needs no COUNT correction expression");
  auto grouped=make<Aggregate>(Expression::Children{a},Names{count},filter);auto grouped_host=host(scalar(grouped,x),input);auto grouped_pulled=f.pull(grouped_host);
  auto grouped_result=f.rewrite(grouped_pulled);check(bool(planning_cast<const Attribute>(as<Project>(as<Project>(grouped_result)->child())->project_list().back())),"grouped COUNT annotation suppresses incorrect empty-default correction");
- auto old=f.options;old.legacy_incorrect_count_handling=true;auto old_result=make<RewriteCorrelatedScalarSubquery>(old)->apply(grouped_pulled);
- check(bool(planning_cast<const Alias>(as<Project>(as<Project>(old_result)->child())->project_list().back())),"legacy incorrect-count flag follows source correction branch");
+
 }
 void having_and_wrappers(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto filtered=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
  auto count=make<Alias>(lemo::bind_native_count(*f.connection,a)->to_aggregate_expression(),"cnt");auto aggregate=make<Aggregate>(Expression::Children{},Names{count},filtered);
  auto condition=f.services.domain.bind_comparison(make<GreaterThanOrEqual>(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(0))));
  auto having=make<Filter>(condition,aggregate);auto projected=make<Project>(Names{count->to_attribute()},having);auto aliased=make<SubqueryAlias>("sq",projected);
- auto source=host(scalar(aliased,x),input);auto result=f.rewrite(f.pull(source,true));no_scalar(result);
+ auto source=host(scalar(aliased,x),input);auto result=f.rewrite(f.pull(source,false));no_scalar(result);
  auto correction=as<Project>(as<Project>(result)->child());auto expression=as<CaseWhen>(as<Alias>(correction->project_list().back())->child());
  check(expression->branches().size()==2&&bool(planning_cast<const IsNull>(expression->branches().at(0).first))&&
        as<Not>(expression->branches().at(1).first)->child()->semantic_equals(*condition),"HAVING moved to ordered marker/NOT(HAVING) CASE");
@@ -134,14 +134,37 @@ void having_and_wrappers(Fixture&f){
  auto right=joins(result).at(0)->right();check(!right->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"original HAVING removed from right side of join");
  check(right->exists([](const Plan&p){return bool(planning_cast<const SubqueryAlias>(p));}),"top alias preserved while rebuilding HAVING inputs");
  auto false_having=make<Filter>(gt(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(0)),f.services),aggregate);
- auto false_result=f.rewrite(f.pull(host(scalar(false_having,x),input),true));
+ auto false_result=f.rewrite(f.pull(host(scalar(false_having,x),input),false));
  check(joins(false_result).at(0)->right()->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"empty-input HAVING false keeps original filtered subquery without correction");
  auto null_having=make<Filter>(make<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN)),aggregate);
- auto null_result=f.rewrite(f.pull(host(scalar(null_having,x),input),true));check(joins(null_result).at(0)->right()->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"native NULL HAVING is false on empty input");
+ auto null_result=f.rewrite(f.pull(host(scalar(null_having,x),input),false));check(joins(null_result).at(0)->right()->exists([](const Plan&p){return bool(planning_cast<const Filter>(p));}),"native NULL HAVING is false on empty input");
  auto addition=lemo::bind_native_binary_arithmetic(*f.connection,make<Add>(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(3))));
  auto plus=make<Alias>(addition,"plus");auto higher=make<Project>(Names{plus},aggregate);
- auto default_plus=f.rewrite(f.pull(host(scalar(higher,x),input),true));auto corrected=as<If>(as<Alias>(as<Project>(as<Project>(default_plus)->child())->project_list().back())->child());
+ auto default_plus=f.rewrite(f.pull(host(scalar(higher,x),input),false));auto corrected=as<If>(as<Alias>(as<Project>(as<Project>(default_plus)->child())->project_list().back())->child());
  check(as<Literal>(corrected->true_value())->value()==duckdb::Value::BIGINT(3),"Project above COUNT evaluates empty result using actual native addition");
+}
+// Fixed Spark subquery.scala: handleCountBugInDecorrelate and SPARK-15370.
+void current_having_count_path(Fixture &f) {
+ auto x=attr("x"),a=attr("a");auto input=relation({x});
+ auto filtered=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
+ auto count=make<Alias>(lemo::bind_native_count(*f.connection,a)->to_aggregate_expression(),"cnt");
+ auto aggregate=make<Aggregate>(Expression::Children{},Names{count},filtered);
+ auto having=make<Filter>(gt(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(0)),f.services),aggregate);
+ auto source=host(scalar(having,x),input);
+ auto pulled=f.pull(source);
+ auto expression=as<ScalarSubquery>(as<Alias>(as<Project>(pulled)->project_list()[0])->child());
+ check(expression->may_have_count_bug()==std::optional<bool>(false),"default HAVING COUNT is repaired in decorrelation");
+ check(f.pull(pulled)->fast_equals(*pulled),"current COUNT annotation and domain identity survive repeat pullup");
+ auto result=f.rewrite(pulled);no_scalar(result);
+ check(!result->exists([](const Plan &p){return bool(planning_cast<const DomainJoin>(p));}),"final scalar rewrite consumes COUNT domains");
+ check(!SubExprUtils::has_outer_references(*result),"current HAVING rewrite leaves no outer references");
+ unsigned defaults=0;
+ result->foreach([&](const Plan &p){for(const auto &e:p->expressions())e->foreach([&](const Expr &n){
+  const auto choice=planning_cast<const If>(n);if(!choice)return;
+  const auto zero=planning_cast<const Literal>(choice->true_value());
+  if(zero&&zero->value()==duckdb::Value::BIGINT(0)&&planning_cast<const IsNull>(choice->predicate()))++defaults;
+ });});
+ check(defaults==1,"COUNT empty-input zero is repaired once, without a second scalar correction");
 }
 void aggregate_host_and_failures(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto filtered=make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a}));
@@ -169,6 +192,10 @@ void with_fixture(Scenario scenario) {
     });
 }
 } // namespace
+
+TEST(ScalarSubqueryRewrite, CurrentHavingCountPath) {
+    with_fixture([](Fixture &f) { current_having_count_path(f); });
+}
 
 TEST(ScalarSubqueryRewrite, SingleAndDuplicates) {
     with_fixture([](auto &fixture) { single_and_duplicates(fixture); });

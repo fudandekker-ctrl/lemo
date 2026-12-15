@@ -131,7 +131,7 @@ std::pair<LogicalPlan::Ptr,AttributeMap<AttributePtr>> RewriteCorrelatedScalarSu
         if (options_value().testing&&!sub->may_have_count_bug()) throw std::logic_error("scalar rewrite requires Pullup mayHaveCountBug annotation");
         const auto output=current->output();
         if (!options_value().legacy_duplicate_between_input && std::any_of(output.begin(),output.end(),[&](const auto &a){return a->fast_equals(*original);})) continue;
-        if (!zero || (!sub->may_have_count_bug().value_or(true)&&!options_value().legacy_incorrect_count_handling)) { current=ordinary();continue; }
+        if (!zero || !sub->may_have_count_bug().value_or(true)) { current=ordinary();continue; }
         const auto split=split_subquery(query);
         if (!split.aggregate) { current=ordinary();continue; }
         auto marker=[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, Literal::true_literal(),"alwaysTrue"); }();

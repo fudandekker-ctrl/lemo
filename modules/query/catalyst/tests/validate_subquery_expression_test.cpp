@@ -186,10 +186,6 @@ void correlation_paths() {
     f.exists(projection);
     SubqueryValidationSettings old;old.decorrelate_inner_query_enabled=false;
     error([&]{f.exists(projection,old);},category+"CORRELATED_REFERENCE");
-    auto no_exists=SubqueryValidationSettings{};no_exists.decorrelate_inner_query_enabled_for_exists_in=false;
-    error([&]{f.exists(projection,no_exists);},category+"CORRELATED_REFERENCE");
-    auto scalar_projection=make_node<ScalarSubquery>(projection,Expression::Children{f.a});
-    make_node<ValidateSubqueryExpression>(no_exists)->apply(f.host(scalar_projection),scalar_projection);
     auto joined=[&](JoinType::Ptr type,bool on_left){return make_node<Join>(on_left?Plan(f.correlated()):f.inner,on_left?make_node<Source>(LogicalPlan::Attributes{f.c}):Plan(f.correlated()),std::move(type));};
     f.exists(joined(make_node<Inner>(),false));f.exists(joined(make_node<Cross>(),false));
     f.exists(joined(make_node<LeftOuter>(),true));f.exists(joined(make_node<RightOuter>(),false));

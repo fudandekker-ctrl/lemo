@@ -102,27 +102,26 @@ void expression_families(duckdb::Connection&connection,const DecorrelateInnerQue
  auto guarded_sub=make<Project>(Names{b},make<Filter>(eq(a,outer_ref(x),s),guarded_input));
  auto saved_flag=make<ScalarSubquery>(guarded_sub,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},nullptr,false,false);
  check(subquery<ScalarSubquery>(pull->apply(host(saved_flag,input)))->need_single_join()==std::optional<bool>(false),"existing needSingleJoin skips cardinality proof entirely");
- auto no_single=make<PullupCorrelatedPredicates>(s,PullupCorrelatedPredicatesOptions{true,false,false,false,true});
+ PullupCorrelatedPredicatesOptions no_single_options;no_single_options.scalar_subquery_use_single_join=false;
+ auto no_single=make<PullupCorrelatedPredicates>(s,no_single_options);
  check(subquery<ScalarSubquery>(no_single->apply(sh))->need_single_join()==std::optional<bool>(false),"single join option honored");
  auto uncorrelated=make<ScalarSubquery>(projected);auto untouched=host(uncorrelated,input);check(pull->apply(untouched)==untouched,"empty outerAttrs does not trigger correlation rewrite");
 }
-void legacy_and_join_options(const DecorrelateInnerQueryServices&s){
+void disabled_decorrelation_and_join_options(const DecorrelateInnerQueryServices&s){
  auto x=attr("x"),a=attr("a"),b=attr("b");auto input=relation({x});auto leaf=relation({a,b});
  auto p=make<Project>(Names{b},make<Filter>(eq(a,outer_ref(x),s),leaf));
  auto exists=make<Exists>(p,Expression::Children{x});auto h=host(exists,input);
- PullupCorrelatedPredicatesOptions options;options.decorrelate_inner_query_enabled=false;auto legacy=make<PullupCorrelatedPredicates>(s,options);
- auto result=subquery<Exists>(legacy->apply(h));check(result->join_cond().size()==1&&result->plan()->output().size()==2&&!SubExprUtils::has_outer_references(*result->plan()),"inner disabled selects real legacy pull-up for Exists");
- check(legacy->apply(legacy->apply(h))->fast_equals(*legacy->apply(h)),"legacy repeat idempotency");
+ PullupCorrelatedPredicatesOptions options;options.decorrelate_inner_query_enabled=false;auto disabled=make<PullupCorrelatedPredicates>(s,options);
+ auto result=subquery<Exists>(disabled->apply(h));check(result->join_cond().size()==1&&result->plan()->output().size()==2&&!SubExprUtils::has_outer_references(*result->plan()),"inner disabled selects predicate pull-up fallback for Exists");
+ check(disabled->apply(disabled->apply(h))->fast_equals(*disabled->apply(h)),"disabled decorrelation repeat idempotency");
  auto limit=Limit::apply(lit(1),p);auto eh=host(make<Exists>(limit,Expression::Children{x}),input);
  bool limit_error=false;
- try { legacy->apply(eh); }
+ try { disabled->apply(eh); }
  catch(const AnalysisException &error) {
   limit_error=error.condition=="UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED" &&
    error.sql_state=="0A000" && !error.parameters.at("treeNode").empty();
  }
- check(limit_error,"legacy correlated Limit retains source analysis identity and plan parameter");
- options.decorrelate_inner_query_enabled=true;options.legacy_exists_in_incorrect_count_handling=true;
- rejects<AnalysisException>([&]{make<PullupCorrelatedPredicates>(s,options)->apply(eh);},"Exists-specific legacy flag selects legacy path independently");
+ check(limit_error,"disabled decorrelation correlated Limit retains source analysis identity and plan parameter");
  auto right=relation({attr("r")});auto join=make<Join>(input,right,make<Inner>(),exists);
  options={};options.decorrelate_predicate_subqueries_in_join_condition=false;
  check(make<PullupCorrelatedPredicates>(s,options)->apply(join)==join,"join-host option disables rewrite, no fallthrough via other cases");
@@ -200,8 +199,8 @@ TEST(PullupSubqueries, ExpressionFamilies) {
     with_fixture([](const auto &owner, auto &s) { expression_families(*owner,s); });
 }
 
-TEST(PullupSubqueries, LegacyAndJoinOptions) {
-    with_fixture([](const auto &, auto &s) { legacy_and_join_options(s); });
+TEST(PullupSubqueries, DisabledDecorrelationAndJoinOptions) {
+    with_fixture([](const auto &, auto &s) { disabled_decorrelation_and_join_options(s); });
 }
 
 TEST(PullupSubqueries, AggregateFlags) {

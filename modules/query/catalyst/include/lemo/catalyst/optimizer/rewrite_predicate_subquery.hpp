@@ -24,7 +24,6 @@
 namespace lemo::catalyst {
 struct PredicateSubqueryRewriteOptions {
     DomainJoinRewriteOptions domain;
-    bool legacy_exists_in_incorrect_count_handling = false;
     bool decorrelate_predicate_subqueries_in_join_condition = true;
     bool optimize_uncorrelated_in_subqueries_in_join_condition = true;
     bool wrap_exists_in_aggregate_function = true;
@@ -34,13 +33,12 @@ class PredicateSubqueryRewriteOptionsStored {
     friend struct FieldCodec<PredicateSubqueryRewriteOptions>;
     friend struct FieldRead<PredicateSubqueryRewriteOptionsStored>;
     using S0 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::domain)>::Stored;
-    using S1 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::legacy_exists_in_incorrect_count_handling)>::Stored;
-    using S2 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored;
-    using S3 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::optimize_uncorrelated_in_subqueries_in_join_condition)>::Stored;
-    using S4 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::wrap_exists_in_aggregate_function)>::Stored;
-    using S5 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::first)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5>;
-    explicit PredicateSubqueryRewriteOptionsStored(std::tuple<S0, S1, S2, S3, S4, S5> &&values) noexcept : fields_(std::move(values)) {}
+    using S1 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored;
+    using S2 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::optimize_uncorrelated_in_subqueries_in_join_condition)>::Stored;
+    using S3 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::wrap_exists_in_aggregate_function)>::Stored;
+    using S4 = typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::first)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3, S4>;
+    explicit PredicateSubqueryRewriteOptionsStored(std::tuple<S0, S1, S2, S3, S4> &&values) noexcept : fields_(std::move(values)) {}
 public:
     PredicateSubqueryRewriteOptionsStored(PredicateSubqueryRewriteOptionsStored &&) noexcept = default;
     PredicateSubqueryRewriteOptionsStored(const PredicateSubqueryRewriteOptionsStored &) = default;
@@ -58,7 +56,6 @@ template<> struct FieldCodec<PredicateSubqueryRewriteOptions> {
     using Stored = PredicateSubqueryRewriteOptionsStored;
     static Stored store(PlanningOwnerAccess &access, PredicateSubqueryRewriteOptions value) {
         return Stored({FieldCodec<decltype(PredicateSubqueryRewriteOptions::domain)>::store(access, std::move(value.domain)),
-            FieldCodec<decltype(PredicateSubqueryRewriteOptions::legacy_exists_in_incorrect_count_handling)>::store(access, std::move(value.legacy_exists_in_incorrect_count_handling)),
             FieldCodec<decltype(PredicateSubqueryRewriteOptions::decorrelate_predicate_subqueries_in_join_condition)>::store(access, std::move(value.decorrelate_predicate_subqueries_in_join_condition)),
             FieldCodec<decltype(PredicateSubqueryRewriteOptions::optimize_uncorrelated_in_subqueries_in_join_condition)>::store(access, std::move(value.optimize_uncorrelated_in_subqueries_in_join_condition)),
             FieldCodec<decltype(PredicateSubqueryRewriteOptions::wrap_exists_in_aggregate_function)>::store(access, std::move(value.wrap_exists_in_aggregate_function)),
@@ -70,11 +67,10 @@ template<> struct FieldRead<PredicateSubqueryRewriteOptionsStored> {
     static Local read(PlanningOwnerAccess &access, const PredicateSubqueryRewriteOptionsStored &value) {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::domain)>::Stored>::read(access, value.fields_.get<0>()),
-            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::legacy_exists_in_incorrect_count_handling)>::Stored>::read(access, value.fields_.get<1>()),
-            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored>::read(access, value.fields_.get<2>()),
-            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::optimize_uncorrelated_in_subqueries_in_join_condition)>::Stored>::read(access, value.fields_.get<3>()),
-            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::wrap_exists_in_aggregate_function)>::Stored>::read(access, value.fields_.get<4>()),
-            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::first)>::Stored>::read(access, value.fields_.get<5>())};
+            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::optimize_uncorrelated_in_subqueries_in_join_condition)>::Stored>::read(access, value.fields_.get<2>()),
+            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::wrap_exists_in_aggregate_function)>::Stored>::read(access, value.fields_.get<3>()),
+            FieldRead<typename FieldCodec<decltype(PredicateSubqueryRewriteOptions::first)>::Stored>::read(access, value.fields_.get<4>())};
     }
 };
 

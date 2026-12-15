@@ -22,21 +22,17 @@
 namespace lemo::catalyst {
 struct PullupCorrelatedPredicatesOptions {
     bool decorrelate_inner_query_enabled = true;
-    bool legacy_scalar_subquery_count_bug_handling = false;
     bool scalar_subquery_use_single_join = true;
-    bool legacy_exists_in_incorrect_count_handling = false;
     bool decorrelate_predicate_subqueries_in_join_condition = true;
 };
 class PullupCorrelatedPredicatesOptionsStored {
     friend struct FieldCodec<PullupCorrelatedPredicatesOptions>;
     friend struct FieldRead<PullupCorrelatedPredicatesOptionsStored>;
     using S0 = typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_inner_query_enabled)>::Stored;
-    using S1 = typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::legacy_scalar_subquery_count_bug_handling)>::Stored;
-    using S2 = typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::scalar_subquery_use_single_join)>::Stored;
-    using S3 = typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::legacy_exists_in_incorrect_count_handling)>::Stored;
-    using S4 = typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3, S4>;
-    explicit PullupCorrelatedPredicatesOptionsStored(std::tuple<S0, S1, S2, S3, S4> &&values) noexcept : fields_(std::move(values)) {}
+    using S1 = typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::scalar_subquery_use_single_join)>::Stored;
+    using S2 = typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2>;
+    explicit PullupCorrelatedPredicatesOptionsStored(std::tuple<S0, S1, S2> &&values) noexcept : fields_(std::move(values)) {}
 public:
     PullupCorrelatedPredicatesOptionsStored(PullupCorrelatedPredicatesOptionsStored &&) noexcept = default;
     PullupCorrelatedPredicatesOptionsStored(const PullupCorrelatedPredicatesOptionsStored &) = default;
@@ -54,9 +50,7 @@ template<> struct FieldCodec<PullupCorrelatedPredicatesOptions> {
     using Stored = PullupCorrelatedPredicatesOptionsStored;
     static Stored store(PlanningOwnerAccess &access, PullupCorrelatedPredicatesOptions value) {
         return Stored({FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_inner_query_enabled)>::store(access, std::move(value.decorrelate_inner_query_enabled)),
-            FieldCodec<decltype(PullupCorrelatedPredicatesOptions::legacy_scalar_subquery_count_bug_handling)>::store(access, std::move(value.legacy_scalar_subquery_count_bug_handling)),
             FieldCodec<decltype(PullupCorrelatedPredicatesOptions::scalar_subquery_use_single_join)>::store(access, std::move(value.scalar_subquery_use_single_join)),
-            FieldCodec<decltype(PullupCorrelatedPredicatesOptions::legacy_exists_in_incorrect_count_handling)>::store(access, std::move(value.legacy_exists_in_incorrect_count_handling)),
             FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_predicate_subqueries_in_join_condition)>::store(access, std::move(value.decorrelate_predicate_subqueries_in_join_condition))});
     }
 };
@@ -65,10 +59,8 @@ template<> struct FieldRead<PullupCorrelatedPredicatesOptionsStored> {
     static Local read(PlanningOwnerAccess &access, const PullupCorrelatedPredicatesOptionsStored &value) {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_inner_query_enabled)>::Stored>::read(access, value.fields_.get<0>()),
-            FieldRead<typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::legacy_scalar_subquery_count_bug_handling)>::Stored>::read(access, value.fields_.get<1>()),
-            FieldRead<typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::scalar_subquery_use_single_join)>::Stored>::read(access, value.fields_.get<2>()),
-            FieldRead<typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::legacy_exists_in_incorrect_count_handling)>::Stored>::read(access, value.fields_.get<3>()),
-            FieldRead<typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored>::read(access, value.fields_.get<4>())};
+            FieldRead<typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::scalar_subquery_use_single_join)>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<decltype(PullupCorrelatedPredicatesOptions::decorrelate_predicate_subqueries_in_join_condition)>::Stored>::read(access, value.fields_.get<2>())};
     }
 };
 

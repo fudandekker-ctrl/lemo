@@ -2464,7 +2464,7 @@ nonEquivalentGroupbyCols先排除outer key与无引用常量，再按semantic等
 
 [永久接口](../../modules/query/catalyst/include/lemo/catalyst/analysis/validate_subquery_expression.hpp)/[实现](../../modules/query/catalyst/src/analysis/validate_subquery_expression.cpp)按固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的完整ValidateSubqueryExpression.scala:1–542组织。原apply内部职责保持为入口outer列检查、Scalar/Lateral/IN/EXISTS分派，以及checkCorrelationsInSubquery递归类别；不是以resolved或统一白名单代替源检查。CheckAnalysis.scala:1043–1065的[子查询入口](../../modules/query/catalyst/src/analysis/check_analysis.cpp)已保留streaming→递归CTE→递归check_analysis0→Validator顺序；check_analysis0已有[具体主体](#check-analysis-body)，默认Analyzer仍未开放。
 
-SubqueryValidationSettings是显式不可变会话快照，默认值来自固定SQLConf：single-join=true、legacy非等值group-by=false、constant group key=true、decorrelate inner/set ops/limit/offset=true、exists/in框架开关由legacy错误COUNT兼容开关取反得默认true、one-row subquery优化=true。AnalyzerSettings把同一快照交给CheckAnalysis，不新增全局配置。legacy分组路径保留源AttributeSet与结构contains的区别及可选warning sink；诊断使用C++稳定表达式/plan呈现，不声明Scala toString/scrubOutIds逐字节一致。
+SubqueryValidationSettings是显式不可变会话快照，默认值来自固定SQLConf：single-join=true、legacy非等值group-by=false、constant group key=true、decorrelate inner/set ops/limit/offset=true、Exists/IN与Scalar/Lateral统一受inner-query开关控制，历史错误COUNT兼容开关已退出、one-row subquery优化=true。AnalyzerSettings把同一快照交给CheckAnalysis，不新增全局配置。legacy分组路径保留源AttributeSet与结构contains的区别及可选warning sink；诊断使用C++稳定表达式/plan呈现，不声明Scala toString/scrubOutIds逐字节一致。
 
 Scalar先检查一列输出；有outerAttrs且single-join关闭时，按源清理SubqueryAlias/Project/ResolvedHint后检查Aggregate或Filter(Aggregate)、真正聚合表达式及nonEquivalentGroupbyCols；非聚合仅接受maxRows<=1。single-join开启时跳过该基数证明，保留其后宿主及相关路径限制，不据此声明LEFT_SINGLE物理实现已完成。Aggregate宿主的group-by中相关scalar必须也出现在select中。Lateral检查多行outer下非确定性子查询与非确定性join condition；已有typed UserDefinedGenerator+OneRowRelation描述承接源PythonUDTF专属one-row例外，真正UDF计算仍归DuckDB。IN/EXISTS按源宿主集合处理。
 
@@ -3134,7 +3134,11 @@ DecorrelateInnerQueryServices 只承载源配置和原生语义服务，结果 L
 
 Pullup 沿源 ordinary transformUpWithPruning(PLAN_EXPRESSION)，只改写 outerAttrs 非空的 ScalarSubquery/Exists/ListQuery/LateralSubquery，保留 exprId、hint、outerAttrs；新 joinCond 为空时保存旧条件，不能在重入时丢掉已经提升的谓词。ListQuery 保留 decorrelate 前 numCols，额外域列不会变成 IN 值列；本项目额外冻结的 legacy nullability 实例字段也保留，沿既有 InSubquery copy 规则保持原生绑定资格。LateralJoin 若右计划域列改变整体 output，外补 Project 原 output，不能将域列泄漏给上层。
 
-五项源配置及默认值按固定 SQLConf 适配为 query-owned options：inner-query decorrelation=true；legacy Exists/IN incorrect-count=false；legacy scalar-count=false；scalarUseSingleJoin=true；predicate-subquery-in-join=true。Exists/IN 的首层开关是其 legacy option 的逻辑非，进入 decorrelate 后还受 inner-query 开关二次分流。关闭新机制时使用真实旧 pullOutCorrelatedPredicates：先 BooleanSimplification，再以结构 LogicalPlan 为键记录谓词，纯相关 Filter 记录 child，混合 Filter 记录新 local Filter；Project/聚合补齐该子树关联谓词引用，按 outer.inputSet 去重后 stripOuterReferences。旧路径遇到 Limit 且 predicateMap 非空明确拒绝，不以全局 Limit 或 Gather 接受。
+当前query-owned options只保留inner-query decorrelation=true、scalarUseSingleJoin=true和predicate-subquery-in-join=true。Scalar/Exists/IN/Lateral统一使用当前去关联入口。显式关闭inner-query decorrelation时仍使用pullOutCorrelatedPredicates，其职责是受限的合法谓词提取回退：先 BooleanSimplification，再以结构 LogicalPlan 为键记录谓词，纯相关 Filter 记录 child，混合 Filter 记录新 local Filter；Project/聚合补齐该子树关联谓词引用，按 outer.inputSet 去重后 stripOuterReferences。谓词提取回退遇到 Limit 且 predicateMap 非空明确拒绝，不以全局 Limit 或 Gather 接受。
+
+本项目不再提供`spark.sql.legacy.scalarSubqueryCountBugBehavior`、`spark.sql.optimizer.decorrelateSubqueryLegacyIncorrectCountHandling.enabled`和`spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled`三个历史错误行为选择。其native配置读取、Options/受管字段、Analyzer的Exists/IN专属门禁、Predicate的domain绕过及Scalar的强制错误修复分支一并删除。SQLConf通用字符串存储不变，这些键无生产消费者；不把保留字符串当有效配置。其他独立legacy行为未由本项退出。
+
+本次重新核读固定Spark提交的optimizer/subquery.scala中Pullup的COUNT层级判定和constructLeftJoins，以及DecorrelateInnerQuery.scala的marker/LeftOuter DomainJoin修复；参考SubquerySuite.scala的SPARK-15370空输入/Project/Filter/HAVING及SPARK-43098分组COUNT，和scalar-subquery-count-bug.sql的decorrelateInnerQuery开/关双配置。保留当前COUNT语义、幂等注解和普通优化关闭路径，有意删除上游历史错误行为选择；DuckDB继续拥有默认值和常量计算，无新增阶段、传输或恢复协议。未运行上游JVM。
 
 Scalar 的 COUNT 处理保留顶层与下层 Aggregate 区别，原 mayHaveCountBug/needSingleJoin 已有值时不重算；C++ 显式分支避免 optional.value_or 提前执行备用 cardinality proof。原计划 maxRows≤1 或合法聚合分组等价证明才免除 LEFT_SINGLE 标志；不是按典型数据量猜测。共享 splitSubquery 仅剥 Project/SubqueryAlias，识别紧邻 Aggregate 的 HAVING、直接 Aggregate 或其余至多一行计划；未知形状明确拒绝，不泛化穿透所有 UnaryNode。它和空输入 helper 属于[完整 Scalar Rule](#rewrite-correlated-scalar-subquery)的共享机制，不另建第二套标量形状或默认值模型。
 
@@ -3154,17 +3158,17 @@ RewriteLateralSubquery 沿源 ordinary LATERAL_JOIN up 遍历，先以 left/subp
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 optimizer/subquery.scala:693–1080 已全文核读。[正式 Rule](../../modules/query/catalyst/include/lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp)现为可构造的最终类，要求 query-owned 原生 ConstantEvaluator，保留原 deduplicate、splitSubquery 和空输入 helper 的单一实现。[规则主体](../../modules/query/catalyst/src/optimizer/rewrite_correlated_scalar_subquery.cpp)沿源 transformUpWithNewOutput，在 Project/Filter/Aggregate 中提取相关 ScalarSubquery，替为右侧首值列的可空属性；无关 ScalarSubquery 不在本规则降低，held 子计划由 OptimizeSubqueries 所属阶段负责。
 
-每个已提取子查询按源顺序：以当前 child 还原域→求空输入结果→考虑重复结果复用→构造 Join/修复。needSingleJoin=Some(true) 才用 LeftSingle，否则 LeftOuter；subHint 仅放右侧。默认 legacyDuplicateBetweenInput=false，以完整原属性结构相等判断当前 child 是否已持有相同 scalar 结果，不能只按显示名或 ExprId 猜测。默认 legacy incorrect-count=false，mayHaveCountBug=false 时跳过额外修复，但保留此前空输入求值顺序；testing 模式要求 Pullup 已设置标志。缺失标量值列或错误输入明确拒绝，不退回逐行子查询或 Gather。
+每个已提取子查询按源顺序：以当前 child 还原域→求空输入结果→考虑重复结果复用→构造 Join/修复。needSingleJoin=Some(true) 才用 LeftSingle，否则 LeftOuter；subHint 仅放右侧。默认 legacyDuplicateBetweenInput=false，以完整原属性结构相等判断当前 child 是否已持有相同 scalar 结果，不能只按显示名或 ExprId 猜测。mayHaveCountBug=false 时跳过额外修复，但保留此前空输入求值顺序；testing 模式要求 Pullup 已设置标志。缺失标量值列或错误输入明确拒绝，不退回逐行子查询或 Gather。
 
 空输入求值保留 Alias/Filter/Project/Aggregate/Leaf 及通用多孩子计划分支。AttributeReference 按完整 ExprId 绑定或换 typed NULL，保留嵌套类型附件；只在 trimAliases 后 foldable 时调用 DuckDB。Filter 原生 NULL/false 清空绑定、true 保留；非 foldable 条件为各值包 If(condition,value,typed NULL)，留待原生 Task。不能将未实现 UDF 拒绝或不可求值结果伪装为空输入 NULL；原生编译、配置、取消和内部错误传播，恢复执行错误由既有 evaluator 合同承担，不吞掉错误。
 
-COUNT 修复无 HAVING 时增加 alwaysTrue 标记，If(marker IS NULL, emptyResult, aggValue) 产生新 Alias，并记录 origOutput→newAttribute。HAVING 分支从 Aggregate 反向重建上层 Project/Alias，向每层 Project 追加全部 aggregate.output；移除原 HAVING，生成有序 CaseWhen(marker IS NULL→emptyResult, NOT(HAVING)→typed NULL, ELSE aggValue)。按固定源使用 Not(condition)，不擅自改为其他三值逻辑测试。空输入 Filter 已拒绝时沿普通 Join，不重复加 COUNT 修复。GROUP BY 的 COUNT 不默认套修复；原 legacy incorrect-count 开关仍按源保留。
+COUNT 修复无 HAVING 时增加 alwaysTrue 标记，If(marker IS NULL, emptyResult, aggValue) 产生新 Alias，并记录 origOutput→newAttribute。HAVING 分支从 Aggregate 反向重建上层 Project/Alias，向每层 Project 追加全部 aggregate.output；移除原 HAVING，生成有序 CaseWhen(marker IS NULL→emptyResult, NOT(HAVING)→typed NULL, ELSE aggValue)。按固定源使用 Not(condition)，不擅自改为其他三值逻辑测试。空输入 Filter 已拒绝时沿普通 Join，不重复加 COUNT 修复。GROUP BY 的 COUNT 不默认套修复；历史错误COUNT选择开关已删除，按当前注解决定修复。
 
 输出更新沿原 AttributeMap 和父级 old/new output zip；Filter 外补 Project 恢复公共输出。Aggregate 仅替换 grouping 中整体 semanticEquals 已提取 scalar 的表达式，不递归声称所有复杂 grouping 都受支持；残留的相关 scalar grouping 按源检查拒绝。源新建 Aggregate 的默认 hint 采用原构造语义，不把普通 native 算子边界变成物化或新 Task。
 
 实际上游测试依据为 SubquerySuite.scala:532–548 的多行错误、576–660 的 SPARK-15370 Filter/Project/HAVING/Aggregate/default/NULL、662–671 的 GROUP BY 负例，以及2602–2617的非聚合单行非确定表达式；另核查 SPARK-28441 非 foldable 分支与 scalar-subquery-count-bug.sql。它们是原 SQL 行为依据，没有运行 JVM 或宣称本项目执行这些 SQL。RewriteSubquerySuite 在固定归档实际为 Predicate 测试，不当作此 Scalar Rule 的套件。
 
-[本地聚焦测试](../../modules/query/catalyst/tests/scalar_subquery_rewrite_test.cpp)连续调用真实 Pullup、递归去关联、域还原和 Scalar Rule，验证 LEFT_SINGLE 选择、right hint、重复子查询、Project/Filter/Aggregate 输出身份、COUNT 三分支、GROUP BY/legacy 选择、topPart/HAVING 重建、NULL/false HAVING、真实原生 count+3 默认值和原生转换错误传播。UnknownRows 只提供基数未知的规划元信息，不生成或计算数据。既有 decorrelate 测试的构造合同随 Scalar 从抽象变为具体同步调整；不因此重跑所有相邻节点。
+[本地聚焦测试](../../modules/query/catalyst/tests/scalar_subquery_rewrite_test.cpp)连续调用真实 Pullup、递归去关联、域还原和 Scalar Rule，验证 LEFT_SINGLE 选择、right hint、重复子查询、Project/Filter/Aggregate 输出身份、COUNT 三分支、GROUP BY不误修复、默认HAVING域修复及幂等、关闭inner-query优化时topPart/HAVING重建、NULL/false HAVING、真实原生 count+3 默认值和原生转换错误传播。UnknownRows 只提供基数未知的规划元信息，不生成或计算数据。既有 decorrelate 测试的构造合同随 Scalar 从抽象变为具体同步调整；不因此重跑所有相邻节点。
 
 | 所属模块 / 待办 | 影响及完成条件 |
 |---|---|

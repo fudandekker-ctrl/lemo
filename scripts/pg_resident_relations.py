@@ -670,6 +670,26 @@ def check_basic_relations(query, client):
             [["0", "1"], ["1", "1"], ["2", "0"]],
         ),
         (
+            'retired_count_grouped',
+            'SELECT o.k,(SELECT count(*) FROM (VALUES (1),(1),(NULL::INTEGER)) i(k) WHERE i.k=o.k GROUP BY i.k) FROM (VALUES (1),(2),(NULL::INTEGER),(2)) o(k) ORDER BY o.k NULLS FIRST',
+            [[None, None], ['1', '2'], ['2', None], ['2', None]],
+        ),
+        (
+            'retired_count_having',
+            'SELECT o.k,(SELECT count(*) FROM (VALUES (1),(1),(NULL::INTEGER)) i(k) WHERE i.k=o.k HAVING count(*)=0) FROM (VALUES (1),(2),(NULL::INTEGER),(2)) o(k) ORDER BY o.k NULLS FIRST',
+            [[None, '0'], ['1', None], ['2', '0'], ['2', '0']],
+        ),
+        (
+            'retired_count_exists',
+            'SELECT o.k FROM (VALUES (1),(2),(NULL::INTEGER),(2)) o(k) WHERE EXISTS (SELECT count(*) FROM (VALUES (1),(1),(NULL::INTEGER)) i(k) WHERE i.k=o.k HAVING count(*)=0) ORDER BY o.k NULLS FIRST',
+            [[None], ['2'], ['2']],
+        ),
+        (
+            'retired_count_in',
+            'SELECT o.k FROM (VALUES (1),(2),(NULL::INTEGER),(2)) o(k) WHERE 0 IN (SELECT count(*) FROM (VALUES (1),(1),(NULL::INTEGER)) i(k) WHERE i.k=o.k) ORDER BY o.k NULLS FIRST',
+            [[None], ['2'], ['2']],
+        ),
+        (
             "correlated_scalar_count_values",
             "SELECT o.user_id,(SELECT COUNT(i.amount) FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
             "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",

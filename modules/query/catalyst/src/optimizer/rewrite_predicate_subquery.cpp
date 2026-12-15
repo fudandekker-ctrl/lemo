@@ -57,7 +57,6 @@ LogicalPlan::Ptr RewritePredicateSubquery::dedup_subquery(const Ptr &outer,const
  return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, output,sub); }();
 }
 LogicalPlan::Ptr RewritePredicateSubquery::domain(const Ptr &outer,const Ptr &sub,const std::optional<Expr>&condition)const{
- if(options_value().legacy_exists_in_incorrect_count_handling)return sub;
  if(!condition) {
   if(sub->exists([](const Ptr &p){return bool(CurrentAccess::get().cast<const DomainJoin>(p));}))
    throw std::invalid_argument("predicate domain rewrite requires pulled join condition");

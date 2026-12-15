@@ -2060,6 +2060,12 @@ void factory_contract(Fixture &f) {
     // Construction rejects a null native owner before the producer can run;
     // keep this gate separate from the actual empty-Lease producer call above.
     rejects<std::invalid_argument>([] { NativePlanningConnection::create(nullptr); });
+    // Retired keys may remain opaque SQLConf strings; the native adapter must not read them.
+    for (const auto *key : {"spark.sql.legacy.scalarSubqueryCountBugBehavior",
+            "spark.sql.optimizer.decorrelateSubqueryLegacyIncorrectCountHandling.enabled",
+            "spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled"}) {
+        f.conf->set_conf_string(key, "not-a-boolean");
+    }
     const auto configured = f.conf->get_all_confs();
     auto settings = f.settings();
     check(f.conf->get_all_confs() == configured, "factory never implicitly edits SQLConf exclusions");

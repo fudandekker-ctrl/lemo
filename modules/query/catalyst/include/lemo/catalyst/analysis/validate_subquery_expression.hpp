@@ -25,7 +25,6 @@ struct SubqueryValidationSettings {
     bool legacy_scalar_group_by_non_equality = false;
     bool allow_group_by_column_equal_to_constant = true;
     bool decorrelate_inner_query_enabled = true;
-    bool decorrelate_inner_query_enabled_for_exists_in = true;
     bool decorrelate_set_ops_enabled = true;
     bool decorrelate_limit_enabled = true;
     bool decorrelate_offset_enabled = true;
@@ -33,10 +32,10 @@ struct SubqueryValidationSettings {
     PlanningClosure<void(const std::string &)> warning_sink;
 };
 class SubqueryValidationSettingsStored {
-    using Fields = PlanningFields<bool, bool, bool, bool, bool, bool, bool, bool, bool, typename FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::Stored>;
+    using Fields = PlanningFields<bool, bool, bool, bool, bool, bool, bool, bool, typename FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::Stored>;
     friend struct FieldCodec<SubqueryValidationSettings>;
     friend struct FieldRead<SubqueryValidationSettingsStored>;
-    explicit SubqueryValidationSettingsStored(std::tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, typename FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::Stored> &&values) noexcept : fields_(std::move(values)) {}
+    explicit SubqueryValidationSettingsStored(std::tuple<bool, bool, bool, bool, bool, bool, bool, bool, typename FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::Stored> &&values) noexcept : fields_(std::move(values)) {}
 public:
     SubqueryValidationSettingsStored(SubqueryValidationSettingsStored &&) noexcept = default;
     SubqueryValidationSettingsStored(const SubqueryValidationSettingsStored &) = default;
@@ -53,14 +52,14 @@ template<> struct PlanningFieldTraits<SubqueryValidationSettingsStored> {
 template<> struct FieldCodec<SubqueryValidationSettings> {
     using Stored = SubqueryValidationSettingsStored;
     static Stored store(PlanningOwnerAccess &access, SubqueryValidationSettings value) {
-        return Stored({value.scalar_subquery_use_single_join, value.legacy_scalar_group_by_non_equality, value.allow_group_by_column_equal_to_constant, value.decorrelate_inner_query_enabled, value.decorrelate_inner_query_enabled_for_exists_in, value.decorrelate_set_ops_enabled, value.decorrelate_limit_enabled, value.decorrelate_offset_enabled, value.optimize_one_row_relation_subquery, FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::store(access, value.warning_sink)});
+        return Stored({value.scalar_subquery_use_single_join, value.legacy_scalar_group_by_non_equality, value.allow_group_by_column_equal_to_constant, value.decorrelate_inner_query_enabled, value.decorrelate_set_ops_enabled, value.decorrelate_limit_enabled, value.decorrelate_offset_enabled, value.optimize_one_row_relation_subquery, FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::store(access, value.warning_sink)});
     }
 };
 template<> struct FieldRead<SubqueryValidationSettingsStored> {
     using Local = SubqueryValidationSettings;
     static Local read(PlanningOwnerAccess &access, const SubqueryValidationSettingsStored &value) {
         value.pin_into(access);
-        return {value.fields_.get<0>(), value.fields_.get<1>(), value.fields_.get<2>(), value.fields_.get<3>(), value.fields_.get<4>(), value.fields_.get<5>(), value.fields_.get<6>(), value.fields_.get<7>(), value.fields_.get<8>(), FieldRead<typename FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::Stored>::read(access, value.fields_.get<9>())};
+        return {value.fields_.get<0>(), value.fields_.get<1>(), value.fields_.get<2>(), value.fields_.get<3>(), value.fields_.get<4>(), value.fields_.get<5>(), value.fields_.get<6>(), value.fields_.get<7>(), FieldRead<typename FieldCodec<decltype(SubqueryValidationSettings::warning_sink)>::Stored>::read(access, value.fields_.get<8>())};
     }
 };
 class ValidateSubqueryExpression : public execution::PlanningHeapObject {

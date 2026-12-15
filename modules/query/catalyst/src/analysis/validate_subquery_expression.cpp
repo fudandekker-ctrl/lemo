@@ -129,7 +129,7 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const PlanningBorrow<co
     }
 }
 void ValidateSubqueryExpression::check_correlations_in_subquery(const Plan &sub, bool scalar, bool lateral) const {
-    const bool framework = (settings_value().decorrelate_inner_query_enabled_for_exists_in || scalar || lateral) && settings_value().decorrelate_inner_query_enabled;
+    const bool framework = settings_value().decorrelate_inner_query_enabled;
     const auto fail_outer = [](const Plan &p) {
         for (const auto &e : p->expressions()) if (SubExprUtils::contains_outer(*e)) fail("ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED",p->origin(),{{"treeNode",p->tree_string()}});
     };

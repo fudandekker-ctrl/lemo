@@ -102,7 +102,7 @@ LogicalPlan::Ptr PullupCorrelatedPredicates::rewrite_subqueries(const Ptr &plan)
             if(const auto scalar=CurrentAccess::get().cast<const ScalarSubquery>(e);scalar&&!scalar->outer_attrs().empty()) {
                 bool no_lower_count_bug=false;
                 if(const auto aggregate=CurrentAccess::get().cast<const Aggregate>(scalar->plan()))no_lower_count_bug=!aggregate->child()->exists([](const Ptr&p){const auto a=CurrentAccess::get().cast<const Aggregate>(p);return a&&may_have_count_bug(*a);});
-                const bool handled=options_value().decorrelate_inner_query_enabled&&!options_value().legacy_scalar_subquery_count_bug_handling&&!no_lower_count_bug;
+                const bool handled=options_value().decorrelate_inner_query_enabled&&!no_lower_count_bug;
                 auto result=decorrelate(scalar->plan(),handled);
                 bool count_bug;
                 if(scalar->may_have_count_bug())count_bug=*scalar->may_have_count_bug();
@@ -112,11 +112,11 @@ LogicalPlan::Ptr PullupCorrelatedPredicates::rewrite_subqueries(const Ptr &plan)
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<ScalarSubquery>::make(access, result.first,scalar->outer_attrs(),scalar->expr_id(),result.second.empty()?scalar->join_cond():result.second,scalar->owned_hint(),count_bug,single); }();
             }
             if(const auto exists=CurrentAccess::get().cast<const Exists>(e);exists&&!exists->outer_attrs().empty()) {
-                auto result=options_value().legacy_exists_in_incorrect_count_handling?pull_out_correlated_predicates(exists->plan(),plan):decorrelate(exists->plan(),true);
+                auto result=decorrelate(exists->plan(),true);
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, result.first,exists->outer_attrs(),exists->expr_id(),result.second.empty()?exists->join_cond():result.second,exists->owned_hint()); }();
             }
             if(const auto list=CurrentAccess::get().cast<const ListQuery>(e);list&&!list->outer_attrs().empty()) {
-                auto result=options_value().legacy_exists_in_incorrect_count_handling?pull_out_correlated_predicates(list->plan(),plan):decorrelate(list->plan(),true);
+                auto result=decorrelate(list->plan(),true);
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(access, result.first,list->outer_attrs(),list->expr_id(),list->num_cols(),result.second.empty()?list->join_cond():result.second,list->owned_hint(),list->legacy_in_subquery_nullability()); }();
             }
             if(const auto lateral=CurrentAccess::get().cast<const LateralSubquery>(e);lateral&&!lateral->outer_attrs().empty()) {
