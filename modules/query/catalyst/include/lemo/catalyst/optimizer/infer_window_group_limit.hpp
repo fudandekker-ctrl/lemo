@@ -57,6 +57,9 @@ template<> struct FieldCodec<InferWindowGroupLimitOptions> {
 };
 template<> struct FieldRead<InferWindowGroupLimitOptionsStored> {
     using Local = InferWindowGroupLimitOptions;
+    static int32_t top_k_sort_fallback_threshold(PlanningOwnerAccess &access, const InferWindowGroupLimitOptionsStored &value) {
+        return FieldRead<InferWindowGroupLimitOptionsStored::S1>::read(access, value.fields_.get<1>());
+    }
     static Local read(PlanningOwnerAccess &access, const InferWindowGroupLimitOptionsStored &value) {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(InferWindowGroupLimitOptions::threshold)>::Stored>::read(access, value.fields_.get<0>()),
