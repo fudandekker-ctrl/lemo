@@ -2385,11 +2385,9 @@ macro(lemo_register_query_tests_part_102)
 
 
 
-  add_executable(native_allocation_probe_test modules/query/native_planning/tests/allocation_probe.cpp)
-  target_link_libraries(native_allocation_probe_test PRIVATE lemo_spark_read_application lemo_executor lemo_storage_base lemo_worker)
-  add_test(NAME native_allocation_probe COMMAND lemo_it_scenario_test native_allocation_probe 77 -- $<TARGET_FILE:native_allocation_probe_test>)
-  lemo_label_googletest(native_allocation_probe)
-  set_tests_properties(native_allocation_probe PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+  # Manual diagnostic tool: deliberately not a CTest/IT registration.
+  add_executable(native_allocation_probe EXCLUDE_FROM_ALL modules/query/native_planning/tests/allocation_probe.cpp)
+  target_link_libraries(native_allocation_probe PRIVATE lemo_spark_read_application lemo_executor lemo_storage_base lemo_worker)
   add_executable(runtime_filter_contract_test modules/query/runtime_filter/tests/program_test.cpp
     modules/query/runtime_filter/tests/compilation_test.cpp)
   target_link_libraries(runtime_filter_contract_test PRIVATE lemo_runtime_filter)

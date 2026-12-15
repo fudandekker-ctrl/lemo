@@ -267,15 +267,15 @@ def check_basic_set_result_types(client, subcase=None):
     ):
         left_number, right_number = Decimal(left_value), Decimal(right_value)
         distinct = sorted({left_number, right_number})
-        matched = [left_number] if left_number == right_number else []
-        difference = [] if matched else [left_number]
+        intersection = [left_number] if left_number == right_number else []
+        difference = [] if intersection else [left_number]
         for operation, expected in (
             ("UNION", distinct),
             ("UNION DISTINCT", distinct),
             ("UNION ALL", sorted([left_number, right_number])),
-            ("INTERSECT", matched),
-            ("INTERSECT DISTINCT", matched),
-            ("INTERSECT ALL", matched),
+            ("INTERSECT", intersection),
+            ("INTERSECT DISTINCT", intersection),
+            ("INTERSECT ALL", intersection),
             ("EXCEPT", difference),
             ("EXCEPT DISTINCT", difference),
             ("EXCEPT ALL", difference),

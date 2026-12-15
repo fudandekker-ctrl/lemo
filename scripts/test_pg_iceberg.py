@@ -2024,6 +2024,12 @@ def main():
             )
             expected_processes = int(not embedded_auto_rewrite) + int(restart_expected)
             assert len(selector_pids()) == expected_processes, 'unexpected compaction process lifecycle'
+            # Queue-driven rewrites can finish before the selector reaches its
+            # subsequent namespace sweep. Observe that asynchronous boundary.
+            discovery_deadline = time.monotonic() + 10
+            while not rewrite_checks.count(('discover', 'dates', None)):
+                assert time.monotonic() < discovery_deadline, 'namespace discovery did not run'
+                time.sleep(.02)
             discoveries = rewrite_checks.count(('discover', 'dates', None))
             assert 1 <= discoveries <= (2 if restart_expected else 1), discoveries
             mode = 'embedded' if embedded_auto_rewrite else 'independent'
@@ -2913,6 +2919,11 @@ def main():
                 return
         rewrite = None
         if fixture and read_write_case in (None, 'hdfs_direct_io'):
+            # A separately selected direct-I/O case must perform a nonempty
+            # production read before checking the Worker's HDFS request identity.
+            observed = query('SELECT user_id,amount FROM business.orders')
+            assert Counter((None if key is None else int(key), None if amount is None else Decimal(amount))
+                           for key, amount in observed) == expected, observed
             assert location().startswith('hdfs://warehouse/tables/')
             assert any(method == 'GET' and path.endswith('.parquet') and q.get('user.name') == ['worker-reader']
                        for method, path, q in fixture.requests), 'Worker did not read HDFS directly'

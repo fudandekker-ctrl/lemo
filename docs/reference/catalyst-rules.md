@@ -213,6 +213,23 @@ Bloom/runtime filter、CBO/metadata-only等可选优化的provider，MapObjects/
 
 `ResolveRandomSeed` 将可调用的 SeedGenerator 单独存为 traced closure；其私有 native RNG payload 只有 mutex 与延迟初始化的引擎。调用仍在锁内，默认随机熵仍到首次需要种子时才取得。[FinishAnalysisServices](../../modules/query/catalyst/include/lemo/catalyst/optimizer/finish_analysis_services.hpp) 是原有协作者描述的独立头，避免基座与内嵌 FinishAnalysis 声明的 include 回环；规则仍在 prepare 阶段按原顺序建好后发布为 Member 序列。
 
+<a id="optimizer-service-access"></a>
+服务所有权、借用/长期持有、线程权限及访问成本的规范正文归[规划服务的所有权与访问契约](../design/planning.md#planning-service-ownership)。以下只说明当前源码接入与未迁移范围，不将局部验证外推为全量符合。
+
+Optimizer 服务按需访问先覆盖 `finish_analysis_batch`：`Optimizer::service_context()` 只读取已有 Settings 中的服务 Member，返回当前 owner frame 的受控 Borrow；`OptimizerServices::finish_analysis()` 只读取该规则组的八项依赖/配置，不重建完整 Settings 或 59 项 `Arguments`。服务继续归查询级 `OptimizerServices` 持有，规则 prepare 后以自身 Member 保活；没有新增缓存、跨查询共享或裸引用。缺服务上下文仍抛 `UnsupportedOptimizerPath`，七个必需语义服务缺失仍由原 FinishAnalysis prepare 拒绝，17 条规则及 FixedPoint(1) 顺序保持。其余组装路径仍使用 `values()`，本次不表示全部服务访问已迁移或总体延迟已下降。
+
+该访问方式参考项目固定 DuckDB v2.0.0 源归档中的 `src/include/duckdb/optimizer/optimizer.hpp`、`src/optimizer/optimizer.cpp` 与 `src/include/duckdb/optimizer/filter_pushdown.hpp` / `src/optimizer/filter_pushdown.cpp`：Optimizer 持有 Binder/ClientContext 引用，FilterPushdown 持有 Optimizer 引用并按需获取上下文。Lemo 保留规划堆的 Borrow/Member 与组内局部 recipe，不直接引入裸引用。已核读对应 `test/optimizer/filter_pushdown/filter_pushdown_into_subquery.test` 的结果语义断言，未运行上游测试；它不证明 Lemo 的 GC 合同。后者由 `catalyst_finish_analysis_pipeline` 的真实 batch 缺服务拒绝、跨 frame/GC 使用及末根回收场景验证，运行状态以实际报告为准。
+
+所有权与访问契约另对照以下固定来源的相关源码/测试片段，均只作机制依据，未运行上游测试：
+
+| 固定来源 | 实际核读范围 | 对本项目的启发与保留差异 |
+|---|---|---|
+| 项目内 DuckDB v2.0.0 源归档 | `common/optional_ptr.hpp`、`common/unique_ptr.hpp`、`main/client_context.hpp` / `client_context_state.hpp`，以及 `test/api/test_pending_query.cpp`、`test_prepared_api.cpp` 的相关拒绝/恢复断言（头文件路径均相对 `src/include/duckdb/`） | 部分内部签名以 `ClientContextLock &` 表达锁定前提；optional_ptr 的空值检查不是悬垂检查。Lemo 沿既有 owner/frame 与租约传递适用前提，不逐层新增锁，也不因此删除 Borrow 检查。Submit API 测试带隐藏标签，不能据源码存在声称默认回归覆盖 |
+| PostgreSQL 17.4 / `REL_17_4` | 项目归档中的 `src/backend/utils/mmgr/README`、`mcxt.c`，`src/backend/utils/resowner/README`、`resowner.c`、`src/include/utils/resowner.h`；[资源所有者说明](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/resowner/README)及 `src/test/modules/test_resowner/` 的 basic/SQL 相关片段 | 内存生命周期与非内存资源分开管理；获取前预留登记空间、释放阶段/优先级及释放后误用测试体现异常安全责任。Lemo 借鉴责任、顺序和反例，不照搬 PG 三阶段释放、全局 current owner 或 C 错误展开机制 |
+| LLVM 19.1.7 / `llvmorg-19.1.7` | [ValueHandle.h](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/include/llvm/IR/ValueHandle.h) 的 AssertingVH/TrackingVH/WeakTrackingVH 及 `llvm/unittests/IR/ValueHandleTest.cpp` 相关删除/替换断言；[STLFunctionalExtras.h](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/include/llvm/ADT/STLFunctionalExtras.h) 的 function_ref 和 `llvm/unittests/ADT/FunctionRefTest.cpp` | 显式区分删除、替换的引用行为与同步非拥有回调；AssertingVH 的检查受构建配置约束。Lemo 明确失效事件与捕获期限，不引入 LLVM 依赖或自动追随替换的句柄语义 |
+
+上述核读不证明所有资源、回调和失效路径已迁移；Lemo 的具体改动仍须按规范正文中的修改触发条件核对消费者及自身证据。
+
 失败域仍须单独核实：开放异常派生不因继承受支持的 base 自动获得 native 资格。[原生字符串转换 cause 适配](../../modules/query/native_planning/include/lemo/native_planning/catalyst_conversion_failure.hpp)只认证固定 DuckDB 2.0.0 的精确 `ConversionException`，以及 `ErrorData::Throw` 实际重抛的精确 `Exception`；两者另须具有 CONVERSION 类别。高层资格检查原始异常对象，基础 Failure 的 external witness 绑定同一 `exception_ptr`、完整对象地址及动态类型，记录与重抛均不把派生异常复制成 base。未认证的派生类（包括 `throw_with_nested` 产生的类型）和其他类别原样透传，不进入该 native cause 记录；没有给 DuckDB 异常基类或任意 shared control block 通用资格。
 
 固定依据是 DuckDB `exception.hpp:98–154`、`exception/conversion_exception.hpp:16–35` 的无附加实例字段定义，`exception.cpp:20–49` 将消息与 extra-info 立即编码为自有 runtime-error 文本，`default_casts.cpp:75–79` 的直接 conversion 抛出，以及 `error_data.cpp:84–91` 的精确 base 重抛。`extraInfo` 在异常对象内不是 map、Connection 或查询对象引用。[真实 coercion 夹具](../../modules/engine/duckdb/tests/string_literal_type_coercion_test.cpp)保留原分析错误与原生计算断言，并检查原异常身份、精确类型、消息/extra-info 的跨帧 GC 重放及未知派生拒绝。本条为已实现、未构建/未运行的配套，不据此推导其他 engine/plugin 错误或失败记录全域已闭合。

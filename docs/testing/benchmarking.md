@@ -76,6 +76,8 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 同一查询采样上下文下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。
 
+`optimizer_assembly_timing` 在同一查询 trace 开启时按每次 `Optimizer::batches()` 汇总批次组装耗时及成功/失败状态；`services_calls/services_ns/services_failed` 记录组装窗口内的 `Optimizer::services()`，`values_expression_calls/values_expression_ns/values_expression_failed` 记录其中原有的 `configuration().services->values()` 表达式（包含该表达式内的配置读取，不能称为纯字段解包）。后者包含在 services 内，services 包含在组装内，组装包含在对应 RuleExecutor 总区间内，不能相加。嵌套组装各自计数，不把内层服务调用重复计入外层；非组装窗口的服务访问不计入。关闭 trace 不输出记录，也不读取新增计时时钟；不改变批次、服务读取频次、配置生效或异常传播。
+
 `native_read_validation` 沿用既有查询 trace 决定，每次原生读取准入结束输出一条汇总，失败时保留部分计数。`phase` 区分 analyzer、optimizer.before、optimizer.after；同名阶段可能由不同调用边界触发，须按查询窗口和事件顺序关联，不能推断每查询仅执行一次。`duration_ns` 覆盖该次准入，`compile_calls` / `compile_failed` 计局部表达式 compile 调用及抛出，`compile_ns` 只累计最外层 compile 区间以免递归重复相加；`bound_visit_calls` 是 compile_bound 访问次数，不是对象分配数。编译区间包含在准入区间内，不叠加求和。关闭 trace 不读取这些新增时钟；计数本身不能证明端到端稳定收益。
 
 `task_execution_timing` 的 `task_ns` 从 execute_task 进入到候选目录 rename 完成，`publication_ns` 只覆盖片段和连接退出后的布局校验、Manifest 写出与 rename；不包括 WorkerServer 后续 artifact 登记或 master 验收。关闭 trace 不读取这些诊断时钟；失败路径不补造成功计时。

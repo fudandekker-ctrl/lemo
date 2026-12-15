@@ -7,6 +7,16 @@
 
 远端交付经 Coordinator 的 `prepare_result_files` 进入 `prepare_remote_results`，对选中的末端输出调用 Worker 的 `RetainResult`。文件保留路径由 `ResultStore::hold` 借用源产物、核对指纹并登记独立结果租约。原生 HDFS 直写路径直接为已封存的候选建立租约。见 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 和 [Worker RPC](../../modules/cluster/worker/src/server.cpp)。QueryService 的 RemoteCursor 调用 Worker 结果批次接口；WorkerNode/ResultCursor/ParquetResultStream 解码，master 转发并维护游标。普通结果在消费关闭或租约到期后进入回收。已归档的 HDFS 结果关闭游标后继续保留至归档期限，读者排空且删除成功后才归还保留额度。
 
+本地 retained result 的硬链接与原 Task 名称独立：原名称清理可改变 inode ctime，
+不表示已发布内容变化。结果读取适配只对严格指纹读取期间的稳定性失败重读一次；
+每次仍执行完整稳定性检查，最终大小和 SHA-256 必须匹配原租约回执。
+第二次稳定性失败、内容摘要不符、取消及其它 I/O 错误均传播，不放宽通用指纹合同。
+本边界由 `worker_result_store` 的可控 unlink、内容变化、重复变化及取消场景覆盖；
+Release 聚焦验证 `runs/release-repair-20261215-validation/report.html` 中的
+`worker_result_store`、`foundation_file_contract`、原 direct-Join AQE E2E 均通过；
+此证据限本机，未证明所有存储模式或远端平台。
+
+
 HDFS 结果消费及表 FileIO 与 Task 复用原生 `HdfsReadSession`。S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布保持原实现；HDFS 原生结果模式在最终端口直写候选，WebHDFS 兼容模式继续上传已选文件。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
 
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。

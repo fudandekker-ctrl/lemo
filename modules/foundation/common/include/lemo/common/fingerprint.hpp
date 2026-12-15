@@ -9,6 +9,11 @@
 #include <string_view>
 
 namespace lemo {
+// A stability check failed after reading; no receipt was produced.
+class FileChangedDuringFingerprint : public std::runtime_error {
+public:
+    FileChangedDuringFingerprint() : std::runtime_error("file changed during fingerprint") {}
+};
 struct FileFingerprint {
     uint64_t bytes;
     std::string sha256;

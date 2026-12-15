@@ -6513,11 +6513,12 @@ void bind_select(NativeQuery &query, const Select &statement, const std::vector<
                 // Spark 4.0.1 tests y's variance first, while DuckDB tests x's first.
                 std::swap(aggregate.arguments[0], aggregate.arguments[1]);
             }
-            if (statement.legacy_statistical_aggregate &&
-                (kind == Aggregate::Correlation || kind == Aggregate::CovarianceSample)) {
-                // The native binder consumes this literal as policy, outside the value pair.
+            if (kind == Aggregate::Correlation || kind == Aggregate::CovarianceSample) {
+                // Carry Spark's policy explicitly through the shared query descriptor;
+                // PG's two-argument CORR intentionally retains DuckDB's NaN policy.
                 aggregate.arguments.push_back(std::make_shared<const BoundExpression>(BoundExpression{
-                    ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {}}));
+                    ExpressionKind::BooleanLiteral, {TypeKind::Boolean}, false,
+                    0, 0, {}, {}, !statement.legacy_statistical_aggregate, {}}));
             }
         } else {
             for (const auto &argument : projection.arguments) {

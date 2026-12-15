@@ -177,7 +177,7 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 
 托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按[Busy 接纳策略](#busy-target-reservation)处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
 
-<a id="registered-submit-unknown"></a>注册式 Backend 的 Worker 存活性由成员注册/失效事件裁决。单个 Submit RPC 结果未知或退休 Attempt 的状态读取失败，只退役该 Attempt，不将仍注册的 Worker 标为死亡；重试仍经过原全局预留入口，未知 Attempt 的预留继续保留，直到既有终态、失联或查询关闭边界。无成员发现的直接 Backend 保留原隔离行为；真实成员失效仍走原输出失效路径。本次不承诺持续未知提交下仍有可用容量，也不改变最初 RPC 超时原因。`master_submit_unknown` 覆盖两个仍注册 Worker 各一次未知提交、后续任务完成及旧预留不提前释放；恢复、状态及 Busy 准入检查作为配套边界。2026-12-01 上述四项在 `runs/remote-tests/20261201t080313z-164fd34f/nightly.html` 通过；SF10 Q2 实跑在 5 次 Submit 超时后继续派发并完成 256 个采样 Task，后续仍被共享双输入域校验拒绝，实际报告与剩余边界见 [Q2 owner](../reference/planning-kernel.md#q2-shared-pair-domain)。
+<a id="registered-submit-unknown"></a>For registered Workers, membership alone owns liveness. An unknown Submit retains its original Attempt, registration and reservation while the scheduler requests cancellation and awaits a fenced terminal notice (or terminal Status from a legacy Worker). The original output is never selected. Terminal confirmation releases capacity through Registry.completed before the normal failure budget admits a new Attempt. Cancellation acknowledgement alone and stale-registration notices cannot free capacity. If termination remains unknown until the original admission deadline, occupancy remains reserved until membership loss or query closure; outstanding asynchronous closures must still drain. Direct backends retain their existing quarantine behavior. RPC and CLI timeouts are unchanged; progress is not promised when all capacity remains genuinely unconfirmed.
 
 源码依据为固定 Spark 4.0.1、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [CoarseGrainedSchedulerBackend.launchTasks/onDisconnected/removeExecutor](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala)、[TaskSchedulerImpl.statusUpdate/executorLost/removeExecutor](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 pending executor loss 与 SPARK-39955 场景。采用任务结果与成员失效分开裁决的约束；原生异步提交确认、未知预留和退役取消仍为本项目适配，不迁移 JVM Backend 或改变注册权威。上游测试未运行。
 
@@ -484,6 +484,37 @@ Task 计算基座在建立时固定协议、解析树和指标回执期望；不
 Spark v4.0.1 [resourceOffers/resourceOfferSingleTaskSet](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala#L536) 在同一本地性级别内只在本轮启动了任务后重复资源分配；[TaskSetManager.resourceOffer/prepareLaunchingTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala#L417) 为实际取出的任务建立Attempt记录，不把未选择任务作为整批Task状态收尾。已核对 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala#L193) 的零/不足CPU资源和 [TaskSetManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSetManagerSuite.scala#L366) 的本地性拒绝后再次分配断言。lemo 的有界准备、发送额度及状态回执队列需保留；借鉴的是有进展才继续和对实际触达任务记账，不将Spark资源循环直接替换通用回执/退休推进。<a id="dispatch-batch-finalization"></a>接纳路径按实际访问的前缀收尾和计费（包含拒绝项），未访问项的预算在作用域退出时归还，覆盖异常出口；查询级异常仍沿既有失败传播路径结束，不吞异常、不把未访问尾部当作已推进任务。正常接纳耗尽预算后的自唤醒以本轮新建Attempt为进展依据；若预算在普通状态推进中已耗尽，保留原唤醒。普通状态推进和退休仍对全部已取走事件收尾，额度释放、期限和周期唤醒保持原机制。上游测试只读未运行；本地白盒验证不代表远端吞吐收益。
 
 #### 分配路径问题与验证边界
+
+<a id="e2e-submit-confirmation-20261214"></a>
+**MASTER-E2E-SUBMIT-01 (Task; partial repair, initial Submit timeout cause remains L2).**
+2026-12-14 的 `pg_native_query_aggregates/closed_grouping_broadcast_and_nested_loop_safety`
+在原 30 秒 CLI 限额超时。报告 `runs/test-runner/20261214T113437Z-18c831b4`；
+同次查询 `q-2fb7f960fc1f55483983f79c33132c62-2` 的 Worker 已发布 Stage 2/Task 0/Attempt 0 候选，
+master 随后记录 `submit unreachable/timeout`，最终由测试结束取消。此为提交确认/推进链的
+运行证据，不证明 Worker 计算慢，也尚未证明与下方千 Worker 问题同根因。
+原始提交记录保留于 `runs/pg-resident-5uor0ou_/shared-cases/closed_grouping_broadcast_and_nested_loop_safety/policy-master-0/logs/query-history.log`。
+后续 `runs/test-runner/20261214T135519Z-bb59523c` 中原生聚合及分组集两组通过，未增加原超时；
+尚未定位该偶发提交超时的原因，正常重跑不能作为机制已根治的证据，本项继续保留 L2。
+发布整合候选 `a46184c3c`（合入 main `726f00aa1`）在
+`runs/test-runner/20261214T143619Z-9e44b543` 的
+`pg_native_query_aggregates/closed_grouping_source_safety` 再次复现相同提交确认症状：
+请求 `q-62fdb3b6f45f696cd7cf90e4983d4341-1` 的 Stage 1/Task 0/Attempt 0 已发布候选，
+约 105 ms 后 master 记录 `submit unreachable/timeout`，最终触发原 30 秒 CLI 限额。
+现场保留于 `runs/pg-resident-qxs2wukx/shared-cases/closed_grouping_source_safety/`。
+该次其余 43 组 E2E 通过；本次发布继续保留此未解决项，不将先前正常运行写成根治证据。
+
+Repair scope and acceptance: close the post-timeout termination-tracking/capacity gap. Previously lose() removed the Attempt route while Registry retained its unknown reservation, so a single-slot deployment could not reconcile a late terminal notice or admit its retry. Preserve the original route through termination confirmation; verify terminal-before-retry, no original output selection, registration fencing and Stage cancellation. The initial Submit queue/processing/transport delay remains unproven and is not closed by this repair.
+
+The expected assertions come from the existing reservation/terminal contract. The single-slot fixture combines production Scheduler and Registry with controlled Worker replies; it covers legacy Status, pushed completion, a lost cancellation reply, stale registration, Stage retirement, delayed cancellation-closure drainage and no early capacity release. The prior multi-Worker fixture still covers unconfirmed termination retaining reservations.
+
+Upstream source inspected: Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`, [CoarseGrainedSchedulerBackend.scala::StatusUpdate/KillTask](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala#L155-L183), [TaskSetManager.scala::handleFailedTask](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala#L884-L899), and TaskSetManagerSuite's speculative-copy cancellation/late KILLED test (lines 1260-1288). Adopt terminal-driven capacity return, cancellation/termination separation and duplicate-terminal guards; retain Lemo's registered identity, Registry authority and asynchronous receipts. No upstream suite was run, and Spark KillTask is not treated as Lemo's Submit acknowledgement protocol.
+
+Verification of this repair: `runs/test-runner/20261214T151723Z-951da302/report.html` passed all seven selected IT entries (Submit unknown, scheduling, callbacks, Status, recovery, Busy and Registry). The wrapper reports each control group as one case, rather than individual internal scenarios. `runs/test-runner/20261214T151833Z-79295b6d/report.html` passed the original `closed_grouping_source_safety` E2E with its original timeout. These controlled-failure and normal E2E results cover termination reconciliation; they do not establish the initial RPC timeout cause.
+
+The other historical timeout case, `closed_grouping_broadcast_and_nested_loop_safety`, also passed without changing timeouts in `runs/test-runner/20261214T151928Z-1de9a9f6/report.html`. After strengthening closure drainage, `runs/test-runner/20261214T152101Z-722c3343/report.html` passed all seven selected IT entries plus documentation and module-boundary checks. The E2E runs preceded the final ready-future drainage guard; that guard and its delayed-closure scenario are covered by this final IT run.
+
+Next investigation for the remaining initial Submit timeout must correlate admission, transport deadline and acknowledgement for the same Attempt; a longer timeout or a normal retry does not close that remaining cause.
+
 
 以下区分静态代码风险、未实现策略与已观察的运行失败，不据此改变资源或恢复权威。 放置起点及等待诊断沿 `3416356d` 静态边界解释；目标绑定、查询锁争用与候选处理的局部取证见对应行。主 owner 为本节，尚无物理容量、公平性或操作演练结论。
 

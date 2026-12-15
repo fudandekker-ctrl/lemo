@@ -1,3 +1,4 @@
+// Manual diagnostic executable; excluded from CTest and default test suites.
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/plan/plan.hpp"
@@ -282,7 +283,7 @@ int main() {
         }
     }
     const auto path=env("LEMO_DIAGNOSTIC_PLAN");
-    if(path.empty()){std::cout<<"external diagnostic plan not supplied\n";return 77;}
+    if(path.empty()){std::cerr<<"external diagnostic plan not supplied; set LEMO_DIAGNOSTIC_PLAN or select a native Shuffle diagnostic mode\n";return 1;}
     const fs::path out=env("LEMO_DIAGNOSTIC_OUTPUT","/tmp/lemo-allocation-probe");fs::create_directories(out);
     const auto mode=env("LEMO_DIAGNOSTIC_MODE","dump");
     if(env("LEMO_DIAGNOSTIC_PROFILE")=="1" && env("LEMO_DIAGNOSTIC_PROFILE_ACTIVE").empty()) {

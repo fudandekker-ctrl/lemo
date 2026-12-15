@@ -84,6 +84,7 @@ class SharedEnvironment:
             self.history.append(response)
             self.save(response.get('status', 'invalid'))
             if response.get('case') != case or response.get('status') != 'passed':
+                self.abort(wait_for_exit=response.get('case')==case and response.get('status')=='failed')
                 raise AssertionError('Shared case failed: ' + repr(response) + '; logs=' + str(self.directory))
             print('Shared test case: ' + json.dumps(response), flush=True)
             return response
@@ -99,20 +100,29 @@ class SharedEnvironment:
         if self.log:
             self.log.close()
 
-    def abort(self):
+    def abort(self, *, wait_for_exit=False):
         if self.closed:
             return
         self.closed = True
         try:
             if self.process:
                 try:
-                    os.killpg(self.process.pid, signal.SIGINT)
-                except ProcessLookupError:
-                    pass
-                try:
-                    self.process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
+                    # A failed response precedes the worker's finally cleanup.
+                    # Keep forced process-group disposal in the outer finally:
+                    # a deadline may interrupt this cooperative exit wait too.
+                    if wait_for_exit:
+                        try:
+                            self.process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
+                    try:
+                        os.killpg(self.process.pid, signal.SIGINT)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        self.process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
                 finally:
                     try:
                         os.killpg(self.process.pid, signal.SIGKILL)

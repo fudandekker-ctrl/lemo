@@ -29,6 +29,12 @@
 
 固定上游依据为 DuckDB 2.0.0 `src/planner/logical_operator.cpp::LogicalOperator::Copy` 和 `test/api/test_plan_serialization.cpp`：上游通过序列化/反序列化生成可继续优化的独立可变树。本项目保留执行消费者的独立恢复/重绑，仅复用已冻结编译定义；这不是迁入上游的可变树缓存，未运行上游测试。定量收益以具体制品和查询观测报告为准。
 
+普通 Project/Filter 的原生区域构造沿自底向上的已解析子树扩展：子调用完成输入布局验证后，辅助构造函数只调用 DuckDB 当前节点的 `ResolveTypes`，区域层继续检查每个节点的完整输出宽度和类型，不再递归解析未变化的子树。编译期派生包装不增加算子类型、状态或计算语义，序列化与后续完整类型解析仍使用 DuckDB 实现。只有 closed-region builder 显式传入已解析输入；独立调用、特殊 Project、其他算子和改写路径仍完整解析，最终输出封装也保留完整解析。
+
+固定依据为 DuckDB 2.0.0 `LogicalOperator::ResolveOperatorTypes` 的子树递归，以及 `LogicalProjection::ResolveTypes` / `LogicalFilter::ResolveTypes` 的原生当前节点规则；不复制类型推导规则，也不改依赖。深链验证以输入类型推导次数不随未变化的 Project/Filter 层数增长为成本合同，同时核对完整原生重新解析后的类型一致；这不表示表达式绑定、列绑定遍历和其他算子编译都已线性化。
+
+最终执行图校验按首次实际使用的 Region variant 建立不可变模板证据：内部计算身份、计算片段匹配、输出别名和 Exchange 输出映射只建立一次；仍按每个 Task 检查其完整输入绑定、read-group、输出端口与分区/依赖域，并累计真实节点 Task 数。未使用的 variant 不建立节点/输出别名，零 Task 不虚构模板成员；跨 variant 的身份和分区域约束保留。每个 Stage 的原始 owned 快照、修订间证据复用和失败语义不变，不引入跨查询缓存或以摘要替代精确相等性。
+
 ### 执行编译的内部边界
 
 `query/lowering/physical/src/physical_compilation.hpp` 是静态物理编译私有合同，不进入 Task wire，也不建立新的关系或运行状态权威。`PhysicalComputationPlan` 持有已选节点的 `FragmentRequest`、物理端口、逐分区读取及输出布局；其 `ComputationPartition` 不携带原生片段或 Attempt。RDD 仍是分区域和父分区映射的来源，编译记录只将其绑定到明确生产者坐标。

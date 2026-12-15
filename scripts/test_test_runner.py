@@ -101,6 +101,32 @@ serve_admission(int(os.environ['LEMO_DDL_ADMISSION_FD']), check)
 
 
 class Contracts(unittest.TestCase):
+    def test_complete_material_check_prepares_only_in_environment_phase(self):
+        from unittest.mock import Mock
+        import os
+        for mode, expected in (('--environment-only', True), ('--execute-only', False)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                args = runner.parser().parse_args(['--tests', 'repository_downloads', mode])
+                instance = runner.Runner(Path(tmp), args)
+                selection = {'main': [], 'metadata': [], 'auxiliary': ['repository_downloads']}
+                env = Mock()
+                env.identity.return_value = {}
+                for name in ('component_package_info', 'package_info', 'metadata_package_info',
+                             'duckdb_package_info', 'cppgc_package_info'):
+                    delattr(env, name)
+                policies = []
+                def verify(root):
+                    policies.append(os.environ.get('LEMO_PREPARE_LFS_MATERIALS'))
+                    return {'files': 1, 'bytes': 3}
+                with patch.object(instance, 'selection', return_value=({}, selection)), \
+                     patch.object(runner, 'features_for', return_value=set()), \
+                     patch.object(runner, 'Environment', return_value=env), \
+                     patch.object(instance, 'execute', return_value=True), \
+                     patch('repository_downloads.verify', side_effect=verify) as check:
+                    self.assertEqual(instance.run(), 0)
+                self.assertEqual(check.called, expected)
+                self.assertEqual(policies, ['1'] if expected else [])
+
     def test_nightly_build_parallelism_defaults_are_independent_of_local_defaults(self):
         with patch.dict(runner.os.environ, {'LEMO_TPCDS_REMOTE_CONFIG': ''}):
             for argv, expected in [(['--nightly', '--list'], 16),
@@ -1676,6 +1702,24 @@ class Contracts(unittest.TestCase):
             self.assertEqual(runtime.run(), 0)
         self.assertIn('native', runtime.report['features'])
         self.assertEqual(runtime.build.name, 'test-runner')
+
+    def test_allocation_probe_is_a_manual_build_target_not_a_test(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        self.assertNotIn('native_allocation_probe', commands)
+        self.assertNotIn('native_allocation_probe', tiers)
+        for suite in ('all', 'it', 'tooling'):
+            selected = runner.select_tests(commands, tiers, suite, [])
+            self.assertNotIn('native_allocation_probe', selected['main'])
+        with self.assertRaisesRegex(environment.EnvironmentError, 'Unknown test names'):
+            runner.select_tests(commands, tiers, 'all', ['native_allocation_probe'])
+        args = runner.parser().parse_args(['--tests', 'module_boundaries',
+            '--prepare-target', 'native_allocation_probe', '--list'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            instance = runner.Runner(runner.ROOT, args)
+            self.assertEqual(instance.run(), 0)
+        self.assertEqual(instance.report['prepare_targets'], ['native_allocation_probe'])
+        self.assertIn('native', instance.report['features'])
+        self.assertEqual(instance.report['selection']['main'], ['module_boundaries'])
 
     def test_local_tpcds_observation_requires_explicit_selection(self):
         commands, tiers = runner.source_tests(runner.ROOT)

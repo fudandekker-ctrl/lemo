@@ -90,9 +90,9 @@ static FileFingerprint fingerprint_file(const std::filesystem::path &path, uint6
         require(bytes <= expected, "file grew during fingerprint");
         digest.update(buffer.data(), static_cast<size_t>(count));
     }
-    require(::fstat(file.fd, &after) == 0 && ::lstat(path.c_str(), &named) == 0 && S_ISREG(named.st_mode) &&
-        unchanged(before, after) && unchanged(after, named) && bytes == expected,
-        "file changed during fingerprint");
+    if (!(::fstat(file.fd, &after) == 0 && ::lstat(path.c_str(), &named) == 0 && S_ISREG(named.st_mode) &&
+        unchanged(before, after) && unchanged(after, named) && bytes == expected))
+        throw FileChangedDuringFingerprint();
     if (check_cancelled) check_cancelled();
     return {bytes, detail::finish_hex(digest)};
 }

@@ -75,6 +75,11 @@ native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快�
 
 本地依赖准备默认使用当前项目的 `downloads/`。首次用到某个归档时，已有文件先核对固定大小及 SHA-256。若只有 Git LFS 指针，或归档缺失但 Git 索引中有对应指针，runner 核对指针与清单后通过 Git LFS 补齐该对象，再校验内容并原子写入本地材料目录。展开并校验成功后，只同步对应材料的 Git 索引状态，避免 LFS 指针展开被误报为修改；索引中的指针与待展开材料不一致时拒绝准备，保留已暂存变更。已展开且校验通过的 LFS 材料在本地准备阶段也同步索引状态，支持旧材料和索引锁冲突后的重试；纯检查及显式外部材料目录不更新索引。内容损坏或来源不符时保留原文件并报错。此行为适用于 `prepare_dev.py` 和 `run_tests.py` 的本地依赖准备。使用 `--offline` 可禁止这一步的 LFS 获取，纯检查、纯编译、仅执行及 nightly 也不自动获取。归档的来源、固定 SHA-256、大小和路径记录在 `downloads/manifest.json`。
 
+选择 `repository_downloads` 时，普通准备阶段展开并校验完整材料清单，随后工程检查只读消费。
+`--offline` 和显式外部材料目录仍禁止自动获取；`--execute-only` 不补料。
+材料缺失或损坏在准备阶段明确失败，不通过跳过清单项取得通过结果。
+
+
 `prepare_dev.py` 和 `run_tests.py` 均接受 `--downloads-dir /absolute/materials`，通过 `LEMO_DOWNLOADS_DIR` 将外部材料目录传给子进程。显式指定的材料目录按只读输入使用，缺项立即报错。解包、安装和编译输出仍归当前 checkout 的 `.deps/`、`build/`。工具发行包可从 `downloads/tools/` 引导安装 Git LFS。
 
 `prepare_dev.py`、runner 环境准备及对应 bootstrap 自动从该目录取得 DuckDB/httpfs、gRPC、PostgreSQL、Iceberg/Arrow、libhdfspp、Rust 工具链/crates 和 HDFS Git bundle，沿用各 bootstrap 原有固定摘要及安装回执校验。下载目录是只读输入，材料复制/解包/构建仍在当前 checkout 的 `.deps/`，保留其他 worktree 隔离。缺项、损坏、配方 pin 与清单不一致均立即报错，不回退外网。已有合格安装或编译制品仍优先复用；不为迁移材料目录强制清缓存或重复构建。
@@ -91,7 +96,31 @@ Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`�
 
 普通 runner 执行按 UT → IT → E2E → check 顺序推进。每层包含本次选择的 main、metadata 和辅助入口，全部结束后才进入下一层；空层跳过。`--suite all` 不再混合调度不同层级，同层 CTest 仍使用原 `--jobs`、资源槽位、串行声明及超时，准备和构建继续按完整选择统一完成。普通测试失败会记录并继续后续层，取消或执行异常停止推进。报告记录各阶段状态和耗时，各构建目录的 JUnit XML 按层分别保存，避免后续阶段覆盖前面的证据。
 
-Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝/零行写入白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
+Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读取/EXPLAIN/事务拒绝、终态读取故障及旧版读取兼容、分区读取/布局/准入与 COW 只读/拒绝白名单 、resident 受审只读 helper 家族（含条件 DECIMAL、量化子查询、窗口帧、生成器、LAG/LEAD、窗口值/排名及表达式关联）、类型、会话/协议白名单、普通查询/Describe/参数/扩展描述符、分布式读取/优化器/AQE、可复位的局部 DDL/UDF，以及 PG oracle 子查询/需求家族，Catalog 13 项分种子准入、Internal 只读/拒绝及 probe/Describe、Console 九项检查及 Spark INSERT 23 项拒绝及 8 项独立目标写入检查按[共享夹具合同](README.md#共享环境与-case-隔离)在同一次 pytest 入口内复用服务，其他场景继续独立运行。COW 零行写入仍产生 Attempt 文件与 GC 回执，使用独立夹具，不进入只读种子池。环境只由本轮夹具创建；切换配置或进入独立场景前先关闭。`LEMO_E2E_SHARED_ENVIRONMENTS=0` 恢复逐 case 独立路径，仍使用相同入口和 case 选择，不改变断言或资源预算。报告保留环境启动及 case 分项耗时的链接；相关 `e2e_shared_environment` UT 通过正式 runner 选择，验证夹具所有权、白名单、清理未知时停止复用和状态污染拒绝，不启动 PG 或计算服务。
+
+### 手动原生分配诊断
+
+`native_allocation_probe` 是需要显式输入的诊断程序，不注册为 CTest，
+不属于 UT/IT/E2E 或 check，也不进入 `--suite all` 的计数。
+通过原准备入口只构建工具并保存制品回执：
+
+```sh
+python3 scripts/run_tests.py --tests module_boundaries --prepare-target native_allocation_probe --prepare-only --build-type Release --build-jobs 4
+```
+
+`module_boundaries` 在这里用于选择正式主工程配置；`--prepare-only` 不运行测试。
+构建成功后显式执行诊断程序，例如读取调用方提供的编码计划及其 Stage：
+
+```sh
+LEMO_DIAGNOSTIC_PLAN=/absolute/plan.txt LEMO_DIAGNOSTIC_STAGE=39 LEMO_DIAGNOSTIC_OUTPUT=/absolute/fresh-output build/test-runner/native_allocation_probe
+```
+
+默认 `LEMO_DIAGNOSTIC_MODE=dump` 导出片段及原生逻辑子树。计划、Stage 和诊断输出
+由调用者指定；没有计划或原生 Shuffle 专项选择时返回错误，不产生“跳过测试”。
+`LEMO_DIAGNOSTIC_NATIVE_SHUFFLE`、`LEMO_DIAGNOSTIC_NATIVE_BUCKETS` 和
+`LEMO_DIAGNOSTIC_WORKER_NATIVE_SHUFFLE` 仍可分别选择原有自带输入的诊断模式，
+其值为尚不存在的输出目录。观测结果不计作自动 IT 验收或性能收益证明；
+普通回归继续使用已有原生规划、Shuffle 和 Worker 合同测试。
 
 ### 本机测试资源采样
 
@@ -202,7 +231,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
 | `--rerun-failed REPORT_JSON` | 只重跑该报告的失败/跳过/未运行项；核对所属 checkout，保留原报告，产生新报告。具名 case 会保留 |
 | `--build-dir PATH` | 默认为本 checkout 的 build/test-runner；拒绝外部路径和已有未受管构建 |
-| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（lemo、lemo_pg、cluster_membership_server_fixture、cluster_service_fixture 或 output_benchmark）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
+| `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（lemo、lemo_pg、cluster_membership_server_fixture、cluster_service_fixture、output_benchmark 或 native_allocation_probe）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
 | `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 7200 秒（2 小时）；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |

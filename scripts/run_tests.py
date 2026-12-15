@@ -499,7 +499,7 @@ def parser():
     modes.add_argument('--prepare-materials-only', action='store_true', help='Explicitly fetch and register fixed cppgc source materials; never compile')
     modes.add_argument('--execute-only', action='store_true', help='Execute tests using verified existing dependencies and build')
     result.add_argument('--pg-source-archive', type=Path, help='Read-only PostgreSQL source archive for offline preparation')
-    result.add_argument('--prepare-target', action='append', choices=['lemo', 'lemo_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
+    result.add_argument('--prepare-target', action='append', choices=['lemo', 'lemo_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark', 'native_allocation_probe'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')
@@ -1277,6 +1277,11 @@ class Runner:
                 preparing = not (self.args.build_only or self.args.execute_only or self.args.preflight_only)
                 provision_lfs = preparing and not self.args.offline and not self.args.nightly
                 with material_preparation(provision_lfs):
+                    if 'repository_downloads' in selection['auxiliary'] and preparing:
+                        # This check consumes the complete pinned bundle, rather
+                        # than only archives needed by selected native targets.
+                        from repository_downloads import verify
+                        self.report['repository_materials'] = verify(self.root)
                     if (features & {'native', 'cppgc'}) and not (self.args.build_only or self.args.execute_only):
                         import native_preflight
                         self.report['dependency_preflight'] = native_preflight.inspect(environment, features)
