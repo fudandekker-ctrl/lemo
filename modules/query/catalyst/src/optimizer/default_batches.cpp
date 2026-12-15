@@ -302,7 +302,7 @@ Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
     auto access = CurrentAccess::get();
     return {"Object Expressions Optimization", optimizer_fixed_point(), {
         NodeFactory<EliminateMapObjects>::make(access), NodeFactory<CombineTypedFilters>::make(access),
-        NodeFactory<ObjectSerializerPruning>::make(access, services().normalize_floating_numbers.bind_named_struct),
+        NodeFactory<ObjectSerializerPruning>::make(access, service_context()->named_struct_binder()),
         NodeFactory<ReassignLambdaVariableID>::make(access)}};
 }
 Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
@@ -319,6 +319,6 @@ Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }()}};
 }
 Optimizer::Batch Optimizer::normalize_floating_numbers_batch() const {
-    return {"NormalizeFloatingNumbers", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<NormalizeFloatingNumbers>::make(access, services().normalize_floating_numbers); }()}};
+    return {"NormalizeFloatingNumbers", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<NormalizeFloatingNumbers>::make(access, service_context()->normalize_floating_numbers()); }()}};
 }
 } // namespace lemo::catalyst

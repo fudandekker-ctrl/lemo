@@ -361,6 +361,14 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S41>::read(access, fields_.get<41>());
     }
+    decltype(NormalizeFloatingNumbersBindings::bind_named_struct) named_struct_binder() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S17>::named_struct(access, fields_.get<17>());
+    }
+    NormalizeFloatingNumbersBindings normalize_floating_numbers() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S17>::read(access, fields_.get<17>());
+    }
     ScalarSubqueryRewriteOptions scalar_subqueries() const {
         auto access = CurrentAccess::get();
         return FieldRead<S15>::read(access, fields_.get<15>());

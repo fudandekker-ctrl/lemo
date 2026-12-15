@@ -48,6 +48,7 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -58,6 +59,8 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
+#include <cmath>
 #include "lemo/native_planning/catalyst_decimal_aggregates.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
@@ -469,6 +472,7 @@ public:
     using Optimizer::pullup_correlated_expressions_batch;
     using Optimizer::subquery_batch;
     using Optimizer::infer_filters_batch;
+    using Optimizer::normalize_floating_numbers_batch;
     using Optimizer::eliminate_distinct_batch;
     using Optimizer::update_cte_relation_stats_batch;
     using Optimizer::join_reorder_batch;
@@ -3733,6 +3737,133 @@ void composite_batch_dependencies(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void final_batch_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (bool normalizer : {false, true}) {
+        std::weak_ptr<duckdb::Connection> retained_connection, unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get(); unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            const Captures binder{qualify_native(connection)};
+            const Captures other{qualify_native(normalizer ? connection : unrelated)};
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(unrelated)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            args.normalize_floating_numbers.bind_named_struct = decltype(args.normalize_floating_numbers.bind_named_struct)::make(access, binder,
+                [](PlanningOwnerAccess &, const Captures &stored, const PlanningBorrow<const CreateNamedStruct> &request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_named_struct(request);
+                });
+            args.normalize_floating_numbers.bind_normalize = decltype(args.normalize_floating_numbers.bind_normalize)::make(access, other,
+                [](PlanningOwnerAccess &, const Captures &stored, const PlanningBorrow<const NormalizeNaNAndZero> &request) {
+                    return lemo::bind_native_normalize_nan_and_zero(*std::get<0>(stored).get().get(), request);
+                });
+            args.normalize_floating_numbers.bind_comparison = decltype(args.normalize_floating_numbers.bind_comparison)::make(access, other,
+                [](PlanningOwnerAccess &, const Captures &stored, const PlanningBorrow<const BinaryComparison> &request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_equality(request);
+                });
+            args.normalize_floating_numbers.default_literal = DefaultLiteralFactory::make(access, other,
+                [](PlanningOwnerAccess &owner, const Captures &, const Expression::Ptr &key) -> PlanningBorrow<const Literal> {
+                    if (key->data_type() != duckdb::LogicalType::DOUBLE) throw std::logic_error("fixture requires DOUBLE key");
+                    return NodeFactory<Literal>::make(owner, duckdb::Value::DOUBLE(0));
+                });
+            args.normalize_floating_numbers.qualify_struct_decomposition = decltype(args.normalize_floating_numbers.qualify_struct_decomposition)::make(
+                access, other, [](PlanningOwnerAccess &, const Captures &, const Expression::Ptr &) { return false; });
+            OptimizerSettings settings; settings.services = make<OptimizerServices>(args);
+            check(settings.services->named_struct_binder() && settings.services->normalize_floating_numbers().bind_normalize &&
+                settings.services->normalize_floating_numbers().bind_comparison &&
+                settings.services->normalize_floating_numbers().qualify_struct_decomposition,
+                "last batch readers preserve existing native bindings and qualification callback");
+            auto probe = make<BatchProbe>(settings);
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto batch = [&] {
+                OptimizerAssemblyTrace trace;
+                return normalizer ? probe->normalize_floating_numbers_batch() : probe->object_expressions_optimization_batch();
+            }();
+            check(operator_service_record.completed && operator_service_record.services.calls == 0 &&
+                operator_service_record.values_expression.calls == 0 && batch.rules.size() == (normalizer ? 1 : 4),
+                "last two actual complete batches assemble without full-service expansion");
+            return batch.rules[normalizer ? 0 : 2];
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "serializer keeps only nested named-struct binder; normalizer keeps own bindings without unrelated query services");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root); auto connection = retained_connection.lock();
+            if (!normalizer) {
+                auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER, true);
+                auto leaf = make<LocalRelation>(LogicalPlan::Attributes{a});
+                lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({a}));
+                auto structure = compiler.bind_named_struct(make<CreateNamedStruct>(Expression::Children{
+                    make<Literal>(duckdb::Value("first")), a, make<Literal>(duckdb::Value("kept")), a}));
+                auto branch = make<If>(make<IsNull>(a), make<Literal>(duckdb::Value(structure->data_type()), structure->type_annotations()), structure);
+                auto payload = make<Alias>(branch, "payload"), unused = make<Alias>(a, "unused");
+                auto source = make<SerializeFromObject>(SerializeFromObject::Serializer{payload, unused}, leaf);
+                auto input = make<Project>(Project::ProjectList{make<Alias>(make<GetStructField>(payload->to_attribute(), 1), "kept")}, source);
+                auto result = cast<const Project>(rule->apply(input));
+                auto pruned = result ? cast<const SerializeFromObject>(result->child()) : PlanningBorrow<const SerializeFromObject>{};
+                auto conditional = pruned ? cast<const If>(cast<const Alias>(pruned->serializer()[0])->child()) : PlanningBorrow<const If>{};
+                check(pruned && pruned->serializer().size() == 1 && conditional &&
+                    duckdb::StructType::GetChildCount(conditional->data_type()) == 1 &&
+                    conditional->true_value()->data_type() == conditional->false_value()->data_type() && result->same_output(*input),
+                    "actual serializer rule prunes unused root/field and rebinds the matching typed NULL branch after GC");
+                auto native = compiler.compile(conditional);
+                duckdb::DataChunk data; data.Initialize(duckdb::Allocator::DefaultAllocator(), {duckdb::LogicalType::INTEGER});
+                data.SetChildCardinality(2); data.data[0].SetValue(0, duckdb::Value(duckdb::LogicalType::INTEGER));
+                data.data[0].SetValue(1, duckdb::Value::INTEGER(7));
+                duckdb::DataChunk output; output.Initialize(duckdb::Allocator::DefaultAllocator(), {conditional->data_type()});
+                connection->context->RunFunctionInTransaction([&] {
+                    duckdb::ExpressionExecutor executor(*connection->context, *native); executor.Execute(data, output);
+                });
+                check(output.size() == 2 && output.GetValue(0, 0).IsNull() &&
+                    duckdb::StructValue::GetChildren(output.GetValue(0, 1))[0] == duckdb::Value::INTEGER(7),
+                    "native pruned serializer preserves NULL struct versus retained field value seven");
+            } else {
+                auto a = make<AttributeReference>("a", duckdb::LogicalType::DOUBLE, true);
+                auto b = make<AttributeReference>("b", duckdb::LogicalType::DOUBLE, true);
+                auto left = make<LocalRelation>(LogicalPlan::Attributes{a}), right = make<LocalRelation>(LogicalPlan::Attributes{b});
+                lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({a}));
+                auto condition = compiler.bind_equality(make<EqualTo>(a, b));
+                auto input = make<Join>(left, right, make<Inner>(), std::optional<Expression::Ptr>{condition}, JoinHint{});
+                auto result = cast<const Join>(rule->apply(input));
+                auto equality = result && result->condition() ? cast<const EqualTo>(*result->condition()) : PlanningBorrow<const EqualTo>{};
+                auto known = equality ? cast<const KnownFloatingPointNormalized>(equality->left()) : PlanningBorrow<const KnownFloatingPointNormalized>{};
+                auto normalized = known ? cast<const NormalizeNaNAndZero>(known->child()) : PlanningBorrow<const NormalizeNaNAndZero>{};
+                check(normalized && normalized->child() == a && normalized->binding_matches_input() && equality->binding_matches_input() &&
+                    cast<const KnownFloatingPointNormalized>(equality->right()) && result->same_output(*input),
+                    "actual normalization rule retains native normalizer/equality bindings and Join output contract after GC");
+                auto native = compiler.compile(known);
+                duckdb::DataChunk data; data.Initialize(duckdb::Allocator::DefaultAllocator(), {duckdb::LogicalType::DOUBLE});
+                data.SetChildCardinality(4); data.data[0].SetValue(0, duckdb::Value(duckdb::LogicalType::DOUBLE));
+                data.data[0].SetValue(1, duckdb::Value::DOUBLE(-0.0));
+                data.data[0].SetValue(2, duckdb::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()));
+                data.data[0].SetValue(3, duckdb::Value::DOUBLE(1.5));
+                duckdb::DataChunk output; output.Initialize(duckdb::Allocator::DefaultAllocator(), {duckdb::LogicalType::DOUBLE});
+                connection->context->RunFunctionInTransaction([&] {
+                    duckdb::ExpressionExecutor executor(*connection->context, *native); executor.Execute(data, output);
+                });
+                check(output.size() == 4 && output.GetValue(0, 0).IsNull() && output.GetValue(0, 1).GetValue<double>() == 0 &&
+                    !std::signbit(output.GetValue(0, 1).GetValue<double>()) && std::isnan(output.GetValue(0, 2).GetValue<double>()) &&
+                    output.GetValue(0, 3) == duckdb::Value::DOUBLE(1.5),
+                    "retained native normalizer preserves NULL/finite/NaN and canonical positive zero results");
+                check(rule->apply(result)->fast_equals(*result), "normalization remains idempotent");
+                bool rejected = false;
+                try {
+                    cast<const NormalizeFloatingNumbers>(rule)->normalize(make<AttributeReference>("struct",
+                        duckdb::LogicalType::STRUCT({{"a", duckdb::LogicalType::DOUBLE}}), true));
+                } catch (const UnsupportedNormalizeFloatingNumbersPath &) { rejected = true; }
+                check(rejected, "generic struct still requires its existing explicit decomposition qualification");
+            }
+        });
+        root.reset(); heap.collect();
+        check(retained_connection.expired(), "last serializer/normalizer root releases its native capability connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -3758,7 +3889,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 35) {
+        if (scenario == 36) {
+            final_batch_dependencies(heap);
+        } else if (scenario == 35) {
             composite_batch_dependencies(heap);
         } else if (scenario == 34) {
             independent_batch_dependencies(heap);
@@ -4033,4 +4166,8 @@ TEST(CatalystOptimizerFramework, IndependentBatchDependenciesSurviveGC) {
 
 TEST(CatalystOptimizerFramework, CompositeBatchDependenciesSurviveGC) {
     EXPECT_EQ(run_contract(35), 0);
+}
+
+TEST(CatalystOptimizerFramework, FinalBatchDependenciesSurviveGC) {
+    EXPECT_EQ(run_contract(36), 0);
 }
