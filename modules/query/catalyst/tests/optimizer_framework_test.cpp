@@ -57,6 +57,7 @@
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_like.hpp"
 #include "lemo/native_planning/catalyst_string_predicate.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
@@ -2496,6 +2497,176 @@ void typed_string_operator_dependencies(lemo::execution::PlanningHeapHost &heap)
     }
 }
 
+void membership_case_aggregate_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &test_case : std::vector<std::pair<std::string, int>>{{"OptimizeIn", 2}, {"OptimizeIn", 3}, {"OptimizeIn", -1}, {"SimplifyCaseConversionExpressions", 2}, {"EliminateAggregateFilter", 2}}) {
+        const auto &short_name = test_case.first;
+        const int threshold = test_case.second;
+        std::weak_ptr<duckdb::Connection> retained_connection;
+        std::weak_ptr<duckdb::Connection> unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get();
+            unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(unrelated)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            const Captures captures{qualify_native(connection)};
+            args.empty_aggregate = decltype(args.empty_aggregate)::make(access, captures,
+                [](c::PlanningOwnerAccess &access, const Captures &stored, const c::AggregateFunction &function) {
+                    const auto connection = std::get<0>(stored).get().get();
+                    const auto *native_function = dynamic_cast<const c::NativeAggregateFunction *>(&function);
+                    if (!native_function)
+                        throw c::UnsupportedOptimizerPath("native empty aggregate evaluator requires NativeAggregateFunction");
+                    return lemo::evaluate_native_aggregate_empty_result(*connection, *native_function);
+                });
+            args.case_conversion = decltype(args.case_conversion)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::CaseConversionExpression &outer,
+                        const c::CaseConversionExpression &inner) {
+                    if (!lemo::can_collapse_native_case_conversion(outer, inner)) return false;
+                    const auto connection = std::get<0>(stored).get().get();
+                    // A removable inner node must not hide an obsolete native definition.
+                    (void)lemo::restore_native_case_conversion(*connection, outer);
+                    (void)lemo::restore_native_case_conversion(*connection, inner);
+                    return true;
+                });
+            args.optimize_in.in = decltype(args.optimize_in.in)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::In> &request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in(request);
+                });
+            args.optimize_in.in_set = decltype(args.optimize_in.in_set)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::InSet> &request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in_set(request);
+                });
+            args.in_set_conversion_threshold = threshold;
+            args.optimize_in.equality = decltype(args.optimize_in.equality)::make(access, captures,
+                [](PlanningOwnerAccess &owner, const Captures &stored, const Expression::Ptr &left, const Expression::Ptr &right) {
+                    return owner.cast<const EqualTo>(lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_equality(
+                        NodeFactory<EqualTo>::make(owner, left, right)));
+                });
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            args.in_set_conversion_threshold = 99;
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] {
+                OptimizerAssemblyTrace trace;
+                return probe->operator_optimization_rule_set();
+            };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto rules = build();
+            const auto included = operator_service_record;
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            const auto excluded = build();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls,
+                "enabling membership/case/aggregate consumer adds no full-service expansion");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "membership/case/aggregate rule honors actual construction-time exclusion");
+            return *selected;
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "independent membership/case/aggregate rule retains only its native binding connection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root);
+            auto connection = retained_connection.lock();
+            const auto rewritten = [&](const Expression::Ptr &expression) {
+                auto result = cast<const Project>(rule->apply(project(expression)));
+                return cast<const Alias>(result->project_list()[0])->child();
+            };
+            lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+            if (short_name == "OptimizeIn") {
+                auto value = make<AttributeReference>("v", duckdb::LogicalType::INTEGER);
+                lemo::CatalystExpressionCompiler membership_compiler(*connection, AttributeSeq({value}));
+                auto request = membership_compiler.bind_in(make<In>(value, Expression::Children{literal(1), literal(2), literal(3), literal(1)}, false));
+                auto result = rewritten(request);
+                const bool convert = threshold < 3;
+                if (convert) {
+                    auto set = cast<const InSet>(result);
+                    check(set && set->binding_matches_input() && set->child() == value && set->hset().size() == 3,
+                        "captured strict/negative IN threshold produces native InSet after GC");
+                } else {
+                    auto in = cast<const In>(result);
+                    check(in && in->binding_matches_input() && in->value() == value && in->list().size() == 3,
+                        "threshold equality deduplicates and rebinds IN without conversion");
+                }
+                auto one = rewritten(membership_compiler.bind_in(make<In>(value, Expression::Children{literal(1), literal(1)}, false)));
+                auto equality = cast<const EqualTo>(one);
+                check(equality && equality->binding_matches_input() && equality->left() == value,
+                    "single distinct IN item uses retained native equality binder");
+                duckdb::DataChunk input;
+                input.Initialize(duckdb::Allocator::DefaultAllocator(), {duckdb::LogicalType::INTEGER});
+                input.SetChildCardinality(3);
+                input.data[0].SetValue(0, duckdb::Value::INTEGER(1));
+                input.data[0].SetValue(1, duckdb::Value::INTEGER(9));
+                input.data[0].SetValue(2, duckdb::Value(duckdb::LogicalType::INTEGER));
+                auto native = membership_compiler.compile(result);
+                duckdb::DataChunk output;
+                output.Initialize(duckdb::Allocator::DefaultAllocator(), {duckdb::LogicalType::BOOLEAN});
+                connection->context->RunFunctionInTransaction([&] {
+                    duckdb::ExpressionExecutor executor(*connection->context, *native);
+                    executor.Execute(input, output);
+                });
+                check(output.size() == 3 && output.GetValue(0, 0) == duckdb::Value::BOOLEAN(true) &&
+                    output.GetValue(0, 1) == duckdb::Value::BOOLEAN(false) && output.GetValue(0, 2).IsNull(),
+                    "native IN and InSet preserve fixed match/no-match/NULL truth table");
+            } else if (short_name == "SimplifyCaseConversionExpressions") {
+                for (auto outer_kind : {CaseConversionKind::Upper, CaseConversionKind::Lower}) {
+                    for (auto inner_kind : {CaseConversionKind::Upper, CaseConversionKind::Lower}) {
+                        for (const auto &value : std::vector<duckdb::Value>{duckdb::Value("AbC"), duckdb::Value(duckdb::LogicalType::VARCHAR)}) {
+                            auto input = make<Literal>(value);
+                            auto inner = lemo::bind_native_case_conversion(*connection, inner_kind, input);
+                            auto outer = lemo::bind_native_case_conversion(*connection, outer_kind, inner);
+                            auto result = cast<const CaseConversionExpression>(rewritten(outer));
+                            check(result && result->binding_matches_input() && result->child() == input &&
+                                bool(cast<const Upper>(result)) == (outer_kind == CaseConversionKind::Upper),
+                                "native qualified case conversion retains outer operation and original input after GC");
+                            auto observed = compiler.evaluate_constant(result);
+                            check(value.IsNull() ? observed.IsNull() : observed == duckdb::Value(outer_kind == CaseConversionKind::Upper ? "ABC" : "abc"),
+                                "four case nesting combinations preserve fixed ASCII/NULL values");
+                        }
+                    }
+                }
+            } else {
+                auto count = lemo::bind_native_count(*connection, literal(7));
+                auto sum = lemo::bind_native_sum(*connection, literal(7));
+                auto falsity = Literal::false_literal();
+                auto truth = Literal::true_literal();
+                auto false_count = count->to_aggregate_expression(true, falsity);
+                auto zero = cast<const Literal>(rewritten(false_count));
+                auto null = cast<const Literal>(rewritten(sum->to_aggregate_expression(true, falsity)));
+                check(zero && zero->value() == duckdb::Value::BIGINT(0) && null && null->value().IsNull() &&
+                    null->data_type() == sum->data_type(),
+                    "native empty evaluator returns Count zero and typed Sum NULL after GC");
+                auto true_count = count->to_aggregate_expression(true, truth);
+                auto unfiltered = cast<const AggregateExpression>(rewritten(true_count));
+                check(unfiltered && !unfiltered->filter() && unfiltered->aggregate_function() == count &&
+                    unfiltered->is_distinct() && unfiltered->mode() == true_count->mode() && unfiltered->result_id() == true_count->result_id(),
+                    "TRUE aggregate filter removal preserves function/mode/distinct/result identity");
+                auto null_filter = count->to_aggregate_expression(false, make<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN)));
+                check(rewritten(null_filter) == null_filter, "NULL aggregate filter is preserved by this rule");
+            }
+        });
+        root.reset();
+        heap.collect();
+        check(retained_connection.expired(), "last membership/case/aggregate rule root releases its native binding connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -2521,7 +2692,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 27) {
+        if (scenario == 28) {
+            membership_case_aggregate_dependencies(heap);
+        } else if (scenario == 27) {
             typed_string_operator_dependencies(heap);
         } else if (scenario == 26) {
             shared_batch_service_options(heap);
@@ -2748,4 +2921,8 @@ TEST(CatalystOptimizerFramework, SharedBatchConsumersUseScopedOptions) {
 
 TEST(CatalystOptimizerFramework, OperatorTypeAndStringBindingsSurviveGC) {
     EXPECT_EQ(run_contract(27), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorMembershipCaseAndEmptyAggregateSurviveGC) {
+    EXPECT_EQ(run_contract(28), 0);
 }

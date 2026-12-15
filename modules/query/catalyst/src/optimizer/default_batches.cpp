@@ -206,10 +206,10 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("NullDownPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<NullDownPropagation>::make(access); }(); });
     append("ConstantPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantPropagation>::make(access); }(); });
     append("FoldablePropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<FoldablePropagation>::make(access); }(); });
-    append("OptimizeIn", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeIn>::make(access, services().in_set_conversion_threshold, services().optimize_in); }(); });
+    append("OptimizeIn", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeIn>::make(access, service_context()->in_set_conversion_threshold(), service_context()->optimize_in()); }(); });
     append("OptimizeRand", [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRand>::make(access, services().random_range); });
     append("ConstantFolding", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, service_context()->constant_evaluator(), prevent_constant_folding_for_count_bug(), service_context()->associative_arithmetic()); }(); });
-    append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, services().empty_aggregate); }(); });
+    append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, service_context()->empty_aggregate()); }(); });
     append("ReorderAssociativeOperator", [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderAssociativeOperator>::make(access, service_context()->associative_arithmetic()); });
     append("LikeSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LikeSimplification>::make(access, service_context()->like_simplification()); }(); });
     append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, service_context()->predicate_comparisons()); }(); });
@@ -219,7 +219,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("ReplaceNullWithFalseInPredicate", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceNullWithFalseInPredicate>::make(access); }(); });
     append("PruneFilters", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PruneFilters>::make(access, service_context()->prune_filters()); }(); });
     append("SimplifyCasts", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCasts>::make(access, service_context()->simplify_casts()); }(); });
-    append("SimplifyCaseConversionExpressions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCaseConversionExpressions>::make(access, services().case_conversion); }(); });
+    append("SimplifyCaseConversionExpressions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCaseConversionExpressions>::make(access, service_context()->case_conversion()); }(); });
     append("RewriteCorrelatedScalarSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCorrelatedScalarSubquery>::make(access, services().scalar_subqueries); }(); });
     append("RewriteLateralSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteLateralSubquery>::make(access, services().decorrelation.domain); }(); });
     append("EliminateSerialization", [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSerialization>::make(access); });

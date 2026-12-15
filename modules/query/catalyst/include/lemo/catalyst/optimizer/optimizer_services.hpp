@@ -265,6 +265,22 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S58>::read(access, fields_.get<58>());
     }
+    OptimizeIn::Bindings optimize_in() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S8>::read(access, fields_.get<8>());
+    }
+    int32_t in_set_conversion_threshold() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S9>::read(access, fields_.get<9>());
+    }
+    SimplifyCaseConversionExpressions::Qualification case_conversion() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S13>::read(access, fields_.get<13>());
+    }
+    EliminateAggregateFilter::EmptyEvaluator empty_aggregate() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S10>::read(access, fields_.get<10>());
+    }
     SimplifyCasts::Bindings simplify_casts() const {
         auto access = CurrentAccess::get();
         return FieldRead<S12>::read(access, fields_.get<12>());
