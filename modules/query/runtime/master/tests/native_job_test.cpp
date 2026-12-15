@@ -757,8 +757,8 @@ void partitioned_saved_plan_contract(bool counted) {
     const auto bound = restored->task_base(saved_stage.id, task.native_variant)->bind(
         task, {"partition-plan", saved_stage.id, task.id, 0}, "/partition-plan");
     check(bound.table_output && bound.table_output->partition_spec == output.partition_spec &&
-            required_task_protocol(bound) == (counted ? counted_partition_spec_task_protocol : multi_field_partition_task_protocol) &&
-            !task_protocol_compatible(bound, counted ? multi_field_partition_task_protocol : fixed_partition_spec_task_protocol),
+            required_task_protocol(bound) == lemo::current_task_protocol &&
+            !task_protocol_compatible(bound, lemo::current_task_protocol + 1),
         "saved plan lost the additional partition field before Task binding");
     const auto task_wire = encode_task_spec(bound);
     check(encode_task_spec(decode_task_spec(task_wire)) == task_wire,

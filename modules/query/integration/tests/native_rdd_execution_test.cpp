@@ -1290,9 +1290,9 @@ void metrics_completion(const Directory &directory) {
     for (const auto &task : stage.tasks) {
         auto spec = plan_task_spec(compiled->query, stage, task, {"metrics-local", stage.id, task.id, 0},
             directory.path / "metrics-local" / std::to_string(task.id));
-        check(required_task_protocol(spec) == 103 && !task_protocol_compatible(spec, 102), "old Worker admitted metric computation");
+        check(required_task_protocol(spec) == lemo::current_task_protocol && !task_protocol_compatible(spec, lemo::current_task_protocol + 1), "old Worker admitted metric computation");
         const auto decoded = decode_task_spec(encode_task_spec(spec));
-        check(same_native_task_fragment(*task_native_fragment(spec), *task_native_fragment(decoded)), "Task103 lost metric definition");
+        check(same_native_task_fragment(*task_native_fragment(spec), *task_native_fragment(decoded)), "Task lost metric definition");
         auto base = make_task_computation_base(*task_native_fragment(spec));
         const auto restored = protobuf::definition_from_wire(protobuf::definition_to_wire(*base));
         check(same_native_task_fragment(base->fragment(), restored->fragment()), "protobuf lost frozen metric binding");
@@ -1469,7 +1469,7 @@ void generate_output_rows_metrics(const Directory &directory, const std::vector<
                 "Generate lost its original metric ID or counted business values instead of rows");
             auto roundtrip=decode_task_spec(encode_task_spec(spec));
             check(same_native_task_fragment(*task_native_fragment(spec),*task_native_fragment(roundtrip)),
-                "Generate Task103 roundtrip changed the certified count marker");
+                "Generate Task roundtrip changed the certified count marker");
             specs.push_back(std::move(spec));
         }
         fs::create_directories(specs.front().output_directory.parent_path());

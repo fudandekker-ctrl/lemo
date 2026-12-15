@@ -12,23 +12,8 @@
 
 namespace lemo {
 
-inline constexpr uint32_t ordered_inner_join_lineage_protocol = 110;
-inline constexpr uint32_t ordered_mark_join_protocol = 113;
-inline constexpr uint32_t round_robin_task_protocol = 114;
-inline constexpr uint32_t outer_skew_join_task_protocol = 115;
-inline constexpr uint32_t ordered_inner_skew_join_task_protocol = 116;
-constexpr bool is_terminal_skew_join_task_protocol(uint32_t protocol) {
-    return protocol == outer_skew_join_task_protocol || protocol == ordered_inner_skew_join_task_protocol;
-}
-inline constexpr uint32_t ordered_outer_join_lineage_protocol = 117;
-inline constexpr uint32_t ordered_outer_join_round_robin_protocol = 118;
-inline constexpr uint32_t fixed_partition_spec_task_protocol = 119;
-inline constexpr uint32_t multi_field_partition_task_protocol = 120;
-inline constexpr uint32_t counted_partition_spec_task_protocol = 121;
-inline constexpr uint32_t ordered_join_wide_payload_protocol = 122;
-inline constexpr uint32_t replicate_rows_wide_multiplier_protocol = 123;
-inline constexpr uint32_t composite_broadcast_lineage_protocol = 124;
-inline constexpr uint32_t current_task_protocol = composite_broadcast_lineage_protocol;
+// Task envelope schema generation; independent of computation kind and options.
+inline constexpr uint32_t current_task_protocol = 1;
 
 struct TaskIdentity {
     std::string query_id;
@@ -136,7 +121,7 @@ public:
     const std::string &encoded_fragment() const { return encoded_fragment_; }
     const std::vector<TaskMetricsBinding> &metrics() const { return metrics_; }
     const std::vector<TaskMetricExpectation> &metric_expectations() const { return metric_expectations_; }
-    uint32_t required_protocol() const { return required_protocol_; }
+    uint32_t validation_class() const { return validation_class_; }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return region_; }
     const std::vector<std::shared_ptr<const TaskComputationBase>> &children() const { return children_; }
     const std::optional<NativeRangeSampleSpec> &range_sample() const { return range_sample_; }
@@ -144,16 +129,16 @@ public:
 private:
     TaskComputationBase(const TaskComputationBase &) = delete;
     TaskComputationBase &operator=(const TaskComputationBase &) = delete;
-    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol, std::shared_ptr<const NativeTaskRegion> region,
+    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t validation_class, std::shared_ptr<const NativeTaskRegion> region,
         std::vector<std::shared_ptr<const TaskComputationBase>> children = {},
         std::optional<NativeRangeSampleSpec> sample = {}, std::optional<NativeRangeMapSpec> map = {},
         std::vector<TaskMetricsBinding> metrics = {}, std::vector<TaskMetricExpectation> expectations = {})
-        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)),
+        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), validation_class_(validation_class), region_(std::move(region)),
           children_(std::move(children)),range_sample_(std::move(sample)),range_map_(std::move(map)),
           metrics_(std::move(metrics)),metric_expectations_(std::move(expectations)) {}
     NativeTaskFragment fragment_;
     std::string encoded_fragment_;
-    uint32_t required_protocol_;
+    uint32_t validation_class_;
     std::shared_ptr<const NativeTaskRegion> region_;
     std::vector<std::shared_ptr<const TaskComputationBase>> children_;
     std::optional<NativeRangeSampleSpec> range_sample_;
@@ -176,11 +161,11 @@ struct TaskSpec {
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
     std::shared_ptr<const TaskComputationBase> computation_base = {};
-    bool sparse_shuffle = false; // Task57: explicit empty Shuffle blocks and mixed empty inputs.
+    bool sparse_shuffle = false; // Explicit empty Shuffle blocks and mixed empty inputs.
     std::optional<uint32_t> result_port = {}; // Explicit query-result intent; never inferred from layout.
-    std::optional<uint32_t> collection_partition = {}; // Task84: actual parallel collection Partition index.
-    std::optional<uint32_t> range_partition = {}; // Task85: actual Range RDD Partition index.
-    std::optional<uint32_t> input_partition = {}; // Task94..97: actual input RDD Partition for a mapPartitions computation.
+    std::optional<uint32_t> collection_partition = {}; // actual parallel collection Partition index.
+    std::optional<uint32_t> range_partition = {}; // actual Range RDD Partition index.
+    std::optional<uint32_t> input_partition = {}; // actual input RDD Partition for a mapPartitions computation.
 };
 // Exactly one of a standalone fragment and an immutable base may be present.
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);
@@ -238,7 +223,7 @@ std::string output_file_name(uint32_t port, uint32_t partition);
 // Versioned, named-field text protocol. Strings use std::quoted; readers reject
 // unsupported versions, missing fields and trailing data. This is a trusted local protocol.
 uint32_t required_task_protocol(const TaskSpec &spec);
-// Native Tasks require the advertised protocol to cover their fragment features.
+// Internal execution requires matching Task schema generations; no mixed-version negotiation.
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol);
 std::string encode_task_spec(const TaskSpec &spec);
 TaskSpec decode_task_spec(const std::string &text);

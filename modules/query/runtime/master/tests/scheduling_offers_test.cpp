@@ -686,7 +686,7 @@ TEST(SchedulerOfferBoundaries, BackendSnapshotPreservesIndicesAndCopiesCurrentCa
     uint64_t revision=1;
     std::vector<uint64_t> observed_revisions;
     auto first=worker(0,2), second=worker(1,3);
-    second.task_status_updates=true; second.task_protocol=124; second.worker_id="current-worker";
+    second.task_status_updates=true; second.task_protocol=lemo::current_task_protocol; second.worker_id="current-worker";
     second.scan_preparation_protocol=3; second.task_result_protocol=4; second.task_definition_protocol=1;
     second.broadcast_metadata_protocol=1; second.remote_protocol=2; second.result_lease_protocol=2;
     second.root_lock_identity="current-root"; second.boot_sequence_id="current-boot"; second.boot_generation=7;

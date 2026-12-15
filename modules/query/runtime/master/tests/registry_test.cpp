@@ -286,7 +286,7 @@ void inventory_capabilities(const fs::path &root) {
     WorkerInventory worker;
     worker.worker_id = "cap-worker";
     worker.duckdb_version = "v2.0.0";
-    worker.task_protocol = 5;
+    worker.task_protocol = lemo::current_task_protocol;
     worker.remote_protocol = 10;
     worker.hash_semantics = "duckdb_hash_2_0_0";
     worker.slots = worker.resource_config.slots;
@@ -918,7 +918,7 @@ int main(int argc,char **argv) {
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
             check(inventory.scan_preparation_protocol==1,"Worker lost optional scan preparation capability");
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==current_task_protocol && inventory.remote_protocol==14 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==lemo::current_task_protocol && inventory.remote_protocol==14 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");

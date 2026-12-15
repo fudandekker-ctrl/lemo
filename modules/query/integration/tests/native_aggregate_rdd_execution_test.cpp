@@ -721,7 +721,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
         const auto &fragment = compiled.computation->fragment();
         // The native group operator combines states. Its projection applies
         // finalize, while the partition scope describes the group operator.
-        check(fragment.format_version == 62 && native_task_protocol(fragment) == 73 &&
+        check(fragment.format_version == 62 && native_task_validation_class(fragment) == 73 &&
             fragment.partitioning.scope == NativePartitionScope::PartialAggregate && fragment.state_codec &&
             fragment.sources.size() == 1 && fragment.sources[0].schema.size() >= 2,
             "composite Final requires its native state and tuple codec");
@@ -754,7 +754,7 @@ Built compile_in_runtime(const std::shared_ptr<NativePlanningRuntime> &shared_ru
         "composite Shuffle writer dropped or duplicated a grouping slot");
     check(bool(maps->native_fragment),"actual Partial has no native fragment");
     if (expanded) {
-        check(maps->native_fragment->format_version == 26 && native_task_protocol(*maps->native_fragment) == 93,
+        check(maps->native_fragment->format_version == 26 && native_task_validation_class(*maps->native_fragment) == 93,
             "Expand Partial lost its existing Region/Task contract");
         const auto region = decode_native_region(*maps->native_fragment);
         check(std::count_if(region.nodes.begin(),region.nodes.end(),[](const auto &node) {

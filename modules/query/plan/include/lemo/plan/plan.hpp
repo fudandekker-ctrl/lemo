@@ -159,7 +159,7 @@ class StageTaskBase {
 public:
     StageTaskBase(const PlanStage &stage, uint32_t native_variant);
     const std::shared_ptr<const TaskComputationBase> &computation() const { return computation_; }
-    uint32_t required_protocol() const { return computation_->required_protocol(); }
+    uint32_t validation_class() const { return computation_->validation_class(); }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return computation_->region(); }
     TaskSpec bind(const PlanTask &task, const TaskIdentity &identity,
         const std::filesystem::path &directory) const;

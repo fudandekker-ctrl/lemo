@@ -215,11 +215,11 @@ void values_runtime_contracts() {
             auto schema=lemo::native_intermediate_schema(plan.types);
             for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names.at(i);
             const auto task=lemo::native_task_fragment(fragment,{},schema);
-            require(task.format_version==14 && lemo::native_task_protocol(task)==21,"actual VALUES graph lost Task21");
+            require(task.format_version==14 && lemo::native_task_validation_class(task)==21,"actual VALUES graph lost Task");
             const auto checked=lemo::finalize_native_task_fragment(fragment,{},schema);
             require(lemo::same_native_task_fragment(task,checked->fragment()) &&
                 checked->encoded_fragment()==lemo::encode_native_task_fragment(task) &&
-                checked->required_protocol()==21,"leaf finalization changed VALUES plan or protocol");
+                checked->validation_class()==21,"leaf finalization changed VALUES plan or protocol");
             auto bad_engine=fragment;bad_engine.engine_version="unsupported";
             fails([&]{(void)lemo::finalize_native_task_fragment(bad_engine,{},schema);},"unsupported native fragment");
             auto bad_schema=schema;bad_schema.front().name="forged";
@@ -556,7 +556,7 @@ void ordered_join_contracts() {
         auto schema=native_intermediate_schema(graph.types);
         for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{left,right},schema);
-        require(task.format_version==(outer?91u+outer:existence==3?ordered_mark_join_format:existence?75u+existence:left_outer?72u:65u) && native_task_protocol(task)==(outer?104u:existence==3?ordered_mark_join_protocol:existence?90u:left_outer?88u:86u) && task.partitioning.keys.size()==(composite?4:2),
+        require(task.format_version==(outer?91u+outer:existence==3?ordered_mark_join_format:existence?75u+existence:left_outer?72u:65u) && native_task_validation_class(task)==(outer?104u:existence==3?ordered_mark_join_validation_class:existence?90u:left_outer?88u:86u) && task.partitioning.keys.size()==(composite?4:2),
             "ordered Join lost its explicit format/complete keys");
         require(!existence || task.output_schema.size()==left.schema.size()+(existence==3),"ordered existence leaked right output");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
@@ -578,9 +578,9 @@ void ordered_join_contracts() {
                     (left_outer ? ordered_left_join_lineage_format :
                         outer ? ordered_right_join_lineage_format : ordered_inner_join_lineage_format) : task.format_version;
                 const auto expected_protocol = left_outer ?
-                    (retain_lineage ? ordered_outer_join_lineage_protocol : 88u) : ordered_join_wide_payload_protocol;
+                    (retain_lineage ? ordered_outer_join_lineage_validation_class : 88u) : ordered_join_wide_payload_validation_class;
                 require(wide_task.state_codec && wide_task.partitioning == task.partitioning &&
-                    wide_task.format_version == expected_format && native_task_protocol(wide_task) == expected_protocol,
+                    wide_task.format_version == expected_format && native_task_validation_class(wide_task) == expected_protocol,
                     "ordered Join lost the payload capability or changed its key proof");
                 (void)restore_native_task_plan(owner, wide_task);
                 wide_task.state_codec = false;
@@ -618,7 +618,7 @@ void ordered_join_contracts() {
             const auto retained = serialize_native_ordered_join_fragment(owner,graph,false,0,0,true);
             const auto wire = native_task_fragment(retained,{left,right},schema);
             require(wire.format_version==ordered_inner_join_lineage_format &&
-                native_task_protocol(wire)==ordered_inner_join_lineage_protocol,
+                native_task_validation_class(wire)==ordered_inner_join_lineage_validation_class,
                 "ordered Inner Join lineage must require its new capability");
             const auto restored = decode_native_task_fragment(encode_native_task_fragment(wire));
             require(restored.output_lineage==wire.output_lineage &&
@@ -637,7 +637,7 @@ void ordered_join_contracts() {
             const auto fragment = serialize_native_ordered_join_fragment(owner, graph, left_outer, 0, outer, true);
             const auto wire = native_task_fragment(fragment, {left, right}, schema);
             require(wire.format_version == (left_outer ? ordered_left_join_lineage_format : ordered_right_join_lineage_format) &&
-                native_task_protocol(wire) == ordered_outer_join_lineage_protocol,
+                native_task_validation_class(wire) == ordered_outer_join_lineage_validation_class,
                 "ordered outer Join lineage must require its dedicated capability");
             const auto restored = decode_native_task_fragment(encode_native_task_fragment(wire));
             require(!restored.output_lineage.empty() && restored.output_lineage == wire.output_lineage,
@@ -760,7 +760,7 @@ void composite_join_contracts() {
             for(size_t i=0;i<schema.size();++i)schema[i].name=with_lineage.names[i];
             auto wire=decode_native_task_fragment(encode_native_task_fragment(
                 native_task_fragment(with_lineage,{left,right},schema)));
-            require(wire.format_version==60 && native_task_protocol(wire)==composite_broadcast_lineage_protocol &&
+            require(wire.format_version==60 && native_task_validation_class(wire)==composite_broadcast_lineage_validation_class &&
                 !wire.output_lineage.empty(),"composite Broadcast stream proof lost its version");
             (void)restore_native_task_plan(receiver,wire);
             fails([&]{(void)make_native_range_sample(wire,{},true);},"composite Broadcast lineage capability");
@@ -778,7 +778,7 @@ void composite_join_contracts() {
         auto inherited_schema=native_intermediate_schema(graph.types);
         for(size_t i=0;i<inherited_schema.size();++i)inherited_schema[i].name=inherited.names[i];
         const auto inherited_wire=native_task_fragment(inherited,{left,right},inherited_schema);
-        require(inherited_wire.format_version==60 && native_task_protocol(inherited_wire)==71 &&
+        require(inherited_wire.format_version==60 && native_task_validation_class(inherited_wire)==71 &&
             (kind==3?inherited_wire.output_lineage.empty():!inherited_wire.output_lineage.empty()),
             "composite inherited domain lost preserved-side proof/capability");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(inherited_wire)));
@@ -798,7 +798,7 @@ void composite_join_contracts() {
         auto output_schema=native_intermediate_schema(graph.types);
         for(size_t i=0;i<output_schema.size();++i)output_schema[i].name=fragment.names[i];
         auto wire=native_task_fragment(fragment,{left,right},std::move(output_schema));
-        require(wire.format_version==51 && native_task_protocol(wire)==62,"composite tuple lost Task62 gate");
+        require(wire.format_version==51 && native_task_validation_class(wire)==62,"composite tuple lost Task gate");
         const auto encoded=encode_native_task_fragment(wire);
         require(encode_native_task_fragment(decode_native_task_fragment(encoded))==encoded,"composite tuple wire roundtrip");
         auto forged=wire;std::swap(forged.partitioning.keys[width],forged.partitioning.keys[width+1]);
@@ -1071,7 +1071,7 @@ void global_ntile_phase_contracts() {
             auto task=native_task_fragment(fragment,sources,schema);
             const auto wire=decode_native_task_fragment(encode_native_task_fragment(task));
             require(wire.rank && *wire.rank==contract &&
-                (native_task_protocol(wire)==58 || native_task_protocol(wire)==59),
+                (native_task_validation_class(wire)==58 || native_task_validation_class(wire)==59),
                 "GlobalRank phase lost its bound keys or worker capability");
             auto restored=restore_native_task(receiver,wire,inputs);
             bind_native_task_partition(*restored,partition);
@@ -1132,7 +1132,7 @@ void offset_contracts() {
     for (auto &type:storage_types) type=native_boundary_storage_type(type);
     auto schema=native_intermediate_schema(storage_types);for(size_t i=0;i<schema.size();++i){schema[i].nullable=false;schema[i].name=fragment.names[i];}
         auto task=native_task_fragment(fragment,sources,schema);
-        require(task.offset && *task.offset==contract && native_task_protocol(task)==53,"Offset phase envelope lost proof");
+        require(task.offset && *task.offset==contract && native_task_validation_class(task)==53,"Offset phase envelope lost proof");
         auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         require(same_native_task_fragment(decoded,task),"Offset text roundtrip changed contract");
         (void)restore_native_task_plan(receiver,task);
@@ -1219,7 +1219,7 @@ void full_outer_stage_contracts() {
     const auto numbered=serialize_native_full_outer_stage_fragment(owner,plan,1);
     auto schema=native_intermediate_schema(plan.types);schema[0].name="k";schema[1].name="row_id";schema[1].nullable=false;
     const auto task=native_task_fragment(numbered,{source},schema);
-    require(task.format_version==95 && native_task_protocol(task)==106,"Full numbering lost exact qualification");
+    require(task.format_version==95 && native_task_validation_class(task)==106,"Full numbering lost exact qualification");
     (void)restore_native_task_plan(receiver,task);
     // Each restore must bind its canonical builtin before acquiring the restore transaction.
     // Repeat on the same connection as well as an independent receiver; no nested context lock.
@@ -1247,7 +1247,7 @@ void full_outer_stage_contracts() {
     const auto matchset=serialize_native_full_outer_stage_fragment(owner,matched,2);
     auto match_schema=native_intermediate_schema(matched.types);match_schema[0].name="k";match_schema[0].nullable=false;
     const auto match_task=native_task_fragment(matchset,{source},match_schema);
-    require(match_task.format_version==96 && native_task_protocol(match_task)==106,"Full match set lost exact qualification");
+    require(match_task.format_version==96 && native_task_validation_class(match_task)==106,"Full match set lost exact qualification");
     (void)restore_native_task_plan(receiver,match_task);
     std::vector<NativeFragmentInput> match_inputs;
     match_inputs.push_back({native_source_definition(source),query(receiver,"SELECT * FROM (VALUES (9::BIGINT),(9),(NULL),(2)) t(k)")});
@@ -1379,7 +1379,7 @@ void composite_set_contracts() {
         const auto fragment=serialize_native_composite_set_fragment(owner,plan);
         auto schema=native_intermediate_schema(plan.types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{left,right},schema);
-        require(task.format_version==59 && native_task_protocol(task)==70 && task.partitioning.keys.size()==4,"Set tuple lost capability");
+        require(task.format_version==59 && native_task_validation_class(task)==70 && task.partitioning.keys.size()==4,"Set tuple lost capability");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
         auto bad=task;std::swap(bad.partitioning.keys[0],bad.partitioning.keys[1]);
         fails([&]{validate_native_task_fragment(bad);},"composite Set tuple position/type mismatch");
@@ -1413,7 +1413,7 @@ void composite_distinct_contracts() {
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
-        require(task.format_version==(ordered?58u:57u) && native_task_protocol(task)==(ordered?69u:68u) && task.partitioning.keys.size()==2,"Distinct tuple lost capability");
+        require(task.format_version==(ordered?58u:57u) && native_task_validation_class(task)==(ordered?69u:68u) && task.partitioning.keys.size()==2,"Distinct tuple lost capability");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
         auto bad=task;std::swap(bad.partitioning.keys[0],bad.partitioning.keys[1]);
         fails([&]{(void)restore_native_task_plan(receiver,bad);},"partition contract mismatch");
@@ -1452,7 +1452,7 @@ void dedup_lineage_contracts() {
         auto schema=native_intermediate_schema(plan.types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto sources=mode?std::vector<NativeTaskSource>{left,right}:std::vector<NativeTaskSource>{left};
         const auto task=native_task_fragment(fragment,sources,schema);
-        require(task.format_version==63 && native_task_protocol(task)==74 && task.output_lineage.size()==2 &&
+        require(task.format_version==63 && native_task_validation_class(task)==74 && task.output_lineage.size()==2 &&
             task.output_lineage.front().source==NativeHashKey{1,9},"dedup output lost original left-column identity");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
         auto wrong=task;wrong.output_lineage.front().source.field=7;
@@ -1503,7 +1503,7 @@ void window_lineage_contracts() {
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
-        require(task.format_version==61 && native_task_protocol(task)==72 && task.output_lineage.size()==2 &&
+        require(task.format_version==61 && native_task_validation_class(task)==72 && task.output_lineage.size()==2 &&
             task.partitioning.keys.size()==(tuple?2u:1u),"Window lost original-column proof/capability");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
         auto wrong=task;wrong.output_lineage.front().source.field=7;
@@ -1589,7 +1589,7 @@ void ordered_hash_window_contracts() {
                 require(fragment.partitioning->keys[i]==NativeHashKey{1,tuple.second[i]},
                     "ordered Window inferred a key from outer Sort/output rather than its actual Window input");
             const auto task=native_task_fragment(fragment,{source},schema(plan,fragment));
-            require(task.format_version==(composite?55u:8u) && native_task_protocol(task)==(composite?66u:14u) &&
+            require(task.format_version==(composite?55u:8u) && native_task_validation_class(task)==(composite?66u:14u) &&
                 task.window && !task.window_frames && !task.composition && !task.state_codec && task.output_lineage.empty(),
                 "ordered ranking Window changed original codec flags or acquired another family/lineage protocol");
             for(size_t i=0;i<tuple.second.size();++i)
@@ -1747,7 +1747,7 @@ void composite_window_contracts() {
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         auto task=native_task_fragment(fragment,{source},schema);
-        require(task.format_version==55 && native_task_protocol(task)==66 && task.partitioning.keys.size()>1,"Window tuple lost capability");
+        require(task.format_version==55 && native_task_validation_class(task)==66 && task.partitioning.keys.size()>1,"Window tuple lost capability");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
         auto wrong=task;std::swap(wrong.partitioning.keys.front(),wrong.partitioning.keys.back());
         fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
@@ -1828,7 +1828,7 @@ void composite_aggregate_lineage_contracts() {
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
-        require(task.format_version==62 && native_task_protocol(task)==73 && task.partitioning.keys.size()==2 &&
+        require(task.format_version==62 && native_task_validation_class(task)==73 && task.partitioning.keys.size()==2 &&
             task.output_lineage.size()==2,"aggregate tuple lost complete group/source proof");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
         auto wrong=task;std::swap(wrong.partitioning.keys[0],wrong.partitioning.keys[1]);
@@ -1873,7 +1873,7 @@ void aggregate_lineage_contracts() {
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
-        require(task.format_version==54 && native_task_protocol(task)==65,"aggregate output proof capability missing");
+        require(task.format_version==54 && native_task_validation_class(task)==65,"aggregate output proof capability missing");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         (void)restore_native_task_plan(receiver,decoded);
         auto wrong=task;wrong.partitioning.keys.front().field=9;wrong.output_lineage.front().source.field=9;
@@ -1912,7 +1912,7 @@ void codec_lineage_contracts() {
         "codec payload borrowed a direct field identity");
     auto task=native_task_fragment(fragment,{source},{{11,"k",{TypeKind::BigInt},true},
         {13,"payload",{TypeKind::Uuid},true}});
-    require(task.format_version==28 && task.state_codec && native_task_protocol(task)==38 &&
+    require(task.format_version==28 && task.state_codec && native_task_validation_class(task)==38 &&
         task.output_lineage.front().source.field==7 && task.output_lineage.front().output==11,
         "codec lineage lost type/field/version identity");
     const auto wire=encode_native_task_fragment(task);

@@ -22,7 +22,7 @@ WorkerInventory inventory(const std::string &id) {
     WorkerInventory value;
     value.worker_id = id;
     value.duckdb_version = "v2.0.0";
-    value.task_protocol = 5;
+    value.task_protocol = lemo::current_task_protocol;
     value.remote_protocol = 10;
     value.hash_semantics = "duckdb_hash_2_0_0";
     value.slots = 2;

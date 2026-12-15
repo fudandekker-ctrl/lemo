@@ -37,7 +37,7 @@ void bind_empty_table_write_input(ExecutionPlan &plan, NativePlanningRuntime &ru
     auto &task = stage.tasks.front();
     const auto &fragment = *stage.native_fragment;
     if (!task.inputs.empty() || !task.input_ports.empty() || is_native_region(fragment) ||
-        !fragment.sources.empty() || native_task_protocol(fragment) != 83) return;
+        !fragment.sources.empty() || native_task_validation_class(fragment) != 83) return;
 
     duckdb::Connection connection(runtime.database());
     auto original = restore_native_task_plan(connection, fragment);

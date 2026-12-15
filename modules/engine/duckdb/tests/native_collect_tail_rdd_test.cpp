@@ -107,7 +107,7 @@ void exercise(const TableDefinition &fixed, const fs::path &directory) {
             "Tail immutable phases or Gather origin differ");
         auto local=compile_native_rdd_region(*candidate); auto global=compile_native_rdd_region(*final);
         check(is_native_tail(local.computation->fragment()) && is_native_tail(global.computation->fragment()) &&
-            local.computation->required_protocol()==98 && global.computation->required_protocol()==98,
+            local.computation->validation_class()==98 && global.computation->validation_class()==98,
             "Tail did not require its dedicated Worker capability");
         auto encoded=encode_native_task_fragment(local.computation->fragment());
         check(same_native_task_fragment(decode_native_task_fragment(encoded),local.computation->fragment()), "Tail codec changed its recipe");

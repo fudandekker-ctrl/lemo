@@ -295,7 +295,7 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
     for(const auto &stage:execution.query.stages) {
         check(stage.tasks.size()==(stage.id==execution.query.result_stage?1U:3U),"Limit changed selected map/reducer domains");
         if(scenario.shape==Shape::Local && scenario.count==0 && stage.id!=execution.query.result_stage)
-            check(native_task_protocol(*stage.native_fragment)==83,"zero LocalLimit admitted an old Worker");
+            check(native_task_validation_class(*stage.native_fragment)==83,"zero LocalLimit admitted an old Worker");
         if(stage.id!=execution.query.result_stage)check(stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
             "Limit did not retain its actual singleton Exchange writer");
     }

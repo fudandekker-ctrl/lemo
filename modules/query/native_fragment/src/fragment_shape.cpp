@@ -141,7 +141,7 @@ bool window_frames_graph(d::LogicalOperator &root) {
             if(window.WindowStart()==B::EXPR_PRECEDING_RANGE || window.WindowStart()==B::EXPR_FOLLOWING_RANGE ||
                 window.WindowEnd()==B::EXPR_PRECEDING_RANGE || window.WindowEnd()==B::EXPR_FOLLOWING_RANGE)return true;
             if(name=="percent_rank" || name=="cume_dist" || window.WindowExclude()!=d::WindowExcludeMode::NO_OTHER)return true;
-            // Original Task14 ranking already admitted arbitrary frame units:
+            // Native ranking admits arbitrary frame units:
             // without argument ordering the kernels consume partition/peer bounds,
             // not the user frame. DuckDB SQL binding may retain default RANGE.
             if(name=="row_number" || name=="rank" || name=="dense_rank" || name=="rank_dense")continue;

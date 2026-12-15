@@ -37,8 +37,8 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
         const auto &encoded = checked->fragment();
         auto decoded = decode_native_region(decode_native_task_fragment(encode_native_task_fragment(encoded)));
         check(decoded.version==4 && decoded.nodes[2].inputs[0].nodes==std::vector<uint32_t>({1,2}) &&
-            checked->required_protocol()==99 && native_task_protocol(encoded)==99 &&
-            native_fragment_requires_input_order(encoded), "ordered native concatenation lost its V4/Task99 contract");
+            checked->validation_class()==99 && native_task_validation_class(encoded)==99 &&
+            native_fragment_requires_input_order(encoded), "ordered native concatenation lost its V4/Task contract");
         {
             d::Connection task(database);
             auto root=restore_native_task(task,encoded,

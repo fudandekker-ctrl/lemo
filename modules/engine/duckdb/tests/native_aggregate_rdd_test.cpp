@@ -153,8 +153,8 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
         check(partial->get_num_partitions() == 3 && final->get_num_partitions() == (grouped ? 2 : 1) &&
             bool(shuffle->hash_binding()) == grouped, "Sample aggregate changed its source or required Shuffle domain");
         auto compiled = compile_native_rdd_region(*partial);
-        check(compiled.computation->required_protocol() == 109 && compiled.computation->region(),
-            "Sample Partial lost its composed Task109 computation");
+        check(compiled.computation->validation_class() == 109 && compiled.computation->region(),
+            "Sample Partial lost its composed Task computation");
         size_t samples = 0;
         for (const auto &node : compiled.computation->region()->nodes) if (is_native_sample(node.fragment)) {
             ++samples; const auto program = decode_native_sample(node.fragment);
@@ -167,7 +167,7 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
         check(same_native_task_fragment(decode_native_task_fragment(encoded),compiled.computation->fragment()),
             "Sample Partial wire roundtrip changed its state or sampling program");
         auto final_code = compile_native_rdd_region(*final);
-        check(final_code.computation->required_protocol() != 109, "Final recompiled its sampled source instead of consuming states");
+        check(final_code.computation->validation_class() != 109, "Final recompiled its sampled source instead of consuming states");
         const auto &producer = *partial->phase_binding(); const auto &consumer = *final->phase_binding();
         check(producer.states().size() == (zero_columns ? 1U : 2U) && consumer.states().size()==producer.states().size() && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),
             "Sample aggregate changed the complete state slot layout");
@@ -226,7 +226,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
             key_shuffle->hash_binding()->input_ordinals() == (grouped ? std::vector<uint32_t>{0,1} : std::vector<uint32_t>{0}),
             "LocalKeys lost the complete dedup tuple or ordinary state");
         const auto compiled = compile_native_rdd_region(*local_keys);
-        check(compiled.computation->region() && compiled.computation->required_protocol() == 109,
+        check(compiled.computation->region() && compiled.computation->validation_class() == 109,
             "Sample LocalKeys lost its complete sampled parent computation");
         size_t samplers = 0;
         for (const auto &node : compiled.computation->region()->nodes) if (is_native_sample(node.fragment)) {
@@ -243,7 +243,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
             "Sample LocalKeys wire changed its sampler/key tuple");
         for (const auto &upper : {global_keys,partial,final})
-            check(compile_native_rdd_region(*upper).computation->required_protocol() != 109,
+            check(compile_native_rdd_region(*upper).computation->validation_class() != 109,
                 "DISTINCT reducer recompiled Sample instead of consuming prepared keys/states");
         const auto &producer = *partial->phase_binding(); const auto &consumer = *final->phase_binding();
         check(producer.states().size() == ordinary_width+1 && consumer.states().size() == ordinary_width+1 &&

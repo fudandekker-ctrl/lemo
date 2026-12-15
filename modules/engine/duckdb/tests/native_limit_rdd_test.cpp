@@ -178,7 +178,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             "LocalLimit0 changed parent partitions or its native zero bound");
         auto zero_code=compile_native_rdd_region(*zero_limit);
         check(zero_code.computation->fragment().format_version==67 &&
-            native_task_protocol(zero_code.computation->fragment())==83,"LocalLimit0 lost its required restore capability");
+            native_task_validation_class(zero_code.computation->fragment())==83,"LocalLimit0 lost its required restore capability");
         auto zero_engine=std::make_shared<DuckDBExecutor>((directory/"zero-limit").string());
         auto zero_uri=native_fixed_uri_input(*source->source_partitions()[0],zero_code.source_port);
         StorageScanSession zero_lease(*zero_engine,zero_uri.selected_uris());

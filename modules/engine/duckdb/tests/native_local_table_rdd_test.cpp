@@ -239,7 +239,7 @@ void exercise(const fs::path &root){
         const auto compiled=compile_native_rdd_region(*multi);
         check_collection_domain(compiled.computation->fragment());
         check(compiled.computation->fragment().collection_partitions==3 &&
-            native_task_protocol(compiled.computation->fragment())==84,"collection lost its shared partition contract");
+            native_task_validation_class(compiled.computation->fragment())==84,"collection lost its shared partition contract");
         {
             d::Connection restore(database);
             auto invalid=compiled.computation->fragment();invalid.collection_partitions=11;
@@ -285,7 +285,7 @@ void exercise(const fs::path &root){
             check(*limited->partitions()==*input->partitions(),"LocalLimit changed parent partitions");
             auto compiled=compile_native_rdd_region(*limited);
             check_collection_domain(compiled.computation->fragment());
-            check(compiled.computation->fragment().format_version==74 && native_task_protocol(compiled.computation->fragment())==89,
+            check(compiled.computation->fragment().format_version==74 && native_task_validation_class(compiled.computation->fragment())==89,
                 "collection Limit lost its distinct Worker capability");
             auto old=compiled.computation->fragment();old.format_version=70;
             auto verify=services->open_compile_session();
@@ -327,7 +327,7 @@ void exercise(const fs::path &root){
         auto topk_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(topk->parent());
         auto topk_candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(topk_shuffle->parent());
         auto topk_fragment=compile_native_rdd_region(*topk_candidate).computation->fragment();
-        check(topk_fragment.format_version==78 && !topk_fragment.values && native_task_protocol(topk_fragment)==91 &&
+        check(topk_fragment.format_version==78 && !topk_fragment.values && native_task_validation_class(topk_fragment)==91 &&
             topk_fragment.output_schema.size()==2 && topk->phase_binding()->output_attributes().size()==1,
             "TopK Candidate lost its hidden key/full payload or Worker gate");
         auto old_topk=topk_fragment;old_topk.format_version=74;auto topk_verify=services->open_compile_session();
@@ -360,7 +360,7 @@ void exercise(const fs::path &root){
         check(*sorted->partitions()==*sort_input->partitions() && sorted->get_num_partitions()==3,
             "LocalTable Sort lost its original Partition objects");
         auto sorted_fragment=compile_native_rdd_region(*sorted).computation->fragment();
-        check(sorted_fragment.format_version==80 && !sorted_fragment.values && native_task_protocol(sorted_fragment)==92,
+        check(sorted_fragment.format_version==80 && !sorted_fragment.values && native_task_validation_class(sorted_fragment)==92,
             "LocalTable Sort lost its separate collection/Worker capability");
         auto old_sort=sorted_fragment;old_sort.format_version=74;auto sort_verify=services->open_compile_session();
         rejects([&]{restore_native_task_plan(sort_verify->connection(),old_sort);},"standalone native scan");

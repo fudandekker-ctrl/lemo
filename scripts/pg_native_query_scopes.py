@@ -1,4 +1,5 @@
 """Native PG scopes scenarios, independent of other scenario sessions."""
+import re
 from collections import Counter
 from decimal import Decimal
 import duckdb
@@ -21,7 +22,7 @@ def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, que
         reference = numeric_bag(native_expected(exists).elements())
         assert reference == numeric_bag(expected), reference
         plan = distributed_explain(exists)
-        assert 'required_task_protocol 113' in plan, plan
+        assert re.search(r'(?m)^(?:format 102 scope |region_fragment node \d+ format 102$)', plan), plan
         actual = numeric_bag(query(exists))
         assert actual == reference, (exists, actual, reference)
     print('PASS ordered EXISTS with duplicate, NULL and empty inputs', flush=True)

@@ -1,4 +1,5 @@
 """Native PG join trees scenarios, independent of other scenario sessions."""
+import re
 from decimal import Decimal
 
 def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric_bag, query):
@@ -17,9 +18,9 @@ def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric
         return sum(' kind 0 buckets ' in line for line in plan.splitlines() if line.startswith('exchange '))
 
     reused, repartitioned = plans
-    lineage_protocol = 'required_task_protocol 110'
-    assert lineage_protocol in reused.splitlines(), reused
-    assert lineage_protocol not in repartitioned.splitlines(), repartitioned
+    lineage = r'(?m)^(?:format 99 scope |region_fragment node \d+ format 99$)'
+    assert re.search(lineage, reused), reused
+    assert not re.search(lineage, repartitioned), repartitioned
     assert hash_exchanges(repartitioned) > hash_exchanges(reused), (reused, repartitioned)
     print('PASS nonempty Inner SMJ chain reuses the same key and repartitions for a different key', flush=True)
 

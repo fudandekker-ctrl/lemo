@@ -212,8 +212,10 @@ static std::string describe_plan_impl(const ExecutionPlan &plan,const std::vecto
         }
         if (stage.native_fragment && is_native_region(*stage.native_fragment)) {
             const auto computation = definition ? definition->task_base(stage.id,0)->computation() : checked_stage_computation(stage,0);
-            size_t shown = 0, windows = 0;
+            size_t shown = 0, windows = 0, fragments = 0;
             for (const auto &node : computation->region()->nodes) {
+                if (fragments++ < 16) text.line("region_fragment node ", node.identity, " format ", node.fragment.format_version);
+                else if (fragments == 17) text.line("region_fragments_omitted");
                 if (node.fragment.window && !node.fragment.rank) {
                     if (windows<16) text.line("region_window node ",node.identity,
                         " scope ",unsigned(node.fragment.partitioning.scope));

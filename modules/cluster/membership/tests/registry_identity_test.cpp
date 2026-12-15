@@ -15,7 +15,7 @@ void run_contract(const std::string &name) {
             value.worker_id = "worker-a";
             value.duckdb_version = "v2.0.0";
             value.hash_semantics = "duckdb_hash_2_0_0";
-            value.task_protocol = 5;
+            value.task_protocol = lemo::current_task_protocol;
             value.remote_protocol = 10;
             value.slots = value.resource_config.slots;
             value.threads = value.resource_config.threads;

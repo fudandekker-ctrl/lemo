@@ -159,7 +159,7 @@ void run_partitions(e::PlanningHeapHost &heap,const std::shared_ptr<Services> &s
         check(rdd->range()->output_partitioning()->num_partitions()==int32_t(expected.size()),"Range PP partition count differs");
         if(expected.size()>1) {
             auto compiled=compile_native_rdd_region(*rdd);
-            check(compiled.computation->fragment().range_input && native_task_protocol(compiled.computation->fragment())==85,
+            check(compiled.computation->fragment().range_input && native_task_validation_class(compiled.computation->fragment())==85,
                 "Range lost shared parameters or Task capability");
             auto session=services->open_compile_session();
             const auto fragment=compiled.computation->fragment();
@@ -212,7 +212,7 @@ void run_region_recipe(e::PlanningHeapHost &heap, const std::shared_ptr<Services
         sealed=NativeRDDSealedCompute::prepare(checked,NativeRDDSealedCompute::Input::None,0,
             checked->fragment().output_schema,6);
         check(sealed->region_recipe_partitions()==6 && sealed->computation()==checked &&
-            checked->region()->version==4 && checked->required_protocol()==99,
+            checked->region()->version==4 && checked->validation_class()==99,
             "direct Region did not retain its shared checked source recipe");
         rejects([&] { NativeRDDSealedCompute::prepare(checked,NativeRDDSealedCompute::Input::None,0,
             checked->fragment().output_schema,5); },"matching source recipe");
@@ -306,7 +306,7 @@ static int run_contract() {
                     test::native_rdd::make<e::LocalLimitExec>(bound,projected->region()),projected));
                 check(*limited->partitions()==*input->partitions(),"Range LocalLimit changed its parent partitions");
                 auto fragment=compile_native_rdd_region(*limited).computation->fragment();
-                check(fragment.format_version==75 && native_task_protocol(fragment)==89,"Range Limit lost its Worker capability");
+                check(fragment.format_version==75 && native_task_validation_class(fragment)==89,"Range Limit lost its Worker capability");
                 auto old=fragment;old.format_version=71;auto verify=services->open_compile_session();
                 rejects([&]{restore_native_task_plan(verify->connection(),old);},"actual native ordering");
                 limited_core=test::native_rdd::export_core<NativeBatchRDD>(limited);
@@ -388,7 +388,7 @@ static int run_contract() {
             auto gather=test::native_rdd::cast<NativeShuffledPlanningRDD>(final->parent());
             auto candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(gather->parent());
             auto fragment=compile_native_rdd_region(*candidate).computation->fragment();
-            check(fragment.format_version==79 && native_task_protocol(fragment)==91 && *candidate->partitions()==*input->partitions(),
+            check(fragment.format_version==79 && native_task_validation_class(fragment)==91 && *candidate->partitions()==*input->partitions(),
                 "Range TopK lost its real empty slices or Worker gate");
             auto old=fragment;old.format_version=75;auto verify=services->open_compile_session();
             rejects([&]{restore_native_task_plan(verify->connection(),old);},"actual native ordering");
@@ -414,7 +414,7 @@ static int run_contract() {
             check(*sorted->partitions()==*input->partitions() && sorted->dependencies()->size()==1,
                 "Range local Sort changed its real narrow partition domain");
             auto fragment=compile_native_rdd_region(*sorted).computation->fragment();
-            check(fragment.format_version==81 && native_task_protocol(fragment)==92,"Range local Sort lost its Worker gate");
+            check(fragment.format_version==81 && native_task_validation_class(fragment)==92,"Range local Sort lost its Worker gate");
             auto old=fragment;old.format_version=75;auto verify=services->open_compile_session();
             rejects([&]{restore_native_task_plan(verify->connection(),old);},"ordering differs from its step");
             auto missing=compile_native_rdd_region(*input).computation->fragment();missing.format_version=81;
@@ -470,7 +470,7 @@ static int run_contract() {
             auto filtered=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(
                 test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::Literal>(d::Value::BOOLEAN(false)),input->region()),input));
             auto compiled=compile_native_rdd_region(*filtered);
-            check(compiled.computation->fragment().format_version==71 && native_task_protocol(compiled.computation->fragment())==87,
+            check(compiled.computation->fragment().format_version==71 && native_task_validation_class(compiled.computation->fragment())==87,
                 "Range P/F did not retain its checked partition evaluator capability");
             check(*filtered->partitions()==*input->partitions() && filtered->get_num_partitions()==6,"Range Filter discarded real partitions");
             auto old=compiled.computation->fragment();old.format_version=69;

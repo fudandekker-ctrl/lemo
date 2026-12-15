@@ -358,7 +358,7 @@ void expand_consumers(const Directory &directory) {
         check(rdd && native_expand_input(*rdd) && rdd->get_num_partitions()==3,
             "Expand consumer lost its actual native lineage/partition domain");
         const auto compiled=compile_native_rdd_region(*rdd);
-        check(is_native_region(compiled.computation->fragment()) && compiled.computation->required_protocol()==93,
+        check(is_native_region(compiled.computation->fragment()) && compiled.computation->validation_class()==93,
             "Expand consumer did not reuse the existing native Region capability");
         core=test::native_rdd::export_core<NativeNarrowRDD>(rdd);
         auto unsafe=build(true);
@@ -663,7 +663,7 @@ void sample_source_domains(const Directory &directory) {
                     "zero-column Sample exposed a business attribute or lost its private carrier");
             }
             const auto compiled = compile_native_rdd_region(*sampled);
-            check(compiled.computation->required_protocol() == 109 && compiled.computation->region(),
+            check(compiled.computation->validation_class() == 109 && compiled.computation->region(),
                 "Sample lost its independent capability or complete-input Region");
             const auto wire = encode_native_task_fragment(compiled.computation->fragment());
             check(same_native_task_fragment(decode_native_task_fragment(wire), compiled.computation->fragment()),

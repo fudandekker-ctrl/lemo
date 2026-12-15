@@ -126,7 +126,7 @@ void placement_wait_diagnostics() {
         callbacks.event=[](const auto &) {};
         auto query=owner.create_query("wait-gate",{},resources,lemo::test::with_dispatch(callbacks),std::move(backend));
         query->initialize();
-        if(mode==1) {auto lock=query->lock_state();remote->nodes.front().task_protocol=1;}
+        if(mode==1) {auto lock=query->lock_state();remote->nodes.front().task_protocol=lemo::current_task_protocol + 1;}
         for(uint32_t stage=7;stage<(mode==0?27U:8U);++stage)
             query->submit_tasks({stage,3},{simulated_task("wait-gate",stage,0)});
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);

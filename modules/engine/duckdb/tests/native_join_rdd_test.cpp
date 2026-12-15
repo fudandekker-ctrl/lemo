@@ -306,7 +306,7 @@ void exercise(const TableDefinition &fixed) {
                 "Right/Full SMJ lost actual paired Hash reducers");
             const auto compiled = compile_native_rdd_region(*merge_rdd);
             const auto &fragment = compiled.computation->fragment();
-            check(fragment.format_version == (full_outer ? 93u : 92u) && native_task_protocol(fragment) == 104 &&
+            check(fragment.format_version == (full_outer ? 93u : 92u) && native_task_validation_class(fragment) == 104 &&
                 fragment.partitioning.scope == NativePartitionScope::HashJoin && fragment.sources.size() == 2,
                 "Right/Full SMJ lost its explicit Worker qualification");
             check(full_outer ? merge->output_ordering().empty() : !merge->output_ordering().empty(),

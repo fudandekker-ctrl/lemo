@@ -105,7 +105,7 @@ void lineage_codec(execution::PlanningBorrow<const NativeAggregatePlanningRDD> r
         serialize_native_local_pipeline_fragment(session->connection(), plan), selected.sources, schema);
     const auto native = serialize_native_local_sort_lineage_fragment(session->connection(), plan);
     const auto fragment = native_task_fragment(native, selected.sources, schema);
-    f::check(fragment.format_version==66 && native_task_protocol(fragment)==82 &&
+    f::check(fragment.format_version==66 && native_task_validation_class(fragment)==82 &&
         fragment.state_codec==ordinary.state_codec && fragment.partitioning.scope==NativePartitionScope::RowLocal &&
         !fragment.output_lineage.empty(),"local Sort lineage requires its distinct format/capability and native state identity");
     f::check(fragment.output_lineage.at(0).output==schema.at(0).id &&
@@ -309,7 +309,7 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
             observed_formats += " " + std::to_string(fragment.format_version) + "/" +
                 std::to_string(static_cast<int>(fragment.partitioning.scope));
             if(fragment.format_version==66) {
-                f::check(!fragment.output_lineage.empty() && native_task_protocol(fragment)==82,
+                f::check(!fragment.output_lineage.empty() && native_task_validation_class(fragment)==82,
                     "selected local Sort lost explicit lineage or its required capability");
                 ++sort_proofs;
             }
@@ -370,8 +370,8 @@ void sampled_partial_cutoff(const TableDefinition &fixed) {
             if (aggregate->phase_binding()->phase() != catalyst::AggregateMode::Partial) continue;
             const auto compiled = compile_native_rdd_region(*aggregate);
             const auto region = compiled.computation->region();
-            f::check(region && compiled.computation->required_protocol() == 109,
-                "Sample Partial did not preserve its complete Task109 producer");
+            f::check(region && compiled.computation->validation_class() == 109,
+                "Sample Partial did not preserve its complete Task producer");
             size_t samplers = 0;
             for (const auto &node : region->nodes) if (is_native_sample(node.fragment)) {
                 ++samplers; const auto sample = decode_native_sample(node.fragment).sample;
@@ -441,8 +441,8 @@ void sampled_complete_domain(const TableDefinition &fixed) {
                 f::check(controls.seed == 123 && controls.fraction == fraction &&
                     controls.partitions == uint32_t(sampled->get_num_partitions()), "Complete changed the original Sample controls");
             }
-            f::check(samplers == 1 && source.computation->required_protocol() == 109,
-                "Complete source lost its unique sampler or Task109");
+            f::check(samplers == 1 && source.computation->validation_class() == 109,
+                "Complete source lost its unique sampler or Task");
             for (const auto &aggregate : fixture.aggregates) {
                 const auto &binding = *aggregate->phase_binding();
                 f::check(aggregate->get_num_partitions() == 1 && binding.is_sort_aggregate() == enabled,
@@ -458,7 +458,7 @@ void sampled_complete_domain(const TableDefinition &fixed) {
                     compiled = compile_native_aggregate_core(*aggregate);
                     const auto order = compile_native_aggregate_output_sort(*aggregate);
                     const auto order_wire = encode_native_task_fragment(order.computation->fragment());
-                    f::check(order.computation->required_protocol() != 109 &&
+                    f::check(order.computation->validation_class() != 109 &&
                         same_native_task_fragment(decode_native_task_fragment(order_wire), order.computation->fragment()),
                         "Complete output Sort recompiled Sample or changed its wire layout");
                     f::check(compiled.computation->fragment().output_schema == order.computation->fragment().output_schema &&
@@ -479,7 +479,7 @@ void sampled_complete_domain(const TableDefinition &fixed) {
                             ", fraction=" + std::to_string(fraction) + ": " + error.what());
                     }
                 }
-                f::check(compiled.computation->required_protocol() != 109,
+                f::check(compiled.computation->validation_class() != 109,
                     "Complete or local Partial/Final recompiled Sample in the reducer");
                 const auto wire = encode_native_task_fragment(compiled.computation->fragment());
                 f::check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),

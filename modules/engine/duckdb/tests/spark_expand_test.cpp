@@ -155,8 +155,8 @@ void replicate_rows_contract() {
         for (size_t i = 0; i < input_schema.size(); ++i) input_schema[i].name = source.names[i];
         const auto task_source = lemo::NativeTaskSource{1, source.identity, std::move(input_schema)};
         const auto task = lemo::native_task_fragment(fragment, {task_source}, named_task_output(lemo::native_intermediate_schema(plan.types), plan));
-        const uint32_t required = wide ? lemo::replicate_rows_wide_multiplier_protocol : 105;
-        check(task.format_version == 94 && lemo::native_task_protocol(task) == required && task.generators &&
+        const uint32_t required = wide ? lemo::replicate_rows_wide_multiplier_validation_class : 105;
+        check(task.format_version == 94 && lemo::native_task_validation_class(task) == required && task.generators &&
             task.state_codec == wide && task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
             "ReplicateRows lost its exact streaming Worker qualification");
         if (wide) {
@@ -169,25 +169,25 @@ void replicate_rows_contract() {
             spec.input_ports = {{1, {0}}};
             spec.output_ports = {{0, lemo::OutputLayout::Single, 1, 0, 0}};
             const auto wire = lemo::encode_task_spec(spec);
-            check(!lemo::task_protocol_compatible(spec, required - 1) &&
-                lemo::task_protocol_compatible(spec, required) &&
+            check(!lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
+                lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
                 lemo::encode_task_spec(lemo::decode_task_spec(wire)) == wire,
                 "wide ReplicateRows bypassed its Worker capability");
             auto downgrade = wire;
             const auto header = std::string("LEMO_TASK ") + std::to_string(required);
-            downgrade.replace(0, header.size(), "LEMO_TASK 105");
+            downgrade.replace(0, header.size(), "LEMO_TASK 0");
             rejects([&] { (void)lemo::decode_task_spec(downgrade); }, "requires its Task capability");
             spec.computation_base = lemo::make_native_region_base(
                 {{{1, task, {{1, 0, 1, {}}}}}, {{0, 1}}}, {task_source});
             spec.native_fragment.reset();
             const auto region_wire = lemo::encode_task_spec(spec);
-            check(spec.computation_base->required_protocol() == required &&
-                !lemo::task_protocol_compatible(spec, required - 1) &&
+            check(spec.computation_base->validation_class() == required &&
+                !lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
                 lemo::encode_task_spec(lemo::decode_task_spec(region_wire)) == region_wire,
                 "ReplicateRows Region lost its Worker capability");
             spec.result_port = 0;
             const auto result_wire = lemo::encode_task_spec(spec);
-            check(!lemo::task_protocol_compatible(spec, required - 1) &&
+            check(!lemo::task_protocol_compatible(spec, lemo::current_task_protocol) &&
                 lemo::encode_task_spec(lemo::decode_task_spec(result_wire)) == result_wire,
                 "ReplicateRows Result wrapper lost its Worker capability");
         }

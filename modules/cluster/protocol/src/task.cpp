@@ -98,29 +98,29 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     require(!is_native_sample(*fragment), "Sample requires its partition-bound Region");
     require(fragment->format_version != 101, "MERGE target ID requires its partition-bound Region");
     task_binding_detail::validate(*fragment,region,spec,require,spec.computation_base && spec.computation_base->range_map()?&*spec.computation_base->range_map():nullptr);
-    const auto protocol = spec.computation_base ? spec.computation_base->required_protocol() : native_task_protocol(*fragment);
-    if (is_terminal_skew_join_task_protocol(protocol))
+    const auto validation_class = spec.computation_base ? spec.computation_base->validation_class() : native_task_validation_class(*fragment);
+    if (is_terminal_skew_join_validation_class(validation_class))
         require(!spec.table_output && spec.output_ports.size()==1 && spec.output_ports.front().layout==OutputLayout::Single &&
             std::all_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input) { return input.parquet_read_schema.empty(); }),
             "terminal Skew Join requires an isolated Result Task");
-    if (protocol == 109) require(!spec.table_output, "Sample Task table writes are not qualified");
-    if (protocol == ordered_join_wide_payload_protocol || protocol == replicate_rows_wide_multiplier_protocol ||
-        protocol == composite_broadcast_lineage_protocol)
+    if (validation_class == 109) require(!spec.table_output, "Sample Task table writes are not qualified");
+    if (validation_class == ordered_join_wide_payload_validation_class || validation_class == replicate_rows_wide_multiplier_validation_class ||
+        validation_class == composite_broadcast_lineage_validation_class)
         require(!spec.table_output &&
             std::none_of(spec.output_ports.begin(), spec.output_ports.end(),
                 [](const auto &output) { return output.layout == OutputLayout::RoundRobin; }) &&
             std::all_of(spec.inputs.begin(), spec.inputs.end(),
                 [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "wide native input requires ordinary read and output bindings");
-    if (protocol == ordered_mark_join_protocol || protocol == ordered_outer_join_lineage_protocol || protocol == ordered_inner_join_lineage_protocol || protocol == 86 || protocol == 88 || protocol == 90 || protocol == 93 || protocol == 104 || protocol == 105 || protocol == 106) {
-        const bool internal_insert = (protocol == 86 || protocol == ordered_inner_join_lineage_protocol) &&
+    if (validation_class == ordered_mark_join_validation_class || validation_class == ordered_outer_join_lineage_validation_class || validation_class == ordered_inner_join_lineage_validation_class || validation_class == 86 || validation_class == 88 || validation_class == 90 || validation_class == 93 || validation_class == 104 || validation_class == 105 || validation_class == 106) {
+        const bool internal_insert = (validation_class == 86 || validation_class == ordered_inner_join_lineage_validation_class) &&
             spec.table_output && spec.table_output->destination.empty() && spec.table_output->upload_registry.empty() &&
             !spec.table_output->partition_source() && !spec.table_output->count_matched_rows;
         require((!spec.table_output || internal_insert) && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "ordered Join/Expand does not support table or mapped-read wrappers");
     }
-    if (protocol == 83)
+    if (validation_class == 83)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "source-free empty computation does not support table or mapped-read wrappers");
@@ -142,7 +142,7 @@ template<class Writer> void schema(Writer &out, const char *name, const Schema &
         out << "column " << column.id << ' ' << wire_quoted(column.name) << ' ' << static_cast<unsigned>(column.type.kind)
             << ' ' << column.type.precision << ' ' << column.type.scale << storage_type_suffix(column.type) << ' ' << column.nullable << '\n';
 }
-Schema schema(std::istream &in, const char *name) {
+Schema schema(std::istream &in, const char *name, bool allow_empty = false) {
     field(in, name);
     const auto count = number(in, max_entries);
     Schema columns;
@@ -158,7 +158,7 @@ Schema schema(std::istream &in, const char *name) {
         const bool nullable = number(in, 1);
         columns.push_back({id, column_name, std::move(type), nullable});
     }
-    validate_storage_schema(columns);
+    if (!allow_empty || !columns.empty()) validate_storage_schema(columns);
     return columns;
 }
 
@@ -1114,20 +1114,20 @@ NativeTaskFragment native_output_fragment(const NativeTaskFragment &fragment, ui
     return region.nodes.at(found->node-1).fragment;
 }
 
-static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const NativeTaskRegion *region) {
+static uint32_t native_validation_class_impl(const NativeTaskFragment &fragment, const NativeTaskRegion *region) {
     if (fragment.state_codec && ordered_join_wide_payload_format(fragment.format_version))
-        return ordered_join_wide_payload_protocol;
+        return ordered_join_wide_payload_validation_class;
     if(fragment.format_version==101)return 112;
     if(fragment.format_version==100)return 111;
-    if(fragment.format_version==ordered_inner_skew_join_format)return ordered_inner_skew_join_task_protocol;
-    if(is_outer_skew_join_format(fragment.format_version))return outer_skew_join_task_protocol;
-    if(fragment.format_version==ordered_mark_join_format)return ordered_mark_join_protocol;
-    if(fragment.format_version==ordered_inner_join_lineage_format)return ordered_inner_join_lineage_protocol;
-    if(has_ordered_join_lineage(fragment.format_version))return ordered_outer_join_lineage_protocol;
+    if(fragment.format_version==ordered_inner_skew_join_format)return ordered_inner_skew_join_task_validation_class;
+    if(is_outer_skew_join_format(fragment.format_version))return outer_skew_join_task_validation_class;
+    if(fragment.format_version==ordered_mark_join_format)return ordered_mark_join_validation_class;
+    if(fragment.format_version==ordered_inner_join_lineage_format)return ordered_inner_join_lineage_validation_class;
+    if(has_ordered_join_lineage(fragment.format_version))return ordered_outer_join_lineage_validation_class;
     if(is_native_sample(fragment))return 109;
     if(fragment.format_version==97)return 107;
     if(fragment.format_version==95 || fragment.format_version==96)return 106;
-    if(fragment.format_version==94)return fragment.state_codec ? replicate_rows_wide_multiplier_protocol : 105;
+    if(fragment.format_version==94)return fragment.state_codec ? replicate_rows_wide_multiplier_validation_class : 105;
     if(fragment.format_version==92 || fragment.format_version==93)return 104;
     if(fragment.format_version==90)return 101;
     if(fragment.format_version==91)return 102;
@@ -1159,7 +1159,7 @@ static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const N
     if(fragment.format_version==62)return 73;
     if(fragment.format_version==61)return 72;
     if(fragment.format_version==60)
-        return fragment.partitioning.scope==NativePartitionScope::BroadcastJoin ? composite_broadcast_lineage_protocol : 71;
+        return fragment.partitioning.scope==NativePartitionScope::BroadcastJoin ? composite_broadcast_lineage_validation_class : 71;
     if(fragment.format_version==59)return 70;
     if(fragment.format_version==58)return 69;
     if(fragment.format_version==57)return 68;
@@ -1197,7 +1197,7 @@ static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const N
         const auto &program = region ? *region : decoded;
         if (program.version == 4) required = 99;
         for (const auto &node : program.nodes)
-            required = std::max(required, native_task_protocol(node.fragment));
+            required = std::max(required, native_task_validation_class(node.fragment));
         return required;
     }
     if (nested_storage) return 41;
@@ -1246,7 +1246,7 @@ bool is_native_range_sample(const NativeTaskFragment &fragment) { return fragmen
 NativeTaskFragment make_native_range_sample(const NativeTaskFragment &input, const NativeRangeSampleSpec &sample, bool general) {
     require(!is_native_range_sample(input) && !is_native_range_map(input) && (general || (!is_native_region(input) && !is_native_tail(input))), "nested Range sample/region input is not supported");
     validate_native_task_fragment(input);
-    require(native_task_protocol(input)!=composite_broadcast_lineage_protocol,
+    require(native_task_validation_class(input)!=composite_broadcast_lineage_validation_class,
         "Range sample envelope cannot carry composite Broadcast lineage capability");
     if(general && is_native_region(input)) {
         const auto region=decode_native_region(input);
@@ -1346,7 +1346,7 @@ bool is_native_range_map(const NativeTaskFragment &fragment) { return fragment.f
 NativeTaskFragment make_native_range_map(const NativeTaskFragment &input,const NativeRangeMapSpec &map, bool general) {
     require(!is_native_range_sample(input) && !is_native_range_map(input) && (general || (!is_native_region(input) && !is_native_tail(input))),"nested Range map input is not supported");
     validate_native_task_fragment(input);
-    require(native_task_protocol(input)!=composite_broadcast_lineage_protocol,
+    require(native_task_validation_class(input)!=composite_broadcast_lineage_validation_class,
         "Range map envelope cannot carry composite Broadcast lineage capability");
     if(general && is_native_region(input)) {
         const auto region=decode_native_region(input);
@@ -1397,8 +1397,8 @@ NativeRangeMapProgram decode_native_range_map(const NativeTaskFragment &fragment
         (is_native_range_general(fragment) || (version!=88 && version!=26)),"nested Range map input is not supported");
     result.input=decode_native_task_fragment(encoded);return result;
 }
-uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
-    const auto ordinary=native_protocol_impl(fragment, nullptr);
+uint32_t native_task_validation_class(const NativeTaskFragment &fragment) {
+    const auto ordinary=native_validation_class_impl(fragment, nullptr);
     return task_metrics_bindings(fragment).empty()?ordinary:std::max(103u,ordinary);
 }
 WireSize native_task_fragment_wire_size(const NativeTaskFragment &fragment) {
@@ -1438,17 +1438,17 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
     std::ostringstream out; native_fragment(out, fragment);
     auto encoded = out.str();
     require(encoded.size() <= 16 * 1024 * 1024 && encoded.find('\0') == std::string::npos, "task base payload limit/NUL");
-    const auto ordinary_protocol=native_protocol_impl(fragment, region.get());
+    const auto ordinary_class=native_validation_class_impl(fragment, region.get());
     auto metrics = task_metrics_bindings(fragment);
     auto expectations = metric_expectations(metrics);
-    const auto protocol = metrics.empty()?ordinary_protocol:std::max(103u,ordinary_protocol);
+    const auto validation_class = metrics.empty()?ordinary_class:std::max(103u,ordinary_class);
     std::vector<std::shared_ptr<const TaskComputationBase>> children;
     if(region)for(const auto &node:region->nodes)children.push_back(make_task_computation_base(node.fragment));
     if(is_native_sample(fragment))children.push_back(make_task_computation_base(decode_native_sample(fragment).input));
     std::optional<NativeRangeSampleSpec> sample;std::optional<NativeRangeMapSpec> map;
     if(is_native_range_sample(fragment)) {auto program=decode_native_range_sample(fragment);sample=std::move(program.sample);children.push_back(make_task_computation_base(program.input));}
     if(is_native_range_map(fragment)) {auto program=decode_native_range_map(fragment);map=std::move(program.map);children.push_back(make_task_computation_base(program.input));}
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), protocol, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations)));
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), validation_class, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations)));
 }
 
 std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion region,
@@ -1469,11 +1469,11 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
     if(children.empty()) for(const auto &node:region.nodes) children.push_back(make_task_computation_base(node.fragment));
     require(children.size()==region.nodes.size(), "region checked computation count");
     std::ostringstream out;out<<"LEMO_REGION "<<region.version<<' '<<region.nodes.size()<<'\n';
-    uint32_t protocol=region.version==4?99:36;
+    uint32_t validation_class=region.version==4?99:36;
     for(size_t i=0;i<region.nodes.size();++i) {
         const auto &node=region.nodes[i];const auto &child=children[i];
         require(child && same_native_task_fragment(child->fragment(),node.fragment), "region checked computation differs");
-        protocol=std::max(protocol,child->required_protocol());
+        validation_class=std::max(validation_class,child->validation_class());
         out<<"node "<<node.identity<<' '<<node.shared<<' ';
         if (region.version == 4) out<<bool(node.partition_id)<<' '<<node.partition_id.value_or(0)<<' '<<node.computation_identity<<' ';
         out<<std::quoted(child->encoded_fragment())<<'\n';
@@ -1511,190 +1511,61 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
     }
     require(metrics.size()<=64,"native Task metric binding limit");
     auto parsed=std::make_shared<const NativeTaskRegion>(std::move(region));
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(std::move(fragment),std::move(wire),protocol,std::move(parsed),std::move(children),{},{},std::move(metrics),std::move(expectations)));
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(std::move(fragment),std::move(wire),validation_class,std::move(parsed),std::move(children),{},{},std::move(metrics),std::move(expectations)));
 }
 
-static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
-    const auto *fragment = task_native_fragment(spec);
-    const auto protocol = spec.computation_base ? spec.computation_base->required_protocol() :
-        (fragment ? native_task_protocol(*fragment) : 0u);
-    if (std::any_of(spec.output_ports.begin(), spec.output_ports.end(),
-            [](const auto &port) { return port.key_fields.size()>1; })) return std::max(34u,protocol);
-    if(fragment) {
-        uint32_t required=protocol;
-        if(spec.table_output)required=std::max(23u,required);
-        if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return bool(input.range);}))required=std::max(25u,required);
-        const bool objects=std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.uri.empty();});
-        return objects?std::max(17u,required):required;
-    }
-    throw std::invalid_argument("native task fragment required");
-}
-static uint32_t base_task_protocol(const TaskSpec &spec) {
-    const auto *fragment=task_native_fragment(spec);
-    const auto protocol=spec.computation_base ? spec.computation_base->required_protocol() :
-        (fragment?native_task_protocol(*fragment):0);
-    if (is_terminal_skew_join_task_protocol(protocol) || protocol == ordered_outer_join_lineage_protocol ||
-        protocol == ordered_join_wide_payload_protocol || protocol == replicate_rows_wide_multiplier_protocol ||
-        protocol == composite_broadcast_lineage_protocol || protocol == 103) return protocol;
-    if(protocol==86 || protocol==88 || protocol==90 || protocol==93 || (protocol==104 || protocol==105 || protocol==106 || protocol==107 || protocol==109 || protocol==ordered_inner_join_lineage_protocol || protocol==111 || protocol==112 || protocol==ordered_mark_join_protocol))return protocol;
-    if (spec.table_output && !spec.table_output->upload_registry.empty())
-        return spec.table_output->identity_partition_source ? 79 : 81;
-    if (spec.table_output && spec.table_output->count_matched_rows) return 80;
-    if(spec.table_output && spec.table_output->identity_partition_source)return 78;
-    if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}))
-        return fragment && (is_native_range_external(*fragment) || is_native_range_general(*fragment))?std::max(77u,protocol):77;
-    if(spec.table_output && !spec.table_output->destination.empty())return 76;
-    if(spec.result_port)return std::max(75u,ordinary_task_protocol(spec));
-    if(spec.sparse_shuffle || std::any_of(spec.input_ports.begin(),spec.input_ports.end(),[&](const auto &port) {
-        return port.inputs.size()>1 && std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto i){return i<spec.inputs.size() && spec.inputs[i].empty;});
-    }))return std::max(57u,ordinary_task_protocol(spec));
-    return ordinary_task_protocol(spec);
-}
-namespace {
-bool list_storage_type(const DataType &type) {
-    if (type.kind == TypeKind::InternalList) return true;
-    return std::any_of(type.children.begin(), type.children.end(), list_storage_type);
-}
-bool list_storage_schema(const Schema &schema) {
-    return std::any_of(schema.begin(), schema.end(), [](const auto &field) { return list_storage_type(field.type); });
-}
-bool list_storage_task(const TaskSpec &spec) {
-    const auto *fragment = task_native_fragment(spec);
-    return fragment && (list_storage_schema(fragment->output_schema) ||
-        std::any_of(fragment->sources.begin(), fragment->sources.end(), [](const auto &source) { return list_storage_schema(source.schema); }));
-}
-bool round_robin_task(const TaskSpec &spec) {
-    return std::any_of(spec.output_ports.begin(), spec.output_ports.end(), [](const auto &port) {
-        return port.layout == OutputLayout::RoundRobin;
-    });
-}
-uint32_t task_protocol_without_round_robin(const TaskSpec &spec) {
-    const auto base = base_task_protocol(spec);
-    return list_storage_task(spec) ? std::max(108u, base) : base;
-}
-}
 uint32_t required_task_protocol(const TaskSpec &spec) {
-    const auto base = task_protocol_without_round_robin(spec);
-    if (base == composite_broadcast_lineage_protocol) return base;
-    if (spec.table_output && spec.table_output->partition_spec) {
-        const auto count = spec.table_output->partition_spec->additional_fields.size();
-        if (count > 1) return counted_partition_spec_task_protocol;
-        return count ? multi_field_partition_task_protocol : fixed_partition_spec_task_protocol;
-    }
-    if (!round_robin_task(spec)) return base;
-    return base == ordered_outer_join_lineage_protocol ? ordered_outer_join_round_robin_protocol : round_robin_task_protocol;
+    require(task_native_fragment(spec) != nullptr, "native task fragment required");
+    return current_task_protocol;
 }
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol) {
-    const auto *fragment = task_native_fragment(spec);
-    return fragment && advertised_protocol >= required_task_protocol(spec);
+    return task_native_fragment(spec) && advertised_protocol == current_task_protocol;
 }
 namespace {
-void result_task_prefix(std::ostream &out,uint32_t port) {
-    out << "LEMO_TASK 75\nresult_port " << port << "\nordinary_task\n";
-}
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
-    if (spec.table_output && spec.table_output->partition_spec) {
-        const auto &partition = *spec.table_output->partition_spec;
-        auto ordinary = spec;
-        ordinary.table_output->identity_partition_source = partition.source_id;
-        ordinary.table_output->partition_spec.reset();
-        std::ostringstream out;
-        out << "LEMO_TASK " << required_task_protocol(spec) << "\npartition_spec "
-            << partition.spec_id << ' ' << partition.source_id << ' ' << partition.field_id
-            << ' ' << std::quoted(partition.name) << ' ' << std::quoted(partition.transform) << '\n';
-        if (partition.additional_fields.size() > 1)
-            out << "additional_partition_fields " << partition.additional_fields.size() << '\n';
-        for (const auto &extra : partition.additional_fields)
-            out << "partition_field " << extra.source_id << ' ' << extra.field_id << ' '
-                << std::quoted(extra.name) << ' ' << std::quoted(extra.transform) << '\n';
-        out << "ordinary_task\n" << encode_task_spec_impl(ordinary, include_computation, computation);
-        return out.str();
-    }
-    if (const auto fragment = task_native_fragment(spec); fragment && task_has_metrics(spec)) {
-        auto ordinary = spec; ordinary.computation_base.reset(); ordinary.native_fragment = strip_task_metrics(*fragment);
-        std::ostringstream wrapped; wrapped << "LEMO_TASK 103\nmetrics_definition " << std::quoted(encode_native_task_fragment(*fragment))
-            << "\nordinary_task\n" << encode_task_spec_impl(ordinary, true);
-        return wrapped.str();
-    }
-    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
-        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
-        std::ostringstream wrapped;
-        wrapped << "LEMO_TASK " << (spec.table_output->identity_partition_source ? 79 : 81) << "\nupload_registry "
-                << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n"
-                << encode_task_spec_impl(ordinary, include_computation, computation);
-        return wrapped.str();
-    }
-    if (spec.table_output && spec.table_output->count_matched_rows) {
-        auto ordinary = spec;
-        ordinary.table_output->count_matched_rows = false;
-        // The nested form carries the full computation signature. Restore
-        // the physical table schema after decoding the wrapper.
-        auto marker = task_native_fragment(spec)->output_schema.back();
-        marker.id = 1;
-        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
-            [&](const auto &field) { return field.id == marker.id; })) ++marker.id;
-        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
-            [&](const auto &field) { return field.name == marker.name; })) marker.name += "_";
-        ordinary.table_output->schema.push_back(std::move(marker));
-        return "LEMO_TASK 80\nordinary_task\n" + encode_task_spec_impl(ordinary,include_computation,computation);
-    }
-    if(spec.table_output && spec.table_output->identity_partition_source) {
-        auto ordinary=spec;
-        ordinary.table_output->identity_partition_source=0;
-        std::ostringstream wrapped;
-        wrapped<<"LEMO_TASK 78\npartition_source "<<spec.table_output->identity_partition_source<<"\nordinary_task\n"
-               <<encode_task_spec_impl(ordinary,include_computation,computation);
-        return wrapped.str();
-    }
-    if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
-        auto ordinary=spec;std::ostringstream wrapped;wrapped<<"LEMO_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
-        for(auto &input:ordinary.inputs){wrapped<<"mapped "<<!input.parquet_read_schema.empty()<<'\n';if(!input.parquet_read_schema.empty())schema(wrapped,"read_schema",input.parquet_read_schema);input.parquet_read_schema.clear();}
-        wrapped<<"ordinary_task\n"<<encode_task_spec_impl(ordinary,include_computation);return wrapped.str();
-    }
-    if(spec.table_output && !spec.table_output->destination.empty()) {
-        auto ordinary=spec; ordinary.table_output->destination.clear();
-        std::ostringstream wrapped;
-        wrapped << "LEMO_TASK 76\ntable_destination " << std::quoted(spec.table_output->destination) << "\nordinary_task\n"
-                << encode_task_spec_impl(ordinary,include_computation);
-        return wrapped.str();
-    }
-    if(spec.result_port) {
-        auto ordinary=spec;ordinary.result_port.reset();
-        std::ostringstream wrapped;
-        result_task_prefix(wrapped,*spec.result_port);
-        wrapped << encode_task_spec_impl(ordinary,include_computation);
-        return wrapped.str();
-    }
     std::ostringstream out;
-    out << "LEMO_TASK " << required_task_protocol(spec) << '\n';
-    if (round_robin_task(spec))
-        out << "round_robin_task_protocol " << task_protocol_without_round_robin(spec) << '\n';
-    if (list_storage_task(spec)) out << "storage_task_protocol " << base_task_protocol(spec) << '\n';
+    out << "LEMO_TASK " << current_task_protocol << '\n';
     identity(out, spec.identity);
     out << "operation local_plan\n";
     out << "table_output " << bool(spec.table_output) << '\n';
     if (spec.table_output) {
-        out << "table_port " << spec.table_output->port << '\n';
-        schema(out,"table_schema",spec.table_output->schema);
+        const auto &table = *spec.table_output;
+        out << "table_port " << table.port << '\n';
+        schema(out, "table_schema", table.schema);
+        out << "table_destination " << std::quoted(table.destination) << '\n';
+        out << "partition_source " << table.identity_partition_source << '\n';
+        out << "upload_registry " << std::quoted(table.upload_registry) << '\n';
+        out << "count_matched_rows " << table.count_matched_rows << '\n';
+        out << "partition_spec " << bool(table.partition_spec) << '\n';
+        if (table.partition_spec) {
+            const auto &part = *table.partition_spec;
+            out << "partition " << part.spec_id << ' ' << part.source_id << ' ' << part.field_id << ' '
+                << std::quoted(part.name) << ' ' << std::quoted(part.transform) << '\n';
+            out << "partition_fields " << part.additional_fields.size() << '\n';
+            for (const auto &extra : part.additional_fields)
+                out << "partition_field " << extra.source_id << ' ' << extra.field_id << ' '
+                    << std::quoted(extra.name) << ' ' << std::quoted(extra.transform) << '\n';
+        }
     }
-    if(base_task_protocol(spec)>=57) {
-        out << "sparse_shuffle " << spec.sparse_shuffle << '\n';
-        out << "computation_task_protocol " << ordinary_task_protocol(spec) << '\n';
-    }
-    if(spec.range_partition)out<<"range_partition "<<*spec.range_partition<<'\n';
-    if(spec.collection_partition)out<<"collection_partition "<<*spec.collection_partition<<'\n';
-    if(spec.input_partition)out<<"input_partition "<<*spec.input_partition<<'\n';
+    out << "sparse_shuffle " << spec.sparse_shuffle << '\n';
+    const auto optional = [&](const char *tag, const std::optional<uint32_t> &value) {
+        out << tag << ' ' << bool(value);
+        if (value) out << ' ' << *value;
+        out << '\n';
+    };
+    optional("result_port", spec.result_port);
+    optional("range_partition", spec.range_partition);
+    optional("collection_partition", spec.collection_partition);
+    optional("input_partition", spec.input_partition);
     out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
     if (include_computation) {
         if (spec.computation_base) {
-            if(computation)computation(out,spec.computation_base->encoded_fragment());
+            if (computation) computation(out, spec.computation_base->encoded_fragment());
             else out << spec.computation_base->encoded_fragment();
-        }
-        else native_fragment(out, *task_native_fragment(spec));
+        } else native_fragment(out, *spec.native_fragment);
     }
-
     out << "input_ports " << spec.input_ports.size() << '\n';
     for (const auto &port : spec.input_ports) {
         out << "port " << port.port << ' ' << port.inputs.size();
@@ -1703,20 +1574,20 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     }
     out << "output_ports " << spec.output_ports.size() << '\n';
     for (const auto &port : spec.output_ports) {
-        out << "port " << port.port << ' ' << unsigned(port.layout)
-            << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_fields.size();
+        out << "port " << port.port << ' ' << unsigned(port.layout) << ' ' << port.buckets
+            << ' ' << port.partition << ' ' << port.key_fields.size();
         for (auto key : port.key_fields) out << ' ' << key;
         out << '\n';
     }
     out << "inputs " << spec.inputs.size() << '\n';
     for (const auto &input : spec.inputs) {
-        if(!input.parquet_read_schema.empty())validate_schema(input.parquet_read_schema);
         if (input.empty) out << "empty\n";
         else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
         else out << "object " << std::quoted(input.uri) << '\n';
-        out << "range " << input.range.has_value();
+        out << "range " << bool(input.range);
         if (input.range) out << ' ' << input.range->begin << ' ' << input.range->end;
         out << '\n';
+        schema(out, "read_schema", input.parquet_read_schema);
     }
     return out.str();
 }
@@ -1724,456 +1595,101 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
 TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const TaskComputationBase> base) {
     const auto base_size = base ? base->encoded_fragment().size() : 0;
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
-    require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
+    require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos,
+        "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "LEMO_TASK"); const auto transport_version = number(in, current_task_protocol);
-    auto wire_version = transport_version;
-    if (wire_version == fixed_partition_spec_task_protocol || wire_version == multi_field_partition_task_protocol ||
-        wire_version == counted_partition_spec_task_protocol) {
-        field(in, "partition_spec");
-        IcebergWritePartitionSpec partition;
-        partition.spec_id = number(in, std::numeric_limits<int32_t>::max());
-        partition.source_id = number(in, std::numeric_limits<int32_t>::max());
-        partition.field_id = number(in, std::numeric_limits<int32_t>::max());
-        partition.name = quoted(in);
-        partition.transform = quoted(in);
-        size_t additional = wire_version == multi_field_partition_task_protocol ? 1 : 0;
-        if (wire_version == counted_partition_spec_task_protocol) {
-            field(in, "additional_partition_fields");
-            additional = number(in, max_entries - 1);
-            require(additional > 1, "counted partition specification requires at least three fields");
-        }
-        for (size_t i = 0; i < additional; ++i) {
-            field(in, "partition_field");
-            IcebergWritePartitionField extra;
-            extra.source_id = number(in, INT32_MAX);
-            extra.field_id = number(in, INT32_MAX);
-            extra.name = quoted(in);
-            extra.transform = quoted(in);
-            partition.additional_fields.push_back(std::move(extra));
-        }
-        field(in, "ordinary_task");
-        in >> std::ws;
-        const std::string ordinary{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);
-        field(header, "LEMO_TASK");
-        require(number(header, current_task_protocol) < fixed_partition_spec_task_protocol,
-                "nested fixed partition specification");
-        auto result = decode_task_spec_impl(ordinary, std::move(base));
-        require(result.table_output && partition.source_id &&
-                result.table_output->identity_partition_source == partition.source_id,
-                "fixed partition specification changed the identity source");
-        result.table_output->identity_partition_source = 0;
-        result.table_output->partition_spec = std::move(partition);
-        check_spec(result);
-        return result;
-    }
-    if (wire_version == 103) {
-        field(in, "metrics_definition"); const auto fragment = decode_native_task_fragment(quoted(in));
-        require(!task_metrics_bindings(fragment).empty(), "Task103 requires native metric bindings");
-        field(in, "ordinary_task"); in >> std::ws;
-        const std::string ordinary{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary); field(header, "LEMO_TASK"); require(number(header, current_task_protocol) != 103, "nested metric Task wrapper");
-        auto result = decode_task_spec_impl(ordinary, {});
-        require(same_native_task_fragment(*task_native_fragment(result), strip_task_metrics(fragment)), "metric Task changed its ordinary computation");
-        result.native_fragment.reset(); result.computation_base.reset();
-        if (base) { require(same_native_task_fragment(base->fragment(), fragment), "metric Task has a foreign checked base"); result.computation_base = std::move(base); }
-        else result.native_fragment = fragment;
-        check_spec(result); return result;
-    }
-    if (wire_version==80) {
-        field(in,"ordinary_task"); in >> std::ws;
-        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);
-        field(header, "LEMO_TASK");
-        const auto nested = number(header, current_task_protocol);
-        require(nested <= 77 || nested == 108 || nested == 111 || nested == 112, "unsupported UPDATE computation wrapper");
-        auto spec=decode_task_spec_impl(ordinary,std::move(base));
-        require(spec.table_output && !spec.table_output->schema.empty(), "missing UPDATE output contract");
-        spec.table_output->schema.pop_back();
-        spec.table_output->count_matched_rows=true;
-        check_spec(spec);
-        return spec;
-    }
-    if (wire_version == 79 || wire_version == 81) {
-        field(in,"upload_registry");auto registry=quoted(in);
-        field(in,"ordinary_task");in>>std::ws;
-        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);
-        field(header, "LEMO_TASK");
-        const auto nested = number(header, current_task_protocol);
-        require(wire_version == 79 ? nested == 78 : (nested == 76 || nested == 77 || nested == 80 || nested == 108 || nested == 111 || nested == 112),
-                "upload registry wrapped an incompatible Task");
-        auto result=decode_task_spec_impl(ordinary,std::move(base));
-        require(result.table_output && result.table_output->upload_registry.empty() && !registry.empty() &&
-                bool(result.table_output->identity_partition_source) == (wire_version == 79),
-                "invalid upload registry Task layout");
-        result.table_output->upload_registry=std::move(registry);
-        check_spec(result);return result;
-    }
-    if(wire_version==78) {
-        field(in,"partition_source");const auto source=static_cast<uint32_t>(number(in,UINT32_MAX));
-        field(in,"ordinary_task");in>>std::ws;
-        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested<=77 || nested==108 || nested==111 || nested==112,"unsupported partition-source computation wrapper");
-        auto result=decode_task_spec_impl(ordinary,std::move(base));
-        require(result.table_output && source,"partitioned task requires a table output and source");
-        result.table_output->identity_partition_source=source;
-        check_spec(result);return result;
-    }
-    if(wire_version==77) {
-        field(in,"read_schemas");const auto count=number(in,10000);std::vector<Schema> mappings;
-        for(size_t i=0;i<count;++i){field(in,"mapped");mappings.push_back(number(in,1)?schema(in,"read_schema"):Schema{});}
-        field(in,"ordinary_task");in>>std::ws;const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested<=76 || nested==96 || nested==97 || nested==101 || nested==102 || nested==108 || nested==109 || nested==111 || nested==112 || nested==round_robin_task_protocol,"unsupported mapped-read computation wrapper");
-        auto result=decode_task_spec_impl(ordinary,std::move(base));require(result.inputs.size()==count,"read schema count mismatch");
-        for(size_t i=0;i<count;++i)result.inputs[i].parquet_read_schema=std::move(mappings[i]);
-        const auto *fragment=task_native_fragment(result);
-        require(std::any_of(result.inputs.begin(),result.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}) &&
-            (base_task_protocol(result)==77 || (fragment && (is_native_range_external(*fragment) || is_native_range_general(*fragment)))),"empty or unsupported read wrapper");
-        check_spec(result);return result;
-    }
-    in>>std::ws;
-    if(wire_version==76 && in.peek()=='t') {
-        field(in,"table_destination");auto destination=quoted(in);
-        require(!destination.empty(),"missing table destination");field(in,"ordinary_task");in >> std::ws;
-        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"LEMO_TASK");
-        const auto inner=number(header,current_task_protocol);header>>std::ws;
-        require((inner<=76 || inner==108 || inner==111 || inner==112) && inner!=75 && (inner!=76 || header.peek()=='q'),"nested table destination wrapper");
-        auto result=decode_task_spec_impl(ordinary,std::move(base));
-        require(bool(result.table_output),"table destination requires table intent");
-        result.table_output->destination=destination;check_spec(result);return result;
-    }
-    if(wire_version==75) {
-        field(in,"result_port");const auto port=static_cast<uint32_t>(number(in,UINT32_MAX));
-        field(in,"ordinary_task");in >> std::ws;
-        const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        // A result wrapper contains exactly one ordinary task, never another wrapper.
-        std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86 || nested==87 || nested==88 || nested==89 || nested==90 || nested==91 || nested==92 || nested==93 || nested==94 || nested==95 || nested==96 || nested==97 || nested==98 || nested==99 || nested==100 || nested==101 || nested==102 || nested==104 || nested==105 || nested==106 || nested==107 || nested==109 || nested==ordered_inner_join_lineage_protocol || nested==111 || nested==112 || nested==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(nested) || nested==ordered_outer_join_lineage_protocol || nested==ordered_join_wide_payload_protocol || nested==replicate_rows_wide_multiplier_protocol || nested==ordered_outer_join_round_robin_protocol),"nested or unsupported result wrapper");
-        auto result=decode_task_spec_impl(ordinary,std::move(base));
-        result.result_port=port;check_spec(result);return result;
-    }
-    const bool round_robin = transport_version == round_robin_task_protocol ||
-        transport_version == ordered_outer_join_round_robin_protocol;
-    if (round_robin) {
-        field(in, "round_robin_task_protocol");
-        wire_version = number(in, transport_version - 1);
-        require(transport_version != ordered_outer_join_round_robin_protocol ||
-            wire_version == ordered_outer_join_lineage_protocol, "ordered outer Join RoundRobin capability mismatch");
-    }
-    const auto storage_version = wire_version;
-    bool versioned_storage = false;
-    if (storage_version == composite_broadcast_lineage_protocol || storage_version == 109 || storage_version == ordered_inner_join_lineage_protocol || storage_version == 111 || storage_version == 112 || storage_version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(storage_version) || storage_version==ordered_outer_join_lineage_protocol || storage_version==ordered_join_wide_payload_protocol || storage_version==replicate_rows_wide_multiplier_protocol) {
-        const auto position = in.tellg(); std::string tag;
-        require(bool(in >> tag), "missing versioned Task header");
-        versioned_storage = tag == "storage_task_protocol";
-        in.clear(); in.seekg(position);
-    }
-    if (storage_version == 108 || versioned_storage) {
-        field(in, "storage_task_protocol");
-        wire_version = number(in, storage_version == 108 ? 109u : storage_version);
-        require(!versioned_storage || wire_version == storage_version, "storage wrapper changed its computation capability");
-        require(wire_version >= 6 && wire_version != 27 && wire_version != 75 && wire_version != 77 &&
-            wire_version != 78 && wire_version != 79 && wire_version != 80 && wire_version != 81 && wire_version != 103,
-            "nested storage Task requires an ordinary computation header");
-    }
-    auto version = wire_version; require(version >= 6 && version != 27, "retired task version; supported native fragment required");
+    field(in, "LEMO_TASK");
+    require(number(in, UINT32_MAX) == current_task_protocol, "unsupported Task format; regenerate Task with matching artifacts");
     TaskSpec spec;
     spec.identity = identity(in);
     check_operation(in);
-    {
-        field(in,"table_output"); const bool table_intent=number(in,1);
-        if (table_intent) {
-            field(in,"table_port"); TableOutput table; table.port = number(in,UINT32_MAX);
-            table.schema = schema(in,"table_schema"); spec.table_output = std::move(table);
+    field(in, "table_output");
+    if (number(in, 1)) {
+        TableOutput table;
+        field(in, "table_port"); table.port = number(in, UINT32_MAX);
+        table.schema = schema(in, "table_schema");
+        field(in, "table_destination"); table.destination = quoted(in);
+        field(in, "partition_source"); table.identity_partition_source = number(in, UINT32_MAX);
+        field(in, "upload_registry"); table.upload_registry = quoted(in);
+        field(in, "count_matched_rows"); table.count_matched_rows = number(in, 1);
+        field(in, "partition_spec");
+        if (number(in, 1)) {
+            IcebergWritePartitionSpec part;
+            field(in, "partition");
+            part.spec_id = number(in, INT32_MAX); part.source_id = number(in, INT32_MAX);
+            part.field_id = number(in, INT32_MAX); part.name = quoted(in); part.transform = quoted(in);
+            field(in, "partition_fields"); const auto count = number(in, max_entries - 1);
+            for (uint64_t i = 0; i < count; ++i) {
+                IcebergWritePartitionField extra;
+                field(in, "partition_field"); extra.source_id = number(in, INT32_MAX);
+                extra.field_id = number(in, INT32_MAX); extra.name = quoted(in); extra.transform = quoted(in);
+                part.additional_fields.push_back(std::move(extra));
+            }
+            table.partition_spec = std::move(part);
         }
-        if(wire_version>=57) {
-            field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);
-            field(in,"computation_task_protocol");version=number(in,current_task_protocol);
-            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86 || version==87 || version==88 || version==89 || version==90 || version==91 || version==92 || version==93 || version==94 || version==95 || version==96 || version==97 || version==98 || version==99 || version==100 || version==101 || version==102 || version==104 || version==105 || version==106 || version==107 || version==109 || version==ordered_inner_join_lineage_protocol || version==111 || version==112 || version==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol || version==ordered_join_wide_payload_protocol || version==replicate_rows_wide_multiplier_protocol || version==composite_broadcast_lineage_protocol),"invalid wrapped Task protocol");
-        }
-        if(wire_version==87 || wire_version==89 || wire_version==91 || wire_version==92) {
-            std::string partition;require(bool(in>>partition) &&
-                (partition=="range_partition" || partition=="collection_partition"),"expected input Partition binding");
-            const auto index=number(in,9999);
-            if(partition=="range_partition")spec.range_partition=index;else spec.collection_partition=index;
-        }
-        if(wire_version==85){field(in,"range_partition");spec.range_partition=number(in,9999);}
-        if(wire_version==84){field(in,"collection_partition");spec.collection_partition=number(in,9999);}
-        if(wire_version==94 || wire_version==95 || wire_version==96 || wire_version==97 || wire_version==101 || wire_version==102){field(in,"input_partition");spec.input_partition=number(in,9999);}
-        field(in, "output_directory"); spec.output_directory = quoted(in);
-        if (base) spec.computation_base = std::move(base);
-        else spec.native_fragment = native_fragment(in);
-        const auto *fragment = task_native_fragment(spec);
-        const auto computation_protocol = spec.computation_base ? spec.computation_base->required_protocol() :
-            native_task_protocol(*fragment);
-        require((version==112)==(computation_protocol==112) && (computation_protocol!=112 || wire_version==112),
-            "MERGE target ID requires Task112");
-        require((version==111)==(computation_protocol==111) && (computation_protocol!=111 || wire_version==111),
-            "MERGE requires Task111");
-        require((version == ordered_join_wide_payload_protocol) ==
-                (computation_protocol == ordered_join_wide_payload_protocol) &&
-            (computation_protocol != ordered_join_wide_payload_protocol || wire_version == ordered_join_wide_payload_protocol),
-            "ordered Join wide payload requires its Task capability");
-        require((version==ordered_inner_join_lineage_protocol)==(computation_protocol==ordered_inner_join_lineage_protocol) &&
-            (computation_protocol!=ordered_inner_join_lineage_protocol || wire_version==ordered_inner_join_lineage_protocol),
-            "ordered Inner Join lineage requires its Task capability");
-        if (is_terminal_skew_join_task_protocol(version) || is_terminal_skew_join_task_protocol(computation_protocol))
-            require(version==computation_protocol && wire_version==computation_protocol,
-                "terminal Skew Join requires its Task capability");
-        require((version==ordered_mark_join_protocol)==(computation_protocol==ordered_mark_join_protocol) &&
-            (computation_protocol!=ordered_mark_join_protocol || wire_version==ordered_mark_join_protocol),
-            "ordered MARK Join requires its Task capability");
-        require((version==ordered_outer_join_lineage_protocol)==(computation_protocol==ordered_outer_join_lineage_protocol) &&
-            (computation_protocol!=ordered_outer_join_lineage_protocol || wire_version==ordered_outer_join_lineage_protocol),
-            "ordered outer Join lineage requires its Task capability");
-        require((version==109)==(computation_protocol==109) && (computation_protocol!=109 || wire_version==109),
-            "Sample requires Task109");
-        require((version==107)==(computation_protocol==107) && (computation_protocol!=107 || wire_version==107),
-            "general ordered WindowGroupLimit requires Task107");
-        require((version==106)==(computation_protocol==106) && (computation_protocol!=106 || wire_version==106),
-            "Full BNLJ complete phases require Task106");
-        require((version == replicate_rows_wide_multiplier_protocol) ==
-                (computation_protocol == replicate_rows_wide_multiplier_protocol) &&
-            (computation_protocol != replicate_rows_wide_multiplier_protocol || wire_version == replicate_rows_wide_multiplier_protocol),
-            "wide ReplicateRows multiplier requires its Task capability");
-        require((version==105)==(computation_protocol==105) && (computation_protocol!=105 || wire_version==105),
-            "set ReplicateRows requires Task105");
-        require((version==104)==(computation_protocol==104) && (computation_protocol!=104 || wire_version==104),
-            "RIGHT/FULL SMJ requires Task104");
-        require((version==101)==(computation_protocol==101) && (computation_protocol!=101 || wire_version==101), "general Range sampling requires Task101");
-        require((version==102)==(computation_protocol==102) && (computation_protocol!=102 || wire_version==102), "general Range mapping requires Task102");
-        require((version==96)==(computation_protocol==96) && (computation_protocol!=96 || wire_version==96), "external Range sampling requires Task96");
-        require((version==97)==(computation_protocol==97) && (computation_protocol!=97 || wire_version==97), "external Range mapping requires Task97");
-        require((version==94)==(computation_protocol==94) && (computation_protocol!=94 || wire_version==94), "Range sampling requires Task94");
-        require((version==100)==(computation_protocol==100) && (computation_protocol!=100 || wire_version==100),
-            "ordered Window candidate requires Task100");
-        require((version==99)==(computation_protocol==99) && (computation_protocol!=99 || wire_version==99), "Region V4 requires Task99");
-        require((version==98)==(computation_protocol==98) && (computation_protocol!=98 || wire_version==98), "Tail requires Task98");
-        require((version==95)==(computation_protocol==95) && (computation_protocol!=95 || wire_version==95), "Range mapping requires Task95");
-        require((version==93)==(computation_protocol==93) && (computation_protocol!=93 || wire_version==93), "Expand requires Task93");
-        require(fragment->format_version!=82 || version==93, "Expand fragment requires Task93");
-        require((version==92)==(computation_protocol==92) && (computation_protocol!=92 || wire_version==92), "source local Sort requires Task92");
-        require((version==91)==(computation_protocol==91) && (computation_protocol!=91 || wire_version==91), "source TopK requires Task91");
-        require((version==89)==(computation_protocol==89) && (computation_protocol!=89 || wire_version==89), "partition Limit evaluator requires Task89");
-        require((version==87)==(computation_protocol==87) && (computation_protocol!=87 || wire_version==87), "partition evaluator requires Task87");
-        require((version==85)==(computation_protocol==85) && (computation_protocol!=85 || wire_version==85), "Range input requires Task85");
-        require((version==84)==(computation_protocol==84) && (computation_protocol!=84 || wire_version==84), "parallel collection requires Task84");
-        require((version == 83) == (computation_protocol == 83), "source-free empty computation requires Task83");
-        require(computation_protocol != 83 || wire_version == 83, "empty computation wrapper requires Task83");
-        require(!fragment->range || computation_protocol < 43 || version == computation_protocol, "distributed Range summaries require Task43");
-        require(!is_native_region(*fragment) || version >= computation_protocol, "native region Task capability mismatch");
-        require((version==55)==(fragment->format_version==45 || (is_native_region(*fragment) && computation_protocol==55)),"Range output Task version/capability mismatch");
-        require(computation_protocol!=62 || wire_version==62,"composite Join wrapper requires Task62");
-        require(fragment->format_version!=51 || version==62,"composite Join requires Task62");
-        if(version==90) require(computation_protocol==90 && (fragment->format_version==76 || fragment->format_version==77 || is_native_region(*fragment)),
-            "Task90 requires ordered Semi/Anti computation");
-        require(computation_protocol!=90 || wire_version==90,"ordered existence wrapper requires Task90");
-        require((fragment->format_version!=76 && fragment->format_version!=77) || version==90,"ordered existence requires Task90");
-        if(version==88) require(computation_protocol==88 && (fragment->format_version==72 || is_native_region(*fragment)),
-            "Task88 requires ordered LEFT Join computation");
-        require(computation_protocol!=88 || wire_version==88,"ordered LEFT wrapper requires Task88");
-        require(fragment->format_version!=72 || version==88,"ordered LEFT requires Task88");
-        if(version==86) require(computation_protocol==86 && (fragment->format_version==65 || is_native_region(*fragment)),
-            "Task86 requires ordered Join computation");
-        require(computation_protocol!=86 || wire_version==86,"ordered Join wrapper requires Task86");
-        require(fragment->format_version!=65 || version==86 || version==ordered_join_wide_payload_protocol,"ordered Join requires Task86");
-        if(version==82) require(computation_protocol==82 && (fragment->format_version==66 || is_native_region(*fragment)),
-            "Task82 requires local Sort lineage computation");
-        require(computation_protocol!=82 || wire_version==82,"local Sort lineage wrapper requires Task82");
-        require(fragment->format_version!=66 || version==82,"local Sort lineage requires Task82");
-        if(version==76) require(computation_protocol==76 && (fragment->format_version==64 || is_native_region(*fragment)),"Task76 requires left-build Inner/Cross");
-        require(computation_protocol!=76 || wire_version==76,"left-build Join wrapper requires Task76");
-        require(fragment->format_version!=64 || version==76,"left-build Join requires Task76");
-        if(version==74) require(computation_protocol==74 && (fragment->format_version==63 || is_native_region(*fragment)),"Task74 requires DISTINCT/Set output proof");
-        require(computation_protocol!=74 || wire_version==74,"dedup output wrapper requires Task74");
-        require(fragment->format_version!=63 || version==74,"dedup output requires Task74");
-        if(version==73) require(computation_protocol==73 && (fragment->format_version==62 || is_native_region(*fragment)),"Task73 requires aggregate tuple output proof");
-        require(computation_protocol!=73 || wire_version==73,"aggregate tuple wrapper requires Task73");
-        require(fragment->format_version!=62 || version==73,"aggregate tuple requires Task73");
-        if(version==72) require(computation_protocol==72 && (fragment->format_version==61 || is_native_region(*fragment)),"Task72 requires Window output proof");
-        require(computation_protocol!=72 || wire_version==72,"Window lineage wrapper requires Task72");
-        require(fragment->format_version!=61 || version==72,"Window lineage requires Task72");
-        if(version==71) require(computation_protocol==71 && (fragment->format_version==60 || is_native_region(*fragment)),"Task71 requires inherited composite Hash Join domain");
-        require(computation_protocol!=71 || wire_version==71,"composite inherited wrapper requires Task71");
-        require((version==composite_broadcast_lineage_protocol)==(computation_protocol==composite_broadcast_lineage_protocol) &&
-            (computation_protocol!=composite_broadcast_lineage_protocol || wire_version==composite_broadcast_lineage_protocol),
-            "composite Broadcast lineage requires its Task capability");
-        require(fragment->format_version!=60 || version==71 || version==composite_broadcast_lineage_protocol,
-            "composite inherited Join requires its Task capability");
-        if(version==70) require(computation_protocol==70 && (fragment->format_version==59 || is_native_region(*fragment)),"Task70 requires composite Set");
-        require(computation_protocol!=70 || wire_version==70,"composite Set wrapper requires Task70");
-        require(fragment->format_version!=59 || version==70,"composite Set requires Task70");
-        if(version==69) require(computation_protocol==69 && (fragment->format_version==58 || is_native_region(*fragment)),"Task69 requires composite DISTINCT ON");
-        require(computation_protocol!=69 || wire_version==69,"composite DISTINCT ON wrapper requires Task69");
-        require(fragment->format_version!=58 || version==69,"composite DISTINCT ON requires Task69");
-        if(version==68) require(computation_protocol==68 && (fragment->format_version==57 || is_native_region(*fragment)),"Task68 requires composite Distinct");
-        require(computation_protocol!=68 || wire_version==68,"composite Distinct wrapper requires Task68");
-        require(fragment->format_version!=57 || version==68,"composite Distinct requires Task68");
-        if(version==67) require(computation_protocol==67 && (fragment->format_version==56 || is_native_region(*fragment)),"Task67 requires partial aggregate lineage");
-        require(computation_protocol!=67 || wire_version==67,"partial aggregate lineage wrapper requires Task67");
-        require(fragment->format_version!=56 || version==67,"partial aggregate lineage requires Task67");
-        if(version==66) require(computation_protocol==66 && (fragment->format_version==55 || is_native_region(*fragment)),"Task66 requires composite Window");
-        require(computation_protocol!=66 || wire_version==66,"composite Window wrapper requires Task66");
-        require(fragment->format_version!=55 || version==66,"composite Window requires Task66");
-        if(version==65) require(computation_protocol==65 && (fragment->format_version==54 || is_native_region(*fragment)),"Task65 requires aggregate output lineage");
-        require(computation_protocol!=65 || wire_version==65,"aggregate lineage wrapper requires Task65");
-        require(fragment->format_version!=54 || version==65,"aggregate lineage requires Task65");
-        if(version==64) require(computation_protocol==64 && (fragment->format_version==53 || is_native_region(*fragment)),"Task64 requires Cartesian computation");
-        require(computation_protocol!=64 || wire_version==64,"Cartesian wrapper requires Task64");
-        require(fragment->format_version!=53 || version==64,"Cartesian requires Task64");
-        if(version==63) require(computation_protocol==63 && (fragment->format_version==52 || is_native_region(*fragment)),"Task63 requires sampled Range computation");
-        require(computation_protocol!=63 || wire_version==63,"sampled Range wrapper requires Task63");
-        require(fragment->format_version!=52 || version==63,"sampled Range requires Task63");
-        if(version==62) require(computation_protocol==62 && (fragment->format_version==51 || is_native_region(*fragment)),
-            "composite Join/region Task capability mismatch");
-        require(computation_protocol!=61 || wire_version==61,"preserved Join lineage wrapper requires Task61");
-        require(fragment->format_version!=50 || version==61,"preserved Join lineage requires Task61");
-        if(version==61) require(computation_protocol==61 && (fragment->format_version==50 || is_native_region(*fragment)),
-            "preserved Join lineage/region Task capability mismatch");
-        require(fragment->format_version!=49 || version==60,"state Window Task capability mismatch");
-        if(version==60)require(computation_protocol==60 && (fragment->format_version==49 || is_native_region(*fragment)),
-            "state Window/region Task capability mismatch");
-        require((version==58 || version==59)==bool(fragment->rank),"GlobalRank Task version mismatch");
-        require(!fragment->rank || version==native_task_protocol(*fragment),"GlobalRank Task capability mismatch");
-        require((version==53 || version==54)==bool(fragment->offset),"Offset Task version/capability mismatch");
-        require(!fragment->offset || version==native_task_protocol(*fragment),"Offset Task capability mismatch");
-        require(fragment->format_version!=46 || version==56,"PartialGroups require Task56");
-        require(fragment->format_version!=42 || version==52,"typed partitioned Generator requires Task52");
-        require(fragment->format_version!=41 || version==51,"partitioned Generator requires Task51");
-        require(fragment->format_version!=40 || version==50,"typed local pipeline requires Task50");
-        require(fragment->format_version!=39 || version==49,"local pipeline requires Task49");
-        require(fragment->format_version!=38 || version==48,"typed partitioned subquery requires Task48");
-        require(fragment->format_version!=37 || version==47,"partitioned subquery requires Task47");
-        require(fragment->format_version!=36 || version==46,"partitioned DISTINCT ON requires Task46");
-        require(fragment->format_version!=35 || version==45,"typed nested-loop Join requires Task45");
-        require(fragment->format_version!=34 || version==44,"extended nested-loop Join requires Task44");
-        require(fragment->format_version != 23 || version == 32 || version == 34 || version == 41, "Union local requires Task32");
-        require(fragment->format_version != 24 || version == 33 || version == 34 || version == 41, "Grouped Union requires Task33");
-        require(fragment->format_version!=32 || version==42,"codec TopN requires Task42");
-        require(fragment->format_version!=46 || version==56,"local grouping requires Task56");
-        require(fragment->format_version!=30 || version==41 || version==40,"distributed sets require Task40");
-        require(fragment->format_version!=29 || version==41 || version==39,"Codec Window requires Task39");
-        require(fragment->format_version!=28 || version==41 || version==38,"Codec lineage requires Task38");
-        require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
-        require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
-        const bool skip_legacy_version_mapping = version == 17 || version == 23 || version == 25 ||
-            version == composite_broadcast_lineage_protocol || (version >= 34 && version <= 77) || version == 82 || version == 83 || version == 84 || version == 85 || version == 86 || version == 87 || version == 88 || version == 89 || version == 90 || version == 91 || version == 92 || version == 93 || version == 94 || version == 95 || version == 96 || version == 97 || version == 98 || version == 99 || version == 100 || version == 101 || version == 102 || version == 104 || version == 105 || version == 106 || version == 107 || version == 109 || version == ordered_inner_join_lineage_protocol || version == 111 || version == 112 || version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol || version==ordered_join_wide_payload_protocol || version==replicate_rows_wide_multiplier_protocol;
-        require(skip_legacy_version_mapping || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
-        require(skip_legacy_version_mapping || version==computation_protocol, "native aggregate Task version mismatch");
-
-        field(in, "input_ports"); auto count = number(in, max_entries);
-        uint64_t total = 0;
-        for (uint64_t i = 0; i < count; ++i) {
-            field(in, "port"); TaskInputPort port; port.port = number(in, UINT32_MAX);
-            auto size = number(in, max_entries); total += size; require(total <= max_entries, "input index limit");
-            for (uint64_t j = 0; j < size; ++j) port.inputs.push_back(number(in, UINT32_MAX));
-            spec.input_ports.push_back(std::move(port));
-        }
-        field(in, "output_ports"); count = number(in, max_entries);
-        for (uint64_t i = 0; i < count; ++i) {
-            field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
-            port.layout = static_cast<OutputLayout>(number(in, round_robin ? 3 : 2)); port.buckets = number(in, max_entries);
-            port.partition = number(in, UINT32_MAX);
-            const auto keys = number(in, max_entries);
-            for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));
-            spec.output_ports.push_back(port);
-        }
+        spec.table_output = std::move(table);
     }
-    field(in, "inputs"); const auto count = number(in, max_entries);
+    field(in, "sparse_shuffle"); spec.sparse_shuffle = number(in, 1);
+    const auto optional = [&](const char *tag) -> std::optional<uint32_t> {
+        field(in, tag);
+        if (!number(in, 1)) return {};
+        return static_cast<uint32_t>(number(in, UINT32_MAX));
+    };
+    spec.result_port = optional("result_port");
+    spec.range_partition = optional("range_partition");
+    spec.collection_partition = optional("collection_partition");
+    spec.input_partition = optional("input_partition");
+    field(in, "output_directory"); spec.output_directory = quoted(in);
+    if (base) spec.computation_base = std::move(base);
+    else spec.native_fragment = native_fragment(in);
+    field(in, "input_ports"); auto count = number(in, max_entries);
+    uint64_t total = 0;
     for (uint64_t i = 0; i < count; ++i) {
-        std::string kind; in >> kind;
-        if (kind == "empty") spec.inputs.push_back({{}, 0, {}, true});
-        else if (kind == "object") spec.inputs.push_back({{}, 0, quoted(in)});
+        field(in, "port"); TaskInputPort port; port.port = number(in, UINT32_MAX);
+        const auto size = number(in, max_entries); total += size;
+        require(total <= max_entries, "input index limit");
+        for (uint64_t j = 0; j < size; ++j) port.inputs.push_back(number(in, UINT32_MAX));
+        spec.input_ports.push_back(std::move(port));
+    }
+    field(in, "output_ports"); count = number(in, 128);
+    for (uint64_t i = 0; i < count; ++i) {
+        field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
+        port.layout = static_cast<OutputLayout>(number(in, 3)); port.buckets = number(in, max_entries);
+        port.partition = number(in, UINT32_MAX); const auto keys = number(in, max_entries);
+        for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));
+        spec.output_ports.push_back(std::move(port));
+    }
+    field(in, "inputs"); count = number(in, max_entries);
+    for (uint64_t i = 0; i < count; ++i) {
+        std::string kind; require(bool(in >> kind), "missing input kind");
+        TaskInput input;
+        if (kind == "empty") input.empty = true;
+        else if (kind == "object") input.uri = quoted(in);
         else {
             require(kind == "input", "unknown input kind");
-            auto path = quoted(in);
-            spec.inputs.push_back({path, number(in)});
+            input.path = quoted(in); input.bytes = number(in);
         }
         field(in, "range");
         if (number(in, 1)) {
-            const auto begin = number(in, INT64_MAX), end = number(in, INT64_MAX);
-            spec.inputs.back().range = ParquetReadRange{begin, end};
+            const auto begin = number(in, INT64_MAX), end_row = number(in, INT64_MAX);
+            input.range = ParquetReadRange{begin, end_row};
         }
+        input.parquet_read_schema = schema(in, "read_schema", true);
+        spec.inputs.push_back(std::move(input));
     }
     end(in);
     check_spec(spec);
-    require(version==ordinary_task_protocol(spec),"native input Task version mismatch");
-    require(transport_version==required_task_protocol(spec) && storage_version==task_protocol_without_round_robin(spec),
-        "native wrapper Task version mismatch");
     return spec;
 }
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
-    if (spec.table_output && spec.table_output->partition_spec) {
-        static const std::string empty;
-        return {encode_task_spec(spec), {}, &empty};
-    }
-
-    // Metadata-bearing Tasks retain the complete canonical codec; the ordinary
-    // computation-only replay sharing remains available for all other Tasks.
-    if (const auto fragment=task_native_fragment(spec); fragment && task_has_metrics(spec)) {
-        static const std::string empty;
-        return {encode_task_spec(spec), {}, &empty};
-    }
-
-    if(spec.table_output && !spec.table_output->upload_registry.empty()) {
-        check_spec(spec);
-        auto ordinary=spec;ordinary.table_output->upload_registry.clear();
-        auto parts=task_text_parts(ordinary);
-        std::ostringstream prefix;
-        prefix << "LEMO_TASK " << (spec.table_output->identity_partition_source ? 79 : 81) << "\nupload_registry "
-               << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n" << parts.prefix;
-        parts.prefix=prefix.str();return parts;
-    }
-    if (spec.table_output && spec.table_output->count_matched_rows) {
-        auto ordinary = spec;
-        ordinary.table_output->count_matched_rows = false;
-        auto marker = task_native_fragment(spec)->output_schema.back();
-        marker.id = 1;
-        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
-            [&](const auto &field) { return field.id == marker.id; })) ++marker.id;
-        while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
-            [&](const auto &field) { return field.name == marker.name; })) marker.name += "_";
-        ordinary.table_output->schema.push_back(std::move(marker));
-        auto parts = task_text_parts(ordinary);
-        parts.prefix = "LEMO_TASK 80\nordinary_task\n" + parts.prefix;
-        return parts;
-    }
-    if(spec.table_output && spec.table_output->identity_partition_source) {
-        check_spec(spec);
-        auto ordinary=spec;ordinary.table_output->identity_partition_source=0;
-        auto parts=task_text_parts(ordinary);
-        parts.prefix="LEMO_TASK 78\npartition_source "+std::to_string(spec.table_output->identity_partition_source)+
-            "\nordinary_task\n"+parts.prefix;
-        return parts;
-    }
-    if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
-        check_spec(spec);auto ordinary=spec;std::ostringstream prefix;
-        prefix<<"LEMO_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
-        for(auto &input:ordinary.inputs){prefix<<"mapped "<<!input.parquet_read_schema.empty()<<'\n';if(!input.parquet_read_schema.empty())schema(prefix,"read_schema",input.parquet_read_schema);input.parquet_read_schema.clear();}
-        auto parts=task_text_parts(ordinary);prefix<<"ordinary_task\n"<<parts.prefix;parts.prefix=prefix.str();return parts;
-    }
-    if(spec.table_output && !spec.table_output->destination.empty()) {
-        check_spec(spec);auto ordinary=spec;ordinary.table_output->destination.clear();auto parts=task_text_parts(ordinary);
-        std::ostringstream prefix;prefix<<"LEMO_TASK 76\ntable_destination "<<std::quoted(spec.table_output->destination)<<"\nordinary_task\n"<<parts.prefix;
-        parts.prefix=prefix.str();return parts;
-    }
-    if(spec.result_port) {
-        check_spec(spec);
-        auto ordinary=spec;ordinary.result_port.reset();auto parts=task_text_parts(ordinary);
-        std::ostringstream prefix;result_task_prefix(prefix,*spec.result_port);prefix<<parts.prefix;
-        parts.prefix=prefix.str();return parts;
-    }
-    if(!spec.computation_base)throw std::invalid_argument("replay parts require checked computation");
-    TaskTextParts parts;parts.computation=&spec.computation_base->encoded_fragment();
-    parts.suffix=encode_task_spec_impl(spec,true,[&](auto &out,const auto &) {
-        parts.prefix=out.str();out.str("");
+    if (!spec.computation_base) throw std::invalid_argument("replay parts require checked computation");
+    TaskTextParts parts;
+    parts.computation = &spec.computation_base->encoded_fragment();
+    parts.suffix = encode_task_spec_impl(spec, true, [&](auto &out, const auto &) {
+        parts.prefix = out.str();
+        out.str("");
     });
     return parts;
 }

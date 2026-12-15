@@ -701,7 +701,7 @@ std::future<int> NetworkClient::submit_registered_async(const std::string &incar
     std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol, std::shared_ptr<TaskDefinitionState> definitions, std::chrono::steady_clock::time_point until, bool broadcast_metadata, uint32_t remote_protocol) {
     require(!incarnation.empty() && valid_key(registration) && task.registration == registration,
         "registered Task session mismatch");
-    if (!task_protocol || task_protocol > WorkerInventory{}.task_protocol ||
+    if (task_protocol != current_task_protocol ||
         !task_protocol_compatible(task.spec, task_protocol))
         throw WorkerCapabilityError("registered Worker does not support Task protocol");
     if (std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.format == ShuffleFormat::DuckDB; })) {

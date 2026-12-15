@@ -199,14 +199,14 @@ void offer_batch_contract() {
     offers.update(1, true, 0);
     check(reserve_worker(offers, 3, task, {}) == 1, "released slot not reusable in same batch");
     auto old_worker = worker, new_worker = worker;
-    old_worker.task_protocol = 25; new_worker.task_protocol = 26;
+    old_worker.task_protocol = lemo::current_task_protocol + 1; new_worker.task_protocol = lemo::current_task_protocol;
     SchedulingOfferBatch mixed({{old_worker, true, 0}, {new_worker, true, 0}});
     size_t reserved = 0;
     SchedulingHooks compatible_hooks;
     compatible_hooks.reserve = [&](const auto &candidate, const auto &) {
-        ++reserved; check(candidate.task_protocol == 26, "incompatible Worker reached reservation"); return true;
+        ++reserved; check(candidate.task_protocol == lemo::current_task_protocol, "incompatible Worker reached reservation"); return true;
     };
-    const WorkerEligibility needs_26 = [](const auto &candidate) { return candidate.task_protocol >= 26; };
+    const WorkerEligibility needs_26 = [](const auto &candidate) { return candidate.task_protocol == lemo::current_task_protocol; };
     check(reserve_worker(mixed, 0, task, compatible_hooks, needs_26) == 1 && reserved == 1,
         "mixed protocol placement did not preserve compatible rotation");
     check(reserve_worker(mixed, 0, task, {}) == 0, "eligibility leaked into following Task");
@@ -1173,7 +1173,7 @@ void selected_worker_loss(const fs::path &root) {
 void membership_loss_classification() {
     SchedulingWorker old{{"127.0.0.1",1},"old","r1",2};
     SchedulingWorker replacement{{"127.0.0.1",1},"new","r2",2};
-    old.task_protocol = 25; replacement.task_protocol = 26;
+    old.task_protocol = lemo::current_task_protocol + 1; replacement.task_protocol = lemo::current_task_protocol;
     std::vector<SchedulingWorker> discovered{old};
     bool valid = true;
     SchedulingHooks hooks;
@@ -1181,7 +1181,7 @@ void membership_loss_classification() {
     hooks.valid = [&](const auto &worker) { return worker.incarnation == "new" ? (!discovered.empty() && worker.registration==discovered[0].registration) : valid; };
     NetworkSchedulerBackend backend(500,hooks);
     backend.initialize();
-    check(backend.workers().at(0).task_protocol == 25 && backend.workers().at(0).descriptor().task_protocol == 25,
+    check(backend.workers().at(0).task_protocol == lemo::current_task_protocol + 1 && backend.workers().at(0).descriptor().task_protocol == lemo::current_task_protocol + 1,
         "discover lost Worker capability");
     discovered.clear(); // Drain: no offers, but registration remains valid.
     backend.refresh();
@@ -1189,7 +1189,7 @@ void membership_loss_classification() {
     valid = false; discovered = {replacement}; backend.refresh();
     check(backend.workers().size() == 2 && backend.workers()[0].outputs_lost &&
         !backend.workers()[1].outputs_lost && backend.workers()[1].schedulable &&
-        backend.workers()[0].task_protocol == 25 && backend.workers()[1].task_protocol == 26,
+        backend.workers()[0].task_protocol == lemo::current_task_protocol + 1 && backend.workers()[1].task_protocol == lemo::current_task_protocol,
         "membership replacement lost session fencing/capability");
     check(backend.reclaim_retired({0}).empty(),"pinned old node reclaimed");
     rejects([&]{backend.reclaim_retired({},[](const auto &){throw std::runtime_error("remap preparation failed");});});
@@ -1365,10 +1365,10 @@ void capability_snapshot_query(const fs::path &root) {
     native.native_fragment->format_version = 17;
     fixture->nodes[0].task_protocol = 0;
     check(!query.supports_task_locked(native), "unknown capability counted as native support");
-    fixture->nodes[0].task_protocol = 25;
-    check(!query.supports_task_locked(native), "Task25 counted as Task26 support");
-    fixture->nodes[0].task_protocol = 26;
-    check(query.supports_task_locked(native), "Task26 snapshot lost compatible Worker");
+    fixture->nodes[0].task_protocol = lemo::current_task_protocol + 1;
+    check(!query.supports_task_locked(native), "mismatched Task format counted as current support");
+    fixture->nodes[0].task_protocol = lemo::current_task_protocol;
+    check(query.supports_task_locked(native), "current Task format lost compatible Worker");
     fixture->nodes[0].schedulable = false;
     check(!query.supports_task_locked(native), "draining Worker counted as eligible");
     fixture->nodes[0].schedulable = true; fixture->nodes[0].alive = false;

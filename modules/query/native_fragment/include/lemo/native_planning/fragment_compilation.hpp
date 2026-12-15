@@ -87,8 +87,8 @@ struct NativeFragment {
     bool state_window = false; // Explicit native combine_aggr Window capability.
     bool composition = false;
     bool window = false;
-    bool ordered_window_candidates = false; // format89 / Task100 retains its original narrow proof.
-    bool general_window_candidates = false; // format97 / Task107; ordered global or tuple ranking candidates.
+    bool ordered_window_candidates = false; // format89 retains its original narrow proof.
+    bool general_window_candidates = false; // format97; ordered global or tuple ranking candidates.
     bool window_frames = false;
     bool any_join = false; // Complete-domain LogicalAnyJoin capability.
     bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
@@ -108,22 +108,22 @@ struct NativeFragment {
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
     bool seeded_generator = false;
-    uint32_t full_outer_stage = 0; // Format95/96 / Task106: complete build numbering / matched ID set.
-    bool replicate_rows = false; // Format94 / Task105: restricted set-operation streaming replication.
-    bool merge_target_id = false; // Format101 / Task112: original target occurrence numbering.
-    bool merge_rows = false; // Format100 / Task111: matched-row validation and ordered actions.
-    bool expand = false; // Format82 / Task93: exact partition-local Spark Expand tree.
-    bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
+    uint32_t full_outer_stage = 0; // Format95/96: complete build numbering / matched ID set.
+    bool replicate_rows = false; // Format94: restricted set-operation streaming replication.
+    bool merge_target_id = false; // Format101: original target occurrence numbering.
+    bool merge_rows = false; // Format100: matched-row validation and ordered actions.
+    bool expand = false; // Format82: exact partition-local Spark Expand tree.
+    bool composite_set_keys = false; // Format59: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.
-    bool composite_window_keys = false; // Format55 / Task66: exact ordered Window partition tuple.
-    bool composite_join_reuse = false; // Format60 / Task71: proved inherited composite Hash domain.
-    bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
-    bool dedup_lineage = false; // Format63 / Task74: ordinary DISTINCT or left-valued Set output.
-    bool left_build_nested_loop = false; // Format64 / Task76: Inner/Cross with complete left input.
-    bool window_lineage = false; // Format61 / Task72: original Window input columns only.
-    bool composite_aggregate_lineage = false; // Format62 / Task73: complete ordinary grouping tuple proof.
+    bool composite_window_keys = false; // Format55: exact ordered Window partition tuple.
+    bool composite_join_reuse = false; // Format60: proved inherited composite Hash domain.
+    bool composite_join_keys = false; // Format51: exact ordered Join key tuples.
+    bool dedup_lineage = false; // Format63: ordinary DISTINCT or left-valued Set output.
+    bool left_build_nested_loop = false; // Format64: Inner/Cross with complete left input.
+    bool window_lineage = false; // Format61: original Window input columns only.
+    bool composite_aggregate_lineage = false; // Format62: complete ordinary grouping tuple proof.
     bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.
-    bool preserved_join_lineage = false; // Format50 / Task61: proven preserved-side Join lineage.
+    bool preserved_join_lineage = false; // Format50: proven preserved-side Join lineage.
     bool local_pipeline = false; // Explicit partition-local Order/Limit capability.
     bool input_pipeline = false; // Format70/71: actual P/F above a partitioned input.
     bool input_sort = false; // Format80/81: actual partition-local source Order pipeline.
@@ -132,10 +132,10 @@ struct NativeFragment {
     std::optional<NativeRangeInputContract> range_input;
     uint32_t collection_partitions = 0; // Pure LocalTableScan; Task selects its actual Partition.
     bool zero_limit = false; // Format67: actual partition-local LIMIT 0.
-    bool local_sort_lineage = false; // Format66 / Task82: bound-slot lineage through an actual local Sort.
+    bool local_sort_lineage = false; // Format66: bound-slot lineage through an actual local Sort.
     bool partitioned_subquery = false;
     bool ordered_distinct = false;
-    bool extended_nested_loop = false; // Task44: exact preserved-side or Cartesian contract.
+    bool extended_nested_loop = false; // Exact preserved-side or Cartesian contract.
     bool topn_codec_candidate = false; // Wire format32; independent of the internal payload version.
     std::optional<NativeOffsetContract> offset;
     std::optional<NativeRankContract> rank;

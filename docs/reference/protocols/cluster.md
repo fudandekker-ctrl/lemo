@@ -26,7 +26,7 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Hash 语义为 `duckdb_hash_2_0_0`，Remote 接受 10、12、13、14，Task 接受 5 至 `current_task_protocol`；实际派发另检查请求所需最低能力 |
+| 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Hash 语义为 `duckdb_hash_2_0_0`，Remote 接受 10、12、13、14，Task 必须精确等于 `current_task_protocol`；实际派发再次核对当前格式代际 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../modules/cluster/protocol_wire/src/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式要求结果保留协议精确为 2，直接消费 Registry 已核验、随 SchedulingWorker/SchedulingNode 交付的同 incarnation/registration 能力；0 或其他值明确拒绝，不从 Task/Remote 号推导支持。派发不再同步查询 Inventory，也不维护 Query 私有能力缓存 |

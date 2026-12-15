@@ -406,8 +406,8 @@ Built compile(Input input) {
         for(const auto &stage:execution.query.stages)for(const auto &task:stage.tasks) {
             auto spec=StageTaskBase(stage,task.native_variant).bind(task,{"range-limit",stage.id,task.id,0},"/tmp/range-limit-task");
             const uint32_t capability=input.limit_mode>=2 && input.limit<0?(input.pipeline?87u:85u):input.limit_mode>=7?92u:input.limit_mode>=5?91u:89u;
-            if(task_native_fragment(spec)->range_input)check(required_task_protocol(spec)==capability &&
-                !task_protocol_compatible(spec,capability-1) && spec.range_partition==task.partition_id,
+            if(task_native_fragment(spec)->range_input)check(required_task_protocol(spec)==lemo::current_task_protocol &&
+                !task_protocol_compatible(spec, lemo::current_task_protocol + 1) && spec.range_partition==task.partition_id,
                 "source LIMIT lost its actual Partition or Worker gate");
         }
         // Build an independent SQL oracle from Spark's floor(i*N/P) slice bounds.
@@ -470,7 +470,7 @@ Built compile(Input input) {
         const auto wire=encode_task_spec(spec);
         check(decode_task_spec(wire).range_partition==spec.range_partition,"Range Task wire lost Partition index zero");
         if(stage.tasks.size()>1) {
-            check(required_task_protocol(spec)==(root==range?85u:87u) && !task_protocol_compatible(spec,root==range?84:86) && spec.range_partition==i,
+            check(required_task_protocol(spec)==lemo::current_task_protocol && !task_protocol_compatible(spec, lemo::current_task_protocol + 1) && spec.range_partition==i,
                 "Range Task admitted an old Worker or changed its Partition");
             auto retry=spec;retry.identity.attempt_id=1;
             check(decode_task_spec(encode_task_spec(retry)).range_partition==i,"Range retry changed Partition");
@@ -1967,7 +1967,7 @@ void dense_range_hash_output(WorkerServer &worker) {
         partition,{"range-dense-hash",stage.id,partition.id,0},"/network/output");
     const auto key = stage.native_fragment->output_schema.front().id;
     request.spec.output_ports = {{0,OutputLayout::Hash,3,0,key,{key}}};
-    check(required_task_protocol(request.spec)==85 && !request.spec.sparse_shuffle,
+    check(required_task_protocol(request.spec)==lemo::current_task_protocol && !request.spec.sparse_shuffle,
         "dense Range Hash must use the original Range input Task protocol");
     NetworkClient client(worker.endpoint(),1000);
     client.submit(worker.incarnation(),request);

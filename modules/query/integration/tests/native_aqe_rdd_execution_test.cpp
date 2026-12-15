@@ -4313,7 +4313,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             terminal->tasks.size()==(skew_outer?6U:12U),"Skew Join installed the wrong format or pair count");
         if (skew_merge) {
             check(facts->result_has_sorted_skew_merge && !facts->result_has_shuffled_hash &&
-                facts->admitted->task_base(terminal->id,0)->required_protocol()==ordered_inner_skew_join_task_protocol,
+                facts->admitted->task_base(terminal->id,0)->validation_class()==ordered_inner_skew_join_task_validation_class,
                 "ordered Skew Join must submit SMJ with both local sorts and require the new Worker capability");
             auto invalid=plan;
             auto &stage=invalid.stages.at(size_t(terminal-plan.stages.begin()));
@@ -4328,7 +4328,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             return input.shuffle && input.shuffle->map_end==input.shuffle->map_begin+1;
         };
         if (skew_outer) {
-            check(facts->admitted->task_base(terminal->id,0)->computation()->required_protocol()==outer_skew_join_task_protocol,
+            check(facts->admitted->task_base(terminal->id,0)->computation()->validation_class()==outer_skew_join_task_validation_class,
                 "outer Skew Join requires the new Worker Task capability");
             const auto retained=skew_left_outer?0u:1u;
             size_t partial=0;

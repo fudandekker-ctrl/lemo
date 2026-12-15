@@ -190,11 +190,11 @@ struct BatchFinalizationProbe {
         query.wake_scheduler_=[&] {++wakes;};
         // A reachable admission state: one compatible Worker has execution
         // capacity but all four sender credits are held by a different query;
-        // the remaining live Workers advertise an older incompatible protocol.
+        // the remaining live Workers advertise an different incompatible format generation.
         // Global/query send budgets still allow placement, so can_place is true.
         auto &nodes=query.backend_->workers();
-        check(!task_protocol_compatible(manager->requests_.front().spec,5),"probe requires a newer Task than protocol5");
-        for(size_t i=0;i<nodes.size();++i) {nodes[i].slots=64;if(i)nodes[i].task_protocol=5;}
+        check(!task_protocol_compatible(manager->requests_.front().spec, lemo::current_task_protocol + 1),"probe requires a newer Task than protocol5");
+        for(size_t i=0;i<nodes.size();++i) {nodes[i].slots=64;if(i)nodes[i].task_protocol=lemo::current_task_protocol + 1;}
         std::vector<std::shared_ptr<void>> sending;
         for(unsigned i=0;i<4;++i) {
             auto credit=fixture.credits.send("other-query",1024,nodes.front().descriptor());

@@ -36,7 +36,7 @@ class Load:
 
     def inventory_value(self,node):
         v=self.values
-        return v.WorkerInventory(worker_id=node['id'],duckdb_version='v2.0.0',task_protocol=5,remote_protocol=10,
+        return v.WorkerInventory(worker_id=node['id'],duckdb_version='v2.0.0',task_protocol=1,remote_protocol=10,
             hash_semantics='duckdb_hash_2_0_0',slots=2,threads=4,memory_bytes=64000000,resource_revision=1,resource_ready=True,
             resource_config=v.WorkerResourceConfig(mode='shared',slots=2,threads=4,memory_bytes=64000000),result_lease_protocol=1,task_status_protocol=1)
 

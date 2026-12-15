@@ -12,7 +12,7 @@ protected:
     std::atomic<unsigned> reads{0};
     void SetUp() override {
         inventory.worker_id = "worker"; inventory.duckdb_version = "v2.0.0";
-        inventory.hash_semantics = "duckdb_hash_2_0_0"; inventory.task_protocol = 5; inventory.remote_protocol = 10;
+        inventory.hash_semantics = "duckdb_hash_2_0_0"; inventory.task_protocol = lemo::current_task_protocol; inventory.remote_protocol = 10;
         inventory.resource_config.slots = 2; inventory.slots = 2;
         inventory.threads = inventory.resource_config.threads; inventory.memory_bytes = inventory.resource_config.memory_bytes;
         inventory.resource_revision = 1; inventory.snapshot_sequence = 1; inventory.task_status_protocol = 1;

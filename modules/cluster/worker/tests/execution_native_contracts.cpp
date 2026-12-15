@@ -23,7 +23,7 @@ void round_robin_retry(const std::filesystem::path &directory) {
         spec.output_ports = {{0,OutputLayout::RoundRobin,4,0,0}};
         const auto decoded = decode_task_spec(encode_task_spec(spec));
         require(decoded.output_ports.front().layout == OutputLayout::RoundRobin &&
-            !task_protocol_compatible(decoded,round_robin_task_protocol-1),
+            !task_protocol_compatible(decoded, lemo::current_task_protocol + 1),
             "RoundRobin round-trip lost its layout or accepted an older Worker");
         execute_task(decoded);
         auto manifest = read_result_manifest(spec.output_directory / "manifest.txt");

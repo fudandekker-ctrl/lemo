@@ -703,7 +703,7 @@ void default_pipeline_composition() {
             std::function<bool(const NativeTaskFragment &)> qualified;
             qualified = [&](const NativeTaskFragment &fragment) {
                 if (fragment.format_version == (kind == NativeJoinKind::Right ? 92u : 93u))
-                    return native_task_protocol(fragment) == 104;
+                    return native_task_validation_class(fragment) == 104;
                 if (is_native_region(fragment))
                     for (const auto &node : decode_native_region(fragment).nodes)
                         if (qualified(node.fragment)) return true;
@@ -725,8 +725,8 @@ void default_pipeline_composition() {
                 full.native_blocks[0].output_schema);
             unsigned numbered=0,matches=0;
             std::function<void(const NativeTaskFragment &)> phases=[&](const NativeTaskFragment &fragment) {
-                if(fragment.format_version==95){++numbered;check(native_task_protocol(fragment)==106,"numbering Task gate");}
-                if(fragment.format_version==96){++matches;check(native_task_protocol(fragment)==106,"match-set Task gate");}
+                if(fragment.format_version==95){++numbered;check(native_task_validation_class(fragment)==106,"numbering Task gate");}
+                if(fragment.format_version==96){++matches;check(native_task_validation_class(fragment)==106,"match-set Task gate");}
                 if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)phases(node.fragment);
             };
             for(const auto &stage:planned.query.stages)if(stage.native_fragment)phases(*stage.native_fragment);
@@ -1478,7 +1478,7 @@ void default_pipeline_composition() {
                 identity(),session_identity(),[]{},operation.output_schema);
             std::function<bool(const NativeTaskFragment &)> has_replication;
             has_replication = [&](const NativeTaskFragment &fragment) {
-                if (fragment.format_version == 94) return native_task_protocol(fragment) == 105;
+                if (fragment.format_version == 94) return native_task_validation_class(fragment) == 105;
                 if (is_native_region(fragment))
                     for (const auto &node : decode_native_region(fragment).nodes)
                         if (has_replication(node.fragment)) return true;

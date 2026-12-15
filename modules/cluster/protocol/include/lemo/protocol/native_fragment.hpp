@@ -11,6 +11,19 @@
 
 namespace lemo {
 
+// Local validation dispatch identifiers, never a wire version or Worker capability.
+inline constexpr uint32_t ordered_inner_join_lineage_validation_class = 110;
+inline constexpr uint32_t ordered_mark_join_validation_class = 113;
+inline constexpr uint32_t outer_skew_join_task_validation_class = 115;
+inline constexpr uint32_t ordered_inner_skew_join_task_validation_class = 116;
+constexpr bool is_terminal_skew_join_validation_class(uint32_t value) {
+    return value == outer_skew_join_task_validation_class || value == ordered_inner_skew_join_task_validation_class;
+}
+inline constexpr uint32_t ordered_outer_join_lineage_validation_class = 117;
+inline constexpr uint32_t ordered_join_wide_payload_validation_class = 122;
+inline constexpr uint32_t replicate_rows_wide_multiplier_validation_class = 123;
+inline constexpr uint32_t composite_broadcast_lineage_validation_class = 124;
+
 inline constexpr uint32_t ordered_inner_join_lineage_format = 99;
 inline constexpr uint32_t ordered_mark_join_format = 102;
 inline constexpr uint32_t left_outer_skew_join_format = 103;
@@ -240,7 +253,7 @@ struct NativeTaskRegion {
 bool is_native_region(const NativeTaskFragment &);
 NativeTaskRegion decode_native_region(const NativeTaskFragment &);
 NativeTaskFragment native_output_fragment(const NativeTaskFragment &, uint32_t port);
-uint32_t native_task_protocol(const NativeTaskFragment &fragment);
+uint32_t native_task_validation_class(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);
 std::string encode_native_task_fragment(const NativeTaskFragment &fragment);
 // Size inspection only; caller must validate before using it as admission evidence.

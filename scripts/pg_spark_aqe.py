@@ -389,10 +389,14 @@ def _sync_after_result(client):
             return
 
 
+def _has_fragment(stage, kind):
+    return bool(re.search(r'(?m)^(?:format ' + str(kind) + r' scope |region_fragment node \d+ format ' + str(kind) + r'$)', stage))
+
+
 def _assert_branch_switches(observation, reuse_enabled):
     plan = observation.execution_plan
     joins = {int(stage.split()[0]): stage for stage in stage_sections(plan)
-             if '\nrequired_task_protocol 86\n' in stage}
+             if _has_fragment(stage, 65)}
     assert len(joins) == 2, plan
     readers = []
     for join in joins.values():
@@ -500,7 +504,7 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     plan = observation.execution_plan
     assert 'Spark SQLExecutionRDD' in plan, plan
     assert any(stage.startswith('format 26 ') and
-               '\nrequired_task_protocol 86\n' in stage
+               '\nrequired_task_protocol 1\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
     if reuse_switch is not None:
         _assert_branch_switches(observation, reuse_switch)
@@ -540,7 +544,7 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
         print('PASS PG shared Shuffle graph recovery: one map retry, stale invalidation ignored, both branches selected, DuckDB row bags match', flush=True)
     elif shared:
         joins = [stage for stage in plan.split(' native_fragment\n')[1:]
-                 if '\nrequired_task_protocol 86\n' in stage]
+                 if _has_fragment(stage, 65)]
         if branches:
             assert len(joins) == 2, plan
             readers = [set(re.findall(r'(?m)^input_summary port \d+ kind 2 exchange (\d+) producer_stage_id (\d+)', stage))
@@ -567,7 +571,7 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     _, errors, _, _ = client.read_until(b'Z')
     assert not errors, errors
     if not recovery:
-        print('PASS PG ordered Inner Join inside Region (Task86); DuckDB row bags match', flush=True)
+        print('PASS PG ordered Inner Join inside Region; DuckDB row bags match', flush=True)
 
 
 def _check_direct_join(client, db, scan, root, endpoint):
@@ -601,7 +605,7 @@ def _check_direct_join(client, db, scan, root, endpoint):
     result_stage, result_tasks = int(result_stage), int(result_tasks)
     plan = observation.execution_plan
     result = next(stage for stage in stage_sections(plan) if int(stage.split()[0]) == result_stage)
-    assert '\nrequired_task_protocol 86\n' in result, plan
+    assert _has_fragment(result, 65), plan
     revisions = [json.loads(line) for line in observation.events.splitlines()
                  if '"event":"adaptive_source_revision"' in line and line.startswith('{')]
     assert installed == '1' and revisions and revisions[-1]['plan_sha256'] == effective and effective != digest, revisions

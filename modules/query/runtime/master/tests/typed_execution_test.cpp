@@ -492,7 +492,7 @@ void source_partition_spec_contract(const fs::path &root) {
         for(const auto &producer:definition->plan().stages)for(const auto &edge:producer.exchanges)if(edge.kind==ExchangeKind::Hash) {
             require(producer.native_fragment && producer.native_fragment->range_input &&
                 producer.native_fragment->format_version==69 && edge.buckets==5,
-                "fixture must dispatch Task85 Range input to five Hash buckets");
+                "fixture must dispatch Task Range input to five Hash buckets");
             ++found;producer_id=producer.id;port=edge.port;
             for(const auto &task:producer.tasks)tasks.push_back(task.id);
             binding={actual,reader->handle()->shuffle_id(),edge.id,producer.id,edge.port,edge.buckets,reader};
@@ -1219,7 +1219,7 @@ int main() {
             require(snapshot->sha256()!=make_plan_snapshot(native_plan,"mapped-schema")->sha256(),"read Schema missing from plan identity");
             const auto &stage=mapped.stages.front();const auto &task=stage.tasks.front();
             const auto bound=snapshot->task_base(stage.id,task.native_variant)->bind(task,{snapshot->query(),stage.id,task.id,0},"/mapped");
-            require(bound.inputs.front().parquet_read_schema==ids && required_task_protocol(bound)==77,"plan binding dropped fixed field IDs");
+            require(bound.inputs.front().parquet_read_schema==ids && required_task_protocol(bound)==lemo::current_task_protocol,"plan binding dropped fixed field IDs");
             if(task.inputs.size()>1) {auto bad=mapped;bad.stages.front().tasks.front().inputs.back().parquet_read_schema.clear();
                 bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"mixed input mapping accepted");}
         }
@@ -1349,7 +1349,7 @@ int main() {
             const auto bound = restored->task_base(restored_stage->id, task.native_variant)->bind(
                 task, {"partition-plan", restored_stage->id, task.id, 0}, "/partition-plan");
             require(bound.table_output && bound.table_output->partition_spec == output.partition_spec &&
-                    required_task_protocol(bound) == fixed_partition_spec_task_protocol,
+                    required_task_protocol(bound) == lemo::current_task_protocol,
                     "saved plan lost the fixed partition specification before task binding");
             auto missing_spec = encoded;
             const auto spec_line = missing_spec.find("\npartition_spec 1 ");
