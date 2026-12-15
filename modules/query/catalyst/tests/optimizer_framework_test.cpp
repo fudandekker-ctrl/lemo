@@ -56,11 +56,16 @@
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/native_planning/catalyst_string_predicate.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
 using namespace lemo::catalyst;
+namespace c = lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -2328,6 +2333,169 @@ void shared_batch_service_options(lemo::execution::PlanningHeapHost &heap) {
     heap.collect();
 }
 
+void typed_string_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &short_name : std::vector<std::string>{"SimplifyCasts", "LikeSimplification", "CombineConcats"}) {
+        std::weak_ptr<duckdb::Connection> retained_connection;
+        std::weak_ptr<duckdb::Connection> unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get();
+            unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(unrelated)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            const Captures captures{qualify_native(connection)};
+            args.simplify_casts.is_safe_numeric_widening = decltype(args.simplify_casts.is_safe_numeric_widening)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const duckdb::LogicalType &source,
+                        const duckdb::LogicalType &target) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).is_safe_numeric_widening(source, target);
+                });
+            args.simplify_casts.bind_cast = decltype(args.simplify_casts.bind_cast)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Cast> &request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_cast(request);
+                });
+            args.combine_concats.can_flatten = decltype(args.combine_concats.can_flatten)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::Concat &outer, const c::Concat &inner) {
+                    if (!lemo::can_flatten_native_concat(outer, inner)) return false;
+                    const auto connection = std::get<0>(stored).get().get();
+                    (void)lemo::restore_native_concat(*connection, outer);
+                    (void)lemo::restore_native_concat(*connection, inner);
+                    return true;
+                });
+            args.combine_concats.can_distribute_cast = decltype(args.combine_concats.can_distribute_cast)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::Concat &outer, const c::Cast &cast,
+                        const c::Concat &inner) {
+                    const auto connection = std::get<0>(stored).get().get();
+                    if (!lemo::can_distribute_native_concat_cast(*connection, outer, cast, inner)) return false;
+                    (void)lemo::restore_native_concat(*connection, outer);
+                    (void)lemo::restore_native_concat(*connection, inner);
+                    return true;
+                });
+            args.combine_concats.bind_concat = decltype(args.combine_concats.bind_concat)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::Concat &original,
+                        c::Expression::Children children) {
+                    return lemo::bind_native_concat(*std::get<0>(stored).get().get(), std::move(children), original.function()->kind());
+                });
+            args.like_simplification.validate_source = decltype(args.like_simplification.validate_source)::make(access, captures,
+                [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
+                    const auto connection = std::get<0>(stored).get().get();
+                    if (const auto like = access.cast<const c::Like>(expression)) {
+                        (void)lemo::restore_native_like(*connection, *like);
+                        return;
+                    }
+                    const auto multi = access.cast<const c::MultiLikeBase>(expression);
+                    if (!multi) throw std::invalid_argument("LikeSimplification source must be Like or MultiLike");
+                    (void)lemo::restore_native_multi_like(*connection, *multi);
+                });
+            args.like_simplification.bind_string_predicate = decltype(args.like_simplification.bind_string_predicate)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::StringPredicate> &request) {
+                    return lemo::bind_native_string_predicate(*std::get<0>(stored).get().get(), request);
+                });
+            args.like_simplification.bind_length = decltype(args.like_simplification.bind_length)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Length> &request) {
+                    return lemo::bind_native_string_unary(*std::get<0>(stored).get().get(), request);
+                });
+            args.like_simplification.bind_comparison = decltype(args.like_simplification.bind_comparison)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::BinaryComparison> &request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_comparison(request);
+                });
+            args.like_simplification.bind_multi = decltype(args.like_simplification.bind_multi)::make(access, captures,
+                [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::MultiLikeBase> &request) {
+                    return lemo::bind_native_multi_like(*std::get<0>(stored).get().get(), request);
+                });
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] {
+                OptimizerAssemblyTrace trace;
+                return probe->operator_optimization_rule_set();
+            };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto rules = build();
+            const auto included = operator_service_record;
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            const auto excluded = build();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls,
+                "enabling typed/string consumer adds no full-service expansion");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "typed/string rule honors actual construction-time exclusion");
+            return *selected;
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "independent typed/string rule retains only its native binding connection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root);
+            auto connection = retained_connection.lock();
+            const auto rewritten = [&](const Expression::Ptr &expression) {
+                auto result = cast<const Project>(rule->apply(project(expression)));
+                return cast<const Alias>(result->project_list()[0])->child();
+            };
+            lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+            if (short_name == "SimplifyCasts") {
+                auto source = make<Literal>(duckdb::Value::INTEGER(7));
+                auto inner = compiler.bind_cast(make<Cast>(source, duckdb::LogicalType::BIGINT));
+                auto outer = compiler.bind_cast(make<Cast>(inner, duckdb::LogicalType::DECIMAL(22, 1)));
+                auto result = cast<const Cast>(rewritten(outer));
+                check(result && result->child() == source && result->binding_matches_input() &&
+                    result->data_type() == outer->data_type() && compiler.evaluate_constant(result).ToString() == "7.0",
+                    "actual cast rule requalifies and binds direct widening after GC");
+                auto narrow = compiler.bind_cast(make<Cast>(source, duckdb::LogicalType::SMALLINT));
+                auto widening = compiler.bind_cast(make<Cast>(narrow, duckdb::LogicalType::BIGINT));
+                check(rewritten(widening) == widening, "unsafe narrowing chain is preserved");
+            } else if (short_name == "LikeSimplification") {
+                for (const auto &value : std::vector<duckdb::Value>{duckdb::Value("abcdef"), duckdb::Value("xyz"), duckdb::Value(duckdb::LogicalType::VARCHAR)}) {
+                    auto input = make<Literal>(value);
+                    auto pattern = make<Literal>(duckdb::Value("abc%"));
+                    auto like = lemo::bind_native_like(*connection, make<Like>(input, pattern));
+                    auto result = rewritten(like);
+                    auto prefix = cast<const StartsWith>(result);
+                    check(prefix && prefix->binding_matches_input() && prefix->left() == input &&
+                        cast<const Literal>(prefix->right())->value() == duckdb::Value("abc"),
+                        "actual LIKE rule validates source and binds exact prefix predicate after GC");
+                    auto observed = compiler.evaluate_constant(result);
+                    check(value.IsNull() ? observed.IsNull() : observed == duckdb::Value::BOOLEAN(value.ToString() == "abcdef"),
+                        "prefix rewrite preserves fixed matching, nonmatching and NULL results");
+                }
+            } else {
+                for (bool missing : {false, true}) {
+                    auto a = make<Literal>(missing ? duckdb::Value(duckdb::LogicalType::VARCHAR) : duckdb::Value("a"));
+                    auto b = make<Literal>(duckdb::Value("b"));
+                    auto tail = make<Literal>(duckdb::Value("c"));
+                    auto inner = lemo::bind_native_concat(*connection, {a, b});
+                    auto outer = lemo::bind_native_concat(*connection, {inner, tail});
+                    auto result = cast<const Concat>(rewritten(outer));
+                    check(result && result->binding_matches_input() && result->children().size() == 3 &&
+                        result->children()[0] == a && result->children()[1] == b && result->children()[2] == tail,
+                        "actual concat rule qualifies and rebinds exact flattened child order after GC");
+                    auto observed = compiler.evaluate_constant(result);
+                    check(missing ? observed.IsNull() : observed == duckdb::Value("abc"),
+                        "operator concat retains independent string and NULL results");
+                }
+            }
+        });
+        root.reset();
+        heap.collect();
+        check(retained_connection.expired(), "last typed/string rule root releases its native binding connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -2353,7 +2521,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 26) {
+        if (scenario == 27) {
+            typed_string_operator_dependencies(heap);
+        } else if (scenario == 26) {
             shared_batch_service_options(heap);
         } else if (scenario == 25) {
             null_operator_dependencies(heap);
@@ -2574,4 +2744,8 @@ TEST(CatalystOptimizerFramework, OperatorNullDependenciesAndConfigurationSurvive
 
 TEST(CatalystOptimizerFramework, SharedBatchConsumersUseScopedOptions) {
     EXPECT_EQ(run_contract(26), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorTypeAndStringBindingsSurviveGC) {
+    EXPECT_EQ(run_contract(27), 0);
 }

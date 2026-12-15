@@ -211,14 +211,14 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("ConstantFolding", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, service_context()->constant_evaluator(), prevent_constant_folding_for_count_bug(), service_context()->associative_arithmetic()); }(); });
     append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, services().empty_aggregate); }(); });
     append("ReorderAssociativeOperator", [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderAssociativeOperator>::make(access, service_context()->associative_arithmetic()); });
-    append("LikeSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LikeSimplification>::make(access, services().like_simplification); }(); });
+    append("LikeSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LikeSimplification>::make(access, service_context()->like_simplification()); }(); });
     append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, service_context()->predicate_comparisons()); }(); });
     append("SimplifyConditionals", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyConditionals>::make(access, service_context()->conditional_equality()); }(); });
     append("PushFoldableIntoBranches", [&] { auto access = CurrentAccess::get(); return NodeFactory<PushFoldableIntoBranches>::make(access); });
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceNullWithFalseInPredicate>::make(access); }(); });
     append("PruneFilters", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PruneFilters>::make(access, service_context()->prune_filters()); }(); });
-    append("SimplifyCasts", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCasts>::make(access, services().simplify_casts); }(); });
+    append("SimplifyCasts", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCasts>::make(access, service_context()->simplify_casts()); }(); });
     append("SimplifyCaseConversionExpressions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCaseConversionExpressions>::make(access, services().case_conversion); }(); });
     append("RewriteCorrelatedScalarSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCorrelatedScalarSubquery>::make(access, services().scalar_subqueries); }(); });
     append("RewriteLateralSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteLateralSubquery>::make(access, services().decorrelation.domain); }(); });
@@ -238,7 +238,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("OptimizeUpdateFields", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, services().update_fields_binder); }(); });
     append("SimplifyExtractValueOps", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyExtractValueOps>::make(access, services().collapse_project.equality, services().collapse_project.map_keys); }(); });
     append("OptimizeCsvJsonExprs", [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeCsvJsonExprs>::make(access, services().format_expressions); });
-    append("CombineConcats", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CombineConcats>::make(access, services().combine_concats); }(); });
+    append("CombineConcats", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CombineConcats>::make(access, service_context()->combine_concats()); }(); });
     append("PushdownPredicatesAndPruneColumnsForCTEDef", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushdownPredicatesAndPruneColumnsForCTEDef>::make(access, service_context()->collapse_project()); }(); });
     return result;
 }

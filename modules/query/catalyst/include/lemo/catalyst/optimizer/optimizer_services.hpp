@@ -265,6 +265,18 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S58>::read(access, fields_.get<58>());
     }
+    SimplifyCasts::Bindings simplify_casts() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S12>::read(access, fields_.get<12>());
+    }
+    LikeSimplificationBindings like_simplification() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S16>::read(access, fields_.get<16>());
+    }
+    CombineConcats::Bindings combine_concats() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S14>::read(access, fields_.get<14>());
+    }
     NullPropagation::Bindings null_propagation_bindings() const {
         auto access = CurrentAccess::get();
         return FieldRead<S6>::read(access, fields_.get<6>());
