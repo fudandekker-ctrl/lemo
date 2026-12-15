@@ -19,8 +19,6 @@
 #include "lemo/execution/external_rdd_scan_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
-#include "lemo/execution/row_data_source_scan_exec.hpp"
-#include "lemo/execution/hive/hive_table_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/partition_execs.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
@@ -29,116 +27,6 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <algorithm>
-
-namespace lemo::execution {
-RowDataSourceScanExec::Filters RowDataSourceScanExec::normalize_filter_set(Filters filters) {
-    Filters result;
-    for (auto value : filters) {
-        if (!value) throw std::invalid_argument("null V1 filter");
-        if (std::none_of(result.begin(), result.end(), [&](auto other) { return value->equals(*other); }))
-            result.push_back(value);
-    }
-    return result;
-}
-bool RowDataSourceScanExec::same_filter_set(const Filters &a, const Filters &b) {
-    if (a.size() != b.size()) return false;
-    return std::all_of(a.begin(), a.end(), [&](auto value) {
-        return std::any_of(b.begin(), b.end(), [&](auto other) { return value->equals(*other); });
-    });
-}
-size_t RowDataSourceScanExec::hash_filter_set(const Filters &values) {
-    size_t result = 0;
-    for (auto value : values) result += value->hash_code();
-    return result;
-}
-DataSourceScanExec::Metadata RowDataSourceScanExec::compute_metadata(const catalyst::PlanSchema &schema,
-        const Filters &filters, const Filters &handled_filters, datasources::v2::PushedDownOperators::Ptr operators) {
-    const auto list = [](const auto &values) {
-        std::string result = "[";
-        for (auto value : values) { if (result.size() > 1) result += ", "; result += value->describe(); }
-        return result + ']';
-    };
-    std::string marked = "[";
-    const auto candidates = filters.empty() ? handled_filters : filters;
-    const auto handled = handled_filters;
-    for (auto filter : candidates) {
-        if (marked.size() > 1) marked += ", ";
-        if (!filters.empty() && std::any_of(handled.begin(), handled.end(), [&](auto value) { return filter->equals(*value); }))
-            marked += '*';
-        marked += filter->to_string();
-    }
-    marked += ']';
-    Metadata result{{"ReadSchema", schema.data_type().ToString()},
-        {"PushedFilters", operators->pushed_predicates().empty() ? marked : list(operators->pushed_predicates())}};
-    if (auto aggregate = operators->aggregation()) {
-        result["PushedAggregates"] = list(aggregate->aggregate_expressions());
-        result["PushedGroupByExpressions"] = list(aggregate->group_by_expressions());
-    }
-    if (auto limit = operators->limit()) {
-        if (!operators->sort_values().empty())
-            result["PushedTopN"] = "ORDER BY " + list(operators->sort_values()) + " LIMIT " + std::to_string(*limit);
-        else result["PushedLimit"] = "LIMIT " + std::to_string(*limit);
-    }
-    if (auto offset = operators->offset()) result["PushedOffset"] = "OFFSET " + std::to_string(*offset);
-    if (auto sample = operators->sample())
-        result["PushedSample"] = "SAMPLE (" + std::to_string((sample->upper_bound - sample->lower_bound) * 100) + ") " +
-            (sample->with_replacement ? "true" : "false") + " SEED(" + std::to_string(sample->seed) + ')';
-    return result;
-}
-SparkPlan::Ptr RowDataSourceScanExec::do_canonicalize() const {
-    auto access = catalyst::CurrentAccess::get();
-    Attributes normalized;
-    const auto original = output();
-    for (auto attribute : original) {
-        auto value = access.cast<const catalyst::Attribute>(SparkPlan::normalize_expressions(attribute, original));
-        if (!value) throw std::logic_error("canonical V1 scan output lost its Attribute role");
-        normalized.push_back(value);
-    }
-    return catalyst::NodeFactory<RowDataSourceScanExec>::make(access, normalized, required_schema(), filters(), handled_filters(),
-        pushed_down_operators(), PlanningBorrow<const InternalRowRDDDescription>{}, relation(),
-        PlanningBorrow<const catalyst::SparkDataStream>{}, std::optional<catalyst::TableIdentifier>{});
-}
-} // namespace lemo::execution
-
-namespace lemo::execution::hive {
-SparkPlan::Attributes HiveTableScanExec::output() const {
-    const auto originals = relation()->output();
-    Attributes result;
-    for (auto requested : requested_attributes()) {
-        catalyst::AttributePtr found;
-        for (auto original : originals) if (requested->expr_id() == original->expr_id()) found = original;
-        if (!found) throw std::invalid_argument("HiveTableScanExec requested attribute is outside its actual relation");
-        result.push_back(found);
-    }
-    return result;
-}
-catalyst::AttributeSet HiveTableScanExec::produced_attributes() const {
-    auto result = output_set();
-    for (auto predicate : partition_pruning_pred()) result = result.united(predicate->references());
-    return result;
-}
-SparkPlan::Ptr HiveTableScanExec::do_canonicalize() const {
-    auto access = catalyst::CurrentAccess::get();
-    const auto input = relation()->output();
-    Attributes requested;
-    for (auto attribute : requested_attributes()) {
-        auto normalized = access.cast<const catalyst::Attribute>(SparkPlan::normalize_expressions(attribute, input));
-        if (!normalized) throw std::logic_error("canonical Hive scan output lost its Attribute role");
-        requested.push_back(normalized);
-    }
-    catalyst::Expression::Ptr conjunction;
-    for (auto predicate : partition_pruning_pred()) {
-        const auto dynamic = access.cast<const catalyst::DynamicPruningExpression>(predicate);
-        if (dynamic && dynamic->child()->fast_equals(*catalyst::Literal::true_literal())) continue;
-        conjunction = conjunction ? catalyst::NodeFactory<catalyst::And>::make(access, conjunction, predicate) : predicate;
-    }
-    Expressions predicates;
-    if (conjunction) predicates = catalyst::PredicateHelper::split_conjunctive_predicates(SparkPlan::normalize_expressions(conjunction, input));
-    auto source = access.cast<const catalyst::HiveTableRelation>(relation()->canonicalized());
-    if (!source) throw std::logic_error("canonical Hive relation lost its node type");
-    return catalyst::NodeFactory<HiveTableScanExec>::make(access, requested, source, predicates, spark_session(), cast_factory());
-}
-} // namespace lemo::execution::hive
 
 namespace lemo::execution {
 metric::SQLMetric::Ptr GenerateExec::native_output_rows_metric(const std::shared_ptr<SparkContext> &expected_context) const {

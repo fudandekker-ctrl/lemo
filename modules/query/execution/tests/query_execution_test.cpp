@@ -377,7 +377,6 @@ void ordinary_preparation_entry_points() {
     auto session = make<Session>();
     const auto subquery_rules = e::QueryExecution::preparations(session, {}, true);
     const std::vector<std::string> expected{
-        "org.apache.spark.sql.execution.bucketing.CoalesceBucketsInJoin",
         "org.apache.spark.sql.execution.dynamicpruning.PlanDynamicPruningFilters",
         "org.apache.spark.sql.execution.PlanSubqueries",
         "org.apache.spark.sql.execution.RemoveRedundantProjects",
@@ -385,8 +384,7 @@ void ordinary_preparation_entry_points() {
         "org.apache.spark.sql.execution.InsertSortForLimitAndOffset",
         "org.apache.spark.sql.execution.ReplaceHashWithSortAgg",
         "org.apache.spark.sql.execution.RemoveRedundantSorts",
-        "org.apache.spark.sql.execution.RemoveRedundantWindowGroupLimits",
-        "org.apache.spark.sql.execution.bucketing.DisableUnnecessaryBucketedScan"};
+        "org.apache.spark.sql.execution.RemoveRedundantWindowGroupLimits"};
     check(subquery_rules.size() == expected.size(), "ordinary subquery preparations lost a source relation rule");
     for (size_t i = 0; i < expected.size(); ++i)
         check(subquery_rules[i]->rule_name() == expected[i], "ordinary source preparation order changed");

@@ -31,8 +31,6 @@
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
-#include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
-#include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
 #include "lemo/execution/remove_redundant_projects.hpp"
 #include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
 #include "lemo/execution/replace_hash_with_sort_agg.hpp"
@@ -181,7 +179,6 @@ AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparat
         auto ensure = c::NodeFactory<exchange::EnsureRequirements>::make(access, required.has_value(),
             required ? *required : PlanningBorrow<const c::Distribution>{}, options);
         PhysicalRules rules{
-            c::NodeFactory<bucketing::CoalesceBucketsInJoin>::make(access),
             c::NodeFactory<RemoveRedundantProjects>::make(access), ensure,
             c::NodeFactory<InsertSortForLimitAndOffset>::make(access),
             c::NodeFactory<AdjustShuffleExchangePosition>::make(access),
@@ -189,7 +186,6 @@ AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparat
             c::NodeFactory<ReplaceHashWithSortAgg>::make(access),
             c::NodeFactory<RemoveRedundantSorts>::make(access),
             c::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access),
-            c::NodeFactory<bucketing::DisableUnnecessaryBucketedScan>::make(access),
             c::NodeFactory<OptimizeSkewedJoin>::make(access, ensure)};
         const auto extensions = adaptive_extensions()->query_stage_prep_rules();
         rules.insert(rules.end(), extensions.begin(), extensions.end());

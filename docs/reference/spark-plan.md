@@ -51,7 +51,7 @@ BasicOperators顺手接入上述11类LP选择：Generate（保留ReplicateRows�
 | 算子/职责 | 输入来源与上下游组合 | 输出属性 | 空域、保守路径与明确限制 |
 |---|---|---|---|
 | BatchScan | 固定来源 → NativeFixedScan/Batch/InputPartition → NativeDataSourcePlanningRDD；普通 P/F 包在实际 Scan 外。生产 Scan 要求完整 positional layout，不能用独立 Task 投影测试证明任意裁剪读。 | 未声明排序，分布未知；精确类型、NULL 性、来源及映射在绑定时核验。 | 固定 empty_source 保留一个 typed-empty 输入分区。runtime filter、SPJ/key grouping、reported ordering 及 columnar execute 未接通，非法来源不静默换源。 |
-| FileSourceScan | 当前是 V1 relation 元数据及 bucket 属性节点；native backend 没有真实 V1 reader provider。固定文件 V2 路径不是本节点执行。 | 满足桶布局证明才报告 Hash；旧排序推导已移除，outputOrdering始终为空。不适用或关闭bucketing则Unknown分区。 | 没有可声明的 V1 执行空域；属性计数 0 不是零 Task 证据。认证实际文件布局的 provider 是独立未实现目标。 |
+| FileSourceScan | 范围外，旧独立扫描节点已删除。 | 布局证明归统一读取合同，未知属性保持保守。 | 不补齐旧 reader；统一 BatchScan 的既有资格继续校验。 |
 | RDDScan / OneRow | BasicOperators 保留 OneRowRelation → NativeOneRowPlanningRDD/DummyScan，并补 LogicalRDD → 受控原生输入适配，见[行为批次](#basic-pp-behavior-20261203)。P/F、已绑定 Limit/Sort、collector、Union/Coalesce、Exchange 的准入见各自 owner。 | 默认 Unknown(0)，保留真实 singleton；不能改写为已证明 Single。 | 零业务列、一行、一个分区；false Filter 变为一分区零行。仅接同一查询 services 内已认证原生 RDD；任意用户 RDD、stream 和无实际证明的属性声明不开放。 |
 | LocalTableScan | 原生 ColumnDataCollection → query-owned parallelism → 连续 slices → Task 内 ColumnDataGet；P/F、合格 Limit/Sort 与实际输出 Exchange 使用既有来源资格。 | Unknown、无排序；集合的存储顺序不是全局排序保证。 | 空集合零分区；非空为 min(rows,parallelism)。非空零列、stream、缺失配置、超过准入预算或不满足类型/NULL 证明均拒绝。 |
 | Range | 固定起止/步长 → RangeExec → 原生分片 generator；P/F、合格 Limit/Sort、实际输出 Exchange 保持片号和范围身份。 | 非空单片 Single；多片 RangePartitioning；按步长报告方向，原生局部排序兑现保证。 | 真正空 Range 零分区；非空稀疏 Range 可有零行分片，不裁掉片号。缺省分片数来自查询配置；stream、分区预算和原生 signed ordinal 容量之外拒绝。 |
@@ -183,13 +183,9 @@ V1 reader provider、任意外部 RDDScan、非空零列 LocalTable 及 V2 runti
 <a id="operator-migration-register"></a>
 ## 算子完善：目标、盘点与事项
 
-Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.1 的批处理算子；streaming 明确不翻译，批处理跨语言能力必须解决。默认按固定源码 1:1 翻译；与 DuckDB 实现或计算语义冲突时以 DuckDB 为准。逐项记录 Spark 行为、冲突、DuckDB 等价方式、影响及验证，不能静默跳过。全局分布式合同仍须与局部计算等价，不能兑现的候选明确拒绝并登记缺口。目标不预先缩为常用子集；不另搬 Spark JVM 本地计算内核。
+Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework.md#算子迁移范围)为准：固定 Spark 源码提供机制依据，DuckDB 承担计算语义；不以 1:1 复制全部类作为目标。产品需要的职责必须有完整承接、真实消费者和范围匹配的验收，缺失项不能靠同名定义掩盖；明确范围外项保留来源和理由，不计实现完成或验收分母。范围及关闭条件按[统一流程](../README.md#issue-recording-workflow)维护。
 
-关闭条件：完整源清单核对完成，排除明确不翻译的 streaming 后，范围内每项都有翻译或有依据的等价承接、真实消费者和匹配范围的验收；未解决项不能靠同名节点或局部编译掩盖。记录格式及状态核定遵守[统一流程](../README.md#issue-recording-workflow)。
-
-范围依据见[流处理排除与跨语言必做目标](../design/planning/spark-framework.md#算子翻译范围流处理排除跨语言必须承接)。全源具体节点157个，19个纯streaming节点保留排除记录、不计活动或未完成；138个范围内具体节点继续推进，其中27个批处理跨语言/对象/辅助节点为必做目标。纯流式Python有状态节点按streaming排除；共享接口及批处理session-window不按目录或名称整体排除。范围排除不是验收完成。
-
-本 Epic 的算子 Feature 按基本实现证据进一步区分状态：没有基本实现，或尚未确认本节点的基本实现/等价承接，放在**待讨论**，两者在卡片中分别标明；已经确认本节点主体或有依据的等价实现、仍需接线/完善的，放在**方案成型**。目标明确或列为必做，不能单独证明方案成型；邻接基础和同名声明也不足以证明本节点的基本实现。待讨论不撤销跨语言必做目标，已获授权的调查和设计可继续推进。交付待验收与验收完成仍按统一流程；本规则不把分析、盘点或缺陷任务一律按算子是否有主体来归类。
+本 Epic 的算子 Feature 按基本实现证据进一步区分状态：没有基本实现，或尚未确认本节点的基本实现/等价承接，放在**待讨论**，两者在卡片中分别标明；已经确认本节点主体或有依据的等价实现、仍需接线/完善的，放在**方案成型**。目标明确或列为必做，不能单独证明方案成型；邻接基础和同名声明也不足以证明本节点的基本实现。待讨论不撤销产品范围内已确认的目标，已获授权的调查和设计可继续推进。交付待验收与验收完成仍按统一流程；本规则不把分析、盘点或缺陷任务一律按算子是否有主体来归类。
 
 102个基本实现待核节点已继续沿实际消费者复核：限定等价基础已确认14项；已有底座，算子主链未接58项；确认当前主链缺少承接28项；等价映射仍需裁定2项。这里的“算子主链未接”保留已有LP、目录、变量、原生函数或表写底座，不表示全部产品能力不存在；限定等价承接保留差异和具体输入域，不认证整个节点。逐卡源码位置、固定源职责、入口门禁、反证和具名报告见总览 basic_followup 字段。
 
@@ -221,8 +217,8 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | 002 | 待讨论 | ColumnarToRowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68 | ColumnarToRowTransition, CodegenSupport | [单 child 的源定义与 codegen/输入/指标合同已补](#columnar-to-row-definition)，定义保留，执行与代码生成仍明确拒绝。默认 DuckDB 批次链无中间行式消费者；当前无需插入转换，等出现具体消费者再评估适配；OPERATOR-ColumnarToRowExec |
 | 003 | 方案成型 | RowToColumnarExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445 | RowToColumnarTransition | 普通执行和认证广播已按固定源职责委托子节点，复用其缓存及错误处理。实际转换与转换指标仍显式拒绝；新增断言未运行。见[定义和执行边界](#row-to-columnar-definition)。 OPERATOR-RowToColumnarExec |
 | 004 | 方案成型 | CommandResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala:34 | LeafExecNode, InputRDDCodegen | 已核 eager 命令结果和原生 completed-result RDD 接缝。直接 collect/take/tail 消费完成结果并更新 driver 指标；RDD 路径尚缺源节点的任务侧逐输出行计数。通用运行宿主和监听器另属原任务。见[命令执行与结果](#sql-command-execution)。 OPERATOR-CommandResultExec |
-| 005 | 方案成型 | RowDataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:110 | DataSourceScanExec, InputRDDCodegen | 已接扫描描述与属性，当前缺 V1 行扫描生产者和默认策略接线。需要先明确实际 V1 来源、输入域及原生 DuckDB 适配；固定文件 V2 扫描不能证实该 V1 路径。见[扫描定义批次](#batch-pp-definitions-20261203)。 OPERATOR-RowDataSourceScanExec |
-| 006 | 方案成型 | FileSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:607 | FileSourceScanLike | 固定文件已由 NativeFixedScan → BatchScanExec → RDD → Worker 承接。V1 reader、分桶文件组、运行时裁剪和列式插件仍需真实来源与消费者；阶段准备的分桶属性不证明文件读取已接。见[阶段准备](spark-aqe.md#adaptive-stage-preparations)。 OPERATOR-FileSourceScanExec |
+| 005 | 范围外（旧扫描体系） | RowDataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:110 | DataSourceScanExec, InputRDDCodegen | 独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。 |
+| 006 | 范围外（旧扫描体系） | FileSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:607 | FileSourceScanLike | 独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。 |
 | 007 | 方案成型 | EmptyRelationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/EmptyRelationExec.scala:31 | LeafExecNode, InputRDDCodegen | 已接 typed-empty collect/take/tail、普通和列式空 RDD 与规范化；原 logical 只保留来源和输出身份。当前未见基础空关系缺实现，AQE 和相邻算子的零域组合仍待验。见[基础 PP 行为](#basic-pp-behavior-20261203)。 OPERATOR-EmptyRelationExec |
 | 008 | 待讨论 | ExternalRDDScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala:64 | LeafExecNode, ObjectProducerExec | BasicOperators 已把 ExternalRDD 选为 ExternalRDDScanExec，执行仍缺实际外部对象 RDD 消费者及其到本地计算的类型边界。受控原生 RDDScan 是独立入口。见[扫描定义批次](#batch-pp-definitions-20261203)。 OPERATOR-ExternalRDDScanExec |
 | 009 | 方案成型 | RDDScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala:276 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | 受控同查询原生 RDD 已经校验 Context、服务、列身份和布局，经别名 Project 交给 Task。任务侧输出行数仍待接；外部对象 RDD 和 streaming 属独立范围。 OPERATOR-RDDScanExec |
@@ -373,7 +369,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | 154 | 方案成型 | WindowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala:87 | WindowExecBase | Window 策略生成 SQL PP，Task 验证实际输入的 Single/完整 Hash 分区、排序与 frame，DuckDB 编译已绑定的 ranking、Lead/Lag、NthValue 及受限聚合窗口。已有 ranking 证据保留；新增函数和 frame、上层组合与恢复仍需对应制品验收。见[聚合窗口范围](catalyst-rules.md#optimizer-basic-sql-closure)。；OPERATOR-WindowExec |
 | 155 | 方案成型 | WindowGroupLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowGroupLimitExec.scala:44 | UnaryExecNode | 策略生成 Partial 和 Final，Final 要求完整 Single/Hash 输入；Task 以 DuckDB LogicalWindow 计算 RowNumber、Rank 或 DenseRank，并过滤后保持顺序。键须为直接列且 bound 为正；跨 Worker ties、候选/最终组合与恢复仍待验收。；OPERATOR-WindowGroupLimitExec |
 | 156 | 范围外（外部脚本） | HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
-| 157 | 待讨论 | HiveTableScanExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveTableScanExec.scala:55 | LeafExecNode, CastSupport | HiveTableRelation LP 与 HiveTableScanExec 已存在，PP 可以解析请求属性和保留分区裁剪表达式；缺将 catalog relation/分区裁剪绑定到生产扫描策略的入口，以及 Hive 输入格式、分区解析和向 Worker 交付原生批的 reader。do_execute 明确拒绝。；OPERATOR-HiveTableScanExec |
+| 157 | 范围外（旧扫描体系） | HiveTableScanExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveTableScanExec.scala:55 | LeafExecNode, CastSupport | 独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。 |
 
 <details><summary>53个抽象基础类/trait（不计具体算子）</summary>
 

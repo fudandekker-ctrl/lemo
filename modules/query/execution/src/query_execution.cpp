@@ -1,4 +1,3 @@
-#include "lemo/execution/file_source_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
@@ -34,8 +33,6 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "native_rdd_plan_validation.hpp"
-#include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
-#include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
 #include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
 #include "lemo/execution/plan_subqueries.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
@@ -210,7 +207,6 @@ QueryExecution::PhysicalRules QueryExecution::preparations(QueryExecutionSession
     // construction; callers never receive a partially assembled rule list.
     PhysicalRules rules;
     if (adaptive_rule) rules.push_back(adaptive_rule);
-    rules.push_back(catalyst::NodeFactory<bucketing::CoalesceBucketsInJoin>::make(access));
     rules.push_back(catalyst::NodeFactory<dynamicpruning::PlanDynamicPruningFilters>::make(access, session));
     rules.push_back(catalyst::NodeFactory<PlanSubqueries>::make(access, session));
     rules.push_back(catalyst::NodeFactory<RemoveRedundantProjects>::make(access, options.remove_redundant_projects));
@@ -220,7 +216,6 @@ QueryExecution::PhysicalRules QueryExecution::preparations(QueryExecutionSession
     rules.push_back(catalyst::NodeFactory<ReplaceHashWithSortAgg>::make(access, options.replace_hash_with_sort_aggregate));
     rules.push_back(catalyst::NodeFactory<RemoveRedundantSorts>::make(access, options.remove_redundant_sorts));
     rules.push_back(catalyst::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access, options.remove_redundant_window_group_limits));
-    rules.push_back(catalyst::NodeFactory<bucketing::DisableUnnecessaryBucketedScan>::make(access));
     // Source ApplyColumnarRulesAndInsertTransitions / CollapseCodegenStages
     // belong to the JVM's local engine. This backend hands native columnar
     // regions to DuckDB's Task compiler instead (to_rdd / native lowering).
@@ -377,7 +372,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             sample->validate_native_parameters(0);
             auto input = sample->child();
             while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) input = input->children()[0];
-            if (!plan_cast<const datasources::v2::BatchScanExec>(input) && !plan_cast<const FileSourceScanExec>(input))
+            if (!plan_cast<const datasources::v2::BatchScanExec>(input))
                 throw UnsupportedQueryExecutionPath("native Sample currently requires fixed scan/P/F input");
             visit(sample->child()); return;
         }

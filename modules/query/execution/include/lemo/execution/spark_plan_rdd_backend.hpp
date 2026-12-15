@@ -24,7 +24,6 @@ class LocalTableScanExec;
 class EmptyRelationExec;
 class RDDScanExec;
 class RangeExec;
-class FileSourceScanExec;
 class DeserializeToObjectExec;
 class CollectedSubqueryExec;
 class FilterExec;
@@ -99,9 +98,7 @@ public:
     virtual CollectedSubqueryResult::Ptr collect_subquery_ready(PlanningBorrow<const CollectedSubqueryExec>) const {
         throw std::logic_error("native completed subquery collection backend unavailable");
     }
-    virtual BatchRDDPtr file_source_scan(PlanningBorrow<const FileSourceScanExec>, bool) const {
-        throw std::logic_error("FileSourceScan requires its authenticated native file-layout backend");
-    }
+
     virtual BatchRDDPtr deserialize_to_object(PlanningBorrow<const DeserializeToObjectExec>, BatchRDDPtr) const {
         throw std::logic_error("DeserializeToObject requires its native expression/RDD backend");
     }

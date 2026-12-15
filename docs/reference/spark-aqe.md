@@ -1125,20 +1125,13 @@ typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartition
 
 
 <a id="adaptive-stage-preparations"></a>
-### 阶段准备组：分桶规则与 Shuffle 位置（代码已接，未编译/运行）
+### 阶段准备与统一扫描
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取 CoalesceBucketsInJoin.scala、DisableUnnecessaryBucketedScan.scala、AdjustShuffleExchangePosition.scala 全文，AdaptiveSparkPlanExec 的组装顺序，DataSourceScanExec.scala 的 FileSourceScan 字段及属性、objects.scala 的 DeserializeToObjectExec、SparkStrategies 的对应 BasicOperators 分派，以及 SQLConf 声明。断言依据读取 CoalesceBucketsInJoinSuite 的开关/整除/比例/JoinType/键匹配，sources/DisableUnnecessaryBucketedScanSuite 的 SPARK-32859 基础与其他算子、单桶全局聚合；未核读完整文件读取、文件失败恢复或对象执行机制，也未运行上游测试。
+独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。
 
-- [CoalesceBucketsInJoin](../../modules/query/execution/src/bucketing/coalesce_buckets_in_join.cpp)保留 Filter/Project/广播探测侧扫描形状、原 collectFirst bucketSpec、键集合与 PartitioningCollection 匹配、整除/比例判断；SMJ 合并较大侧，SHJ 仅合并较大的 stream 侧。更新原扫描字段，不创建 Shuffle 数据或改变实际文件。
-- [DisableUnnecessaryBucketedScan](../../modules/query/execution/src/bucketing/disable_unnecessary_bucketed_scan.cpp)保留前序 interesting partition / exchange / allowed node 三状态，Clustered/AllTuples 重置状态；两种 BaseAggregateExec 模板均区分 None 与 Some(empty) 的分布表达式。关闭扫描时保留 logicalLink；两个原配置门禁均有效。
-- [AdjustShuffleExchangePosition](../../modules/query/execution/src/adaptive/adjust_shuffle_exchange_position.cpp)只匹配根 ShuffleExchangeLike→DeserializeToObjectExec，沿原字段 copy 将 Shuffle 移到对象转换下方；不递归改写。AQEUtils 同时穿过 Deserialize 查找原 repartition。BasicOperators 已接对应逻辑节点。
-- [FileSourceScanExec](../../modules/query/execution/include/lemo/execution/file_source_scan_exec.hpp)提供必要 batch 规划字段、lazy bucketedScan、Hash/Unknown 分区；outputOrdering固定为空，旧排序开关、排序缓存及单文件bucket事实接口已移除。原 HadoopFsRelation 被必要的受管 FileSourceScanRelation 事实角色承接；生产实现必须提供真实 Session、bucketSpec、已选择文件和格式能力，不能凭扫描名字声称布局。文件选择/剪枝/读取、流式扫描和文件恢复未迁入。关系按实际身份保守比较；诊断输出仅部分字段，非完整源 metadata/canonicalization。
-- [DeserializeToObjectExec](../../modules/query/execution/include/lemo/execution/objects.hpp)保留表达式、单对象输出、producedAttributes、子分区与 copy；文件和对象节点通过既有 SparkPlanRDDBackend 的 typed 方法交接，默认缺 backend 明确拒绝。没有新增 JVM 对象序列化、通用 row codec 或生产 native reader，也未扩大 NativeReadSession 的可执行节点域。
+CoalesceBucketsInJoin 与 DisableUnnecessaryBucketedScan 仅消费已删除的 FileSourceScanExec，已从普通与 AQE 准备列表移除；不将其旧 bucketSpec 声明迁成统一 Scan 的真实布局证明。现有 Shuffle 分区配置及 EnsureRequirements 的分布/排序要求继续保留。
 
-同一 controller 保留原 11 条有序规则：CoalesceBucketsInJoin → RemoveRedundantProjects → EnsureRequirements → InsertSortForLimitAndOffset → AdjustShuffleExchangePosition → ValidateSparkPlan → ReplaceHashWithSortAgg → RemoveRedundantSorts → RemoveRedundantWindowGroupLimits → DisableUnnecessaryBucketedScan → OptimizeSkewedJoin，最后追加 Session queryStagePrepRules；全部 Member/Trace。倾斜规则使用该同一 EnsureRequirements。兼容既有 native 参数合同，EnsureRequirements 在此边界捕获 typed SQLConf 的 initial/default shuffle 分区数、单分区字节上限和 co-partition 开关，native 统计选项由 Session 提供；其配置为首次装配快照。四条 cleanup 默认读取当前 SQLConf，显式 native bool 参数仍保留原快照语义。
-
-新增 bucketing/autoBucketedScan/coalesce ratio 等原 typed 配置及 cleanup 开关，默认/版本/正数约束沿原声明。源码中的 optionalBucketSet 以去重排序的非负索引表示，coalesced count 拒绝非正值；不添加数据序列化或新恢复权威。已有 physical_preparation_rules 和 spark_query_stage 夹具增加布局/排序/关闭开关、SMJ/SHJ 合并侧、比例、根位置调整、缺键布局、initial/default 计数和完整规则顺序/保留实例断言。全部断言未编译、未执行；未运行 --list、文档或模块检查器，无运行报告。默认 controller、DPP 实际 collection/copy/subquery preparation provider、preprocessing、native post-stage 及真实 EP revision 交接仍待接，不能据本切片宣称完整 AQE 可执行。
-
+[AdjustShuffleExchangePosition](../../modules/query/execution/src/adaptive/adjust_shuffle_exchange_position.cpp)及 DeserializeToObject 原生接缝保留；统一扫描的 Source/Schema/分片、统计、裁剪和 Task 资格仍由既有 owner 校验。
 
 <a id="adaptive-stage-optimizer-dpp"></a>
 ### 阶段优化组与 PlanAdaptiveDynamicPruningFilters

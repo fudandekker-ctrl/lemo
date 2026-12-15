@@ -23,6 +23,12 @@
 #include "lemo/catalyst/table_identifier.hpp"
 #include <map>
 
+namespace lemo::catalyst {
+template<> struct NativeQualification<TableIdentifier> {
+    static TableIdentifier prepare(TableIdentifier value) { return TableIdentifier(value.table, value.database, value.catalog); }
+    static void validate(const TableIdentifier &value) { (void)TableIdentifier(value.table, value.database, value.catalog); }
+};
+}
 namespace lemo::execution {
 class DataSourceScanExec : public LeafExecNode, public StreamSourceAwareSparkPlan {
 public:
