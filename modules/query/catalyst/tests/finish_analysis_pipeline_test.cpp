@@ -36,6 +36,7 @@
 #include "lemo/native_planning/catalyst_special_datetime.hpp"
 #include "lemo/native_planning/catalyst_as_of_join.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
 #include <atomic>
@@ -203,7 +204,7 @@ void time_and_inline(const Optimizer::FinishAnalysis &rule, const FinishAnalysis
     auto expected = make<ResolvedInlineTable>(ResolvedInlineTable::Rows{{snapshot}, {snapshot}}, LogicalPlan::Attributes{output});
     check(local->data()->equals(*s.inline_tables->evaluate(*expected)), "native inline payload rows agree with owning finish timestamp snapshot");
 }
-void map_and_guards(const Owner &owner, const FinishAnalysisServices &s, const Optimizer::FinishAnalysis &rule) {
+void map_and_guards(PlanningBorrow<const CatalogManager> manager, const Owner &owner, const FinishAnalysisServices &s, const Optimizer::FinishAnalysis &rule) {
     auto key = make<AttributeReference>("m", d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER));
     auto input = make<LocalRelation>(LogicalPlan::Attributes{key});
     auto aggregate = make<Aggregate>(Expression::Children{key}, Aggregate::AggregateList{key}, input);
@@ -216,18 +217,18 @@ void map_and_guards(const Owner &owner, const FinishAnalysisServices &s, const O
         [](auto &x) { x.special_datetime={}; }, [](auto &x) { x.as_of_join={}; }, [](auto &x) { x.inline_tables={}; }, [](auto &x) { x.collation_join={}; }};
     for (const auto &omit : omissions) {
         auto incomplete = s; omit(incomplete);
-        rejects<std::invalid_argument>([&] { make<Optimizer::FinishAnalysis>(owner,incomplete); }, "incomplete semantic services cannot install reduced FinishAnalysis");
+        rejects<std::invalid_argument>([&] { make<Optimizer::FinishAnalysis>(PlanningBorrow<const CatalogManager>{},incomplete); }, "missing services retain precedence over missing catalog");
+        rejects<std::invalid_argument>([&] { make<Optimizer::FinishAnalysis>(manager,incomplete); }, "incomplete semantic services cannot install reduced FinishAnalysis");
     }
-    auto no_catalog=make<Owner>(PlanningBorrow<const CatalogManager>{});
-    rejects<UnsupportedOptimizerPath>([&] { make<Optimizer::FinishAnalysis>(*no_catalog,s); }, "missing owner catalog rejected");
+    rejects<UnsupportedOptimizerPath>([&] { make<Optimizer::FinishAnalysis>(PlanningBorrow<const CatalogManager>{},s); }, "missing owner catalog rejected");
     rejects<UnsupportedOptimizerPath>([&] { owner.default_batches(); }, "complete default Optimizer remains explicitly unavailable");
 }
 void handler_ownership(lemo::execution::PlanningHeapHost &heap,const lemo::NativePlanningConnection &connection){
     const auto destroyed=observed_destructions.load(),warnings=observed_warnings.load();
     auto root=heap.export_root([&](PlanningOwnerAccess &){
         auto manager=make<CatalogManager>(make<Plugin>(),make<Session>(),make<CatalogManagerSettings>());
-        auto owner=make<Owner>(manager);auto s=services(connection);s.hint_errors=make<Handler>(true);
-        return make<Optimizer::FinishAnalysis>(*owner,s);
+        auto s=services(connection);s.hint_errors=make<Handler>(true);
+        return make<Optimizer::FinishAnalysis>(manager,s);
     });
     heap.collect();
     check(observed_destructions==destroyed,"FinishAnalysis owns referenced hint handler");
@@ -299,6 +300,53 @@ void on_demand_batch_ownership(lemo::execution::PlanningHeapHost &heap,
     heap.collect();
     check(observed_destructions == destroyed + 1, "on-demand services are released with their final rule root");
 }
+void on_demand_connection_ownership(lemo::execution::PlanningHeapHost &heap, d::DuckDB &database) {
+    std::weak_ptr<d::Connection> connection_lifetime;
+    auto rule_root = heap.export_root([&](PlanningOwnerAccess &) {
+        // Only the rule graph may retain this connection after the frame exits.
+        auto connection = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        connection_lifetime = connection.get();
+        auto manager = make<CatalogManager>(make<Plugin>(), make<Session>(), make<CatalogManagerSettings>());
+        OptimizerServices::Arguments args;
+        args.finish_analysis = services(connection);
+        OptimizerSettings settings;
+        settings.services = make<OptimizerServices>(std::move(args));
+        auto owner = make<Owner>(manager, std::move(settings));
+        const auto batch = owner->finish_analysis_batch();
+        const auto rule = cast<const Optimizer::FinishAnalysis>(batch.rules.at(0));
+        check(bool(rule), "actual batch publishes the concrete FinishAnalysis rule");
+        return rule;
+    });
+    heap.collect();
+    check(!connection_lifetime.expired(), "rule dependencies alone retain the native connection across collection");
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        const auto rule = access.borrow(rule_root);
+        auto output = make<AttributeReference>("n", d::LogicalType::INTEGER, false);
+        auto table = make<ResolvedInlineTable>(ResolvedInlineTable::Rows{
+            {make<Literal>(d::Value::INTEGER(7))}, {make<Literal>(d::Value::INTEGER(11))}},
+            LogicalPlan::Attributes{output});
+        const auto result = cast<const Project>(rule->apply(project({make<CurrentTimestamp>()}, table)));
+        check(bool(result), "retained rule preserves the Project result");
+        const auto timestamp = literal(selected(result));
+        check(timestamp->data_type() == d::LogicalType::TIMESTAMP_TZ && !timestamp->value().IsNull(),
+            "retained native time provider produces an actual nonnull timestamp");
+        const auto local = cast<const LocalRelation>(result->child());
+        check(local && local->output().at(0) == output && local->data() && local->data()->row_count() == 2,
+            "retained native inline evaluator materializes both rows with the original output identity");
+        const auto data = lemo::native_local_relation_data(*local->data());
+        std::vector<int32_t> values;
+        data->for_each_chunk([&](const d::DataChunk &chunk) {
+            for (d::idx_t row = 0; row < chunk.size(); ++row)
+                values.push_back(chunk.GetValue(0, row).GetValue<int32_t>());
+        });
+        check(values == std::vector<int32_t>({7, 11}), "native result rows match the fixed inline input values");
+    });
+    // Result data and temporary time snapshots may retain the same connection;
+    // finish their owner frame before checking the final rule root's release.
+    rule_root.reset();
+    heap.collect();
+    check(connection_lifetime.expired(), "final rule root release also releases its underlying native connection");
+}
 }
 
 static int run_contract(int scenario) {
@@ -316,14 +364,14 @@ static int run_contract(int scenario) {
                 auto manager = make<CatalogManager>(make<Plugin>(), make<Session>(), make<CatalogManagerSettings>());
                 auto owner = make<Owner>(manager);
                 auto s = services(connection);
-                auto rule = make<Optimizer::FinishAnalysis>(*owner, s);
+                auto rule = make<Optimizer::FinishAnalysis>(manager, s);
                 check(rule->rule_name() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis",
                     "canonical source rule identity");
                 switch (scenario) {
                 case 0: nested_context(*rule); break;
                 case 1: introduced_subquery(*rule); break;
                 case 2: time_and_inline(*rule, s); break;
-                case 3: map_and_guards(*owner, s, *rule); break;
+                case 3: map_and_guards(manager, *owner, s, *rule); break;
                 case 6: on_demand_batch_guards(connection); break;
                 case 4: {
                     auto wrapper = make<SubqueryAlias>("batch", project({make<Literal>(d::Value::INTEGER(1))}));
@@ -394,6 +442,18 @@ TEST(CatalystFinishAnalysisPipeline, OnDemandBatchRejectsMissingServices) {
 TEST(CatalystFinishAnalysisPipeline, OnDemandBatchOwnershipAcrossCollection) {
     const int status = run_contract(7);
     if (!HasFailure()) EXPECT_EQ(status, 0);
+}
+
+TEST(CatalystFinishAnalysisPipeline, OnDemandRuleOwnsAndReleasesNativeConnection) {
+    try {
+        lemo::test::initialize_planner_conf();
+        d::DuckDB database(nullptr);
+        lemo::execution::PlanningHeapHost heap;
+        on_demand_connection_ownership(heap, database);
+        heap.close();
+    } catch (const std::exception &error) {
+        ADD_FAILURE() << error.what();
+    }
 }
 
 int main(int argc, char **argv) {

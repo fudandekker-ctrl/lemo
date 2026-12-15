@@ -127,7 +127,7 @@ std::vector<Optimizer::Batch> Optimizer::operator_optimization_batches() const {
         push_extra_predicate_through_join_batch()};
 }
 Optimizer::Batch Optimizer::finish_analysis_batch() const {
-    return {"Finish Analysis", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<FinishAnalysis>::make(access, *this, service_context()->finish_analysis()); }()}};
+    return {"Finish Analysis", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<FinishAnalysis>::make(access, access.local(fields_.get<0>()), service_context()->finish_analysis()); }()}};
 }
 Optimizer::Batch Optimizer::rewrite_with_expression_batch() const {
     return {"Rewrite With expression", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteWithExpression>::make(access, services().with_expression); }()}};

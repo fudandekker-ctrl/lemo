@@ -216,9 +216,13 @@ Bloom/runtime filter、CBO/metadata-only等可选优化的provider，MapObjects/
 <a id="optimizer-service-access"></a>
 服务所有权、借用/长期持有、线程权限及访问成本的规范正文归[规划服务的所有权与访问契约](../design/planning.md#planning-service-ownership)。以下只说明当前源码接入与未迁移范围，不将局部验证外推为全量符合。
 
-Optimizer 服务按需访问先覆盖 `finish_analysis_batch`：`Optimizer::service_context()` 只读取已有 Settings 中的服务 Member，返回当前 owner frame 的受控 Borrow；`OptimizerServices::finish_analysis()` 只读取该规则组的八项依赖/配置，不重建完整 Settings 或 59 项 `Arguments`。服务继续归查询级 `OptimizerServices` 持有，规则 prepare 后以自身 Member 保活；没有新增缓存、跨查询共享或裸引用。缺服务上下文仍抛 `UnsupportedOptimizerPath`，七个必需语义服务缺失仍由原 FinishAnalysis prepare 拒绝，17 条规则及 FixedPoint(1) 顺序保持。其余组装路径仍使用 `values()`，本次不表示全部服务访问已迁移或总体延迟已下降。
+Optimizer 服务按需访问先覆盖 `finish_analysis_batch`：`Optimizer::service_context()` 只读取已有 Settings 中的服务 Member，返回当前 owner frame 的受控 Borrow；`OptimizerServices::finish_analysis()` 只读取该规则组的八项依赖/配置，不重建完整 Settings 或 59 项 `Arguments`。服务继续归查询级 `OptimizerServices` 持有，规则 prepare 后以自身 Member 保活；没有新增缓存、跨查询共享或裸引用。缺服务上下文仍抛 `UnsupportedOptimizerPath`，七个必需语义服务缺失仍由原 FinishAnalysis prepare 拒绝，17 条规则及 FixedPoint(1) 顺序保持。其余组装路径仍使用 `values()`，本次不表示全部服务访问已迁移或总体延迟已下降。底层连接的检查与环境描述导出边界见[原生绑定环境](sql-semantics.md#native-binding-environment)。
+
+`FinishAnalysis::prepare` 仅接收 CatalogManager 的当前帧借用和该组服务参数，不依赖整个 Optimizer。batch 从原受管 Catalog 字段取得借用；缺服务仍先拒绝，缺 Catalog 仍在构造 ReplaceCurrentLike 的原位置抛出 `UnsupportedOptimizerPath`。规则继续自行以 Member 保活 Catalog，17 条规则及其顺序不变。直接规则夹具可在不构造 Optimizer 的情况下供给 Catalog；具体运行范围以报告为准。
 
 该访问方式参考项目固定 DuckDB v2.0.0 源归档中的 `src/include/duckdb/optimizer/optimizer.hpp`、`src/optimizer/optimizer.cpp` 与 `src/include/duckdb/optimizer/filter_pushdown.hpp` / `src/optimizer/filter_pushdown.cpp`：Optimizer 持有 Binder/ClientContext 引用，FilterPushdown 持有 Optimizer 引用并按需获取上下文。Lemo 保留规划堆的 Borrow/Member 与组内局部 recipe，不直接引入裸引用。已核读对应 `test/optimizer/filter_pushdown/filter_pushdown_into_subquery.test` 的结果语义断言，未运行上游测试；它不证明 Lemo 的 GC 合同。后者由 `catalyst_finish_analysis_pipeline` 的真实 batch 缺服务拒绝、跨 frame/GC 使用及末根回收场景验证，运行状态以实际报告为准。
+
+该流水线另有 `OnDemandRuleOwnsAndReleasesNativeConnection` 用例：连接仅在创建规则的 owner frame 内持有外部强句柄，退出后只留下规则根与连接弱引用；GC 后实际执行时间替换及 inline table 求值，扫描原生批次核对固定的 7、11 两行，再在操作帧退出、最后规则根释放及 GC 后检查连接弱引用失效。它补充底层 Connection 的独立保活/回收断言，不以原有 hint handler 析构或外层连接仍存活的用例替代；不证明全部七项服务的每个方法、取消、登记失败或环境校验成本均已验收。运行结果以对应正式报告为准。
 
 所有权与访问契约另对照以下固定来源的相关源码/测试片段，均只作机制依据，未运行上游测试：
 

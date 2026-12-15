@@ -33,7 +33,7 @@ public:
 private:
     struct GCArgs { std::string name; std::tuple<cppgc::Member<const HintErrorHandler>, std::vector<cppgc::Member<const Rule<LogicalPlan>>>> fields; };
     friend struct NodeFactory<FinishAnalysis>;
-    static GCArgs prepare(PlanningOwnerAccess &, const Optimizer &, FinishAnalysisServices);
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, FinishAnalysisServices);
 public:
     FinishAnalysis(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
