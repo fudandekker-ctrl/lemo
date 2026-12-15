@@ -4,6 +4,12 @@
 
 设计见[总体架构](../design/README.md)，计算语义与兼容例外见[SQL 语义](../reference/sql-semantics.md)和[类型差异](../reference/type-semantics-differences.md)。签名未列出、类型组合或作用域未通过现有门禁的形态不能由相似能力自动开放。
 
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。
+
+范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。
+
+Python/Arrow UDTF 的分析回调、逻辑/物理 Eval 和执行后端接缝已移除。原生标量、已有 Generate 及通用 TABLE 参数/计划合法性合同保留，不据此承诺任意表函数或 Python UDTF 执行。
+
 ## 当前 NativeQuery 物理链的支持边界
 
 正常链路为 `PG Query → owned NativeQuery / SourceBinding → Catalyst LP → Spark Optimizer/Planner/物理准备 → RDD/Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。
@@ -122,6 +128,8 @@ HUGEINT/UHUGEINT 仅作为内部值角色，BIGNUM、BIT、INTERVAL、TIME_TZ、
 INTEGER/BIGINT generate_series、FROM ordinality 与受控单目标 ProjectSet 已接 owned seed/阶段描述及原生 generator。固定参数、端点、步长、NULL 和空输入均须准入；不开放一般相关 LATERAL、zip、多 SRF 或任意表函数。源码见 `plan_adapter.c::native_generator_value`、`query.cpp` 与 `physical.cpp::extended`；协议由[生成器与 ProjectSet](../reference/protocols/frontend-master.md#原生整数生成器与-projectset)维护。
 
 ### 函数扩展
+
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 这不删除普通 SQL 聚合、窗口或存储批次中的 Arrow 表示。
 
 受控 SQL scalar UDF 只有在 PG 安全内联并保留原 ACL/缓存依赖后才能进入普通表达式门禁；不能把任意 FuncExpr 当作可执行函数。一般原生 UDF loader、Python UDF、UDAF 注册/分发与外部副作用尚未开放。前置条件见[函数扩展设计](../design/types.md#函数扩展的前置契约目标尚未实现)。
 

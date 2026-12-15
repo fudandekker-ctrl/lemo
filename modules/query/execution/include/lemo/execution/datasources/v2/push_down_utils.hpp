@@ -1,7 +1,7 @@
 // Apache Spark 4.0.1 PushDownUtils.scala; fixed 29434ea, Apache 2.0.
 #pragma once
 #include "lemo/catalyst/connector/read/push_down_interfaces.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/execution/datasources/base_relation.hpp"
 #include <variant>
 namespace lemo::execution::datasources::v2 {
@@ -44,9 +44,9 @@ public:
     static std::pair<bool, bool> push_top_n(PlanningBorrow<const catalyst::ScanBuilder>,
         const catalyst::SupportsPushDownTopN::Ordering &, int32_t);
     static PrunedColumns prune_columns(PlanningBorrow<const catalyst::ScanBuilder>,
-        PlanningBorrow<const catalyst::DataSourceV2Relation>, const std::vector<catalyst::NamedExpressionPtr> &,
+        PlanningBorrow<const catalyst::DataSourceRelation>, const std::vector<catalyst::NamedExpressionPtr> &,
         const Expressions &);
     static catalyst::LogicalPlan::Attributes to_output_attrs(const catalyst::PlanSchema &,
-        PlanningBorrow<const catalyst::DataSourceV2Relation>);
+        PlanningBorrow<const catalyst::DataSourceRelation>);
 };
 } // namespace lemo::execution::datasources::v2

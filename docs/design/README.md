@@ -44,6 +44,24 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 
 普通算子、类型、函数及兼容 converter 扩展沿现有职责落实。真正违反职责或不变量的变更，应提供调用链、固定源码或复现证据、影响和最小兼容方案，再讨论。不能从当前 converter 的拒绝推断架构不可能支持，也不能由历史任务的临时范围推断永久限制。
 
+## Dataset 对象 API 边界
+
+Lemo 不提供 Dataset 任意对象函数、对象 iterator/group 执行及 JVM 对象聚合状态。未接通的对象执行节点及专属函数、迭代器、GroupState 超时接口已移除。既有逻辑描述可供优化规则和拒绝校验使用，不代表这些 API 已有执行支持；普通表达式适配和 DuckDB 原生聚合仍沿原合同。
+
+## 外部脚本执行边界
+
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。
+
+## 函数执行范围
+
+DuckDB 承担局部原生函数计算。未接通的 Pandas/Arrow 批处理 Map、group/cogroup、Pandas 聚合/窗口和 R 算子不属于当前迁移目标；不为这些节点引入跨语言 runner 或运行环境。既有逻辑函数描述仅用于原生绑定或明确拒绝，不能据其 Python 命名宣称支持 Python 用户代码。NativeScalarEvalExec 沿既有窄 RDD 与封闭 Task 投影执行真实 NativeScalarFunction，保留类型、参数、求值顺序和输出身份校验；本次改动未编译或运行验收。
+
+## 数据源 Read / Write 边界
+
+Lemo 数据源采用一套 Read / Write 能力合同，不承担 Spark V1/V2 连接器兼容。Read 固定来源身份、Schema 和分片，支持的下推由明确能力协商；Write 准备写入模式与输入要求，Worker 生成候选输出，Catalog/事务层继续拥有提交、中止及恢复权威。
+
+生产读取使用 DataSourceRelation / DataSourceScanRelation 描述，写入准备统一由 WritePreparation 组织。文件布局、分区值转换、排序和字段身份重绑属于内部文件写入适配，不构成第二代接入体系。历史 Spark 类名及内部适配目录不代表另一个对外连接器合同；保留的未接通描述节点不因此获得生产准入。源码收敛未编译、未运行测试，不扩大 SQL 或表写入能力声明。
+
 ## 角色和状态权威
 
 | 角色/模块 | 拥有的职责 | 交接边界 |

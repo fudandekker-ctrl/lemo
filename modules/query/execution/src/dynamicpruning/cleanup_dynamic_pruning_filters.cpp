@@ -6,7 +6,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/execution/datasources/logical_relation.hpp"
 #include "lemo/execution/datasources/hadoop_fs_relation.hpp"
 #include <functional>
@@ -75,7 +75,7 @@ CleanupDynamicPruningFilters::Ptr CleanupDynamicPruningFilters::apply(const Ptr 
         // only source-supported scan chains, never any arbitrary scan wrapper.
         const auto leaf = c::NodeWithOnlyDeterministicProjectAndFilter::unapply(node);
         bool supported = bool(access.cast<const c::HiveTableRelation>(leaf)) ||
-            bool(access.cast<const c::DataSourceV2ScanRelation>(leaf));
+            bool(access.cast<const c::DataSourceScanRelation>(leaf));
         if (auto relation = access.cast<const datasources::LogicalRelation>(leaf)) {
             supported = bool(access.cast<const datasources::HadoopFsRelation>(relation->relation()));
         }

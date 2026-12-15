@@ -17,7 +17,6 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
-#include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
@@ -143,7 +142,6 @@ public:
         if (child_rows) rows = EstimationUtils::ceil_count_product(*child_rows, ratio);
         return Statistics(std::move(bytes), std::move(rows));
     }
-    Statistics visit_script_transform(const ScriptTransformation &plan) const override { return visit_default(plan); }
     Statistics visit_union(const Union &plan) const override {
         if (basic_) if (const auto estimated = UnionEstimation::estimate(plan, options_)) return *estimated;
         BigInt bytes=0;for (const auto &child:plan.children()) bytes+=child->stats(options_).size_in_bytes;
@@ -270,7 +268,6 @@ public:
     DistinctKeys visit_repartition_by_expr(const RepartitionByExpression &plan) const override { return plan.child()->distinct_keys(options_); }
     DistinctKeys visit_rebalance_partitions(const RebalancePartitions &plan) const override { return plan.child()->distinct_keys(options_); }
     DistinctKeys visit_sample(const Sample &plan) const override { return plan.with_replacement() ? visit_default(plan) : plan.child()->distinct_keys(options_); }
-    DistinctKeys visit_script_transform(const ScriptTransformation &plan) const override { return visit_default(plan); }
     DistinctKeys visit_union(const Union &plan) const override { return visit_default(plan); }
     DistinctKeys visit_window(const Window &plan) const override { return plan.child()->distinct_keys(options_); }
     DistinctKeys visit_tail(const Tail &plan) const override { return plan.child()->distinct_keys(options_); }

@@ -45,7 +45,7 @@
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/optimizer/recursive_cte_scope.hpp"
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
@@ -712,7 +712,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
     require(matching_candidate,"native WindowGroupLimit has no matching ranking result in its Window");
 }
 execution::PlanningBorrow<const NativeQueryTable> check_source(
-        const execution::PlanningBorrow<const c::DataSourceV2Relation> &relation) {
+        const execution::PlanningBorrow<const c::DataSourceRelation> &relation) {
     const auto source = native_scan_source(relation->table());
     if (!source) unsupported("native read optimizer requires an owned PG fixed-source table");
     const auto schema = source->schema(); const auto output = relation->output();
@@ -934,17 +934,17 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             enqueue_children(pending,node);
             return; // Union declares positional outputs, not merged input references.
         }
-        if (exact<c::DataSourceV2Relation>(*node)) {
+        if (exact<c::DataSourceRelation>(*node)) {
             if (phase == c::OptimizerReadPhase::After)
-                unsupported("native read optimizer left an unprepared DataSourceV2Relation");
-            const auto raw = c::CurrentAccess::get().cast<const c::DataSourceV2Relation>(node);
+                unsupported("native read optimizer left an unprepared DataSourceRelation");
+            const auto raw = c::CurrentAccess::get().cast<const c::DataSourceRelation>(node);
             check_source(raw);
             require(raw->table()->capabilities().count(c::TableCapability::BATCH_READ),
                 "native read optimizer requires an actual fixed read builder");
             return;
         }
-        if (exact<c::DataSourceV2ScanRelation>(*node)) {
-            const auto scan = c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(node);
+        if (exact<c::DataSourceScanRelation>(*node)) {
+            const auto scan = c::CurrentAccess::get().cast<const c::DataSourceScanRelation>(node);
             const auto table = check_source(scan->relation());
             validate_native_fixed_scan(*scan->scan(), table->relation());
             c::validate_scan_output(*scan->scan(), scan->output());
@@ -1002,10 +1002,6 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             unsupported("native read DeleteFromTable requires qualified delete-command lowering and a physical consumer");
         if (c::CurrentAccess::get().cast<const c::V2WriteCommand>(node))
             unsupported("native read V2WriteCommand requires a qualified write physical consumer");
-        if (exact<c::AppendColumnsWithObject>(*node))
-            unsupported("native read AppendColumnsWithObject requires a qualified native object-append physical consumer");
-        if (exact<c::AppendColumns>(*node))
-            unsupported("native read AppendColumns requires a qualified object-append physical consumer");
         if (exact<c::TypedFilter>(*node))
             unsupported("native read TypedFilter requires qualified object-filter lowering and a physical consumer");
         if (exact<c::SerializeFromObject>(*node))
@@ -1032,7 +1028,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     require(expression && expression->deterministic(), "Sample input requires deterministic P/F");
                 input = input->children()[0];
             }
-            require(exact<c::DataSourceV2Relation>(*input) || exact<c::DataSourceV2ScanRelation>(*input),
+            require(exact<c::DataSourceRelation>(*input) || exact<c::DataSourceScanRelation>(*input),
                 "Sample currently requires fixed scan/PF input");
             enqueue_children(pending, node);
             return;
@@ -1112,7 +1108,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             if (const auto filter = access.cast<const c::Filter>(node)) {
                 require(filter->condition()->data_type() == duckdb::LogicalType::BOOLEAN,
                     "native read Filter requires a BOOLEAN condition");
-                const auto scan = access.cast<const c::DataSourceV2ScanRelation>(filter->child());
+                const auto scan = access.cast<const c::DataSourceScanRelation>(filter->child());
                 const auto runtime_scan = scan ? access.cast<const c::SupportsRuntimeV2Filtering>(scan->scan()) :
                     execution::PlanningBorrow<const c::SupportsRuntimeV2Filtering>{};
                 if (phase == c::OptimizerReadPhase::After && runtime_scan) {

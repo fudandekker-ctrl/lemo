@@ -62,7 +62,7 @@ std::optional<LogicalPlan::Ptr> CleanupAliases::apply_locally(const Ptr &plan) c
         if (values) for (auto &row : *values) row = clean_named(row);
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Unpivot>::make(access, std::move(ids),std::move(values),u->aliases(),u->variable_column_name(),u->value_column_names(),u->child()); }();
     }
-    if (dynamic_cast<const ObjectConsumer *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const ObjectProducer *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const AppendColumns *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return plan;
+    if (dynamic_cast<const ObjectConsumer *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const ObjectProducer *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return plan;
     return plan->transform_expressions_down_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::ALIAS) || bits.contains_pattern(TreePattern::MULTI_ALIAS);
     }, unknown_rule_id, [](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {

@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/cli/native_read_contracts.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/cli/native_read_attachments.hpp"
 #include "lemo/cli/native_adaptive_revision_factory.hpp"
 #include <duckdb.hpp>
@@ -80,12 +81,15 @@ public:
 private:
     bool cache_lookup_is_noop() const override;
     friend struct catalyst::NodeFactory<NativeReadSession>;
+    using Grouping = catalyst::FieldCodec<catalyst::ExprUtils::GroupingTypeCheck>::Stored;
+    using Log = catalyst::FieldCodec<decltype(catalyst::OptimizerSettings::log_sink)>::Stored;
     using GCArgs = std::tuple<catalyst::QualifiedNative<NativeReadConnectionAttachment>,
         cppgc::Member<const catalyst::CatalogManager>, cppgc::Member<const catalyst::HintErrorHandler>,
         catalyst::QualifiedNative<NativeReadSQLConfAttachment>, cppgc::Member<const sql::ExperimentalMethods>,
         cppgc::Member<const NativeReadAnalysisDiagnostics>, NativeReadCachePolicy, NativeReadSessionOptions::Stored,
         cppgc::Member<const catalyst::Analyzer>, cppgc::Member<const catalyst::Optimizer>,
-        cppgc::Member<const execution::SparkPlanner>, cppgc::Member<const execution::SparkPlanRDDBackend>>;
+        cppgc::Member<const execution::SparkPlanner>, cppgc::Member<const execution::SparkPlanRDDBackend>,
+        cppgc::Member<const catalyst::OptimizerServices>, Grouping, Log>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, NativeReadConnectionAttachment,
         execution::PlanningBorrow<const catalyst::CatalogManager>, execution::PlanningBorrow<const catalyst::HintErrorHandler>,
         NativeReadSQLConfAttachment, execution::PlanningBorrow<const sql::ExperimentalMethods>,
@@ -104,7 +108,8 @@ private:
         catalyst::QualifiedNative<NativeReadSQLConfAttachment>, cppgc::Member<const sql::ExperimentalMethods>,
         cppgc::Member<const NativeReadAnalysisDiagnostics>, NativeReadCachePolicy, NativeReadSessionOptions::Stored,
         cppgc::Member<const catalyst::Analyzer>, cppgc::Member<const catalyst::Optimizer>,
-        cppgc::Member<const execution::SparkPlanner>, cppgc::Member<const execution::SparkPlanRDDBackend>> fields_;
+        cppgc::Member<const execution::SparkPlanner>, cppgc::Member<const execution::SparkPlanRDDBackend>,
+        cppgc::Member<const catalyst::OptimizerServices>, Grouping, Log> fields_;
 };
 execution::CacheManagerHost::Ptr make_native_read_cache_host(execution::PlanningOwnerAccess &,
     execution::PlanningBorrow<const catalyst::HintErrorHandler>);

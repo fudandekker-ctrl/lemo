@@ -1,5 +1,5 @@
 #include "gtest_runner.hpp"
-#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"

@@ -2,7 +2,7 @@
 // Spark 4.0.1 InsertIntoHadoopFsRelationCommand.scala,
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/datasources/v1_writes.hpp"
+#include "lemo/execution/datasources/file_write_support.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
 #include "lemo/execution/datasources/file_format_writer.hpp"
 #include "lemo/execution/cache_manager.hpp"
@@ -53,7 +53,7 @@ public:
         const std::string &path, bool recursive) const = 0;
     virtual std::string staging_directory(const std::string &output_path, const std::string &job_id) const = 0;
     virtual FileFormatWriterRuntime::Ptr writer_runtime(SessionPtr) const = 0;
-    virtual V1BucketExpressionFactory::Ptr bucket_expression_factory() const { return {}; }
+    virtual FileBucketExpressionFactory::Ptr bucket_expression_factory() const { return {}; }
     virtual std::vector<InsertCatalogPartition> list_partitions(SessionPtr, const catalyst::CatalogTable &,
         const TablePartitionSpec &static_spec) const = 0;
     virtual std::string partition_path_component(const std::string &name, const std::string &value) const = 0;
@@ -70,7 +70,7 @@ protected:
     explicit InsertIntoHadoopFsRelationHost(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
 
-class InsertIntoHadoopFsRelationCommand final : public V1WriteCommand {
+class InsertIntoHadoopFsRelationCommand final : public FileWriteCommand {
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
     using Fields = catalyst::PlanningFields<std::string, TablePartitionSpec, bool, StoredAttributes,
         std::optional<catalyst::QualifiedNative<catalyst::BucketSpec>>, cppgc::Member<const FileFormat>,
@@ -85,7 +85,7 @@ class InsertIntoHadoopFsRelationCommand final : public V1WriteCommand {
 public:
     using Ptr = PlanningBorrow<const InsertIntoHadoopFsRelationCommand>;
     InsertIntoHadoopFsRelationCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : V1WriteCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+        : FileWriteCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const std::string &output_path() const { return fields_.get<0>(); }
     const TablePartitionSpec &static_partitions() const override { return fields_.get<1>(); }
     bool if_partition_not_exists() const { return fields_.get<2>(); }
@@ -105,7 +105,7 @@ public:
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
-    void Trace(cppgc::Visitor *visitor) const override { V1WriteCommand::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { FileWriteCommand::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override;
     catalyst::LogicalPlan::Ptr copy_with_children(Children) const override;

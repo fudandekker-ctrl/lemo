@@ -2,17 +2,11 @@
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
-#include "lemo/execution/external_rdd_scan_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
-#include "lemo/execution/r_object_execs.hpp"
-#include "lemo/execution/python/batch_python_execs.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
-#include "lemo/execution/python/aggregate_in_pandas_exec.hpp"
 #include "lemo/catalyst/expressions/python_udaf.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
-#include "lemo/catalyst/plans/logical/python_group_descriptions.hpp"
-#include "lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
 
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -36,7 +30,6 @@
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
-#include "lemo/execution/hive/hive_table_scan_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
@@ -47,11 +40,9 @@
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/objects.hpp"
-#include "lemo/execution/serialize_from_object_exec.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
-#include "lemo/execution/python/window_in_pandas_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -66,33 +57,10 @@
 #include "lemo/execution/command_result_exec.hpp"
 #include "lemo/catalyst/plans/logical/multi_result.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
-#include "lemo/catalyst/plans/logical/script_transformation.hpp"
-#include "lemo/execution/spark_script_transformation_exec.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
 #include <limits>
 namespace lemo::execution {
 namespace {
-SparkPlan::Ptr plan_hive_scan(PlanningOwnerAccess &access,
-        PlanningBorrow<const catalyst::HiveTableRelation> relation, SparkPlan::Attributes output,
-        catalyst::Expression::Ptr condition = {}) {
-    namespace c = catalyst;
-    const auto session = QueryExecutionSession::active_session();
-    if (!session) throw UnsupportedQueryExecutionPath("Hive table planning requires its active query Session");
-    SparkPlan::Expressions pruning;
-    if (condition && condition->resolved() && condition->deterministic() && !condition->throwable() &&
-            !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) {
-        const auto partitions = relation->partition_cols();
-        const auto keys = c::AttributeSet::from_expressions(c::Expression::Children(partitions.begin(), partitions.end()));
-        for (const auto &predicate : c::PredicateHelper::split_conjunctive_predicates(condition)) {
-            const auto refs = predicate->references();
-            if (!refs.empty() && refs.subset_of(keys)) pruning.push_back(predicate);
-        }
-    }
-    const auto scan = c::NodeFactory<hive::HiveTableScanExec>::make(access, std::move(output),
-        relation, std::move(pruning), session);
-    if (condition) return c::NodeFactory<FilterExec>::make(access, condition, scan);
-    return scan;
-}
 int32_t limit_offset_sum(int32_t offset, int32_t limit) {
     const auto bits = static_cast<uint32_t>(offset) + static_cast<uint32_t>(limit);
     return bits <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
@@ -143,13 +111,8 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
         [&](const auto &expression) {
             return bool(access.cast<const c::PythonUDAF>(expression->aggregate_function()));
         });
-    if (python_count != 0) {
-        if (static_cast<size_t>(python_count) != expressions.size())
-            throw std::invalid_argument("Grouped Pandas UDAFs cannot be mixed with SQL aggregates");
-        return {c::NodeFactory<python::AggregateInPandasExec>::make(access,
-            extracted->grouping_expressions, extracted->aggregate_expressions,
-            extracted->result_expressions, plan_later(extracted->child))};
-    }
+    if (python_count != 0)
+        throw UnsupportedQueryExecutionPath("Pandas aggregate execution is outside native SQL computation");
     // Match the source PhysicalAggregation branch before demanding its native
     // collaborators. An unrelated read strategy must not need aggregate code.
     auto provider = backend();
@@ -301,8 +264,6 @@ SpecialLimits::Candidates SpecialLimits::apply(const catalyst::LogicalPlan::Ptr 
 BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     namespace c=catalyst;
-    if (const auto hive_table = access.cast<const c::HiveTableRelation>(plan))
-        return {plan_hive_scan(access, hive_table, hive_table->output())};
     if (auto metrics = access.cast<const c::CollectMetrics>(plan))
         return {c::NodeFactory<CollectMetricsExec>::make(access, metrics->name(), metrics->metrics(), plan_later(metrics->child()))};
     if (const auto writing = access.cast<const command::DataWritingCommand>(plan)) {
@@ -327,10 +288,7 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         for (const auto &child : logical_children) children.push_back(plan_later(child));
         return {c::NodeFactory<MultiResultExec>::make(access, std::move(children))};
     }
-    if (const auto script = access.cast<const c::ScriptTransformation>(plan)) {
-        return {c::NodeFactory<SparkScriptTransformationExec>::make(access, script->script(), script->output(),
-            plan_later(script->child()), ScriptTransformationIOSchema::apply(script->ioschema()))};
-    }
+
     if (const auto result = access.cast<const c::CommandResult>(plan)) {
         const auto session = QueryExecutionSession::active_session();
         if (!session) throw UnsupportedQueryExecutionPath("command result planning requires its active query Session");
@@ -344,72 +302,15 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         return {c::NodeFactory<RDDScanExec>::make(access, existing->output(), existing->rdd(), "ExistingRDD",
             existing->output_partitioning(), existing->output_ordering(), existing->get_stream())};
     }
-    if (auto external = access.cast<const ExternalRDD>(plan))
-        return {c::NodeFactory<ExternalRDDScanExec>::make(access, external->output_obj_attr(), external->rdd())};
-    if (auto batch = access.cast<const c::MapInPandas>(plan))
-        return {c::NodeFactory<python::MapInPandasExec>::make(access, batch->function_expr(), batch->output(),
-            batch->is_barrier(), batch->profile(), plan_later(batch->child()))};
-    if (auto batch = access.cast<const c::MapInArrow>(plan))
-        return {c::NodeFactory<python::MapInArrowExec>::make(access, batch->function_expr(), batch->output(),
-            batch->is_barrier(), batch->profile(), plan_later(batch->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInPandas>(plan))
-        return {c::NodeFactory<python::FlatMapGroupsInPandasExec>::make(access, grouped->grouping_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInArrow>(plan))
-        return {c::NodeFactory<python::FlatMapGroupsInArrowExec>::make(access, grouped->grouping_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->child()))};
-    if (auto grouped = access.cast<const c::FlatMapCoGroupsInPandas>(plan))
-        return {c::NodeFactory<python::FlatMapCoGroupsInPandasExec>::make(access, grouped->left_attributes(), grouped->right_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->left()), plan_later(grouped->right()))};
-    if (auto grouped = access.cast<const c::FlatMapCoGroupsInArrow>(plan))
-        return {c::NodeFactory<python::FlatMapCoGroupsInArrowExec>::make(access, grouped->left_attributes(), grouped->right_attributes(),
-            grouped->function_expr(), grouped->output(), plan_later(grouped->left()), plan_later(grouped->right()))};
-    if (auto batch = access.cast<const c::MapPartitionsInRWithArrow>(plan))
-        return {c::NodeFactory<MapPartitionsInRWithArrowExec>::make(access, batch->func(), batch->package_names(),
-            batch->broadcast_vars(), batch->input_schema(), batch->output(), plan_later(batch->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInR>(plan))
-        return {c::NodeFactory<FlatMapGroupsInRExec>::make(access, grouped->func(), grouped->package_names(),
-            grouped->broadcast_vars(), grouped->input_schema(), grouped->output_schema(), grouped->key_deserializer(),
-            grouped->value_deserializer(), grouped->grouping_attributes(), grouped->data_attributes(),
-            grouped->output_obj_attr(), plan_later(grouped->child()))};
-    if (auto grouped = access.cast<const c::FlatMapGroupsInRWithArrow>(plan))
-        return {c::NodeFactory<FlatMapGroupsInRWithArrowExec>::make(access, grouped->func(), grouped->package_names(),
-            grouped->broadcast_vars(), grouped->input_schema(), grouped->output(), grouped->key_deserializer(),
-            grouped->grouping_attributes(), plan_later(grouped->child()))};
     if (auto sequence = access.cast<const c::AttachDistributedSequence>(plan)) {
         return {c::NodeFactory<python::AttachDistributedSequenceExec>::make(access,
             sequence->sequence_attr(), plan_later(sequence->child()))};
     }
     if (auto object = access.cast<const c::DeserializeToObject>(plan))
         return {c::NodeFactory<DeserializeToObjectExec>::make(access, object->deserializer(), object->output_obj_attr(), plan_later(object->child()))};
-    if (auto object = access.cast<const c::SerializeFromObject>(plan)) {
-        return {c::NodeFactory<SerializeFromObjectExec>::make(access, object->serializer(),
-            plan_later(object->child()))};
-    }
+
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};
     if (const auto project = access.cast<const c::Project>(plan)) {
-        const auto filter = access.cast<const c::Filter>(project->child());
-        const auto input = filter ? filter->child() : project->child();
-        const auto hive_table = access.cast<const c::HiveTableRelation>(input);
-        if (hive_table && project->resolved()) {
-            const auto condition = filter ? filter->condition() : c::Expression::Ptr{};
-            auto required = project->references();
-            if (condition) required = required.united(condition->references());
-            SparkPlan::Attributes requested;
-            for (const auto &attribute : hive_table->output())
-                if (required.contains(*attribute)) requested.push_back(attribute);
-            const auto projections = project->project_list();
-            // A missing reference cannot be repaired by selecting only the
-            // matching columns. Keep ordinary planning for that input.
-            if (required.subset_of(hive_table->output_set()) && !requested.empty() &&
-                    (!condition || !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) &&
-                    std::none_of(projections.begin(), projections.end(), [](const auto &expression) {
-                        return c::SubqueryExpression<c::LogicalPlan>::has_subquery(*expression);
-                    })) {
-                return {c::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),
-                    plan_hive_scan(access, hive_table, std::move(requested), condition), project->projection_options())};
-            }
-        }
         return {c::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),
             plan_later(project->child()), project->projection_options())};
     }
@@ -419,8 +320,6 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     }
     if (const auto filter = access.cast<const c::Filter>(plan)) {
         const auto condition = filter->condition();
-        const auto hive_table = access.cast<const c::HiveTableRelation>(filter->child());
-        if (hive_table) return {plan_hive_scan(access, hive_table, hive_table->output(), condition)};
         return {c::NodeFactory<FilterExec>::make(access, condition, plan_later(filter->child()))};
     }
     if (const auto repartition = catalyst::CurrentAccess::get().cast<const c::Repartition>(plan)) {
@@ -532,11 +431,8 @@ Window::Candidates Window::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     const auto extracted = catalyst::PhysicalWindow::unapply(plan);
     if (!extracted) return {};
-    if (extracted->window_function_type == catalyst::WindowFunctionType::Python) {
-        return {catalyst::NodeFactory<python::WindowInPandasExec>::make(access,
-            extracted->window_expressions, extracted->partition_spec, extracted->order_spec,
-            plan_later(extracted->child))};
-    }
+    if (extracted->window_function_type == catalyst::WindowFunctionType::Python)
+        throw UnsupportedQueryExecutionPath("Pandas window execution is outside native SQL computation");
     return {catalyst::NodeFactory<window::WindowExec>::make(access, extracted->window_expressions, extracted->partition_spec,
                                                 extracted->order_spec, plan_later(extracted->child), require_all_)};
 }

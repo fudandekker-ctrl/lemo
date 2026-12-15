@@ -1,12 +1,12 @@
 // Apache Spark 4.0.1 WriteToDataSourceV2Exec.scala:47–57, Apache-2.0.
 // Fixed commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/connector/write/batch_write.hpp"
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 namespace lemo::execution::datasources::v2 {
 class WriteToDataSourceV2 final : public catalyst::UnaryNode {
-    using Relation = PlanningBorrow<const catalyst::DataSourceV2Relation>;
+    using Relation = PlanningBorrow<const catalyst::DataSourceRelation>;
     using Writer = catalyst::connector::BatchWrite::Ptr;
     using Metric = PlanningBorrow<const catalyst::connector::CustomMetric>;
     using Metrics = std::vector<Metric>;
@@ -14,7 +14,7 @@ class WriteToDataSourceV2 final : public catalyst::UnaryNode {
     struct GCArgs {
         PreparedOrigin origin;
         catalyst::UnaryLike<catalyst::LogicalPlan>::PreparedChildren children;
-        std::tuple<cppgc::Member<const catalyst::DataSourceV2Relation>, cppgc::Member<const catalyst::connector::BatchWrite>, StoredMetrics> fields;
+        std::tuple<cppgc::Member<const catalyst::DataSourceRelation>, cppgc::Member<const catalyst::connector::BatchWrite>, StoredMetrics> fields;
     };
     friend struct catalyst::NodeFactory<WriteToDataSourceV2>;
     static GCArgs prepare(PlanningOwnerAccess &access, Relation relation, Writer writer, Ptr query, Metrics metrics) {
@@ -40,7 +40,7 @@ public:
         return catalyst::CurrentOrigin::with_origin(origin(), [&]() -> Ptr {
             auto access = catalyst::CurrentAccess::get();
             const auto held = relation() && relation()->fast_equals(*query()) ?
-                access.cast<const catalyst::DataSourceV2Relation>(relation()->clone()) : relation();
+                access.cast<const catalyst::DataSourceRelation>(relation()->clone()) : relation();
             const auto result = catalyst::NodeFactory<WriteToDataSourceV2>::make(access, held, batch_write(), query()->clone(), custom_metrics());
             result->copy_tags_from(*this);
             return result;
@@ -87,6 +87,6 @@ private:
         for (auto metric : custom_metrics()) { if (text.size() > 1) text += ','; text += "{\"identity\":" + std::to_string(access.identity_hash(metric)) + '}'; }
         return text + ']';
     }
-    catalyst::PlanningFields<cppgc::Member<const catalyst::DataSourceV2Relation>, cppgc::Member<const catalyst::connector::BatchWrite>, StoredMetrics> fields_;
+    catalyst::PlanningFields<cppgc::Member<const catalyst::DataSourceRelation>, cppgc::Member<const catalyst::connector::BatchWrite>, StoredMetrics> fields_;
 };
 } // namespace lemo::execution::datasources::v2

@@ -33643,7 +33643,7 @@
           "modules/query/execution/src/datasources/v2/push_down_utils.cpp": "5807319362f69b03bd6d803df6d292eb72380181a7f29c384c028be83ac1106e",
           "modules/query/execution/src/datasources/v2/v2_expression_utils.cpp": "e98558fd3d524c853f9e015490c5a8d42691bbfa78e7278fe2c8d00e2ce2eb3a",
           "modules/query/execution/src/datasources/v2/scan_builder_holder.cpp": "362fb12010639301b3b1107ee48d02e718b918ab6239fb3c08a3181f5f8a0393",
-          "modules/query/execution/src/datasources/v2/v2_writes.cpp": "b814508461f8acb17ff1782f6a9262d4fa62fce9b0450fd470f989cdb42ef57a",
+          "modules/query/execution/src/datasources/v2/write_preparation.cpp": "b814508461f8acb17ff1782f6a9262d4fa62fce9b0450fd470f989cdb42ef57a",
           "modules/query/execution/src/datasources/v2/distribution_and_ordering_utils.cpp": "11a196094280feb1d09bd9cad52f4bb60c4f7043ddd24565015b19b98f50f70a",
           "modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp": "5e3aeeff6f174eb7a5e414cf6e03700bee352dd359b69b3b34a023b9e152ac15",
           "modules/query/execution/src/datasources/v2/v2_scan_relation_push_down.cpp": "170ce8a7003525c6f6f4ca5d4894ef504176279c868267a11763c306cc0c28c0"
@@ -33671,7 +33671,7 @@
           },
           {
             "id": "spark_data_source_v2_scan/write-planning-and-distribution",
-            "location": "modules/query/execution/tests/data_source_v2_scan_test.cpp:1099-1557; modules/query/execution/src/datasources/v2/v2_writes.cpp:1-128; modules/query/execution/src/datasources/v2/distribution_and_ordering_utils.cpp:1-129",
+            "location": "modules/query/execution/tests/data_source_v2_scan_test.cpp:1099-1557; modules/query/execution/src/datasources/v2/write_preparation.cpp:1-128; modules/query/execution/src/datasources/v2/distribution_and_ordering_utils.cpp:1-129",
             "conclusion": "Append idempotent provider write attachment with original immutable, conflicting options/null/failure recovery. Overwrite truncate/predicate/dynamic capability selection and refusal, replacement and UPDATE/DELETE delta separate row/id/metadata schemas, deferred PlanLater and refresh hooks preserved. No successful commit claimed. Conflicting/unspecified partition requirement precise AnalysisException condition precedence, missing/empty/null coercion provider refuses; no-requirement write retains query.",
             "review": {
               "method": "static_only_no_build_or_tests",

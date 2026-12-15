@@ -30,21 +30,21 @@ RowLevelOperationRuntimeGroupFiltering::Ptr RowLevelOperationRuntimeGroupFilteri
     return plan->transform_down([&](const Ptr &node) -> std::optional<Ptr> {
         const auto matched = c::GroupBasedRowLevelOperation::unapply(node);
         if (!matched || !matched->group_filter_condition) return {};
-        const auto relation = access.cast<const c::DataSourceV2ScanRelation>(matched->read_relation);
+        const auto relation = access.cast<const c::DataSourceScanRelation>(matched->read_relation);
         if (!relation) return {};
         const auto scan = access.cast<const c::SupportsRuntimeV2Filtering>(relation->scan());
         const auto condition = *matched->group_filter_condition;
         if (!scan || !sql::internal::SQLConf::get()->runtime_row_level_operation_group_filter_enabled() ||
             condition->fast_equals(*c::Literal::true_literal()) || scan->filter_attributes().empty()) return {};
         const auto query = matched->command->query()->transform_up([&](const Ptr &child) -> std::optional<Ptr> {
-            const auto read = access.cast<const c::DataSourceV2ScanRelation>(child);
+            const auto read = access.cast<const c::DataSourceScanRelation>(child);
             if (!read || !access.same_identity(read->scan(), scan)) return {};
             const auto table = access.cast<const c::connector::RowLevelOperationTable>(read->relation()->table());
             if (!table) throw std::invalid_argument("group filter scan requires its RowLevelOperationTable");
             // The group-filter query reads the ORIGINAL table in ordinary batch
             // mode; it must not recursively invoke the row-level operation scan.
             const auto original = read->relation();
-            const auto batch_relation = c::NodeFactory<c::DataSourceV2Relation>::make(access, table->table(),
+            const auto batch_relation = c::NodeFactory<c::DataSourceRelation>::make(access, table->table(),
                 original->output(), original->catalog(), original->identifier(), original->options());
             batch_relation->copy_tags_from(*original);
             const auto matching = build_matching_rows_plan(batch_relation, condition,
@@ -70,7 +70,7 @@ RowLevelOperationRuntimeGroupFiltering::Ptr RowLevelOperationRuntimeGroupFilteri
     });
 }
 RowLevelOperationRuntimeGroupFiltering::Ptr RowLevelOperationRuntimeGroupFiltering::build_matching_rows_plan(
-        PlanningBorrow<const c::DataSourceV2Relation> relation, c::Expression::Ptr condition,
+        PlanningBorrow<const c::DataSourceRelation> relation, c::Expression::Ptr condition,
         const c::LogicalPlan::Attributes &table_attributes, Command command) const {
     auto access = c::CurrentAccess::get();
     Ptr matching;
@@ -98,7 +98,7 @@ RowLevelOperationRuntimeGroupFiltering::Ptr RowLevelOperationRuntimeGroupFilteri
     }
     return matching->transform_up_with_new_output([&](const Ptr &node)
             -> std::optional<std::pair<Ptr, c::LogicalPlan::AttrMapping>> {
-        const auto read = access.cast<const c::DataSourceV2Relation>(node);
+        const auto read = access.cast<const c::DataSourceRelation>(node);
         if (!read || !access.same_identity(read, relation)) return {};
         const auto fresh = read->new_instance();
         const auto before = read->output(), after = fresh->output();

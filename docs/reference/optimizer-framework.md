@@ -138,7 +138,7 @@ SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `PythonUDF.scala` scalar 部分与 `optimizer/joins.scala:245–282` 已翻译到 `expressions/python_udf.hpp/.cpp` 和 `optimizer/extract_python_udf_from_join_condition.hpp/.cpp`。PythonUDF 保 name、function identity、实际 AnnotatedType、children、evalType、udfDeterministic、完整 resultId；结果 nullable，deterministic 要求声明及所有 children 确定，禁止普通表达式求值。canonicalized 只把 resultId 改为 ExprId(-1) 并 canonicalize children，复制不重新分配结果身份；result_attribute 沿原 AttributeReference 保 resultId 与类型附件。scalar 分类严格使用源 100/101/200/204 四项，不用名字或数值区间猜测。
 
-PythonFunction 仅在既有原生边界适配为 NativeScalarFunction 描述符，比较/hash 委托其原合同；不导入 PythonFunction 的命令、pickle、进程或 JVM，对应计算与绑定继续由 DuckDB/插件负责。描述符可为空以表示尚未绑定的源规划描述，不因此授予执行资格；该表达式没有计算入口，也不替代普通 ApplyFunctionExpression。已解析 PythonUDTF 描述及其提取/逻辑节点已接续；PythonUDAF、多态 UDTF 分析与专用物理节点仍待后续完整模块翻译，本节不宣称整个 PythonUDF.scala 已完成。
+PythonFunction 仅在既有原生边界适配为 NativeScalarFunction 描述符，比较/hash 委托其原合同；不导入 PythonFunction 的命令、pickle、进程或 JVM，对应计算与绑定继续由 DuckDB/插件负责。描述符可为空以表示尚未绑定的源规划描述，不因此授予执行资格；该表达式没有计算入口，也不替代普通 ApplyFunctionExpression。Python UDTF 的专属描述、提取、分析与执行节点已退出产品范围；保留的原生标量职责不表示整个上游 PythonUDF.scala 都需翻译或已完成。
 
 规则以 PYTHON_UDF+JOIN 剪枝并自底向上遍历。只有 scalar PythonUDF 自身的引用同时不属于任一子侧时才外提；外层比较同时引用两侧而 UDF 仅用一侧时不外提。保 splitConjunctivePredicates 的源顺序，以整个 conjunct 分组，绝不拆开 OR；余下条件留在 Join，待提条件合取成 Join 上的 Filter，保原 join type/左右节点/hint。没有剩余条件时仅清空 condition 并警告，后继 CheckCartesianProducts 根据原 crossJoinEnabled 决定拒绝；不强制改变 joinType 为 Cross。非 InnerLike 在改写前抛 UNSUPPORTED_FEATURE.PYTHON_UDF_IN_ON_CLAUSE，避免外连接与 Semi/Anti 的结果语义被 Filter 改坏。
 
@@ -180,28 +180,6 @@ read-profile 批次已按源在 Aggregate/Grouping 后装入通用提取。新 E
 <a id="python-udtf-extraction"></a>
 ## UDTF 描述与提取批次装配
 
-固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的已解析 PythonUDTF、PythonUDTFPartitionColumnIndexes、BaseEvalPythonUDTF/BatchEvalPythonUDTF/ArrowEvalPythonUDTF 及完整 ExtractPythonUDTFs 已翻译。表达式保 name、function identity、带附件的真实 STRUCT elementSchema、可选分析结果 bytes、children、evalType、udfDeterministic、完整 resultId 和可选分区索引；None 与空数组保持区分，复制保字段，canonicalized 只改 resultId 为 -1 并 canonicalize children。计算 nullable=true，deterministic 为声明与所有 children 的合取，foldable=false；没有解释分析 bytes、执行函数或对行数据编码。
+Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。
 
-PythonFunction 在原生边界分为 scalar/table 具体描述符，共用 NativeFunctionDefinition 的 identity equals/hash；各族 typed equals 保原合同，跨族不相等。PythonFuncExpression 仍提供公共 function 身份访问，具体节点另提供 scalar_function/table_function，避免将表函数作为标量计算器。PythonFuncExpression 与 UserDefinedGenerator 虚继承同一个 UserDefinedExpression，作为 Scala trait 组合的 C++ 表达，使 UDTF 在原 PullOutNondeterministic/one-row lateral 校验等消费者中保有唯一的用户函数身份；不新增执行状态或改变 DuckDB 的计算职责。NativeTableFunction 只定义身份，实际绑定和计算 provider 未接。
-
-UDTF 逻辑节点复用既有 BaseEvalUDTF 的输出/PlanHelper 合同：output=requiredChildOutput++resultAttrs，producedAttributes 仅含 resultAttrs；不错误继承 scalar Eval 的全部 child.output。节点保 typed UDTF、两份有序属性列表及 Arrow evalType，使用 Member/Trace，复制不产生新结果身份。rule 保顶层 correlated Subquery 跳过，并按 GENERATE 剪枝自底向上改写。仅已解析 PythonUDTF 的 evalType300 生成 Batch、301 生成 Arrow，传递原 Generate.requiredChildOutput、generatorOutput 和 child；不按显示名称识别函数，不重建 schema 或自行添加外连接语义。未知 evalType 明确失败，对应源封闭 match 的不可匹配分支，不静默保留旧执行链。
-
-SparkOptimizer 的 Extract Python UDFs Once 批次现在完整装配源 11 条规则：Join-condition → CheckCartesianProducts → Aggregate → Grouping → scalar UDF → UDTF → ColumnPruning → LimitPushDown → PushPredicateThroughNonJoin → PushProjectionThroughLimit → RemoveNoopOperators。已移除该批次旧 read-profile 分支及缺规则抛错；这只说明源码规则装配，不证明完整 SparkOptimizer 其他依赖、物理生成或实际执行完成。UDTF 行数可变，不因本批节点接入而继承仅对 BatchEvalPython/ArrowEvalPython 放行的 Limit/谓词下推资格。
-
-实读固定 PythonUDF.scala 的 PythonUDTF/索引字段及 canonical/复制，pythonLogicalOperators.scala:245–314 的 UDTF 合同，ExtractPythonUDFs.scala 最后一条规则及 SparkOptimizer.scala 原 Once 顺序；核对现有 Generator、ResolveGenerate、BaseEvalUDTF、PlanHelper、PullOutNondeterministic/子查询验证与函数身份消费者。测试源码实读 PythonUDTFSuite.scala:121–177 的基础、Lateral、相关子查询、Arrow 和非确定性准入案例，仅作源码依据，未执行。多态 UDTF/Analyze 元数据产生、TABLE 参数分析与执行、实际原生 provider、物理 Eval lowering、PG/多 Worker 与 collector 寿命仍未验收。按用户要求未编译、测试、新增 tests 或独立 review，不将该批次装配登记为 Python 运行环境或生产计算已支持。
-
-
-PythonEvals、四类物理 Eval 和纯参数布局的接续范围见[物理 owner](spark-plan.md#python-evals)。其策略/描述源码接入不等于原生计算 provider 或 TABLE/多态分析已闭合。
-
-
-TABLE 参数表达式、计划生成及 AnalyzeResult 属性合并已按[Analyzer owner](catalyst-rules.md#function-table-argument)接续；多态 analyze 调用、完整 TVF 解析与 UDTF 原生执行仍未接通，提取/物理节点状态不因此升级。
-
-### 查询策略接线
-
-`prepare_native_read_query` 将 Join 策略、非等值自动广播行数上限、聚合状态开关和 Hash 分区复用开关捕获到每个查询独立的 Session／准备快照。JoinSelection 的自动选择继续使用 Spark 统计字节；有限行数上限只补充约束纯非等值 InnerLike 的自动候选，未知行数不满足该约束，显式广播请求或 hint 不受此自动候选门槛限制。必要的外连接广播后备仍按合法性处理。
-
-普通非 DISTINCT 聚合关闭状态拆分时，AggUtils 生成单个 Complete，保留 FILTER 与结果身份；原生后端规范化分组键并申请完整输入分布，绑定层继续验证实际分区与完整键域，DuckDB 直接计算原始输入。DISTINCT、Expand 和仅键去重保持必要链，不增加函数家族或中间状态编码。Hash 复用关闭仅恢复计算／继承的多分区 Hash 属性上方的必要 Exchange；直接 Exchange 本身已提供边界，避免重复准备无限叠加。
-
-源码依据：Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [JoinSelection](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala)、[AggUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala)、[EnsureRequirementsSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/exchange/EnsureRequirementsSuite.scala)，以及 DuckDB v2.0.0 的 [PhysicalHashAggregate](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/aggregate/physical_hash_aggregate.cpp) 和 [SUM 语义测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/aggregates/test_sum.test)。Spark 普通批聚合原实现固定 Partial／Final；本项目的显式关闭开关适配为已存在的 Complete 原生执行接缝，并保留分布证明。显式 Join 策略和额外行数门槛也是项目策略，不声明为 Spark 默认行为。
-
-本轮补充配置捕获、Join 候选、Hash 准备幂等、Complete 分布／FILTER／原生 NULL 与重复值断言，并经过源码检查；按用户要求未编译、未运行测试，不能据此宣称上述运行场景已验证。
+ExtractPythonUDTFs 已退出 SparkOptimizer 的 Once 批次，保留的标量提取、ColumnPruning、LimitPushDown 及其后续规则仍按原顺序执行。BaseEvalUDTF 的输出/producedAttributes 和 UserDefinedGenerator 分类仍供 PlanHelper 等通用校验使用，不代表存在 Python 执行器。

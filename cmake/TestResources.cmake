@@ -438,8 +438,8 @@ lemo_label_tests(resource_1
   catalyst_resolve_catalogs
   catalyst_table_metadata
   catalyst_table_catalog
-  catalyst_data_source_v2_relation
-  catalyst_data_source_v2_scan_relation
+  catalyst_data_source_relation
+  catalyst_data_source_scan_relation
   catalyst_default_collation
   catalyst_native_collation_type_casts
   catalyst_cte_substitution
@@ -498,7 +498,6 @@ lemo_label_tests(resource_1
   catalyst_unpivot
   catalyst_sample_expand
   catalyst_generate
-  catalyst_script_transformation
   catalyst_remove_noop_operators
   catalyst_cte_operators
   catalyst_predicate_subquery

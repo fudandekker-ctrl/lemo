@@ -266,9 +266,9 @@ std::set<std::string> FileFormatWriter::write(PlanningOwnerAccess &access,QueryE
             throw std::invalid_argument("write metadata cleanup changed source Attribute identity/type");
     c::AttributeSet partition_set;for (const auto &attribute:partition_columns) partition_set=partition_set.added(attribute);
     Attributes data;for (const auto &attribute:output.output_columns) if (!partition_set.contains(*attribute)) data.push_back(attribute);
-    const auto bucket_factory=bucket?runtime->bucket_expression_factory():V1BucketExpressionFactory::Ptr{};
-    auto writer_bucket=V1WritesUtils::get_writer_bucket_spec(bucket,data,options,bucket_factory);
-    auto sort_columns=V1WritesUtils::get_bucket_sort_columns(bucket,data);
+    const auto bucket_factory=bucket?runtime->bucket_expression_factory():FileBucketExpressionFactory::Ptr{};
+    auto writer_bucket=FileWriteUtils::get_writer_bucket_spec(bucket,data,options,bucket_factory);
+    auto sort_columns=FileWriteUtils::get_bucket_sort_columns(bucket,data);
     const c::CaseInsensitiveStringMap insensitive(options);const auto data_schema=schema(data);
     for (const auto &field:data_schema.fields) {
         if (!format->support_data_type(field.data_type)) throw UnsupportedQueryExecutionPath("file format does not support write column type");
@@ -291,9 +291,9 @@ std::set<std::string> FileFormatWriter::write(PlanningOwnerAccess &access,QueryE
     for (size_t i=size_t(num_static);i<partition_columns.size();++i) required.push_back(partition_columns[i]);
     if (writer_bucket) required.push_back(writer_bucket->bucket_id_expression());
     for (const auto &column:sort_columns) required.push_back(column);
-    const auto write_files=V1WritesUtils::get_write_files_opt(plan);
+    const auto write_files=FileWriteUtils::get_write_files_opt(plan);
     const auto actual=write_files?write_files->child():materialize_plan(plan,runtime);
-    const bool matched=V1WritesUtils::is_ordering_matched(required,actual->output_ordering());
+    const bool matched=FileWriteUtils::is_ordering_matched(required,actual->output_ordering());
     SQLExecution::check_sql_execution_id(session);
     if (write_files) {
         // Capture closed fields via a facade recipe; Task freeze consumes the
@@ -317,7 +317,7 @@ std::set<std::string> FileFormatWriter::write(PlanningOwnerAccess &access,QueryE
             });return results;
         });
     }
-    auto projected=plan;auto project=V1WritesUtils::convert_empty_to_null(plan->output(),partition_columns);
+    auto projected=plan;auto project=FileWriteUtils::convert_empty_to_null(plan->output(),partition_columns);
     if (!project.empty()) projected=c::NodeFactory<ProjectExec>::make(access,std::move(project),plan);
     return write_and_commit(session,description,committer,[&] {
         auto execute=projected;std::optional<ConcurrentOutputWriterSpec> concurrent;

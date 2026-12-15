@@ -2,7 +2,7 @@
 #pragma once
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/execution/query_execution.hpp"
-#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/plans/logical/stream_source_aware_logical_plan.hpp"
 #include "lemo/catalyst/analysis/multi_instance_relation.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
@@ -10,12 +10,7 @@ namespace lemo::execution {
 namespace c = catalyst;
 // Pure managed source references. They neither wrap/export a new native RDD,
 // allocate an ID nor own partitions, dependencies, execution or recovery state.
-class ExternalObjectRDDDescription : public PlanningHeapObject {
-protected:
-    explicit ExternalObjectRDDDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
-public:
-    virtual std::optional<std::string> name() const { return {}; }
-};
+
 class InternalRowRDDDescription : public PlanningHeapObject {
 protected: explicit InternalRowRDDDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
@@ -51,43 +46,7 @@ inline c::Expression::Ptr rewrite(const c::Expression::Ptr &expression, const As
 template<class T> std::string identity(PlanningBorrow<const T> ref) { return ref ? "{\"identity\":" + std::to_string(c::CurrentAccess::get().identity_hash(ref)) + '}' : "null"; }
 template<class T> std::string list(const std::vector<T> &values, bool json) { std::string text = "["; for (auto value : values) { if (text.size() > 1) text += ','; text += json ? value->to_json() : value->as_code(); } return text + ']'; }
 }
-class ExternalRDD final : public c::ObjectProducingNode<c::LeafNode>, public c::MultiInstanceRelation {
-    using Base = c::ObjectProducingNode<c::LeafNode>;
-    using Source = PlanningBorrow<const ExternalObjectRDDDescription>;
-    using Fields = c::PlanningFields<cppgc::Member<const c::Attribute>, cppgc::Member<const ExternalObjectRDDDescription>, cppgc::Member<const QueryExecutionSession>>;
-    struct GCArgs { PreparedOrigin origin; c::LeafLike<c::LogicalPlan>::PreparedChildren children; Fields fields; };
-    friend struct c::NodeFactory<ExternalRDD>;
-    static GCArgs prepare(PlanningOwnerAccess &access, c::AttributePtr output, Source rdd, QueryExecutionSession::Ptr session) {
-        if (!output || !rdd || !session) throw std::invalid_argument("missing ExternalRDD metadata dependency");
-        return {capture_origin(), c::LeafLike<c::LogicalPlan>::prepare_children(access, {}), Fields({access.member(output), access.member(rdd), access.member(session)})};
-    }
-public:
-    ExternalRDD(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    c::AttributePtr output_obj_attr() const override { return c::CurrentAccess::get().local(fields_.get<0>()); }
-    Source rdd() const { return c::CurrentAccess::get().local(fields_.get<1>()); }
-    QueryExecutionSession::Ptr session() const { return c::CurrentAccess::get().local(fields_.get<2>()); }
-    Ptr new_instance() const override { auto access = c::CurrentAccess::get(); return c::NodeFactory<ExternalRDD>::make(access, access.cast<const c::Attribute>(output_obj_attr()->new_instance()), rdd(), session()); }
-    static Ptr apply(PlanningOwnerAccess &access, Source rdd, QueryExecutionSession::Ptr session, PlanningBorrow<const c::ObjectEncoderPlan> encoder) {
-        const auto external = c::NodeFactory<ExternalRDD>::make(access, c::object_plan_description::generate_object_attribute(access, encoder), rdd, session);
-        return c::object_plan_description::serialize(access, external, encoder);
-    }
-    c::Statistics compute_stats(const c::StatisticsOptions &) const override { const auto conf = session()->sql_conf(); if (!conf) throw std::invalid_argument("ExternalRDD session has no SQLConf"); return c::Statistics(conf->default_size_in_bytes()); }
-    std::string node_name() const override { return "ExternalRDD"; }
-    std::string arg_string(int32_t limit) const override { return output_obj_attr()->simple_string(limit); }
-    std::string code_arguments() const override { return output_obj_attr()->as_code() + ',' + existing_rdd_description::identity(rdd()); }
-    JsonFields json_fields() const override { return {{"outputObjAttr", output_obj_attr()->to_json()}, {"rdd", existing_rdd_description::identity(rdd())}}; }
-    void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); c::MultiInstanceRelation::Trace(visitor); fields_.Trace(visitor); }
-protected:
-    Expressions expression_arguments() const override { return {output_obj_attr()}; }
-    Ptr copy_with_children(Children children) const override { if (!children.empty()) throw std::invalid_argument("ExternalRDD is a leaf"); auto access = c::CurrentAccess::get(); return c::NodeFactory<ExternalRDD>::make(access, output_obj_attr(), rdd(), session()); }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        auto access = c::CurrentAccess::get(); if (expressions.size() != 1 || !access.cast<const c::Attribute>(expressions[0])) throw std::invalid_argument("ExternalRDD requires one output Attribute");
-        return c::NodeFactory<ExternalRDD>::make(access, access.cast<const c::Attribute>(expressions[0]), rdd(), session());
-    }
-    bool same_parameters(const c::LogicalPlan &plan) const override { const auto &other = static_cast<const ExternalRDD &>(plan); return rdd() == other.rdd() && output_obj_attr()->fast_equals(*other.output_obj_attr()); }
-    size_t parameter_hash() const override { return c::CurrentAccess::get().identity_hash(rdd()) ^ output_obj_attr()->hash_code(); }
-private: Fields fields_;
-};
+
 class LogicalRDD final : public c::LeafNode, public c::MultiInstanceRelation, public c::StreamSourceAwareLogicalPlan {
     using Source = PlanningBorrow<const InternalRowRDDDescription>;
     using Stream = PlanningBorrow<const c::SparkDataStream>;

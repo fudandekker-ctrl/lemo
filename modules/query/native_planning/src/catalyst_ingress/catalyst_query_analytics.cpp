@@ -4,7 +4,7 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/optimizer/optimizer.hpp>
 #include <unordered_set>
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include <algorithm>
 #include <iterator>
 #include "lemo/catalyst/expressions/grouping.hpp"

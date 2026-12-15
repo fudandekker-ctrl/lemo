@@ -35,7 +35,7 @@
 #include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/resolved_inline_table.hpp"
 #include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
@@ -125,7 +125,7 @@ c::LogicalPlan::Ptr admitted_scalar_query(d::Connection &connection,const Native
 c::LogicalPlan::Ptr with_admitted_scan_fixture(const c::LogicalPlan::Ptr &plan) {
     const auto validation_plan = plan->transform_down([](const c::LogicalPlan::Ptr &node) -> std::optional<c::LogicalPlan::Ptr> {
         const auto alias = planning_cast<const c::SubqueryAlias>(node);
-        if (!alias || !planning_cast<const c::DataSourceV2Relation>(alias->child())) return {};
+        if (!alias || !planning_cast<const c::DataSourceRelation>(alias->child())) return {};
         return planning_node<c::LocalRelation>(alias->output());
     });
     check(validation_plan != plan, "fixture replaces its raw scan for post-optimizer validation");
@@ -158,7 +158,7 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     c::CurrentOrigin::with_origin(origin,[&]{logical=build_catalyst_query(connection,query,provider);});
     auto project=planning_cast<const c::Project>(logical);
     auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
-    auto relation=alias?planning_cast<const c::DataSourceV2Relation>(alias->child()):execution::PlanningBorrow<const c::DataSourceV2Relation>{};
+    auto relation=alias?planning_cast<const c::DataSourceRelation>(alias->child()):execution::PlanningBorrow<const c::DataSourceRelation>{};
     check(project && alias && relation && splits->value()==0,"actual fixed-source parser produces the permanent prepared source-to-Project closure without reading/splitting");
     const auto fields=relation->output(),qualified=alias->output(),output=project->output();
     check(fields.size()==2 && fields.at(0)->name()=="key" && !fields.at(0)->nullable() && fields.at(1)->nullable() &&
@@ -339,7 +339,7 @@ void scan_filter_project(d::Connection &connection) {
     auto project=planning_cast<const c::Project>(first);check(project && project->resolved(),"permanent Project is resolved without whole-query analysis");
     auto filter=planning_cast<const c::Filter>(project->child());check(bool(filter),"permanent Filter remains a real tree node");
     auto alias=planning_cast<const c::SubqueryAlias>(filter->child());check(bool(alias),"permanent relation alias");
-    auto scan=planning_cast<const c::DataSourceV2Relation>(alias->child());check(bool(scan),"permanent DataSourceV2Relation, not temporary LP Scan");
+    auto scan=planning_cast<const c::DataSourceRelation>(alias->child());check(bool(scan),"permanent DataSourceRelation, not temporary LP Scan");
     auto metadata=planning_cast<const NativeQueryTable>(scan->table());check(metadata && metadata->relation().table=="physical_table" && metadata->relation().definition.files.empty() && metadata->capabilities().empty(),"fixed metadata retained and no reader capability fabricated");
     check(filter->output().at(0)->expr_id()==alias->output().at(0)->expr_id() && project->output().at(0)->expr_id()!=project->output().at(2)->expr_id() && project->output().at(0)->expr_id()!=second->output().at(0)->expr_id(),"filter preserves IDs, PG targets and adapter invocations get fresh alias identities");
     const auto expressions=project->project_list();auto selected=planning_cast<const c::Alias>(expressions[0]);check(selected && selected->child()->references().contains(*alias->output().at(1)),"PG noncontiguous column ID selects actual second attribute without name rebinding");
@@ -1402,7 +1402,7 @@ void joins(d::Connection &connection) {
     test::query_outputs(self,{{"left_key",test::query_column(self,1,"k")},{"right_key",test::query_column(self,2,"k")}});
     auto project=planning_cast<const c::Project>(build_catalyst_query(connection,self));auto join=planning_cast<const c::Join>(project->child());
     auto lhs_alias=planning_cast<const c::SubqueryAlias>(join->left()),rhs_alias=planning_cast<const c::SubqueryAlias>(join->right());
-    auto lhs_scan=planning_cast<const c::DataSourceV2Relation>(lhs_alias->child()),rhs_scan=planning_cast<const c::DataSourceV2Relation>(rhs_alias->child());
+    auto lhs_scan=planning_cast<const c::DataSourceRelation>(lhs_alias->child()),rhs_scan=planning_cast<const c::DataSourceRelation>(rhs_alias->child());
     auto lhs_table=planning_cast<const NativeQueryTable>(lhs_scan->table()),rhs_table=planning_cast<const NativeQueryTable>(rhs_scan->table());
     check(lhs_table->relation().id==rhs_table->relation().id && lhs_alias->output().at(0)->expr_id()!=rhs_alias->output().at(0)->expr_id(),"same global source used twice still has distinct local occurrence identities");
 }
@@ -1795,7 +1795,7 @@ void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) 
         auto join=planning_cast<const c::Join>(project->child());
         const auto table_of=[](const c::LogicalPlan::Ptr &node) {
             auto alias=planning_cast<const c::SubqueryAlias>(node);
-            auto relation=planning_cast<const c::DataSourceV2Relation>(alias->child());
+            auto relation=planning_cast<const c::DataSourceRelation>(alias->child());
             return planning_cast<const NativeQueryTable>(relation->table());
         };
         auto left=table_of(join->left()),right=table_of(join->right());

@@ -14,7 +14,7 @@
 #include <duckdb/main/connection.hpp>
 #include <unordered_map>
 #include <unordered_set>
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include <algorithm>
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
@@ -117,7 +117,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
             const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
             auto table=c::NodeFactory<NativeQueryTable>::make(access, relation, read_builder_);
-            child=c::DataSourceV2Relation::create(access, table);
+            child=c::DataSourceRelation::create(access, table);
         }
         if(input.sample) {
             const auto controls=native_query_detail::bind_sample_controls(connection_,*input.sample);

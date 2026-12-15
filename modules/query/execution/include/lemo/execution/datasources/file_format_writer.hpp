@@ -48,7 +48,7 @@ public:
     virtual std::string create_write_uuid() const = 0;
     virtual int64_t max_records_per_file(QueryExecutionSession::Ptr) const = 0;
     virtual Attributes cleanup_file_source_metadata(const Attributes &) const = 0;
-    virtual V1BucketExpressionFactory::Ptr bucket_expression_factory() const = 0;
+    virtual FileBucketExpressionFactory::Ptr bucket_expression_factory() const = 0;
     virtual NativeWriteJobDescription freeze_description(WriteJobDescription::Ptr,FileCommitProtocol::Ptr) const = 0;
     virtual std::optional<NativeConcurrentOutputWriterSpec> freeze_concurrent(
         WriteJobDescription::Ptr,const std::optional<ConcurrentOutputWriterSpec> &) const = 0;

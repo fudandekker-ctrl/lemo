@@ -67,9 +67,6 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
         if (!deserializer->child()->output_set().subset_of(deserializer->references())) return deserializer->with_new_children({pruned_child(deserializer->child(), deserializer->references())});
     if (const auto *aggregate = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (!aggregate->child()->output_set().subset_of(aggregate->references())) return aggregate->with_new_children({pruned_child(aggregate->child(), aggregate->references())});
-    if (const auto pandas = CurrentAccess::get().cast<const FlatMapGroupsInPandas>(plan))
-        if (!pandas->child()->output_set().subset_of(pandas->references()))
-            return pandas->with_new_children({pruned_child(pandas->child(), pandas->references())});
     if (const auto *expand = dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (!expand->child()->output_set().subset_of(expand->references())) return expand->with_new_children({pruned_child(expand->child(), expand->references())});
     if (const auto *merge = dynamic_cast<const MergeRows *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))

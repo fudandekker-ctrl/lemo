@@ -6,7 +6,7 @@
 #include "lemo/execution/cache_manager.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
-#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 namespace lemo::execution::columnar {
 namespace c=catalyst;
 namespace {

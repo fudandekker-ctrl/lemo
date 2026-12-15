@@ -41,8 +41,8 @@ public:
     virtual ~UserDefinedExpression() = default;
     virtual const std::string &name() const = 0;
 };
-// Typed backend counterpart of PythonUDTF in the source rule's dedicated-UDTF
-// exemption. Native table-function evaluation/lowering remains backend-owned.
+// Generic user-defined generator classification for native plan validation.
+// Evaluation and lowering remain backend-owned; no Python runtime is implied.
 class UserDefinedGenerator : public Generator, public virtual UserDefinedExpression {
 protected:
     UserDefinedGenerator(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept

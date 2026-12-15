@@ -21,7 +21,7 @@ GroupBasedRowLevelOperationScanPlanning::Ptr GroupBasedRowLevelOperationScanPlan
     return plan->transform_down([&](const Ptr &node) -> std::optional<Ptr> {
         const auto matched = c::GroupBasedRowLevelOperation::unapply(node);
         if (!matched) return {};
-        const auto relation = access.cast<const c::DataSourceV2Relation>(matched->read_relation);
+        const auto relation = access.cast<const c::DataSourceRelation>(matched->read_relation);
         if (!relation) return {};
         if (!matched->condition->deterministic())
             throw std::logic_error("row-level operation conditions must be deterministic");
@@ -54,7 +54,7 @@ GroupBasedRowLevelOperationScanPlanning::Ptr GroupBasedRowLevelOperationScanPlan
                 const auto join = access.cast<const c::Join>(child);
                 if (join && join->condition()) {
                     const auto left = operation->unapply(join->left());
-                    const auto read = left ? access.cast<const c::DataSourceV2Relation>(left->child) : PlanningBorrow<const c::DataSourceV2Relation>{};
+                    const auto read = left ? access.cast<const c::DataSourceRelation>(left->child) : PlanningBorrow<const c::DataSourceRelation>{};
                     if (read && access.same_identity(read->table(), table)) {
                         c::Expression::Children remaining;
                         for (const auto &filter : c::PredicateHelper::split_conjunctive_predicates(*join->condition()))
@@ -72,9 +72,9 @@ GroupBasedRowLevelOperationScanPlanning::Ptr GroupBasedRowLevelOperationScanPlan
                     }
                 }
             }
-            const auto read = access.cast<const c::DataSourceV2Relation>(child);
+            const auto read = access.cast<const c::DataSourceRelation>(child);
             if (!read || !access.same_identity(read->table(), table)) return {};
-            const auto replacement = c::NodeFactory<c::DataSourceV2ScanRelation>::make(access, read,
+            const auto replacement = c::NodeFactory<c::DataSourceScanRelation>::make(access, read,
                 pruned.scan, PushDownUtils::to_output_attrs(pruned.scan->read_schema(), read));
             replacement->copy_tags_from(*read);
             return replacement;

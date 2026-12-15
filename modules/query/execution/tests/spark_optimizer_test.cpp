@@ -156,17 +156,18 @@ void original_pushdown_and_guards() {
     const std::string cp="org.apache.spark.sql.catalyst.optimizer.", ep="org.apache.spark.sql.execution.";
     // Fixed SparkOptimizer.scala:39-110 specifies assembly independently of
     // native execution qualification. Old blanket-unavailable assertions are
-    // obsolete: these constructors now preserve the complete source groups.
+    // obsolete: native preparation uses one write rule and preserves scan consumers.
     const auto scan_rules=full->early_scan_push_down_rules();
     assert_names(scan_rules, {ep+"datasources.SchemaPruning",
-        ep+"datasources.v2.GroupBasedRowLevelOperationScanPlanning", ep+"datasources.V1Writes",
+        ep+"datasources.v2.GroupBasedRowLevelOperationScanPlanning",
         ep+"datasources.v2.V2ScanRelationPushDown", ep+"datasources.v2.V2ScanPartitioningAndOrdering",
-        ep+"datasources.v2.V2Writes", ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
-    for(const size_t index:{1u,3u,6u,7u}) {
+        "lemo.query.WritePreparation", ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
+    for(const size_t index:{1u,2u,5u,6u}) {
         auto unrelated=make<c::OneRowRelation>();
         check(scan_rules.at(index)->apply(unrelated)==unrelated,
             "scan-preparation consumers retain their legal no-provider, inapplicable path");
     }
+
     assert_names(full->pre_cbo_rules(), {ep+"datasources.v2.OptimizeMetadataOnlyDeleteFromTable"});
     assert_names(full->optimize_metadata_only_query_batch().rules, {ep+"OptimizeMetadataOnlyQuery"});
     assert_names(full->partition_pruning_batch().rules, {ep+"dynamicpruning.PartitionPruning",
@@ -189,7 +190,7 @@ void original_pushdown_and_guards() {
     auto kept_column = make<c::AttributeReference>("kept", duckdb::LogicalType::INTEGER);
     auto wide_leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{kept_column, unused_column});
     auto wide_sort = make<c::Sort>(c::SortOrder::Ordering{make<c::SortOrder>(kept_column, c::SortDirection::ascending())}, false, wide_leaf);
-    auto trimmed = cast<const c::Project>(python_batch.rules[6]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
+    auto trimmed = cast<const c::Project>(python_batch.rules[5]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
     auto trimmed_sort = trimmed ? cast<const c::Sort>(trimmed->child()) : e::PlanningBorrow<const c::Sort>{};
     auto trim = trimmed_sort ? cast<const c::Project>(trimmed_sort->child()) : e::PlanningBorrow<const c::Project>{};
     check(trim && trim->project_list().size() == 1 && trim->project_list()[0] == kept_column &&
@@ -197,7 +198,7 @@ void original_pushdown_and_guards() {
         "actual Python extraction ColumnPruning keeps nondefault configuration and ordering override");
     assert_names(python_batch.rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
         ep+"python.ExtractPythonUDFFromAggregate",ep+"python.ExtractGroupingPythonUDFFromAggregate",
-        ep+"python.ExtractPythonUDFs",ep+"python.ExtractPythonUDTFs",cp+"ColumnPruning",cp+"LimitPushDown",
+        ep+"python.ExtractPythonUDFs",cp+"ColumnPruning",cp+"LimitPushDown",
         cp+"PushPredicateThroughNonJoin",cp+"PushProjectionThroughLimit",cp+"RemoveNoopOperators"});
     auto key=make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
     auto leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{key});

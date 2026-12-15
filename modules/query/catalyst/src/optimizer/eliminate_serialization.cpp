@@ -40,7 +40,7 @@ LogicalPlan::Ptr EliminateSerialization::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EliminateSerialization plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::DESERIALIZE_TO_OBJECT) ||
-            bits.contains_pattern(TreePattern::APPEND_COLUMNS) || bits.contains_pattern(TreePattern::TYPED_FILTER);
+            bits.contains_pattern(TreePattern::TYPED_FILTER);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
         auto access = CurrentAccess::get();
         if (const auto deserialize = access.cast<const DeserializeToObject>(node)) {
@@ -56,16 +56,7 @@ LogicalPlan::Ptr EliminateSerialization::apply(const Ptr &plan) const {
                 }
             }
         }
-        if (const auto append = access.cast<const AppendColumns>(node)) {
-            if (const auto serialize = access.cast<const SerializeFromObject>(append->child())) {
-                const auto input = serialize->input_obj_attr();
-                if (identity_codec(append->deserializer(), *serialize) &&
-                    append->deserializer()->data_type().EqualsIncludingCollation(input->data_type()) &&
-                    same_type_annotations(append->deserializer()->type_annotations(), input->type_annotations()))
-                    return NodeFactory<AppendColumnsWithObject>::make(access, append->func(),
-                        serialize->serializer(), append->serializer(), serialize->child());
-            }
-        }
+
         if (const auto filter = access.cast<const TypedFilter>(node)) {
             if (const auto serialize = access.cast<const SerializeFromObject>(filter->child())) {
                 const auto input = serialize->input_obj_attr();

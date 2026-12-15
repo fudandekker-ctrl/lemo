@@ -20,7 +20,7 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/name_resolution_error.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/view_resolution.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
@@ -134,7 +134,7 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
         return tag_for_connect(alias);
     }
     auto loaded = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<SubqueryAlias>::make(planning_access,parts,
-        DataSourceV2Relation::create(planning_access, table, catalog, id, u->clear_write_privileges()->options())); }();
+        DataSourceRelation::create(planning_access, table, catalog, id, u->clear_write_privileges()->options())); }();
     cache->insert_or_assign(key, loaded);
     return tag_for_connect(std::move(loaded));
 }

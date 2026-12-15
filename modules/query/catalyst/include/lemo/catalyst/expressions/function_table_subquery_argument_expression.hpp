@@ -2,19 +2,19 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache 2.0.
 #pragma once
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
-#include "lemo/catalyst/expressions/python_udtf.hpp"
+#include "lemo/catalyst/expressions/table_function_selected_expression.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/trees/planning_callable.hpp"
 namespace lemo::catalyst {
 class FunctionTableSubqueryArgumentExpression final : public UnevaluableExpression<SubqueryExpression<LogicalPlan>> {
 public:
-    using Selected = std::vector<PlanningBorrow<const PythonUDTFSelectedExpression>>;
+    using Selected = std::vector<PlanningBorrow<const TableFunctionSelectedExpression>>;
     using BindStruct = PlanningClosure<PlanningBorrow<const CreateNamedStruct>(const PlanningBorrow<const CreateNamedStruct> &)>;
     using Aliases = std::vector<PlanningBorrow<const Alias>>;
 private:
     using LocalFields = PlanningFields<std::vector<cppgc::Member<const Expression>>, bool,
-        std::vector<cppgc::Member<const SortOrder>>, std::vector<cppgc::Member<const PythonUDTFSelectedExpression>>>;
+        std::vector<cppgc::Member<const SortOrder>>, std::vector<cppgc::Member<const TableFunctionSelectedExpression>>>;
     struct GCArgs { PreparedBase base; LocalFields fields; };
     friend struct NodeFactory<FunctionTableSubqueryArgumentExpression>;
     static GCArgs prepare(PlanningOwnerAccess &, PlanPtr, Expressions = {}, ExprId = ExprId::new_expr_id(),

@@ -1108,18 +1108,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/ScriptTransformation.scala",
       "line": 30,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/script_transformation.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131817Z-4e0bd35d/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "verification_evidence": {},
+      "retained_differences": []
     },
     {
       "name": "SingleStatement",
@@ -2810,23 +2807,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 120,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/map_partitions_description.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "opaque managed function/class references preserve source identity; iterator functions are distinct from element/scalar functions",
-        "source Encoder implicit parameters adapted to explicit encoder AST metadata views; no object encoder runtime or row/value codec",
-        "native qualified DuckDB computational types with schema annotations; no JVM object type/class execution added"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T185807Z-b54cdd03/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "MapPartitionsInR",
@@ -2839,24 +2828,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 162,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/r_object_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "source byte/broadcast Array references adapted to managed metadata objects with identity equality/hash and clone sharing; no R/broadcast runtime",
-        "native PlanSchema/computational types and annotation formatter retained; non-finite floating schema metadata code/JSON explicitly refuses",
-        "source ExpressionEncoder(schema) creation adapted to caller-supplied matching output encoder AST on nonArrow branches; no JVM encoder generation",
-        "SparkR Arrow SQLConf key selects description graph only, default false; all four node families still rejected at native LP admission"
-      ],
-      "verification_evidence": {
-        "contracts_admission_queryplan_sqlconf_boundaries_documentation": "runs/test-runner/20261201T194114Z-e43ccac8/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "MapPartitionsInRWithArrow",
@@ -2868,24 +2848,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 185,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/r_object_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "source byte/broadcast Array references adapted to managed metadata objects with identity equality/hash and clone sharing; no R/broadcast runtime",
-        "native PlanSchema/computational types and annotation formatter retained; non-finite floating schema metadata code/JSON explicitly refuses",
-        "source ExpressionEncoder(schema) creation adapted to caller-supplied matching output encoder AST on nonArrow branches; no JVM encoder generation",
-        "SparkR Arrow SQLConf key selects description graph only, default false; all four node families still rejected at native LP admission"
-      ],
-      "verification_evidence": {
-        "contracts_admission_queryplan_sqlconf_boundaries_documentation": "runs/test-runner/20261201T194114Z-e43ccac8/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "MapElements",
@@ -2898,24 +2869,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 223,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/map_partitions_description.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "opaque managed function/class references preserve source identity; iterator functions are distinct from element/scalar functions",
-        "source Encoder implicit parameters adapted to explicit encoder AST metadata views; no object encoder runtime or row/value codec",
-        "native qualified DuckDB computational types with schema annotations; no JVM object type/class execution added",
-        "native schema diagnostic formatter refuses non-finite floating metadata; constructor/equality/hash/clone retain the values"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T185807Z-b54cdd03/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "TypedFilter",
@@ -2973,21 +2935,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 368,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/object.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
-      "verification_status": "not-verified",
-      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-object-append-exec-is-definition-only",
-      "retained_differences": [
-        "Explicit graph-owned input/output Encoder AST metadata replaces implicit JVM encoders; all three source forms represented by explicit input_attributes or its empty default",
-        "Opaque function/Class metadata retained; existing native callable/type overload remains a bounded adaptation, unknown object volatility conservatively nondeterministic",
-        "Native computational types/annotations and diagnostic/error rendering retained; full metadata formatter limitations unchanged; no object encode/decode or row serde introduced",
-        "Existing identity-codec proof required for serialization elimination; raw AppendColumns explicitly refused before physical admission and existing Exec remains definition-only; no PP/PG/Task/streaming execution added"
-      ],
+      "scope": "excluded",
+      "exclusion_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
       "translation_evidence": {
         "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:317–382 three companions and node; source TreeNode/StringUtils and StructType/StructField diagnostics; optimizer/objects.scala EliminateSerialization and indexed EliminateSerializationSuite",
         "tests_inspected": "EliminateSerializationSuite AppendColumns same/different object type cases; existing native logical_plan contracts and real admission tests; source-derived two-encoder sequencing/error/binding/output/copy/diagnostic assertions added without execution",
@@ -3014,21 +2969,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 389,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/object.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
-      "verification_status": "not-verified",
-      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-object-append-exec-is-definition-only",
-      "retained_differences": [
-        "Graph-owned opaque/native function metadata replaces JVM Any=>Any only as a planning descriptor; unknown volatility remains conservatively nondeterministic",
-        "DuckDB computational types/annotations and native expression/JSON/error spelling retained; no object encoder/row serde/JVM invocation",
-        "Two serializer Product boundaries retained even if flattened output/expressions or bounded human text coincide; hash collisions do not imply equality",
-        "Existing serialization-elimination identity proof and definition-only PP remain separate from LP shape; raw node explicitly refused by native Analyzer and both optimizer phases; no execution/PG/Task/streaming capability added"
-      ],
+      "scope": "excluded",
+      "exclusion_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
       "translation_evidence": {
         "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:385–398 and ObjectConsumer; ReferenceAllColumns; TreeNode/StringUtils Seq display; optimizer/objects.scala EliminateSerialization and EliminateSerializationSuite; six indexed SHA256 matched",
         "tests_inspected": "EliminateSerializationSuite AppendColumns same/different object case; existing native lowering/role/diagnostic assertions and actual admission gates; new source-derived list-boundary/identity/metadata/copy/display assertions added without execution",
@@ -3053,23 +3001,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 438,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/object_group_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "managed opaque group/cogroup function references preserve identity, no iterable runtime callbacks",
-        "CoGroup companion accepts explicit Encoder AST metadata instead of Scala implicit Encoders; grouping PlanSchema equality retains name/type/nullability/metadata/annotations",
-        "no grouping object execution or physical consumer added"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T185957Z-c927eac2/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "FlatMapGroupsWithState",
@@ -3120,24 +3060,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 700,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/r_object_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "source byte/broadcast Array references adapted to managed metadata objects with identity equality/hash and clone sharing; no R/broadcast runtime",
-        "native PlanSchema/computational types and annotation formatter retained; non-finite floating schema metadata code/JSON explicitly refuses",
-        "source ExpressionEncoder(schema) creation adapted to caller-supplied matching output encoder AST on nonArrow branches; no JVM encoder generation",
-        "SparkR Arrow SQLConf key selects description graph only, default false; all four node families still rejected at native LP admission"
-      ],
-      "verification_evidence": {
-        "contracts_admission_queryplan_sqlconf_boundaries_documentation": "runs/test-runner/20261201T194114Z-e43ccac8/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "FlatMapGroupsInRWithArrow",
@@ -3149,24 +3080,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 728,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/r_object_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "source byte/broadcast Array references adapted to managed metadata objects with identity equality/hash and clone sharing; no R/broadcast runtime",
-        "native PlanSchema/computational types and annotation formatter retained; non-finite floating schema metadata code/JSON explicitly refuses",
-        "source ExpressionEncoder(schema) creation adapted to caller-supplied matching output encoder AST on nonArrow branches; no JVM encoder generation",
-        "SparkR Arrow SQLConf key selects description graph only, default false; all four node families still rejected at native LP admission"
-      ],
-      "verification_evidence": {
-        "contracts_admission_queryplan_sqlconf_boundaries_documentation": "runs/test-runner/20261201T194114Z-e43ccac8/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "CoGroup",
@@ -3179,23 +3101,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/object.scala",
       "line": 788,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/object_group_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "managed opaque group/cogroup function references preserve identity, no iterable runtime callbacks",
-        "CoGroup companion accepts explicit Encoder AST metadata instead of Scala implicit Encoders; grouping PlanSchema equality retains name/type/nullability/metadata/annotations",
-        "no grouping object execution or physical consumer added"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T185957Z-c927eac2/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "FlatMapGroupsInPandas",
@@ -3207,20 +3121,16 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 31,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123158Z-193d353c/report.json",
-        "complete_diagnostic_followup": "runs/test-runner/20261201T180746Z-d4e46fb3/report.json"
-      },
-      "diagnostic_followup": "complete Product code/JSON supplemented and independently reviewed"
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "verification_evidence": {},
+      "diagnostic_followup": "complete Product code/JSON supplemented and independently reviewed",
+      "retained_differences": []
     },
     {
       "name": "FlatMapGroupsInArrow",
@@ -3232,20 +3142,16 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 54,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_group_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123158Z-193d353c/report.json",
-        "complete_diagnostic_followup": "runs/test-runner/20261201T180746Z-d4e46fb3/report.json"
-      },
-      "diagnostic_followup": "complete Product code/JSON supplemented and independently reviewed"
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "verification_evidence": {},
+      "diagnostic_followup": "complete Product code/JSON supplemented and independently reviewed",
+      "retained_differences": []
     },
     {
       "name": "MapInPandas",
@@ -3257,23 +3163,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 77,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "profile retained through managed metadata view with source equality/hash contract; no native RDD ResourceProfile bridge, ID allocator or scheduling state copied",
-        "five Product fields preserved; native profile diagnostics use opaque managed identity instead of JVM toString",
-        "no Python/Arrow runner, barrier execution or physical planner branch enabled"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T183839Z-dfd472c9/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "MapInArrow",
@@ -3285,23 +3183,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 94,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "profile retained through managed metadata view with source equality/hash contract; no native RDD ResourceProfile bridge, ID allocator or scheduling state copied",
-        "five Product fields preserved; native profile diagnostics use opaque managed identity instead of JVM toString",
-        "no Python/Arrow runner, barrier execution or physical planner branch enabled"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T183839Z-dfd472c9/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "FlatMapCoGroupsInPandas",
@@ -3313,18 +3203,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 111,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_group_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123158Z-193d353c/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "verification_evidence": {},
+      "retained_differences": []
     },
     {
       "name": "FlatMapGroupsInPandasWithState",
@@ -3372,18 +3259,15 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 232,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_group_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123158Z-193d353c/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "verification_evidence": {},
+      "retained_differences": []
     },
     {
       "name": "BatchEvalPython",
@@ -3441,18 +3325,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 313,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
+      "scope": "excluded",
+      "exclusion_reason": "Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
       "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
-      }
+      "verification_evidence": {}
     },
     {
       "name": "ArrowEvalPythonUDTF",
@@ -3464,18 +3344,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 331,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
+      "scope": "excluded",
+      "exclusion_reason": "Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
       "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
-      }
+      "verification_evidence": {}
     },
     {
       "name": "AttachDistributedSequence",
@@ -5736,7 +5612,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_relation.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings",
@@ -5767,7 +5643,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings",
@@ -5923,22 +5799,15 @@
       ],
       "path": "sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala",
       "line": 44,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/existing_rdd_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "managed opaque object RDD metadata reference, no native RDD identity/state/scheduler bridge",
-        "existing real QueryExecutionSession supplies fallback SQLConf; explicit encoder AST view for companion"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T200846Z-7aaf258a/report.json"
-      }
+      "scope": "excluded",
+      "exclusion_reason": "Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
+      "physical_admission": "not-supported",
+      "retained_differences": [],
+      "verification_evidence": {}
     },
     {
       "name": "LogicalRDD",
@@ -8976,18 +8845,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 266,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-derived-contracts-passed",
+      "scope": "excluded",
+      "exclusion_reason": "Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
       "physical_admission": "abstract-composition-no-independent-admission",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
-      }
+      "verification_evidence": {}
     },
     {
       "name": "ParsedStatement",
@@ -9346,7 +9211,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/data_source_relation.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings",
@@ -9534,7 +9399,7 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/execution/include/lemo/execution/datasources/v1_writes.hpp"
+        "modules/query/execution/include/lemo/execution/datasources/file_write_support.hpp"
       ],
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings-lp-native-adaptation",

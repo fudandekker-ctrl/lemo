@@ -16,7 +16,6 @@
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
 #include "lemo/execution/command/legacy_function_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
-#include "lemo/execution/hive/hive_table_scan_exec.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/command/table_listing_descriptions.hpp"
@@ -42,13 +41,9 @@
 #include "lemo/execution/debug/debug_metric_lease.hpp"
 #include "lemo/execution/debug/debug_column_metrics.hpp"
 #include "lemo/execution/debug/debug_exec.hpp"
-#include "lemo/execution/data_source_scan_exec.hpp"
-#include "lemo/execution/file_source_scan_exec.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
-#include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
-#include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include "lemo/catalyst/connector/write/physical_write_info_impl.hpp"
@@ -1429,40 +1424,7 @@ void show_namespaces_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::SupportsNamespaces>{}, ns, std::nullopt); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
 }
-void hive_projection_planning(Borrow<Session> session) {
-    auto access = e::CurrentAccess::get();
-    const auto active = session->activate_query();
-    c::PlanSchema schema;
-    for (const auto *name : {"value", "unused", "part"})
-        schema.fields.push_back({name, d::LogicalType::INTEGER, true, {}, {}});
-    const c::CatalogTable table(c::TableIdentifier("t", "db", "spark_catalog"),
-        c::CatalogTableType::EXTERNAL, c::CatalogStorageFormat{}, schema, std::string("hive"),
-        {"part"}, {}, "", 0, 0, "", {}, {}, {}, {}, {}, {}, false, true, {}, {});
-    const auto value = make<c::AttributeReference>("value", d::LogicalType::INTEGER, true);
-    const auto unused = make<c::AttributeReference>("unused", d::LogicalType::INTEGER, true);
-    const auto part = make<c::AttributeReference>("part", d::LogicalType::INTEGER, true);
-    const auto relation = make<c::HiveTableRelation>(table,
-        c::LogicalPlan::Attributes{value, unused}, c::LogicalPlan::Attributes{part});
-    const auto condition = make<c::IsNotNull>(part);
-    const auto filter = make<c::Filter>(condition, relation);
-    const auto project = make<c::Project>(c::Project::ProjectList{value}, filter);
-    const auto strategy = make<e::BasicOperators>();
-    const auto physical = access.cast<const e::ProjectExec>(strategy->apply(project).at(0));
-    check(physical && physical->output() == project->output(), "Hive projection preserves the original output identity");
-    const auto residual = access.cast<const e::FilterExec>(physical->child());
-    check(residual && residual->condition() == condition, "Hive pruning retains the original outer filter");
-    const auto scan = access.cast<const e::hive::HiveTableScanExec>(residual->child());
-    check(scan && scan->relation() == relation && scan->spark_session() == session &&
-        scan->requested_attributes() == c::LogicalPlan::Attributes{value, part} &&
-        scan->partition_pruning_pred() == e::SparkPlan::Expressions{condition},
-        "Hive scan keeps required columns in source order and receives the partition predicate");
 
-    const auto foreign = make<c::AttributeReference>("foreign", d::LogicalType::INTEGER, true);
-    const auto incomplete = make<c::Project>(c::Project::ProjectList{value, foreign}, filter);
-    const auto unpruned = access.cast<const e::ProjectExec>(strategy->apply(incomplete).at(0));
-    check(unpruned && access.cast<const e::PlanLater>(unpruned->child()),
-        "a missing projection reference cannot produce a pruned Hive scan candidate");
-}
 void describe_function_planning(Borrow<Session> original, const lemo::NativePlanningConnection &connection) {
     const auto text = make<lemo::NativeCommandStringResultRuntime>(connection);
     const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{},
@@ -2489,7 +2451,7 @@ public:
     void apply(e::QueryExecutionSession::Ptr session, c::LogicalPlan::Ptr plan, std::optional<std::string> name,
             lemo::storage::StorageLevel::Ptr level) const override {
         ++calls;
-        const auto relation = e::CurrentAccess::get().cast<const c::DataSourceV2Relation>(plan);
+        const auto relation = e::CurrentAccess::get().cast<const c::DataSourceRelation>(plan);
         check(session == captured_session() && relation && relation->identifier() && level,
             "RenameTable recache uses the actual Session and V2 relation");
         if (reject_apply) throw std::domain_error("fixture recache failure");
@@ -3182,7 +3144,6 @@ void set_variable_definition(Borrow<Session> session) {
     }
 }
 
-
 class DefinitionCustomMetric final : public c::connector::CustomMetric {
     struct GCArgs {};
     friend struct c::NodeFactory<DefinitionCustomMetric>;
@@ -3206,26 +3167,6 @@ public:
 private:
     c::PlanningFields<int64_t> fields_;
 };
-class DefinitionV1Write final : public c::connector::V1Write {
-    struct GCArgs {};
-    friend struct c::NodeFactory<DefinitionV1Write>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    DefinitionV1Write(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : V1Write(access) {}
-    e::PlanningBorrow<const lemo::sql::sources::InsertableRelation> to_insertable_relation() const override {
-        ++relation_calls; throw std::logic_error("V1 relation fixture must not execute");
-    }
-    std::vector<Borrow<c::connector::CustomMetric>> supported_custom_metrics() const override {
-        ++supported_calls; auto value = c::CurrentAccess::get().local(metric_);
-        return value ? std::vector<Borrow<c::connector::CustomMetric>>{value} : std::vector<Borrow<c::connector::CustomMetric>>{};
-    }
-    std::vector<Borrow<c::connector::CustomTaskMetric>> report_driver_metrics() const override { ++report_calls; return {}; }
-    void set_supported(Borrow<c::connector::CustomMetric> metric) const { metric_ = c::CurrentAccess::get().member(metric); }
-    void Trace(cppgc::Visitor *visitor) const override { V1Write::Trace(visitor); visitor->Trace(metric_); }
-    mutable int supported_calls = 0, relation_calls = 0, report_calls = 0;
-private:
-    mutable cppgc::Member<const c::connector::CustomMetric> metric_;
-};
 class DefinitionWritableTable final : public c::Table, public c::SupportsWrite {
     struct GCArgs {};
     friend struct c::NodeFactory<DefinitionWritableTable>;
@@ -3236,115 +3177,14 @@ public:
     c::PlanSchema schema() const override { ++metadata_reads; return {}; }
     std::set<c::TableCapability> capabilities() const override {
         ++metadata_reads;
-        return v1_batch_write ? std::set<c::TableCapability>{c::TableCapability::V1_BATCH_WRITE} : std::set<c::TableCapability>{};
+        return {c::TableCapability::BATCH_WRITE};
     }
     c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
         ++builder_calls; throw std::logic_error("table builder fixture must not run");
     }
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsWrite::Trace(visitor); }
     mutable int builder_calls = 0, metadata_reads = 0;
-    mutable bool v1_batch_write = false;
 };
-void append_data_v1_definition(Borrow<Session> session) {
-    using Append = e::datasources::v2::AppendDataExecV1;
-    using Fallback = e::datasources::v2::V1FallbackWriters;
-    static_assert(std::is_base_of_v<Fallback, Append> && std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Fallback>);
-    static_assert(std::is_base_of_v<e::datasources::v2::SupportsV1Write, Fallback> && std::is_convertible_v<const Append *, const e::SparkPlan *>);
-    static_assert(std::is_base_of_v<c::connector::Write, c::connector::V1Write> && c::connector::CustomMetric::initial_value == 0);
-    static_assert(std::is_same_v<decltype(std::declval<const c::connector::V1Write &>().to_insertable_relation()), Borrow<lemo::sql::sources::InsertableRelation>>);
-    auto table = make<DefinitionWritableTable>();
-    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("input", d::LogicalType::INTEGER)});
-    auto catalog = make<DefinitionTableCatalog>("captured");
-    auto refresh = make<DefinitionUnitFunction>(catalog);
-    auto write = make<DefinitionV1Write>();
-    auto plan = make<Append>(session, table, logical, refresh, write);
-    check(plan->table() == table && plan->plan() == logical && plan->refresh_cache() == refresh && plan->write() == write &&
-        plan->session() == session && plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() &&
-        plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() && plan->metrics().empty() &&
-        write->supported_calls == 1 && table->metadata_reads == 0 && table->builder_calls == 0,
-        "AppendDataExecV1 retains four distinct source fields, logical plan is not a physical child; metrics val eagerly reads the supplied write once");
-    check(plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())), "leaf V2 source partition/order defaults remain conservative");
-    auto copy = cast<Append>(plan->clone());
-    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->session() == session &&
-        copy->write() == write && copy->refresh_cache() == refresh && write->supported_calls == 2,
-        "copy retains actual Session and four keys, reconstructing eager metrics rather than sharing a lazy accessor");
-    auto other_write = make<DefinitionV1Write>();
-    auto other_logical = make<c::LocalRelation>(e::SparkPlan::Attributes{});
-    auto other_refresh = make<DefinitionUnitFunction>(catalog);
-    check(!make<Append>(session, make<DefinitionWritableTable>(), logical, refresh, write)->fast_equals(*plan) &&
-        !make<Append>(session, table, other_logical, refresh, write)->fast_equals(*plan) &&
-        !make<Append>(session, table, logical, other_refresh, write)->fast_equals(*plan) &&
-        !make<Append>(session, table, logical, refresh, other_write)->fast_equals(*plan), "table/plan/refresh/write independently participate in structural identity");
-    auto rewritten = cast<Append>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
-    check(rewritten && rewritten->plan() == logical && rewritten->refresh_cache() == refresh, "empty expression rewrite does not descend into logical plan");
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        bool mock = false;
-        try { plan->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "V1FallbackWriters execution is not implemented (definition-only translation)"; }
-        check(mock && write->relation_calls == 0 && write->report_calls == 0 && refresh->calls == 0 && session->execute_plan_calls == 0 && table->builder_calls == 0,
-            "run mock rejects before relation/Dataset, write, refresh, finally driver-report or listener updates; repeated error is not success");
-    }
-    rejects<std::logic_error>([&] { plan->run(); }); // Source run override is public.
-    auto custom = make<DefinitionCustomMetric>();
-    auto task = make<DefinitionCustomTaskMetric>(-9);
-    check(custom->description() == "fixture metric" && custom->aggregate_task_metrics({-1, 0, 7}) == "3" &&
-        task->name() == "custom" && task->value() == -9, "complete metric/task interface signatures retain names, descriptions, signed values and aggregation callback domain");
-    write->set_supported(custom);
-    auto before = write->supported_calls;
-    check(plan->metrics().empty() && plan->metrics().empty() && write->supported_calls == before,
-        "eager metrics snapshot is not recomputed when the supplied writer later changes");
-    bool metric_mock = false;
-    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
-    check(metric_mock && write->supported_calls == before + 1 && custom->name_calls == 1 && write->relation_calls == 0 && write->report_calls == 0,
-        "new copy eagerly encounters its real declared custom metric and fails explicitly at factory instead of substituting an empty map");
-}
-
-
-void overwrite_by_expression_v1_definition(Borrow<Session> session) {
-    using Overwrite = e::datasources::v2::OverwriteByExpressionExecV1;
-    using Append = e::datasources::v2::AppendDataExecV1;
-    static_assert(std::is_base_of_v<e::datasources::v2::V1FallbackWriters, Overwrite> && !std::is_base_of_v<Append, Overwrite>);
-    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Overwrite> &&
-        std::is_base_of_v<e::datasources::v2::SupportsV1Write, Overwrite> && std::is_convertible_v<const Overwrite *, const e::SparkPlan *>);
-    auto table = make<DefinitionWritableTable>();
-    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("overwrite_input", d::LogicalType::INTEGER)});
-    auto catalog = make<DefinitionTableCatalog>("captured");
-    auto refresh = make<DefinitionUnitFunction>(catalog);
-    auto write = make<DefinitionV1Write>();
-    auto plan = make<Overwrite>(session, table, logical, refresh, write);
-    check(plan->table() == table && plan->plan() == logical && plan->refresh_cache() == refresh && plan->write() == write && plan->session() == session &&
-        plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() &&
-        plan->produced_attributes().empty() && plan->references().empty() && plan->metrics().empty() && write->supported_calls == 1,
-        "Overwrite V1 retains four source fields and eager base metrics; no extra filter/overwrite flag or physical query child");
-    auto appended = make<Append>(session, table, logical, refresh, write);
-    check(!plan->fast_equals(*appended) && !appended->fast_equals(*plan) && plan->node_name() == "OverwriteByExpressionExecV1" &&
-        plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
-        "distinct source PP type remains different from append even with identical four fields; leaf defaults stay conservative");
-    auto before = write->supported_calls;
-    auto copied = cast<Overwrite>(plan->clone());
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session &&
-        copied->plan() == logical && copied->write() == write && copied->refresh_cache() == refresh && write->supported_calls == before + 1,
-        "clone retains Overwrite type, keys and actual Session while rebuilding eager metrics");
-    check(!make<Overwrite>(session, make<DefinitionWritableTable>(), logical, refresh, write)->fast_equals(*plan) &&
-        !make<Overwrite>(session, table, make<c::LocalRelation>(e::SparkPlan::Attributes{}), refresh, write)->fast_equals(*plan) &&
-        !make<Overwrite>(session, table, logical, make<DefinitionUnitFunction>(catalog), write)->fast_equals(*plan) &&
-        !make<Overwrite>(session, table, logical, refresh, make<DefinitionV1Write>())->fast_equals(*plan), "four fields participate independently in Overwrite V1 identity");
-    auto changed = cast<Overwrite>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
-    check(changed && changed->plan() == logical && changed->table() == table && changed->write() == write,
-        "expression rewrite preserves raw logical plan and writer rather than constructing an overwrite filter");
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        bool mock = false;
-        try { plan->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "V1FallbackWriters execution is not implemented (definition-only translation)"; }
-        check(mock && write->relation_calls == 0 && write->report_calls == 0 && refresh->calls == 0 && table->builder_calls == 0 && table->metadata_reads == 0 && session->execute_plan_calls == 0,
-            "run mock does not truncate, choose filters, insert, refresh or report metrics; atomic overwrite is not fabricated");
-    }
-    auto custom = make<DefinitionCustomMetric>(); write->set_supported(custom); before = write->supported_calls;
-    check(plan->metrics().empty() && write->supported_calls == before, "constructed empty metric map stays a source eager snapshot");
-    bool metric_mock = false;
-    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
-    check(metric_mock && write->supported_calls == before + 1 && custom->name_calls == 1 && write->relation_calls == 0,
-        "copy reads the actual changed writer and explicitly rejects nonempty custom metric factory");
-}
-
 
 class DefinitionStagedTable final : public c::StagedTable {
     struct GCArgs {};
@@ -3495,7 +3335,6 @@ void atomic_replace_table_definition(Borrow<Session> session) {
     check(make<Atomic>(session, capability, id, columns, partitioning, spec, false, invalidate)->metrics().empty(), "failed constructor does not poison later complete construction");
 }
 
-
 class CreateAsSelectBaseProbe final : public e::datasources::v2::V2CreateTableAsSelectBaseExec {
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedSession session; };
     friend struct c::NodeFactory<CreateAsSelectBaseProbe>;
@@ -3571,7 +3410,6 @@ void create_table_as_select_definition(Borrow<Session> session) {
     }
 }
 
-
 void atomic_create_table_as_select_definition(Borrow<Session> session) {
     using Atomic = e::datasources::v2::AtomicCreateTableAsSelectExec;
     using Plain = e::datasources::v2::CreateTableAsSelectExec;
@@ -3640,7 +3478,6 @@ void atomic_create_table_as_select_definition(Borrow<Session> session) {
     check(catalog->metric_reads == declarations && make<Atomic>(session, capability, id, parts, query, spec, options, false)->metrics().empty(),
         "context failure precedes catalog read and cannot poison later construction");
 }
-
 
 void replace_table_as_select_definition(Borrow<Session> session) {
     using Replace = e::datasources::v2::ReplaceTableAsSelectExec;
@@ -5695,7 +5532,7 @@ void create_replace_strategy_dispatch(Borrow<Session> session) {
 void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
     const auto active = session->activate_query();
     const auto table = make<DefinitionWritableTable>();
-    const auto relation = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{});
+    const auto relation = make<c::DataSourceRelation>(table, c::LogicalPlan::Attributes{});
     const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
     const auto state = make<ExistingWriteState>(empty_rows);
     const auto write = make<ExistingWriteProvider>(state, make<DefinitionBatchWrite>());
@@ -5724,42 +5561,6 @@ void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanR
         session->spark_context_calls == context_calls && table->builder_calls == 0,
         "dispatch captures only empty custom metric metadata, without obtaining a batch or executing a write");
     check(!append->write() && !overwrite->write() && !dynamic->write(), "original unprepared commands remain unchanged");
-}
-
-void v1_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
-    const auto active = session->activate_query();
-    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
-    const auto table = make<DefinitionWritableTable>();
-    table->v1_batch_write = true;
-    const auto relation = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{});
-    const auto analyzed = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
-    const auto rewritten = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
-    check(analyzed != rewritten, "analyzed and current query are distinct occurrences");
-    const auto append = c::AppendData::by_position(relation, analyzed);
-    const auto overwrite = c::OverwriteByExpression::by_position(relation, analyzed, c::Literal::true_literal());
-    const auto write = make<DefinitionV1Write>();
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(append->with_write_and_query(write, rewritten)); });
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(overwrite->with_write_and_query(write, rewritten)); });
-    const auto captured_append = cast<c::AppendData>(append->store_analyzed_query());
-    const auto captured_overwrite = cast<c::OverwriteByExpression>(overwrite->store_analyzed_query());
-    const auto app_candidates = strategy->apply(captured_append->with_write_and_query(write, rewritten));
-    const auto overwrite_candidates = strategy->apply(captured_overwrite->with_write_and_query(write, rewritten));
-    check(app_candidates.size() == 1 && overwrite_candidates.size() == 1, "prepared V1 writes each have one candidate");
-    const auto app_exec = cast<e::datasources::v2::AppendDataExecV1>(app_candidates[0]);
-    const auto overwrite_exec = cast<e::datasources::v2::OverwriteByExpressionExecV1>(overwrite_candidates[0]);
-    check(app_exec && overwrite_exec && app_exec->plan() == analyzed && overwrite_exec->plan() == analyzed &&
-        app_exec->write() == write && overwrite_exec->write() == write && app_exec->session() == session &&
-        overwrite_exec->session() == session && app_exec->refresh_cache() && overwrite_exec->refresh_cache(),
-        "V1 routing uses captured analyzed query rather than current rewritten query and retains metadata");
-    const auto state = make<ExistingWriteState>(empty_rows);
-    const auto ordinary_write = make<ExistingWriteProvider>(state, make<DefinitionBatchWrite>());
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(captured_append->with_write_and_query(ordinary_write, rewritten)); });
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(captured_overwrite->with_write_and_query(ordinary_write, rewritten)); });
-    check(write->supported_calls == 2 && write->relation_calls == 0 && write->report_calls == 0 &&
-        state->supported_calls() == 0 && state->events().empty() && table->builder_calls == 0,
-        "V1 capability validates actual write role before provider metadata and never executes insertable relation");
-    check(!append->analyzed_query() && !overwrite->analyzed_query() && !append->write() && !overwrite->write(),
-        "capturing analyzed queries and planning do not mutate original commands");
 }
 
 void v2_existing_write_definition(Borrow<Session> session, e::CollectedPlanResult::Ptr empty_rows) {
@@ -6013,136 +5814,6 @@ void data_writer_factory_definition() {
     }
 }
 
-class ScanRelationDefinition final : public lemo::sql::sources::BaseRelation {
-    using Fields = c::PlanningFields<cppgc::Member<const e::QueryExecutionSession>, std::string>;
-    struct GCArgs { Fields fields; };
-    friend struct c::NodeFactory<ScanRelationDefinition>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<e::QueryExecutionSession> session, std::string text) {
-        return {Fields({access.member(session), std::move(text)})};
-    }
-public:
-    ScanRelationDefinition(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : BaseRelation(access), fields_(std::move(args.fields)) {}
-    e::QueryExecutionSession::Ptr spark_session() const override { ++session_reads; return e::CurrentAccess::get().local(fields_.get<0>()); }
-    c::PlanSchema schema() const override { ++schema_reads; throw std::logic_error("scan definition must not read schema"); }
-    std::string to_string() const override { ++name_reads; return fields_.get<1>(); }
-    void set_text(std::string text) const { fields_.get<1>() = std::move(text); }
-    void Trace(cppgc::Visitor *v) const override { BaseRelation::Trace(v); fields_.Trace(v); }
-    mutable int name_reads = 0, session_reads = 0, schema_reads = 0;
-private:
-    mutable Fields fields_;
-};
-class DataSourceScanDefinition final : public e::DataSourceScanExec {
-    using Id = std::optional<c::QualifiedNative<c::TableIdentifier>>;
-    using Fields = c::PlanningFields<cppgc::Member<const ScanRelationDefinition>, Id, bool>;
-    struct GCArgs { GCBase base; PreparedScan scan; Fields fields; };
-    friend struct c::NodeFactory<DataSourceScanDefinition>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<ScanRelationDefinition> relation,
-            std::optional<c::TableIdentifier> id = std::nullopt, bool prefix = false) {
-        auto scan = prepare_scan(access, access.cast<const lemo::sql::sources::BaseRelation>(relation), id);
-        Id stored; if (id) stored = c::qualify_native(*id);
-        return {prepare_base(access), std::move(scan), Fields({access.member(relation), std::move(stored), prefix})};
-    }
-public:
-    DataSourceScanDefinition(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : DataSourceScanExec(access, std::move(args.base), std::move(args.scan)), fields_(std::move(args.fields)) {}
-    lemo::sql::sources::BaseRelation::Ptr relation() const override {
-        auto access = e::CurrentAccess::get(); return access.cast<const lemo::sql::sources::BaseRelation>(access.local(fields_.get<0>()));
-    }
-    std::optional<c::TableIdentifier> table_identifier() const override {
-        if (fields_.get<1>()) return fields_.get<1>()->get(); return {};
-    }
-    Borrow<c::SparkDataStream> get_stream() const override { return {}; }
-    std::vector<e::PlanningRDD::Ptr> input_rdds() const override { throw std::logic_error("no actual scan RDD"); }
-    Attributes output() const override { return {}; }
-    const std::string &prefix() const { return node_name_prefix(); }
-    int32_t metadata_length() const { return max_metadata_value_length(); }
-    e::QueryExecutionSession::Ptr captured_session() const { return copy_context_session(); }
-    std::string redact_for_definition(const std::string &text) const { return redact(text); }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
-    void Trace(cppgc::Visitor *v) const override { DataSourceScanExec::Trace(v); fields_.Trace(v); }
-    mutable int metadata_reads = 0;
-protected:
-    const std::string &node_name_prefix() const override {
-        static const std::string file = "File";
-        return fields_.get<2>() ? file : DataSourceScanExec::node_name_prefix();
-    }
-    Metadata metadata() const override { ++metadata_reads; return {{"Location", "private"}}; }
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        check(children.empty(), "scan definition is a source leaf");
-        auto access = e::CurrentAccess::get();
-        return make<DataSourceScanDefinition>(access.local(fields_.get<0>()), table_identifier(), fields_.get<2>());
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        check(expressions.empty(), "scan definition has no expression fields"); return copy_with_children({});
-    }
-    bool same_parameters(const e::SparkPlan &other) const override { return this == &other; }
-    size_t parameter_hash() const override { return 0; }
-    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("no scan execution installed"); }
-private:
-    Fields fields_;
-};
-void data_source_scan_definition(Borrow<Session> session) {
-    using Scan = e::DataSourceScanExec;
-    using Conf = lemo::sql::internal::SQLConf;
-    static_assert(std::is_abstract_v<Scan> && std::is_base_of_v<e::LeafExecNode, Scan> &&
-        std::is_base_of_v<e::StreamSourceAwareSparkPlan, Scan> && std::is_convertible_v<const Scan *, const e::SparkPlan *>);
-    static_assert(std::is_same_v<decltype(std::declval<const Scan &>().relation()), lemo::sql::sources::BaseRelation::Ptr>);
-    static_assert(std::is_same_v<decltype(std::declval<const Scan &>().table_identifier()), std::optional<c::TableIdentifier>>);
-    auto relation = make<ScanRelationDefinition>(session, "provider");
-    auto conf = Conf::get(); conf->set_conf_string("spark.sql.maxMetadataStringLength", "101");
-    auto plain = make<DataSourceScanDefinition>(relation);
-    check(plain->node_name() == "Scan provider " && plain->prefix().empty() && plain->metadata_length() == 101 &&
-        !plain->captured_session() && !plain->table_identifier() && !plain->get_stream(),
-        "source eager name retains trailing space without table; null Session uses actual fallback SQLConf");
-    conf->set_conf_string("spark.sql.maxMetadataStringLength", "103");
-    check(plain->metadata_length() == 101 && relation->name_reads == 1, "eager name and metadata length do not refresh on getters");
-    Borrow<DataSourceScanDefinition> original;
-    {
-        auto active = session->activate_query(); Conf::get()->set_conf_string("spark.sql.maxMetadataStringLength", "37");
-        original = make<DataSourceScanDefinition>(relation, c::TableIdentifier("tab", "db", "cat"), true);
-        check(original->node_name() == "Scan provider cat.db.tab" && original->prefix() == "File" &&
-            original->metadata_length() == 37 && original->captured_session() == session,
-            "prefix is independent of eager nodeName and actual active Session owns conf");
-        Conf::get()->set_conf_string("spark.sql.maxMetadataStringLength", "41");
-    }
-    auto other = make<Session>(session->native_rdd_backend());
-    relation->set_text("changed");
-    {
-        auto active = other->activate_query(); Conf::get()->set_conf_string("spark.sql.maxMetadataStringLength", "53");
-        auto copy = e::CurrentAccess::get().cast<const DataSourceScanDefinition>(original->make_copy({}));
-        auto clone = e::CurrentAccess::get().cast<const DataSourceScanDefinition>(original->clone());
-        check(copy->captured_session() == session && copy->metadata_length() == 41 && clone->captured_session() == other &&
-            clone->metadata_length() == 53 && copy->node_name() == "Scan changed cat.db.tab" &&
-            original->node_name() == "Scan provider cat.db.tab" && original->metadata_length() == 37 &&
-            e::QueryExecutionSession::active_session() == other && Conf::get()->max_metadata_string_length() == 53,
-            "public makeCopy uses original Session; clone uses current Session; eager values reconstruct and caller restores");
-    }
-    // Literal source-oracle expectations, independent of native formatting branches.
-    const std::vector<std::pair<c::TableIdentifier, std::string>> names{
-        {c::TableIdentifier(""), ""}, {c::TableIdentifier("t", ""), ".t"},
-        {c::TableIdentifier("t", "", ""), "..t"}, {c::TableIdentifier("t", "d", ""), ".d.t"},
-        {c::TableIdentifier("t", "d", "c"), "c.d.t"}};
-    for (const auto &entry : names) {
-        const auto &id = entry.first;
-        const auto &expected = entry.second;
-        check(id.unquoted_string() == expected, "source identifier preserves defined empty name segments");
-        auto named = make<DataSourceScanDefinition>(relation, id);
-        check(named->table_identifier() && *named->table_identifier() == id && named->node_name() == "Scan changed " + expected,
-            "Some empty identifier remains Some and eager name follows source unquotedString");
-    }
-    rejects<std::logic_error>([&] { original->simple_string(); });
-    rejects<std::logic_error>([&] { original->verbose_string_with_operator_id(); });
-    rejects<std::logic_error>([&] { original->redact_for_definition("private"); });
-    rejects<std::logic_error>([&] { original->input_rdds(); });
-    check(original->metadata_reads == 0 && relation->schema_reads == 0 && relation->session_reads == 0 &&
-        std::string(Scan::num_output_rows_key) == "numOutputRows", "display mocks do not claim redaction or query provider metadata/schema/Session");
-    conf->unset_conf("spark.sql.maxMetadataStringLength");
-    { auto active = session->activate_query(); Conf::get()->unset_conf("spark.sql.maxMetadataStringLength"); }
-}
-
 // JLS 4.2.1/4.12.5 and 10.2/10.4/10.7: byte is signed, new cells
 // initialize zero, aliases share cells, clone has new identity and separate cells.
 void code_byte_array_definition() {
@@ -6210,8 +5881,6 @@ void contracts(){
     single_partition_mutation_contracts(session, empty_lease);
     rename_truncate_partition_contracts(session, empty_lease);
     atomic_partition_mutation_contracts(session, empty_lease);
-    v1_write_strategy_dispatch(session, empty_write_result);
-    data_source_scan_definition(session);
     sample_metrics_definition(session);
     whole_stage_metrics_definition(session);
     sort_metrics_definition(session);
@@ -6225,8 +5894,6 @@ void contracts(){
     atomic_create_table_as_select_definition(session);
     create_table_as_select_definition(session);
     atomic_replace_table_definition(session);
-    overwrite_by_expression_v1_definition(session);
-    append_data_v1_definition(session);
     drop_variable_definition(session);
     set_variable_definition(session);
     create_variable_definition(session);
@@ -6250,7 +5917,6 @@ void contracts(){
     analyzed_view_command_planning(session);
     resolved_view_command_planning(session);
     resolved_sql_function_planning(session);
-    hive_projection_planning(session);
     show_tables_extended_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);

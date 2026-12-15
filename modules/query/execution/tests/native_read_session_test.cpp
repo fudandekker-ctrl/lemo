@@ -271,7 +271,7 @@ LP fixed_relation(const std::string &name, const TableDefinition &fixed, Borrow<
         });
     auto provider = make_native_fixed_read_builder(access, {{name, fixed}}, split);
     auto table = make<NativeQueryTable>(descriptor, provider);
-    return c::DataSourceV2Relation::create(access, table);
+    return c::DataSourceRelation::create(access, table);
 }
 
 LP input(const TableDefinition &fixed, Borrow<SplitCounter> splits) {
@@ -811,7 +811,7 @@ void registered_cache_and_write_callback(const Directory &directory) {
     check(replacement && replacement != original && replacement->plan()->same_result(*original->plan()),
         "actual CacheManager recache rebuilds representation and preserves normalized key");
     const auto table = make<CallbackWriteTable>();
-    const auto target = make<c::DataSourceV2Relation>(table, c::LogicalPlan::Attributes{
+    const auto target = make<c::DataSourceRelation>(table, c::LogicalPlan::Attributes{
         make<c::AttributeReference>("key", d::LogicalType::BIGINT, true)});
     const auto query = make<c::LocalRelation>(target->output());
     const auto append = c::AppendData::by_position(target, query)->with_write_and_query(make<CallbackMetadataWrite>(), query);
@@ -834,7 +834,7 @@ void registered_cache_and_write_callback(const Directory &directory) {
     batch_physical->refresh_cache()->apply();
     check(host->comparisons == 1 && host->last_right() == target && manager->cached_data()[0] == replacement,
         "actual write invalidation callback matches exact retained relation and preserves unrelated cached entry");
-    const auto absent_relation = make<e::datasources::v2::WriteToDataSourceV2>(Borrow<c::DataSourceV2Relation>{}, batch, query,
+    const auto absent_relation = make<e::datasources::v2::WriteToDataSourceV2>(Borrow<c::DataSourceRelation>{}, batch, query,
         std::vector<Borrow<c::connector::CustomMetric>>{});
     const auto no_target = access.cast<const e::datasources::v2::WriteToDataSourceV2Exec>(
         make<e::datasources::v2::DataSourceV2Strategy>()->apply(absent_relation).at(0));
@@ -851,7 +851,7 @@ void registered_cache_and_write_callback(const Directory &directory) {
     check(rename && rename->invalidate_cache(), "rename strategy supplies actual uncache callback");
     host->reset();
     const auto previous_level = rename->invalidate_cache()->apply();
-    const auto observed = access.cast<const c::DataSourceV2Relation>(host->last_right());
+    const auto observed = access.cast<const c::DataSourceRelation>(host->last_right());
     check(!previous_level && host->comparisons == 2 && observed && observed->table() == table &&
         observed->catalog() == catalog && observed->identifier()->equals(*id) && manager->cached_data()[0] == replacement,
         "uncached rename target is rebuilt from original catalog/id and returns absent storage level without disturbing other cache");
@@ -860,10 +860,10 @@ void registered_cache_and_write_callback(const Directory &directory) {
     writer.query("COPY (SELECT i::BIGINT key FROM range(2) t(i)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
     const auto fixed = discover_parquet_table({file});
     const auto splits = make<SplitCounter>();
-    const auto unqualified = access.cast<const c::DataSourceV2Relation>(fixed_relation("cache-source", fixed, splits));
+    const auto unqualified = access.cast<const c::DataSourceRelation>(fixed_relation("cache-source", fixed, splits));
     check(bool(unqualified), "actual fixed read fixture produces a native table relation");
     const auto cached_id = c::Identifier::of({"MiXed"}, "cached");
-    const auto cached_source = make<c::DataSourceV2Relation>(unqualified->table(), unqualified->output(), catalog, cached_id);
+    const auto cached_source = make<c::DataSourceRelation>(unqualified->table(), unqualified->output(), catalog, cached_id);
     const auto cached_target = make<c::ResolvedTable>(catalog, cached_id, cached_source->table(), cached_source->output());
     const auto cached_rename_command = make<c::RenameTable>(cached_target, std::vector<std::string>{"MiXed", "renamed"}, false);
     const auto cached_rename = access.cast<const e::datasources::v2::RenameTableExec>(
@@ -901,7 +901,7 @@ void registered_cache_and_write_callback(const Directory &directory) {
     check(!derived_level && manager->cached_data().size() == 1 && manager->cached_data()[0] == replacement,
         "rename cascade removes dependent cached plan without inventing a direct source storage level");
     const auto renamed_id = c::Identifier::of({"MiXed"}, "renamed");
-    const auto renamed_relation = c::DataSourceV2Relation::create(access, cached_source->table(), catalog, renamed_id);
+    const auto renamed_relation = c::DataSourceRelation::create(access, cached_source->table(), catalog, renamed_id);
     check(cached_rename->cache_table() && cached_level, "rename retains recache callback and actual previous level");
     cached_rename->cache_table()->apply(session, renamed_relation, std::optional<std::string>{"renamed-cache"}, *cached_level);
     const auto renamed_entry = manager->lookup_cached_data(session, renamed_relation);

@@ -42,10 +42,8 @@
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/catalyst/plans/logical/set_variable.hpp"
-#include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
-#include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_index_exec.hpp"
@@ -103,7 +101,7 @@
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
@@ -138,10 +136,10 @@ class InvalidateWriteRelation final : public UnitFunction0 {
     friend struct c::NodeFactory<InvalidateWriteRelation>;
     struct GCArgs {
         cppgc::Member<const QueryExecutionSession> session;
-        cppgc::Member<const c::DataSourceV2Relation> relation;
+        cppgc::Member<const c::DataSourceRelation> relation;
     };
     static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
-            PlanningBorrow<const c::DataSourceV2Relation> relation) {
+            PlanningBorrow<const c::DataSourceRelation> relation) {
         return {access.member(session), access.member(relation)};
     }
 public:
@@ -161,7 +159,7 @@ public:
     }
 private:
     cppgc::Member<const QueryExecutionSession> session_;
-    cppgc::Member<const c::DataSourceV2Relation> relation_;
+    cppgc::Member<const c::DataSourceRelation> relation_;
 };
 class InvalidateReplacedTable final : public InvalidateTableCacheFunction3 {
     friend struct c::NodeFactory<InvalidateReplacedTable>;
@@ -181,7 +179,7 @@ public:
         auto access = c::CurrentAccess::get();
         const auto session = access.local(session_);
         const auto plugin = access.cast<const c::CatalogPlugin>(catalog);
-        const auto relation = c::DataSourceV2Relation::create(access, table, plugin, std::move(identifier));
+        const auto relation = c::DataSourceRelation::create(access, table, plugin, std::move(identifier));
         session->cache_manager()->uncache_query(session, relation, true);
     }
 private:
@@ -191,10 +189,10 @@ class RefreshWriteRelation final : public UnitFunction0 {
     friend struct c::NodeFactory<RefreshWriteRelation>;
     struct GCArgs {
         cppgc::Member<const QueryExecutionSession> session;
-        cppgc::Member<const c::DataSourceV2Relation> relation;
+        cppgc::Member<const c::DataSourceRelation> relation;
     };
     static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
-            PlanningBorrow<const c::DataSourceV2Relation> relation) {
+            PlanningBorrow<const c::DataSourceRelation> relation) {
         return {access.member(session), access.member(relation)};
     }
 public:
@@ -212,7 +210,7 @@ public:
     }
 private:
     cppgc::Member<const QueryExecutionSession> session_;
-    cppgc::Member<const c::DataSourceV2Relation> relation_;
+    cppgc::Member<const c::DataSourceRelation> relation_;
 };
 class RecacheResolvedTable final : public UnitFunction0 {
     friend struct c::NodeFactory<RecacheResolvedTable>;
@@ -237,7 +235,7 @@ public:
         const auto session = access.local(session_);
         const auto table = access.local(table_);
         const auto plugin = access.cast<const c::CatalogPlugin>(table->catalog());
-        const auto relation = c::DataSourceV2Relation::create(access, table->table(), plugin, table->identifier());
+        const auto relation = c::DataSourceRelation::create(access, table->table(), plugin, table->identifier());
         session->cache_manager()->recache_by_plan(session, relation);
     }
 private:
@@ -295,7 +293,7 @@ public:
         const auto session = access.local(session_);
         const auto table = access.local(table_);
         const auto plugin = access.cast<const c::CatalogPlugin>(table->catalog());
-        const auto relation = c::DataSourceV2Relation::create(access, table->table(), plugin, table->identifier());
+        const auto relation = c::DataSourceRelation::create(access, table->table(), plugin, table->identifier());
         const auto cache = session->cache_manager();
         const auto entry = cache->lookup_cached_data(session, relation);
         Result level;
@@ -492,42 +490,27 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             invalidate, write->custom_metrics(), plan_later(write->query()))};
     }
     if (const auto append = access.cast<const c::AppendData>(plan)) {
-        const auto relation = access.cast<const c::DataSourceV2Relation>(append->table());
+        const auto relation = access.cast<const c::DataSourceRelation>(append->table());
         const auto write = append->write();
         if (!relation || !write) return {};
         const auto session = active_session();
         const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
-        const auto table = access.cast<const c::SupportsWrite>(relation->table());
-        if (table && relation->table()->capabilities().count(c::TableCapability::V1_BATCH_WRITE)) {
-            const auto legacy = access.cast<const c::connector::V1Write>(write);
-            const auto analyzed = append->analyzed_query();
-            if (!legacy || !analyzed)
-                throw UnsupportedQueryExecutionPath("V1 append requires a V1Write and its analyzed query");
-            return {c::NodeFactory<AppendDataExecV1>::make(access, session, table, *analyzed, refresh, legacy)};
-        }
+
         const auto query = c::NodeFactory<PlanLater>::make(access, append->query());
         return {c::NodeFactory<AppendDataExec>::make(access, session, refresh, write, query)};
     }
     if (const auto overwrite = access.cast<const c::OverwriteByExpression>(plan)) {
-        const auto relation = access.cast<const c::DataSourceV2Relation>(overwrite->table());
+        const auto relation = access.cast<const c::DataSourceRelation>(overwrite->table());
         const auto write = overwrite->write();
         if (!relation || !write) return {};
         const auto session = active_session();
         const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
-        const auto table = access.cast<const c::SupportsWrite>(relation->table());
-        if (table && relation->table()->capabilities().count(c::TableCapability::V1_BATCH_WRITE)) {
-            const auto legacy = access.cast<const c::connector::V1Write>(write);
-            const auto analyzed = overwrite->analyzed_query();
-            if (!legacy || !analyzed)
-                throw UnsupportedQueryExecutionPath("V1 overwrite requires a V1Write and its analyzed query");
-            return {c::NodeFactory<OverwriteByExpressionExecV1>::make(access, session, table,
-                *analyzed, refresh, legacy)};
-        }
+
         return {c::NodeFactory<OverwriteByExpressionExec>::make(access, session, refresh, write,
             c::NodeFactory<PlanLater>::make(access, overwrite->query()))};
     }
     if (const auto overwrite = access.cast<const c::OverwritePartitionsDynamic>(plan)) {
-        const auto relation = access.cast<const c::DataSourceV2Relation>(overwrite->table());
+        const auto relation = access.cast<const c::DataSourceRelation>(overwrite->table());
         const auto write = overwrite->write();
         if (!relation || !write) return {};
         const auto session = active_session();
@@ -536,8 +519,8 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             c::NodeFactory<PlanLater>::make(access, overwrite->query()))};
     }
     if (const auto command = access.cast<const c::ReplaceData>(plan)) {
-        const auto target = access.cast<const c::DataSourceV2Relation>(command->table());
-        const auto original = access.cast<const c::DataSourceV2Relation>(command->original_table());
+        const auto target = access.cast<const c::DataSourceRelation>(command->table());
+        const auto original = access.cast<const c::DataSourceRelation>(command->original_table());
         const auto write = command->write();
         if (!target || !original || !write) return {};
         const auto session = active_session();
@@ -547,8 +530,8 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             command->projections(), write, query)};
     }
     if (const auto command = access.cast<const c::WriteDelta>(plan)) {
-        const auto target = access.cast<const c::DataSourceV2Relation>(command->table());
-        const auto original = access.cast<const c::DataSourceV2Relation>(command->original_table());
+        const auto target = access.cast<const c::DataSourceRelation>(command->table());
+        const auto original = access.cast<const c::DataSourceRelation>(command->original_table());
         const auto write = command->write();
         if (!target || !original || !write) return {};
         const auto session = active_session();
@@ -558,7 +541,7 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             command->projections(), write, query)};
     }
     if (const auto removal = access.cast<const c::DeleteFromTable>(plan)) {
-        const auto scan = access.cast<const c::DataSourceV2ScanRelation>(removal->table());
+        const auto scan = access.cast<const c::DataSourceScanRelation>(removal->table());
         if (!scan) return {};
         const auto original = removal->condition();
         if (c::SubqueryExpression<c::LogicalPlan>::has_subquery(*original))
@@ -587,7 +570,7 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         throw UnsupportedQueryExecutionPath("Table does not support DELETE");
     }
     if (const auto removal = access.cast<const c::DeleteFromTableWithFilters>(plan)) {
-        const auto relation = access.cast<const c::DataSourceV2Relation>(removal->table());
+        const auto relation = access.cast<const c::DataSourceRelation>(removal->table());
         if (!relation) return {};
         const auto table = access.cast<const c::SupportsDeleteV2>(relation->table());
         if (!table) throw UnsupportedQueryExecutionPath("Filtered DELETE requires a deletable table");
@@ -1025,7 +1008,7 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
     }
     const auto operation = this->operation()->unapply(plan);
     if (!operation) return {};
-    const auto relation = c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(operation->child);
+    const auto relation = c::CurrentAccess::get().cast<const c::DataSourceScanRelation>(operation->child);
     if (!relation) return {};
     SparkPlan::Expressions runtime_filters;
     SparkPlan::Expressions residual_filters;

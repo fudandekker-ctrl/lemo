@@ -3,7 +3,7 @@
 #include "../../../../tests/support/shared_worker_fixture.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "aqe_replan_fixture.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/fingerprint.hpp"
@@ -2484,21 +2484,21 @@ public:
         : Rule(access,"test.SharedFixtureScan"),move_filter_(move_filter) {}
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
-        Borrow<c::DataSourceV2ScanRelation> first;
+        Borrow<c::DataSourceScanRelation> first;
         auto scanned=plan->transform_down([&](const Ptr &node)->std::optional<Ptr> {
-            auto scan=access.cast<const c::DataSourceV2ScanRelation>(node);
+            auto scan=access.cast<const c::DataSourceScanRelation>(node);
             if(!scan)return {};
             if(!first) { first=scan;return {}; }
             if(scan->scan()==first->scan())return {};
             check(scan->name()==first->name() && scan->scan()->read_schema().data_type()==first->scan()->read_schema().data_type() &&
                 !scan->key_grouped_partitioning() && !scan->ordering(),"shared fixture scans must read the same fixed domain");
-            return make<c::DataSourceV2ScanRelation>(scan->relation(),first->scan(),scan->output());
+            return make<c::DataSourceScanRelation>(scan->relation(),first->scan(),scan->output());
         });
         if (!move_filter_) return scanned;
         return scanned->transform_up([&](const Ptr &node)->std::optional<Ptr> {
             auto shuffle=access.cast<const c::RepartitionByExpression>(node);
             auto filter=shuffle?access.cast<const c::Filter>(shuffle->child()):Borrow<c::Filter>{};
-            if(!filter || !access.cast<const c::DataSourceV2ScanRelation>(filter->child()))return {};
+            if(!filter || !access.cast<const c::DataSourceScanRelation>(filter->child()))return {};
             return make<c::Filter>(filter->condition(),shuffle->with_new_children({filter->child()}));
         });
     }

@@ -236,7 +236,7 @@ def main():
                 metrics_tap = (source == ROOT / MODULES["native_fragment"] / "src/metrics.cpp"
                                and name == "lemo/rdd/task_context.hpp")
                 # V2 write preparation uses the existing config exception identity.
-                write_exception = (source == ROOT / MODULES["execution"] / "src/datasources/v2/v2_writes.cpp"
+                write_exception = (source == ROOT / MODULES["execution"] / "src/datasources/v2/write_preparation.cpp"
                                    and name == "lemo/configuration/spark_exception.hpp")
                 catalog_engine_adapter = (source == ROOT / MODULES["catalog"] / "src/iceberg_references.cpp"
                                           and name == "lemo/executor/executor.hpp")

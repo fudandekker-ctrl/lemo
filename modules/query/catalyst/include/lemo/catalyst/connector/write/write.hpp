@@ -4,7 +4,6 @@
 #include "lemo/catalyst/connector/expressions/expression.hpp"
 namespace lemo::catalyst::connector {
 class BatchWrite;
-class StreamingWrite;
 class CustomMetric;
 class CustomTaskMetric;
 class Write : public execution::PlanningHeapObject {
@@ -14,9 +13,7 @@ public:
     virtual PlanningBorrow<const BatchWrite> to_batch() const {
         throw std::logic_error("Write.toBatch is unsupported: " + description());
     }
-    virtual PlanningBorrow<const StreamingWrite> to_streaming() const {
-        throw std::logic_error("Write.toStreaming is unsupported: " + description());
-    }
+
     virtual std::vector<PlanningBorrow<const CustomMetric>> supported_custom_metrics() const { return {}; }
     virtual std::vector<PlanningBorrow<const CustomTaskMetric>> report_driver_metrics() const { return {}; }
 protected:

@@ -214,7 +214,7 @@ public:
                 ++std::get<0>(capture)->value; return physical::fixed_source_domain_partitions(domain);
             });
         auto provider = make_native_fixed_read_builder(access, {{"orders", fixed}}, split);
-        auto relation = c::DataSourceV2Relation::create(access, make<NativeQueryTable>(descriptor, provider));
+        auto relation = c::DataSourceRelation::create(access, make<NativeQueryTable>(descriptor, provider));
         auto attrs = relation->output();
         return make<c::Project>(c::Project::ProjectList{make<c::Alias>(attrs[1],"duplicate"),
             make<c::Alias>(attrs[0],"duplicate"), make<c::Alias>(attrs[0],"duplicate")},

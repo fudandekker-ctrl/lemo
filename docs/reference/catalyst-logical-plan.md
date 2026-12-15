@@ -126,7 +126,7 @@
 | 106 | `UnresolvedInlineTable` | ResolvedInlineTable 或 LocalRelation → LocalTableScanExec | Analyzer 校验值和类型；有已安装的内联表类型及求值服务时解析。提前求值的表直接进入 LocalRelation，延后求值的表由 FinishAnalysis 消费。 本轮静态核对，未编译或运行。 |
 | 107 | `ResolvedInlineTable` | EvalInlineTables → LocalRelation → LocalTableScanExec | FinishAnalysis 的 EvalInlineTables（含子查询）使用实际求值服务生成 LocalRelation，之后走普通叶节点选型。 本轮静态核对，未编译或运行。 |
 | 108 | `LogicalRDD` | `RDDScanExec` | BasicOperators 对批处理传递实际 RDD、输出属性、分区和排序；流输入明确拒绝。 本轮静态核对，未编译或运行。 |
-| 109 | `ExternalRDD` | `ExternalRDDScanExec` | BasicOperators 传递对象输出属性及实际外部 RDD。该规划分派不证明存在对象批消费或生产外部 RDD 宿主。 本轮静态核对，未编译或运行。 |
+| 109 | `ExternalRDD` | `ExternalRDDScanExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
 | 110 | `InMemoryRelation` | `InMemoryTableScanExec` | 默认 InMemoryScans 在 PhysicalOperation 中识别真实缓存关系，经 prune_filter_project 传递扫描属性与批剪枝谓词，同时将原行谓词留给物理 Filter。 本轮静态核对，未编译或运行。 |
 | 111 | `ArrowEvalPython` | `ArrowEvalPythonExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留 UDF、输出属性与 Arrow eval type；现有 native 路径要求合资格原生投影视图。 本轮静态核对，未编译或运行。 |
 | 112 | `BatchEvalPython` | `BatchEvalPythonExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留 UDF 和输出属性；现有 native 路径要求合资格原生投影视图。 本轮静态核对，未编译或运行。 |
@@ -144,15 +144,15 @@
 | 124 | `AttachDistributedSequence` | `AttachDistributedSequenceExec` | BasicOperators 已分派。交接序号属性和待规划子树；缺全局连续偏移执行。 本轮静态核对，未编译或运行。 |
 | 125 | `DeserializeToObject` | `DeserializeToObjectExec` | BasicOperators 已分派。交接反序列化表达式、对象输出属性和待规划子树；缺实际对象 evaluator。 本轮静态核对，未编译或运行。 |
 | 126 | `SerializeFromObject` | `SerializeFromObjectExec` | BasicOperators 已分派。交接 serializer 表达式和待规划子树；执行与 codegen 消费仍为占位。 本轮静态核对，未编译或运行。 |
-| 127 | `MapPartitions` | `MapPartitionsExec` | 阻塞。Spark 直接交接迭代器函数和对象输出属性。本地 LP 的 IteratorMappingFunctionDescription 只有描述身份，现有 PP 构造要求 ObjectIteratorFunction1，缺保持函数身份和迭代器行为的绑定。 本轮静态核对，未编译或运行。 |
-| 128 | `MapElements` | `MapElementsExec` | 阻塞。Spark 将原单对象函数和对象输出属性交给 PP。本地 ElementMappingFunctionDescription 无法提供现有 PP 所需的 AnyFunction1，缺单对象函数绑定。 本轮静态核对，未编译或运行。 |
-| 129 | `AppendColumns` | `AppendColumnsExec` | 阻塞。Spark 交接原函数、反序列化表达式和新增列 serializer。本地 LP 的 NativeFunctionDefinition 与 PP 的 AnyFunction1 缺对象 ABI 绑定，Analyzer 和 Optimizer 仍要求合格物理消费者。 本轮静态核对，未编译或运行。 |
-| 130 | `AppendColumnsWithObject` | `AppendColumnsWithObjectExec` | 阻塞。EliminateSerialization 可在本地 identity codec 证明成立后生成此节点，保留原函数及两组 serializer。Spark 策略直接交接这三项，本地 NativeFunctionDefinition 仍缺 PP 所需的 AnyFunction1 绑定。 本轮静态核对，未编译或运行。 |
-| 131 | `MapGroups` | `MapGroupsExec` | 阻塞。Spark 交接分组函数、键值反序列化、分组与数据属性、数据排序和对象输出。本地 GroupMappingFunctionDescription 缺 PP 所需的 MapGroupsFunction2 绑定。 本轮静态核对，未编译或运行。 |
-| 132 | `CoGroup` | `CoGroupExec` | 阻塞。Spark 交接原函数、三路反序列化及左右各自的属性、排序和待规划子树。本地 CoGroupMappingFunctionDescription 缺 PP 所需的 CoGroupFunction3 绑定。 本轮静态核对，未编译或运行。 |
+| 127 | `MapPartitions` | `MapPartitionsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
+| 128 | `MapElements` | `MapElementsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
+| 129 | `AppendColumns` | `AppendColumnsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
+| 130 | `AppendColumnsWithObject` | `AppendColumnsWithObjectExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
+| 131 | `MapGroups` | `MapGroupsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
+| 132 | `CoGroup` | `CoGroupExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
 | 133 | `MapPartitionsInR` | `MapPartitionsExec` | 阻塞。Spark 先用 MapPartitionsRWrapper 将 R 函数、包、广播值与 schema 封装成迭代器函数。本地保留这些规划描述，现有 MapPartitionsExec 要求 ObjectIteratorFunction1，缺非 Arrow R wrapper。 本轮静态核对，未编译或运行。 |
 | 134 | `TypedFilter` | `FilterExec` | 按固定 Spark BasicOperators 将 typed_condition(deserializer) 交给现有 FilterExec。重用本地函数绑定和类型校验，opaque 函数继续显式拒绝。原生读取入口对原始 TypedFilter 的门禁仍保留；EliminateSerialization 已能把合格对象子树改写为普通 Filter。 本轮静态核对，未编译或运行。 |
-| 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 按固定 Spark SparkScripts 保留脚本、输出与待规划子树，复用物理 I/O schema 的逻辑元信息转换。默认 Planner 已接线，HiveScripts 的选择仍缺 Hive Session 策略装配，执行宿主未改。 本轮静态核对，未编译或运行。 |
+| 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
 | 136 | `CommandResult` | `CommandResultExec` | BasicOperators 已传递输出、源物理计划和完成数据，并要求活动 Session。QueryExecution 先收集 eager command 结果，后续物理规划消费已有结果。 本轮静态核对，未编译或运行。 |
 | 137 | `WriteFiles` | `WriteFilesExec` | BasicOperators 已交接子计划、格式、分区列、bucket spec、options 和静态分区。该节点走写路径，原生读的 Analyzer 和 Optimizer 不接纳。 本轮静态核对，未编译或运行。 |
 | 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 阻塞。固定 Spark FileSourceStrategy 按 HadoopFsRelation 分派，DataSourceStrategy 按具体 scan provider 分派。本地 HadoopFsRelation 未提供 FileSourceScanRelation；现有 V1TableScanRelation.build_scan 返回 RDDNode，而 RowDataSourceScanExec 的实际输入角色是 InternalRowRDDDescription，现有 NativeExistingRDDDescription 归 spark_task。最小扩展是由拥有 RDD 的宿主交接可追踪的实际扫描描述，再在策略内保留关系、源 schema 与剩余过滤；不能传空 RDD 或引入反向依赖。需确认扫描宿主接口范围。本轮静态核对，未编译或运行。 |
@@ -1077,7 +1077,7 @@ DeserializeToObject 的 Product 表达式顺序为 deserializer、outputObjAttr�
 
 本目标重新完整核读固定 object.scala:36–88 的 CatalystSerde/Producer/DeserializeToObject，以及 QueryPlan 的 Product 表达式收集与 references、LogicalPlan/UnaryNode 默认行数、metadata 和约束。三 Product 字段为 deserializer/outputObjAttr/child；只有最后一项是逻辑 child，前两项按顺序参与表达式改写。ObjectProducer 保单列 output 和 produced 集合，节点不带 ObjectConsumer 的单列输入断言；允许未解析 deserializer，不能用构造时强制输出与表达式类型一致替代后续分析/消费者资格。code/JSON 继续完整保三字段，不以短诊断截断。
 
-[既有 CatalystSerde adapter](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/map_partitions_description.hpp)使用显式 ObjectEncoderPlan 元描述。本轮将 generateObjAttr 调整为严格先取 deserializer/dataType，再取 runtimeClass/isPrimitive，最后读取原生 annotations 并构造 fresh `obj` 属性；每个 encoder accessor 在该 helper 中只读取一次。消除原先提前验证 class 与 C++ 参数未固定求值顺序的差异，缺类型和实际 class 元数据错误直接透传，不从 native 类型猜 primitive。共享 helper 的其他已存 companion 继承该顺序修正，但不因此重复登记其完整合同已复核。
+[既有 CatalystSerde adapter](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_serde_description.hpp)使用显式 ObjectEncoderPlan 元描述。本轮将 generateObjAttr 调整为严格先取 deserializer/dataType，再取 runtimeClass/isPrimitive，最后读取原生 annotations 并构造 fresh `obj` 属性；每个 encoder accessor 在该 helper 中只读取一次。消除原先提前验证 class 与 C++ 参数未固定求值顺序的差异，缺类型和实际 class 元数据错误直接透传，不从 native 类型猜 primitive。共享 helper 的其他已存 companion 继承该顺序修正，但不因此重复登记其完整合同已复核。
 
 已有 SparkStrategies::BasicOperators 可构造 DeserializeToObjectExec；该 PP 的代码生成 doConsume 仍显式拒绝，默认 SparkPlanRDDBackend::deserialize_to_object 仍抛缺后端错误，没有 native 实现安装。native Analyzer 与 Optimizer Before/After 在该 LP 节点处明确要求 qualified native expression/RDD physical consumer 后拒绝；本轮不增加对象行 serde、JVM Encoder、PP 或 Task 后端。
 
@@ -1089,7 +1089,7 @@ DeserializeToObject 的 Product 表达式顺序为 deserializer、outputObjAttr�
 
 本目标完整重核固定 object.scala:42–44/67–107 的 serialize helper、ObjectConsumer 与两字段 SerializeFromObject。serializer 保有序 NamedExpression 列表（含重复及空列表），child 是唯一逻辑 child；output 逐项 toAttribute，保实际 ExprId/qualifier/metadata/nullable。表达式改写仍须 NamedExpression，child 替换重新检查恰一列输入；不要求 child 本身带 ObjectProducer 标记，不在节点构造时读取 serializer 类型或伪造 resolved。ReferenceAllColumns 只引用 child 全输出，常量/空/foreign serializer 不改变这条源码合同，不能把该引用集合视为表达式执行资格。
 
-[节点实现](../../modules/query/catalyst/src/plans/logical/object.cpp)修正短诊断为源非空序列方括号和 `... N more fields`，零/负上限不产生多余逗号，空序列仍省略。完整 code/JSON 保 serializer 全列表与 child，不受短显示限制；表达式具体文本、JSON 与错误渲染沿 native 适配，不声明 JVM 反射格式逐字相同。既有[serialize adapter](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/map_partitions_description.hpp)只调用一次 encoder.namedExpressions 后构造节点，不访问 deserializer/Class/schema；新纯元信息夹具补该顺序、错误透传及默认 ObjectConsumer 拒绝的断言。
+[节点实现](../../modules/query/catalyst/src/plans/logical/object.cpp)修正短诊断为源非空序列方括号和 `... N more fields`，零/负上限不产生多余逗号，空序列仍省略。完整 code/JSON 保 serializer 全列表与 child，不受短显示限制；表达式具体文本、JSON 与错误渲染沿 native 适配，不声明 JVM 反射格式逐字相同。既有[serialize adapter](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_serde_description.hpp)只调用一次 encoder.namedExpressions 后构造节点，不访问 deserializer/Class/schema；新纯元信息夹具补该顺序、错误透传及默认 ObjectConsumer 拒绝的断言。
 
 native Analyzer 与 Optimizer Before/After 对此 LP 明确抛缺 qualified native object serializer physical consumer 的异常，空 serializer 同样不绕过。已有 SerializeFromObjectExec::do_execute/do_consume 仍直接报 definition-only，未新增对象编码、行 serde、PP 或执行路径。实读 ObjectSerializerPruningSuite 的 SPARK-26619/嵌套 serializer 场景及现有 ObjectSerializerPruning、CleanupAliases、EliminateSerialization 消费，不将规则/对象计算一并计为本项翻译交付。
 
@@ -1097,35 +1097,14 @@ native Analyzer 与 Optimizer Before/After 对此 LP 明确抛缺 qualified nati
 
 
 <a id="append-columns-source-contract"></a>
-### AppendColumns
+### AppendColumns（范围外）
 
-同一 object.hpp/.cpp 按固定 object.scala 保留 AppendColumns 的 func、argumentClass、argumentSchema、deserializer、serializer、child：输出为 child.output ++ serializer.toAttribute，普通表达式序列为 deserializer 后接 serializer，默认 producedAttributes 保持空，pattern 为 APPEND_COLUMNS。复制、改写、结构身份保留非表达式字段，serializer 必须仍为 NamedExpression。没有加入 Gather、物化或 C++ 计算。
-
-必要后端适配：source func/Class 保显式受管元描述，原 NativeScalarCallable/LogicalType 构造作为有界后端适配保留；StructType 使用 PlanSchema 与既有 native 类型/annotations。[不可变 native callable](catalyst-expressions.md#native-callable)不是 JVM Any=>Any 的普遍实现，opaque 对象不取得执行资格。func 不是普通表达式孩子；改写编码表达式不能改写它。QueryPlan.deterministic 与固定源码一样可覆盖；此节点额外承接原生 callable 的 volatile/consistent 事实，避免 backend 函数的不确定性被隐藏。没有持有连接、C++ 调用函数指针或复制引擎 kernel。
-
-实际核读固定 logical/object.scala 的 AppendColumns/AppendColumnsWithObject 和 execution/objects.scala 中对应 Exec；本增量仅移植 AppendColumns 规划描述，不包含 Exec、对象 lowering、PG adapter 或完整 Task 执行。测试 [catalyst_callable_cleanup](../../modules/engine/duckdb/tests/callable_cleanup_test.cpp)核对字段布局、输出/引用、复制/hash、函数 callsite 身份、局部改写、实际类型清理跳过及后端确定性；并非对象执行 suite。
-
-
-本目标逐项重核固定 object.scala:317–382 的三个 companion 入口及六字段 node。显式 ObjectEncoderPlan 入口保默认空 inputAttrs 与调用者有序绑定，覆盖源三种形状；本轮固定 class → schema → input deserializer → UnresolvedDeserializer(inputAttrs) → output namedExpressions 的观察顺序，每个 accessor 只读一次。input provider 或绑定校验失败不访问 output encoder，output provider 真实错误透传。没有从 child 派生默认 inputAttrs，没有在构造 unresolved AST 时读取 native function/deserializer 类型。
-
-短诊断补齐 argumentSchema 与 serializer 列表：schema 按 StructType 继承 Seq 的实际 TreeNode 分派使用方括号/字段截断，空 schema 省略，StructField 文本不读取 metadata；非空 serializer 保方括号、零/负/正上限及精确省略数量，空序列省略。同文件 schema 纯文本 helper 同步纠正 TypedFilter 原先误按 StructType.toString 不截断的差异；两个节点均按字段序列独立应用 maxFields，code/JSON 继续保完整六字段，不随短显示截断。类型名/表达式文本及 full metadata formatter 限制仍按 native 差异记录。
-
-native Analyzer 与 Optimizer Before/After 在 AppendColumns 节点处明确拒绝缺 qualified object-append physical consumer；已有 AppendColumnsExec::do_execute 仍直接报 definition-only。本次不新增 PP、对象函数求值、行 serde 或 PG/Task 接线。EliminateSerialization 仅在既有 identity codec/类型/annotations 证明成立时转为 AppendColumnsWithObject；不把 native 同类型当任意 encoder 互逆证明，后续节点的实际消费者资格仍独立检查。
-
-新增断言源码保默认/显式绑定、跨 encoder 观察顺序/首失败、重复 serializer 追加与输出元信息、表达式字段角色、NamedExpression 拒绝、普通多列/零列 child 复制、身份/clone/tag 与完整及短诊断、三阶段真实拒绝。上游依据为固定 object、TreeNode/API StringUtils、StructType/StructField、optimizer objects、EliminateSerializationSuite 的同/异对象 AppendColumns 案例；未运行上游 suite。用户禁止编译/测试，九文件冻结快照经独立静态审查；schema 的 Seq 分派差异及受影响的空 serializer 断言已修正并完成复审，无剩余可操作问题。最终 HEAD/差异 hash 审前后相同；实际为独立上下文、共享 checkout，无源码/机器隔离，不复用历史 callable 测试证明本制品运行通过。
-
+Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。
 
 <a id="append-with-object-source-contract"></a>
-### AppendColumnsWithObject 逐项源码合同
+### AppendColumnsWithObject 逐项源码合同（范围外）
 
-本目标完整重核固定 object.scala:385–398 与 ObjectConsumer/ReferenceAllColumns。四 Product 字段为 func/childSerializer/newColumnsSerializer/child；只有 child 是逻辑孩子。output 与普通 expressions 分别按原列表后接新列表，保重复及全部 Attribute 身份/metadata/qualifier/实际 nullable，但两个列表边界仍独立参与 equality、复制和诊断，不能用扁平输出替代 Product。节点只有 ObjectConsumer 身份，inputObjAttr/references 来自恰一列的 child，即使两组 serializer 为空或仅含常量也不丢对象输入；不要求孩子带 ObjectProducer marker，不添加 APPEND_COLUMNS intrinsic pattern 或默认行数证明。
-
-[现有实现](../../modules/query/catalyst/src/plans/logical/object.cpp)已保上述字段/角色；本轮补短诊断遗漏的两组 serializer，按源 TreeNode.argString 各自省略空列表并独立截断，零/负上限保精确省略数量。full code/JSON 保函数身份、两个完整有序列表及 child，不随短诊断截断。相同扁平输出但不同列表分组仍不等价；human display 本身可以因源空列表省略而相同，不作为等价键。原生函数/文本渲染与错误类型保 native 差异，opaque function 不提供执行资格；无 JVM 函数调用或对象行 serde。
-
-native Analyzer 与 Optimizer Before/After 在本节点明确抛缺 qualified native object-append physical consumer 的异常；已有 AppendColumnsWithObjectExec::do_execute 仍直接报 definition-only。实读 EliminateSerialization 的源同/异对象 AppendColumns 案例及本地 identity codec 证明：降低时原 serializer 与新增 serializer 分开传入，同一函数描述及 serialize.child 保留；该规则/PP 的运行正确性不由本 LP 静态复核推定。
-
-新增断言源码保两组边界/重复输出/元信息、ReferenceAllColumns、单列输入拒绝、未解析 named serializer、复制/改写及 NamedExpression 角色、hash/clone/tag、各组零/负/正上限及空组诊断、三阶段真实拒绝。固定 object、ReferenceAllColumns、TreeNode/API StringUtils、optimizer objects 和 EliminateSerializationSuite 六文件 hash 与索引匹配。用户禁止编译/测试，九文件冻结快照经独立静态审查未发现可操作问题，审前后 HEAD/差异 hash 相同。实际为独立上下文、共享 checkout，无源码/机器隔离，不复用历史对象测试报告证明当前制品运行通过。
-
+Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。
 
 <a id="pivot-node"></a>
 ## Pivot 待降低描述
@@ -1179,7 +1158,7 @@ GlobalLimit/Tail 先原生求值边界、读孩子 stats，再取输出，known 
 
 [catalyst_unary_statistics](../../modules/query/catalyst/tests/unary_statistics_test.cpp)覆盖改变/清空输出行宽、零大小、全局及分组聚合、BigInt、已知/未知边界、avgLen 参与估算但不传播、runtime 与列统计、provider 缺失/失败/返回类型、缓存重试，以及 eval→child.stats→output 的错误次序。[catalyst_constant_folding](../../modules/engine/duckdb/tests/constant_folding_test.cpp)使用同一真实 DuckDB evaluator 将原生 Cast 作为统计 limit，并验证非法 Cast 错误传播。OneRowRelation 的 maxRows=1 不等于它的 Statistics 含 rowCount；行数未知时仍按源 limit 分支处理，不擅用另一个合同补值。
 
-[ProjectEstimation/AggregateEstimation](#project-aggregate-estimation)已按原独立模块接入，仍保留事实不足时的 size-only fallback；[Sample 比例统计](#sample-statistics)已接入；[ScriptTransformation](#script-transformation) 已有永久节点与统计分派；[WithCTE/CTE 节点](#cte-operators)已接入主计划统计/唯一键分派；CTE 分析、内联/复用与执行规则仍待接通。默认 evaluator/session 安装、完整 Analyzer/Optimizer、实际 SQL/Stage/Worker 交接也未闭合，不以本节静态估算及原生常量夹具宣称完整统计或分布式执行已完成。
+[ProjectEstimation/AggregateEstimation](#project-aggregate-estimation)已按原独立模块接入，仍保留事实不足时的 size-only fallback；[Sample 比例统计](#sample-statistics)已接入；[WithCTE/CTE 节点](#cte-operators)已接入主计划统计/唯一键分派；CTE 分析、内联/复用与执行规则仍待接通。默认 evaluator/session 安装、完整 Analyzer/Optimizer、实际 SQL/Stage/Worker 交接也未闭合，不以本节静态估算及原生常量夹具宣称完整统计或分布式执行已完成。
 
 
 <a id="sample-statistics"></a>
@@ -1349,13 +1328,9 @@ ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs �
 [直接验证](../../modules/query/catalyst/tests/predicate_subquery_test.cpp)覆盖字段/复制/hash/结构身份、各类 numCols、独立nullable访问拒绝、native 多列及重复名位置注释、模式位、canonical hint/ExprId/计划与表达式错误次序，并经已有通用 companion 方法确认相关/非相关子查询作用域。上游实际核读 `AnalysisSuite.scala:1721–1742`、`ResolveSubquerySuite.scala:34–57`、`BinaryComparisonSimplificationSuite.scala:234–263`、`ExpressionParserSuite.scala:139–143` 及相关 SubexpressionElimination 场景；它们是分析/优化/解析组合断言，不是上述所有 accessor 的直接测试，JVM suites 未运行。[InSubquery](#in-subquery) 永久节点及原生类型绑定已接入；子查询分析/去关联/物理 lowering 和 PG SQL 生产入口仍未接通；这些描述与门禁测试不构成 IN/EXISTS SQL 执行证明。
 
 <a id="script-transformation"></a>
-## ScriptTransformation
+## ScriptTransformation（范围外）
 
-[节点/Schema](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/script_transformation.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/script_transformation.cpp)对应固定 Spark 4.0.1 `ScriptTransformation.scala` 全文。保留 script、output、child、ioschema 四字段及 ScriptInputOutputSchema 的九字段：输入/输出 row format、serde class、serde props、record reader/writer class 与 schemaLess。属性序列保序且保留重复键，optional 的缺失与空值不混同。它是规划元信息，无脚本启动、行 serde 或第二个计算引擎。
-
-按源 QueryPlan Product 字段提取，output Attributes 也属于 expressions；ReferenceAllColumns 使 references 仍为全部输入，输出改写要求保留 Attribute 形态。复制、结构比较/hash 与诊断 JSON 覆盖全部 schema 字段，JSON 仅是计划诊断。[访客](../../modules/query/catalyst/src/plans/logical/logical_plan_visitors.cpp)的 basic 与 size-only 分派均走各自 source default，不能混用；basic 已知零行孩子仍由源正值乘积给出 Some(1)，未知行数保持 None。distinct keys 回退为空。
-
-实际核读节点、QueryPlan 表达式字段机制、两个 StatsPlanVisitor 的对应分派与 default，以及 DistinctKeyVisitor；源 PlanParserSuite 的 schemaLess/默认字符串/显式输出仅作为字段来源，不宣称已移植 parser。[catalyst_script_transformation](../../modules/query/catalyst/tests/script_transformation_test.cpp)验证所有字段身份、复制/表达式改写、完整输入引用、JSON 控制字符、统计正/零/未知与 distinct keys。[NonJoin 下推](catalyst-rules.md#push-predicate-through-non-join)已消费真实类型白名单。未接入脚本 Task 后端或 PG parser/SQL 路径。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
 
 <a id="cte-operators"></a>
 ## CTE 永久节点
@@ -1646,38 +1621,13 @@ ReturnAnswer/Distinct 保原 output/maxRows，Subquery 保 correlated 与 compan
 不能因此记为 1:1 完成；清单保留这一已确认合同缺口，后续仍需沿既有 DuckDB 表达式
 求值边界补齐或明确拒绝对应入口，不在 LP 新写第二个表达式解释器。
 
-### 批处理 Python group/cogroup 描述
+### 批处理 Python group/cogroup 描述（范围外）
 
-新增 [FlatMapGroupsInArrow、FlatMapCoGroupsInPandas、FlatMapCoGroupsInArrow](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/python_group_descriptions.hpp)，
-并复核既有 FlatMapGroupsInPandas。实读固定 pythonLogicalOperators.scala:31–132/232–255、
-SparkStrategies PythonEvals 的对应消费，以及本地既有 Python 描述与准入检查。
-上游 test_arrow_grouped_map.py 的 applyInArrow、test_arrow_cogrouped_map.py 的左右表及
-key/schema、test_pandas_cogrouped_map.py 的空侧/不同 schema 用例作源码取证，未执行 Python。
-
-保全部 grouping/function/output/child 或两个 groupingLen/function/output/left/right 字段，
-不要求 function 在构造时已是某种具体 PythonUDF。group map producedAttributes 只取输出；
-cogroup references 按左右 grouping 前缀加函数引用，再减输出。Seq.take 对负值取空、
-超长截断，保留源构造域，不额外发明 count 校验。复制、字段替换、Attribute 类型约束、
-相等/hash/Trace 及引用边界均扩展聚焦测试；本四项已通过独立审查及聚焦合同/真实准入运行。
-后续逐项复核确认两个 group 节点 code 仅打印函数，遗漏源 Product 的 grouping/output/child，Pandas JSON 也为空；本批按固定 TreeNode.asCode:1089–1097 补齐，保短显示函数原有 maxFields 限制。新增相同函数逐字段变化、27属性及 clone 完整诊断断言，独立审查完成，`runs/test-runner/20261201T180746Z-d4e46fb3/report.json` 的完整诊断/实例、真实准入、模块与文档通过；早先实例/准入通过不证明这处诊断合同。
-
-Python 进程、Arrow/Pandas 批数据、PP 与 streaming/stateful 节点均未新增；真实 read
-Analyzer/Optimizer 准入应继续拒绝。MapInPandas/MapInArrow 的后续受管描述与未接执行范围见下节，未因本组完成而把整个 Python 家族记为已支持。
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 定义、策略分派及专属描述测试已删除；本次未编译、未运行测试。
 
 ### 既有 Python UDF、UDTF 与序列描述逐项复核
 
-核对 BatchEvalPython、ArrowEvalPython、BatchEvalPythonUDTF、ArrowEvalPythonUDTF、
-AttachDistributedSequence 与 BaseEvalPython/BaseEvalPythonUDTF 两角色。实际核读固定
-pythonLogicalOperators.scala:255–370 及本地 python_logical_operators.hpp/.cpp、
-udtf.hpp、attach_distributed_sequence.hpp 和 SparkStrategies 消费。上游
-ExtractPythonUDFsSuite 的 LocalLimit、PythonUDTFSuite 的函数声明、ColumnPruningSuite
-的分布式序列输出删除案例作消费者取证，未执行 Python、优化器家族回归或 PP。
-
-保原 UDF/UDTF 字段、evalType 原 Int、requiredChildOutput/resultAttrs 有序序列；
-scalar eval 追加结果列，table eval 只拼接显式 required 列与结果，producedAttributes
-仅为结果列。序列描述前置 sequenceAttr，完整保 child 输出，使用源 simpleString 形状。
-新增默认父合同、pattern、引用/produced、类型替换拒绝、复制/hash/tag 与五项真实准入
-断言；表达式夹具只保存既有原生描述，不安装可执行函数。本五项及两角色已通过独立审查与聚焦合同/准入运行。
+保留 BatchEvalPython / ArrowEvalPython 的原生标量适配，以及 AttachDistributedSequence 的独立批处理辅助职责。标量追加结果列、序列前置 sequenceAttr，完整保留 child 输出、类型/身份及复制合同。Python UDTF 两类逻辑 Eval 和专属夹具已移除；BaseEvalUDTF 的通用表函数输出与合法性合同仍保留。本次未编译、未运行测试。
 
 ### SQL scripting 基础描述
 
@@ -1852,27 +1802,9 @@ EmptyRelation 的 logical 是隐藏 Product 字段而非 child，clone 保该字
 三项均纳入真实 Analyzer/Optimizer Before/After 的节点族拒绝，已通过独立静态审查与聚焦实例/准入验证。
 
 
-### Pipe、OrderedJoin 与脚本描述的逐项核对
+### Pipe 与 OrderedJoin 描述
 
-本批核对既有 PipeOperator、OrderedJoin、ScriptTransformation，实读固定
-pipeOperators.scala:50–54、CostBasedJoinReorder.scala:105–116、ScriptTransformation.scala
-全部定义及 ReferenceAllColumns.scala:30–34。前两者分别是分析边界与 join reorder
-内部 mimic，不等同于可直接执行的物理算子。OrderedJoin 直接拼接原 output，
-即使保存 LeftOuter 也不套用普通 Join 的 nullable 扩展；不把规则产生条件搬到构造器。
-Pipe 没有 maxRows 承诺。实读 JoinReorderSuite:118–135 和 BaseScriptTransformationSuite
-脚本执行用例作为消费背景，未执行这些上游 suites，也未发现直接点名 PipeOperator
-全部实例字段的专门上游 suite。
-
-ScriptTransformation 的 schema 九个字段沿现有 owned 值类型保留，含 Option presence
-与有序重复属性，类名只作元信息。output 是 Product 属性序列，参与表达式遍历和
-类型替换；ReferenceAllColumns 引用完整 child outputSet，不把脚本输出当输入。
-独立审查发现既有 OrderedJoin JSON 丢 condition，已按固定 TreeNode.scala:1116–1156
-的 Product/Option/TreeNode 字段规则补 condition（None→null），并补相同 child/joinType
-下 None/Some/不同条件的诊断区分断言。本批复用 catalyst_pipe_operators/catalyst_script_transformation 的已有完整实例/GC测试，
-新增主实例合同与三项真实三阶段 gate 拒绝。没有启动脚本进程、加载 serde 或新增 PP。
-本地显式 schema 值对象的 C++ aggregate 初始化是语言适配，不能解读为新增 Spark
-默认参数。修正后已通过独立静态复审与聚焦实例/准入验证。
-
+PipeOperator 保持分析边界，OrderedJoin 保持 join reorder 的内部描述与属性/诊断合同。外部脚本执行节点已移除，详见[范围边界](#script-transformation)。
 
 ### Session catalog 表/视图展示 LP 描述
 
@@ -2628,46 +2560,22 @@ ScanRelation 构造按源只保存描述，不调用 readSchema；output 仍要�
 
 新聚焦入口 native_optimizer_scan_description 复用原 optimizer_read fixture 的实际固定来源、两个 ANSI 配置和60秒/resource_1，验证普通 scan 接纳、非空 key/order 与不匹配 schema 拒绝、外来/过期 scan 身份拒绝且 splits=0；原 default 入口仍调用此函数。旧实例中 schema 负例改为直接验证实际边界 helper，构造不再提前调用 provider。新增输出27列、完整字段和无 readSchema 构造/clone 的反例。测试目标只补同类既有 PRIVATE DuckDB planning/transport 链接，产品依赖不变。首轮 `runs/test-runner/20261201T182719Z-916bbde3/report.json` 的两个 relation 实例、现有 scan consumer、模块与文档已通过，新增门禁断言误用 UnsupportedOptimizerPath 而实际 require 分支为 invalid_argument，断言已据现有源分支修正；门禁未放松。独立审查指出 scan stats 仍提前读取/耦合 schema，已按源 computeStats 只转报告与当前 output 名称，不读取 scan schema；新补空输出、schema 不可读、有/无 columnStats 及名称不匹配的反例。该修订已独立复审，`runs/test-runner/20261201T183400Z-a23a8341/report.json` 的 scan stats/描述、实际门禁、scan consumer、文档全部通过，raw relation/模块沿前份不变源码复用。真实扫描/七阶段 consumer 不外推完整 PP 矩阵。上游 DataSourceV2Suite 的 canonical output/列裁剪/不同 pushed filters 与 CatalogV2UtilSuite loadRelation 标识保留场景已实读，未运行 Spark。
 
-### MapInPandas / MapInArrow 批处理描述
+### MapInPandas / MapInArrow 批处理描述（范围外）
 
-按固定 pythonLogicalOperators.scala:77–105 在[批处理描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp)保留 functionExpr/output/child/isBarrier/profile 五字段。child 为唯一普通 child，function/output 按源顺序参与 expressions，producedAttributes 为输出集合；不在构造时强制 function 为 PythonUDF，保 source unresolved 元描述域。复制与 clone 保 profile 引用、输出身份及树元信息，完整 code/JSON 不截断27输出；Source ResourceProfile.equals/hash 的类/ID/资源请求语义由受管只读 view 的 same_profile/profile_hash 合同承接，不能用 view 指针或 hash 碰撞替代等价性。
-
-ResourceProfileDescription 只有 LP 元信息比较合同，没有 ID 分配、资源快照、调度状态或 native RDD profile 桥接；已有 ResourceProfile 状态权威不变。LP 能保 Some/None 的受管引用，诊断使用不透明 view 身份，不宣称 JVM toString 格式。Python/Arrow执行、barrier Task、跨语言数据和真实 ResourceProfile producer/PP 接线均未新增，三个正式 LP 门禁对两节点仍先拒绝且不调用 profile metadata。
-
-已实读固定两类、ResourceProfile.scala:254–274 的 equality/hash、SparkStrategies PythonEvals 消费分支，以及 test_pandas_map.py/test_arrow_map.py 的 barrier/non-barrier TaskContext 案例；未运行 Python/Spark。新增五字段、27输出、函数替换/引用、profile 同值不同 view、hash 碰撞、clone/tag、未解析 child 及实际拒绝断言。独立快照107审查无 findings，`runs/test-runner/20261201T183839Z-dfd472c9/report.json` 四项聚焦通过。
-
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 定义、策略分派及专属描述测试已删除；本次未编译、未运行测试。
 
 <a id="object-mapping-description"></a>
-### MapPartitions / MapElements 对象映射描述
+### MapPartitions / MapElements 对象映射描述（范围外）
 
-本轮沿固定 Spark 4.0.1 SparkStrategies.BasicOperators 的 MapPartitions/MapElements/MapGroups/CoGroup 分支核对原函数的直接交接。当前本地四种描述角色没有调用方法，仓库内构造者只见描述/准入夹具；现有 PP 的四种函数接口则要求真实回调。最小可独立扩展是让一个实际 LP producer 持有可追踪的现有 PP callable，并让策略以同一函数引用完成交接；按对象、迭代器、分组和双分组四种签名分别接入。不从元描述推断回调，不通过通用行编解码补齐。此扩展涉及 producer/函数绑定合同，待确认；它只解决规划交接，PP 执行由现有 owner 独立负责。未编译或运行。
+Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。
 
-逐项读取固定 object.scala:32–78/99–125/205–230，在[对象映射描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/map_partitions_description.hpp)保留 MapPartitions 三字段、MapElements 五字段及对应 ObjectConsumer/ObjectProducer 合同。迭代器函数与单对象函数是不同受管引用角色；Class 保引用身份，PlanSchema 保原生计算类型及注释。字段完整参与 code/JSON、等价/hash、expressions、复制与 clone，未借用 NativeScalarCallable 表示迭代器函数。
+### MapGroups / CoGroup 对象分组描述（范围外）
 
-CatalystSerde 和两个 companion 的逻辑组合保留为 DeserializeToObject → mapping → SerializeFromObject。Scala implicit Encoder 适配为显式 [ObjectEncoderPlan](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_description_roles.hpp) AST 元描述，只提供 deserializer/namedExpressions/runtimeClass/schema，无 encode/decode 或对象行传输。generateObjAttr 保 fresh ExprId、`obj` 名称、primitive class 控制 nullable；类型使用既有 DuckDB 计算类型及附属注释，不引入 JVM Class 加载或 Spark ObjectType 运行时。
+Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。
 
-配套 [UnresolvedDeserializer](../../modules/query/catalyst/include/lemo/catalyst/analysis/unresolved_deserializer.hpp) 按 unresolved.scala:1014–1031：绑定输入属性须 resolved，普通 child 只有 deserializer，resolved 永为 false，dataType/nullable 拒绝读取，隐藏输入属性不进入表达式遍历；TreeNode.clone 的 structural containsChild 规则单独保留。沿用 native unresolved 的 logic_error 适配。
+### 四个 R 对象 LP 描述与工厂选择（范围外）
 
-已实读 ColumnPruningSuite 的 MapPartitions 裁剪案例、DatasetSuite SPARK-31854 的 MapElements NULL 案例及 SparkStrategies 的对象算子消费分支；本批验证只覆盖描述、工厂图、引用身份/完整注释、对象宽度、表达式改写、clone/tag、未解析属性与三个真实 LP 门禁。PP/对象执行及相关 NULL 计算并未新增，两个映射节点仍在 LP 准入拒绝。快照109独立审查已关闭 hash 与测试 API 问题，`runs/test-runner/20261201T185807Z-b54cdd03/report.json` 四项聚焦通过。MapElements schema 诊断复用既有 native metadata formatter，非有限浮点 metadata 的 code/JSON 仍明确拒绝；构造、等价、hash 和 clone 保留其合法值域，Infinity 反例已验证，不宣称 JVM 诊断字节一致。
-
-
-### MapGroups / CoGroup 对象分组描述
-
-[对象分组描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_group_descriptions.hpp)逐项对应固定 object.scala:438–449/754–807。MapGroups 八字段、CoGroup 十三字段保留独立 key/left/right deserializer、group/data attributes、左右 SortOrder 与 outputObjAttr。普通 children 分别为一个/两个；ObjectProducer 输出与 producedAttributes 保留，expressions 按 Product 顺序收集，引用从真实表达式扣除 produced，序列分界参与等价性，函数保不透明引用身份。
-
-CoGroup companion 保左右 grouping schema 精确相等前置（名称、native 类型、nullable、metadata、annotations；不比较 ExprId），各 UnresolvedDeserializer 分别绑定 key 的 leftGroup、leftAttr、rightAttr，再组合 SerializeFromObject。Encoder 仍为显式 AST metadata，未添加对象求值或迭代器执行。实读 AnalysisSuite SPARK-38591 的左右排序独立解析案例以及 SparkStrategies MapGroups/CoGroup 分支；正式三个 LP 门禁仍拒绝。本批增加27列完整字段、左右排序和属性域、复制/clone/tag、表达式重写、工厂图与名称不匹配拒绝的断言。快照110独立审查无 findings，`runs/test-runner/20261201T185957Z-c927eac2/report.json` 四项聚焦通过。未运行上游 Spark Analyzer/执行案例。
-
-
-### 四个 R 对象 LP 描述与工厂选择
-
-逐项读取固定 object.scala:127–203/662–751 的 MapPartitionsInR、MapPartitionsInRWithArrow、FlatMapGroupsInR、FlatMapGroupsInRWithArrow。对应[四个 R 描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/r_object_descriptions.hpp)分别保留7、6、11、8个 Product 字段；字节数组和广播数组为受管引用对象，保 source 引用相等/hash、clone 共享及数组元素可变性，不改成 std::vector 值相等。广播仅保受管引用，无 broadcast value 读取、RPC、ID 分配或 runtime 状态。
-
-非 Arrow 两节点按源覆写 schema=outputSchema：QueryPlan 的内部 compute_schema 改为 virtual，默认字段推导、现有公共 schema 缓存及 native qualification 不变；覆写对通用 LogicalPlan 引用生效。MapPartitionsInR 保 ObjectConsumer 单列前置，FlatMapGroupsInR 的普通 child 不强制单列。两个 Arrow 节点 references 恒为 child.outputSet、produced 为声明输出；其余 expressions 按 Product 顺序收集，code/JSON 保完整字段及不透明数组身份，stringArgs 隐去 func/package/broadcast。
-
-两个 companion 读取既有 SQLConf 权威的新注册 `spark.sql.execution.arrow.sparkr.enabled` 布尔键（固定 SQLConf.scala:3364–3377/6337，默认 false）。true 构造 Arrow 描述及 schema 的新属性；false 保 DeserializeToObject/Map/Serialize 或 key/value UnresolvedDeserializer 组合。Spark ExpressionEncoder(schema) 的构造适配为显式、schema 精确匹配的 output encoder AST；Arrow 分支不要求未用的 output/value encoder。这只是描述图选择，未增加 R、Arrow、广播或对象执行，三个正式 LP 门禁对四个节点继续拒绝。
-
-输入域差异沿 native 计算类型/PlanSchema/GC 合同：非空数组容器/描述引用受构造校验，数组元素允许空广播引用；schema 诊断对非有限浮点 metadata 明确拒绝，不宣称 JVM 字节格式一致。已实读固定 R test_sparkSQL_arrow.R 的 dapply/gapply 两种配置对照和 SparkStrategies 四个分支；本批验证数组身份/共享、27列字段、基类 schema、重写/clone/tag、两个工厂配置选择和真实拒绝，不运行 R/Spark。快照112独立审查无 findings，`runs/test-runner/20261201T194114Z-e43ccac8/report.json` 六项聚焦通过；前轮中断编译及 R 头 SQLConf include 缺失均有原报告，已补直接依赖并完成最终制品验证。
-
+用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 定义、策略分派及专属描述测试已删除；本次未编译、未运行测试。
 
 ### ResolvedProcedure / Call 描述
 
@@ -2677,9 +2585,10 @@ CoGroup companion 保左右 grouping schema 精确相等前置（名称、native
 
 实读 Procedure/BoundProcedure/ProcedureParameter 接口、InvokeProcedures 的分析期执行入口、ProcedureSuite 的类型/struct 错误以及 DataTypeSuite 的兼容 nullable 案例。LP 实现覆盖参数检查和描述，不新增过程 bind/call、LocalScan 结果、内部行求值或分析期执行；实际三个 LP 门禁仍拒绝且不读取 provider 参数或 catalog 名称。已验证27参数、引用身份、复制/clone/tag、名称 quoting、解释阶段、嵌套 NULL 和实际拒绝；实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。
 
-### ExternalRDD / LogicalRDD 来源描述
+### LogicalRDD 来源描述
 
-[既有 RDD 来源描述](../../modules/query/execution/include/lemo/execution/existing_rdd_descriptions.hpp)对应 ExistingRDD.scala:37–66/97–275。ExternalRDD 保 outputObjAttr/rdd Product 和 session otherCopyArgs、ObjectProducer/MultiInstanceRelation、fresh 输出属性与 session SQLConf 默认大小；companion 接受显式 encoder AST 并组合 SerializeFromObject。LogicalRDD 保 output/rdd/partitioning/ordering/isStreaming/stream 六 Product，session/originStats/originConstraints 为非 Product 的 secondary copy args，不进入 expressions、等价/hash 或 code/JSON。
+[LogicalRDD](../../modules/query/execution/include/lemo/execution/existing_rdd_descriptions.hpp)保留 output/rdd/partitioning/ordering/isStreaming/stream 描述；session、originStats 和 originConstraints 为 secondary copy args。输出身份、分布/排序及统计/约束重绑按既有合同处理，不构造或执行 Dataset。ExternalRDD 任意对象来源及其 encoder companion 已移除；本次未编译、未运行测试。
+
 
 LogicalRDD newInstance 使用属性完整结构相等的映射而非只按 ExprId，重复 source 属性保最后生成的替换属性并保重复输出槽共享；同步重写表达式分区、排序、统计属性和约束，未知统计键保持。constraints 按源仅过滤包含 SubqueryExpression 的 origin 约束，不借普通 constraints 推导改变其集合。buildOutputAssocForRewrite 仅匹配顶层名称及类型，保忽略顶层 nullability/metadata/ExprId 的源规则；不匹配时不继承统计/约束。fromDataset 适配为提供实际 logical/optimized/executed/session 的受管只读 view，沿 supplied PP 的 PartitioningCollection 取首个叶，未构造/执行 Dataset。
 
@@ -2738,11 +2647,9 @@ Union.mergeChildOutputs 现在递归合并 STRUCT/LIST/ARRAY/MAP 的 NULL 注释
 
 
 <a id="object-tail-contracts"></a>
-### TypedFilter / AppendColumns / AppendColumnsWithObject 与 serde 复核
+### TypedFilter 与 serde 适配
 
-逐项实读固定 object.scala:193–396、optimizer/objects.scala:50–123 和 EliminateSerializationSuite 的 AppendColumns 相邻转换场景。三个对象节点保 source 的 opaque function 与 Class 元描述引用，原 NativeScalarCallable/LogicalType 构造签名作为有界原生适配保留；不再在构造 unresolved deserializer 时读取 native function/deserializer 类型。Class 的 primitive 事实来自已有 ObjectEncoderPlan；仅计算类型不能推断 boxed/primitive，访问时明确拒绝。TypedFilter typedCondition 仍需实际 Boolean callable/input 绑定，无 JVM 反射或调用。
-
-AppendColumns 三种 companion 形状保输入 encoder deserializer、输出 namedExpressions/schema 和显式或缺省 inputAttrs；两个 serializer 列表的边界与 child 保留。完整 code/JSON、类身份/equality/hash、复制/clone 与现有 ObjectConsumer/ObjectProducer 组合补齐。既有 DeserializeToObject/SerializeFromObject 的 asCode 漏 child/截断问题随同一族重开修复。CombineTypedFilters 仅在原生 callable、已解析 deserializer、实际参数注释、Boolean result 均合格时组合，opaque/未解析/不同参数形状保原两层 LP；不吞真正绑定异常。四个实际准入阶段节点测试仍拒绝未接入的对象消费，不实现对象 PP 或行 serde。
+原生 TypedFilter 的类型、布尔结果、求值顺序、函数身份和易变性校验，以及 Serialize/Deserialize 的可证明恒等往返优化继续保留。ObjectClassDescription/ObjectEncoderPlan 为这些元数据与 AST 适配提供描述，不作为任意对象函数执行或行传输编解码接口。AppendColumns 专属分支已移除。
 
 <a id="typed-filter-source-contract"></a>
 ### TypedFilter 逐项源码合同

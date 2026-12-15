@@ -1,7 +1,7 @@
 // Native computation adaptation of Spark 4.0.1 EvalPythonExec, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache 2.0.
 #include "lemo/spark_task/scalar_eval.hpp"
-#include "lemo/execution/python/eval_python_exec.hpp"
+#include "lemo/execution/python/native_scalar_eval_exec.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/spark_task/unary.hpp"
@@ -16,14 +16,14 @@ namespace c = catalyst;
 bool is_native_projection(const e::SparkPlan::Ptr &plan) {
     auto access = e::CurrentAccess::get();
     return bool(access.cast<const e::ProjectExec>(plan)) ||
-        bool(access.cast<const e::python::BatchEvalPythonExec>(plan)) ||
-        bool(access.cast<const e::python::ArrowEvalPythonExec>(plan));
+        bool(access.cast<const e::python::NativeBatchScalarEvalExec>(plan)) ||
+        bool(access.cast<const e::python::NativeArrowScalarEvalExec>(plan));
 }
 e::PlanningBorrow<const e::ProjectExec> native_project_view(const e::SparkPlan::Ptr &plan) {
     auto access = e::CurrentAccess::get();
     if (const auto project = access.cast<const e::ProjectExec>(plan)) return project;
     if (!is_native_projection(plan)) return {};
-    const auto eval = access.cast<const e::python::EvalPythonExec>(plan);
+    const auto eval = access.cast<const e::python::NativeScalarEvalExec>(plan);
     if (!eval || !eval->child()) throw std::invalid_argument("native scalar Eval requires its actual child");
     const auto functions = eval->udfs(); const auto results = eval->result_attrs();
     if (functions.size() != results.size()) throw std::invalid_argument("native scalar Eval UDF/result arity differs");
@@ -51,7 +51,7 @@ e::PlanningBorrow<const e::ProjectExec> native_project_view(const e::SparkPlan::
     return view;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scalar_eval(duckdb::Connection &connection,
-        e::PlanningBorrow<const e::python::EvalPythonExec> eval_view, duckdb::unique_ptr<duckdb::LogicalOperator> input,
+        e::PlanningBorrow<const e::python::NativeScalarEvalExec> eval_view, duckdb::unique_ptr<duckdb::LogicalOperator> input,
         const std::function<duckdb::TableIndex()> &allocate) {
     namespace d = duckdb;
     if (!eval_view || !input || !allocate) throw std::invalid_argument("native scalar Eval requires actual input and index allocator");

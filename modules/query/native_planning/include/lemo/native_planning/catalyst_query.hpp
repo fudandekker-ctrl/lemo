@@ -1,7 +1,7 @@
 #pragma once
 #include "lemo/plan/native_query.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/catalog/supports_read.hpp"
 #include "lemo/catalyst/catalog/supports_row_level_operations.hpp"
 #include "lemo/catalyst/trees/planning_callable.hpp"

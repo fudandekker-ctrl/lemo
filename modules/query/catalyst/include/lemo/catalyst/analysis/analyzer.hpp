@@ -178,14 +178,64 @@ private:
     class HandleSpecialCommand;
     class ResolveIdentifierClause;
     Ptr execute_same_context(const Ptr &) const;
-    AnalyzerResolutionServices::Arguments resolution_services() const;
+    // Validates the native capability gate at each original preparation/execute boundary.
+    PlanningBorrow<const AnalyzerResolutionServices> resolution_services() const;
+    // Pure current-frame access; no complete Settings or service Arguments expansion.
+    PlanningBorrow<const AnalyzerResolutionServices> resolution_service_context() const {
+        auto access = CurrentAccess::get();
+        return access.local(fields_.get<1>().fields_.get<11>());
+    }
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> type_coercion_rules() const;
     using GCArgs = BaseGCArgs;
     friend struct NodeFactory<Analyzer>;
     static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CatalogManager> catalog, AnalyzerSettings settings = {}) {
         return prepare_base(access, std::move(catalog), std::move(settings));
     }
-    AnalyzerSettings configuration() const { auto access = CurrentAccess::get(); return FieldRead<AnalyzerSettingsStored>::read(access, fields_.get<1>()); }
+    decltype(AnalyzerSettings::hint_error_handler) hint_error_handler_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::hint_error_handler)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<7>());
+    }
+    decltype(AnalyzerSettings::hints) hints_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::hints)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<6>());
+    }
+    decltype(AnalyzerSettings::hybrid_analyzer) hybrid_analyzer_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::hybrid_analyzer)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<1>());
+    }
+    decltype(AnalyzerSettings::internal_function_registry) internal_function_registry_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::internal_function_registry)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<8>());
+    }
+    decltype(AnalyzerSettings::resolver_guard) resolver_guard_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::resolver_guard)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<2>());
+    }
+    decltype(AnalyzerSettings::rule_executor) rule_executor_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::rule_executor)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<0>());
+    }
+    decltype(AnalyzerSettings::single_pass_resolver) single_pass_resolver_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::single_pass_resolver)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<3>());
+    }
+    decltype(AnalyzerSettings::unresolved_ordinals) unresolved_ordinals_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::unresolved_ordinals)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<4>());
+    }
+    decltype(AnalyzerSettings::update_fields_binder) update_fields_binder_settings() const {
+        auto access = CurrentAccess::get();
+        using Stored = typename FieldCodec<decltype(AnalyzerSettings::update_fields_binder)>::Stored;
+        return FieldRead<Stored>::read(access, fields_.get<1>().fields_.get<5>());
+    }
     PlanFields fields_;
 };
 } // namespace lemo::catalyst

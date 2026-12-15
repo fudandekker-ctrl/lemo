@@ -27,7 +27,7 @@ enum class TreePattern : size_t {
     AND,
     ARRAYS_ZIP,
     ATTRIBUTE_REFERENCE,
-    APPEND_COLUMNS,
+    APPEND_COLUMNS, // Reserved source pattern identity; the Dataset node is removed.
     AVERAGE,
     GROUPING_ANALYTICS,
     BINARY_ARITHMETIC,

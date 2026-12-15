@@ -2,7 +2,7 @@
 #include "lemo/catalyst/plans/logical/catalog_metadata_description.hpp"
 // Spark 4.0.1 v2Commands.scala write/row-level logical models; Apache-2.0.
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/resolve_connector_references.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/metadata_attribute.hpp"
@@ -371,7 +371,7 @@ connector::RowLevelOperation::Ptr RowLevelWrite::resolve_table_operation() const
     auto relation = table();
     // Source concrete nodes eliminate aliases then match a root operation table.
     while (auto alias = access.cast<const SubqueryAlias>(relation)) relation = alias->child();
-    if (auto source = access.cast<const DataSourceV2Relation>(relation)) {
+    if (auto source = access.cast<const DataSourceRelation>(relation)) {
         if (auto operation_table = access.cast<const connector::RowLevelOperationTable>(source->table())) {
             if (auto operation = operation_table->operation()) return operation;
         }

@@ -3,7 +3,7 @@
 #pragma once
 #include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
 #include "lemo/catalyst/expressions/attribute_map.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation.hpp"
 
 namespace lemo::execution::dynamicpruning {
@@ -27,7 +27,7 @@ public:
         visitor->Trace(rewrite_predicate_subquery_);
     }
 private:
-    Ptr build_matching_rows_plan(PlanningBorrow<const catalyst::DataSourceV2Relation>,
+    Ptr build_matching_rows_plan(PlanningBorrow<const catalyst::DataSourceRelation>,
         catalyst::Expression::Ptr, const catalyst::LogicalPlan::Attributes &,
         catalyst::connector::RowLevelOperation::Command) const;
     static catalyst::Expression::Ptr build_dynamic_pruning_condition(Ptr,

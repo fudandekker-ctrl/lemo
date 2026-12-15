@@ -2,7 +2,7 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Licensed under Apache 2.0.
 #pragma once
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 
 namespace lemo::catalyst {
 class GroupBasedRowLevelOperation final {

@@ -6,20 +6,14 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/command/v2/drop_variable_exec.cpp
   modules/query/execution/src/command/v2/set_variable_exec.cpp
   modules/query/execution/src/command/v2/create_variable_exec.cpp
-  modules/query/execution/src/script_transformation_io_schema.cpp
-  modules/query/execution/src/spark_script_transformation_exec.cpp
-  modules/query/execution/src/hive/hive_script_transformation_exec.cpp
   modules/query/execution/src/codegen_support.cpp
   modules/query/execution/src/debug/debug_exec.cpp
   modules/query/execution/src/input_rdd_codegen.cpp
   modules/query/execution/src/input_adapter.cpp
   modules/query/execution/src/whole_stage_codegen_exec.cpp
   modules/query/execution/src/sample_exec.cpp
-  modules/query/execution/src/python/python_sql_metrics.cpp
-  modules/query/execution/src/python/aggregate_in_pandas_exec.cpp
-  modules/query/execution/src/python/window_in_pandas_exec.cpp
-  modules/query/execution/src/python/eval_python_exec.cpp
-  modules/query/execution/src/python/python_evals.cpp
+  modules/query/execution/src/python/native_scalar_eval_exec.cpp
+  modules/query/execution/src/python/native_function_evals.cpp
   modules/query/execution/src/cache_manager.cpp
   modules/query/execution/src/optimize_metadata_only_query.cpp
   modules/query/execution/src/columnar/cached_batch_serializer.cpp
@@ -35,14 +29,14 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/collect_metrics_exec.cpp
   modules/query/execution/src/metric/sql_metrics.cpp
   modules/query/execution/src/datasources/basic_write_job_stats_tracker.cpp
-  modules/query/execution/src/datasources/v1_writes.cpp
+  modules/query/execution/src/datasources/file_write_support.cpp
   modules/query/execution/src/datasources/v2/v2_scan_partitioning_and_ordering.cpp
   modules/query/execution/src/datasources/v2/v2_expression_utils.cpp
   modules/query/execution/src/datasources/v2/distribution_and_ordering_utils.cpp
   modules/query/execution/src/datasources/v2/push_down_utils.cpp
   modules/query/execution/src/datasources/v2/scan_builder_holder.cpp
   modules/query/execution/src/datasources/v2/group_based_row_level_operation_scan_planning.cpp
-  modules/query/execution/src/datasources/v2/v2_writes.cpp
+  modules/query/execution/src/datasources/v2/write_preparation.cpp
   modules/query/execution/src/datasources/v2/optimize_metadata_only_delete_from_table.cpp
   modules/query/execution/src/datasources/insert_into_hadoop_fs_relation_command.cpp
   modules/query/execution/src/datasources/write_files.cpp
@@ -101,9 +95,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/drop_index_exec.cpp
   modules/query/execution/src/datasources/v2/merge_rows_exec.cpp
   modules/query/execution/src/datasources/v2/create_table_exec.cpp
-  modules/query/execution/src/datasources/v2/v1_fallback_writers.cpp
-  modules/query/execution/src/datasources/v2/append_data_exec_v1.cpp
-  modules/query/execution/src/datasources/v2/overwrite_by_expression_exec_v1.cpp
   modules/query/execution/src/datasources/v2/data_source_v2_utils.cpp
   modules/query/execution/src/datasources/v2/atomic_replace_table_exec.cpp
   modules/query/execution/src/datasources/v2/v2_create_table_as_select_base_exec.cpp
@@ -112,21 +103,13 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/atomic_replace_table_as_select_exec.cpp
   modules/query/execution/src/datasources/v2/atomic_create_table_as_select_exec.cpp
   modules/query/execution/src/datasources/v2/replace_table_exec.cpp
-  modules/query/execution/src/append_columns_exec.cpp
-  modules/query/execution/src/append_columns_with_object_exec.cpp
-  modules/query/execution/src/map_partitions_exec.cpp
-  modules/query/execution/src/serialize_from_object_exec.cpp
-  modules/query/execution/src/co_group_exec.cpp
-  modules/query/execution/src/map_groups_exec.cpp
   modules/query/execution/src/datasources/v2/create_index_exec.cpp
   modules/query/execution/src/datasources/v2/delete_from_table_exec.cpp
   modules/query/execution/src/datasources/v2/alter_table_exec.cpp
   modules/query/execution/src/datasources/v2/rename_table_exec.cpp
-  modules/query/execution/src/data_source_scan_exec.cpp
-  modules/query/execution/src/scalar_subquery.cpp modules/query/execution/src/subquery_exec.cpp modules/query/execution/src/adaptive/plan_adaptive_dynamic_pruning_filters.cpp modules/query/execution/src/file_source_scan_exec.cpp modules/query/execution/src/objects.cpp modules/query/execution/src/bucketing/coalesce_buckets_in_join.cpp modules/query/execution/src/bucketing/disable_unnecessary_bucketed_scan.cpp modules/query/execution/src/adaptive/adjust_shuffle_exchange_position.cpp modules/query/execution/src/datasources/v2/batch_scan_exec.cpp modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp modules/query/execution/src/datasources/v2/v2_scan_relation_push_down.cpp modules/query/execution/src/native_preparations.cpp modules/query/execution/src/experimental_methods.cpp modules/query/execution/src/spark_optimizer.cpp modules/query/execution/src/range_exec.cpp modules/query/execution/src/empty_relation_exec.cpp modules/query/execution/src/local_table_scan_exec.cpp modules/query/execution/src/window/window_exec.cpp modules/query/execution/src/window/window_group_limit_exec.cpp modules/query/execution/src/remove_redundant_window_group_limits.cpp modules/query/execution/src/limit.cpp modules/query/execution/src/insert_sort_for_limit_and_offset.cpp modules/query/execution/src/reused_subquery_exec.cpp modules/query/execution/src/subquery_adaptive_broadcast_exec.cpp modules/query/execution/src/in_subquery_exec.cpp modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp modules/query/execution/src/adaptive/query_stage_exec.cpp modules/query/execution/src/adaptive/broadcast_query_stage_exec.cpp modules/query/execution/src/adaptive/result_query_stage_exec.cpp modules/query/execution/src/adaptive/adaptive_execution_context.cpp modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp modules/query/execution/src/adaptive/cost_evaluator.cpp modules/query/execution/src/adaptive/invalid_aqe_plan_exception.cpp modules/query/execution/src/adaptive/stage_materialization_event.cpp modules/query/execution/src/adaptive/stage_materialization_exception.cpp modules/query/execution/src/adaptive/aqe_shuffle_read_exec.cpp modules/query/execution/src/adaptive/shuffle_partitions_util.cpp modules/query/execution/src/adaptive/coalesce_shuffle_partitions.cpp modules/query/execution/src/adaptive/optimize_shuffle_with_local_read.cpp modules/query/execution/src/adaptive/optimize_skew_in_rebalance_partitions.cpp modules/query/execution/src/adaptive/optimize_skewed_join.cpp modules/query/execution/src/adaptive/reuse_adaptive_subquery.cpp modules/query/execution/src/adaptive/materialization_future.cpp modules/query/execution/src/adaptive/logical_query_stage.cpp modules/query/execution/src/adaptive/logical_query_stage_strategy.cpp modules/query/execution/src/adaptive/aqe_propagate_empty_relation.cpp modules/query/execution/src/adaptive/dynamic_join_selection.cpp modules/query/execution/src/adaptive/aqe_optimizer.cpp modules/query/execution/src/adaptive/aqe_utils.cpp modules/query/execution/src/adaptive/validate_spark_plan.cpp modules/query/execution/src/adaptive/adaptive_rules_holder.cpp modules/query/execution/src/remove_redundant_projects.cpp modules/query/execution/src/remove_redundant_sorts.cpp modules/query/execution/src/replace_hash_with_sort_agg.cpp modules/query/execution/src/query_execution.cpp modules/query/execution/src/sql_execution_rdd.cpp modules/query/execution/src/basic_physical_operators.cpp modules/query/execution/src/sort_exec.cpp modules/query/execution/src/expand_exec.cpp modules/query/execution/src/replicate_rows_exec.cpp modules/query/execution/src/joins/full_outer_stage_exec.cpp modules/query/execution/src/spark_strategies.cpp modules/query/execution/src/join_selection.cpp modules/query/execution/src/spark_planner.cpp modules/query/execution/src/spark_plan.cpp modules/query/execution/src/exchange/exchange.cpp modules/query/execution/src/exchange/shuffle_exchange_exec.cpp modules/query/execution/src/exchange/broadcast_exchange_exec.cpp modules/query/execution/src/exchange/ensure_requirements.cpp
+  modules/query/execution/src/scalar_subquery.cpp modules/query/execution/src/subquery_exec.cpp modules/query/execution/src/adaptive/plan_adaptive_dynamic_pruning_filters.cpp modules/query/execution/src/objects.cpp modules/query/execution/src/adaptive/adjust_shuffle_exchange_position.cpp modules/query/execution/src/datasources/v2/batch_scan_exec.cpp modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp modules/query/execution/src/datasources/v2/v2_scan_relation_push_down.cpp modules/query/execution/src/native_preparations.cpp modules/query/execution/src/experimental_methods.cpp modules/query/execution/src/spark_optimizer.cpp modules/query/execution/src/range_exec.cpp modules/query/execution/src/empty_relation_exec.cpp modules/query/execution/src/local_table_scan_exec.cpp modules/query/execution/src/window/window_exec.cpp modules/query/execution/src/window/window_group_limit_exec.cpp modules/query/execution/src/remove_redundant_window_group_limits.cpp modules/query/execution/src/limit.cpp modules/query/execution/src/insert_sort_for_limit_and_offset.cpp modules/query/execution/src/reused_subquery_exec.cpp modules/query/execution/src/subquery_adaptive_broadcast_exec.cpp modules/query/execution/src/in_subquery_exec.cpp modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp modules/query/execution/src/adaptive/query_stage_exec.cpp modules/query/execution/src/adaptive/broadcast_query_stage_exec.cpp modules/query/execution/src/adaptive/result_query_stage_exec.cpp modules/query/execution/src/adaptive/adaptive_execution_context.cpp modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp modules/query/execution/src/adaptive/cost_evaluator.cpp modules/query/execution/src/adaptive/invalid_aqe_plan_exception.cpp modules/query/execution/src/adaptive/stage_materialization_event.cpp modules/query/execution/src/adaptive/stage_materialization_exception.cpp modules/query/execution/src/adaptive/aqe_shuffle_read_exec.cpp modules/query/execution/src/adaptive/shuffle_partitions_util.cpp modules/query/execution/src/adaptive/coalesce_shuffle_partitions.cpp modules/query/execution/src/adaptive/optimize_shuffle_with_local_read.cpp modules/query/execution/src/adaptive/optimize_skew_in_rebalance_partitions.cpp modules/query/execution/src/adaptive/optimize_skewed_join.cpp modules/query/execution/src/adaptive/reuse_adaptive_subquery.cpp modules/query/execution/src/adaptive/materialization_future.cpp modules/query/execution/src/adaptive/logical_query_stage.cpp modules/query/execution/src/adaptive/logical_query_stage_strategy.cpp modules/query/execution/src/adaptive/aqe_propagate_empty_relation.cpp modules/query/execution/src/adaptive/dynamic_join_selection.cpp modules/query/execution/src/adaptive/aqe_optimizer.cpp modules/query/execution/src/adaptive/aqe_utils.cpp modules/query/execution/src/adaptive/validate_spark_plan.cpp modules/query/execution/src/adaptive/adaptive_rules_holder.cpp modules/query/execution/src/remove_redundant_projects.cpp modules/query/execution/src/remove_redundant_sorts.cpp modules/query/execution/src/replace_hash_with_sort_agg.cpp modules/query/execution/src/query_execution.cpp modules/query/execution/src/sql_execution_rdd.cpp modules/query/execution/src/basic_physical_operators.cpp modules/query/execution/src/sort_exec.cpp modules/query/execution/src/expand_exec.cpp modules/query/execution/src/replicate_rows_exec.cpp modules/query/execution/src/joins/full_outer_stage_exec.cpp modules/query/execution/src/spark_strategies.cpp modules/query/execution/src/join_selection.cpp modules/query/execution/src/spark_planner.cpp modules/query/execution/src/spark_plan.cpp modules/query/execution/src/exchange/exchange.cpp modules/query/execution/src/exchange/shuffle_exchange_exec.cpp modules/query/execution/src/exchange/broadcast_exchange_exec.cpp modules/query/execution/src/exchange/ensure_requirements.cpp
   modules/query/execution/src/aggregate/updating_sessions_exec.cpp
   modules/query/execution/src/aggregate/merging_sessions_exec.cpp
-  modules/query/execution/src/aggregate/object_hash_aggregate_exec.cpp
   modules/query/execution/src/aggregate/sort_aggregate_exec.cpp modules/query/execution/src/aggregate/hash_aggregate_exec.cpp modules/query/execution/src/aggregate/agg_utils.cpp
   modules/query/execution/src/joins/base_join_exec.cpp modules/query/execution/src/joins/shuffled_join.cpp modules/query/execution/src/joins/sort_merge_join_exec.cpp modules/query/execution/src/joins/shuffled_hash_join_exec.cpp modules/query/execution/src/joins/cartesian_product_exec.cpp modules/query/execution/src/joins/broadcast_nested_loop_join_exec.cpp modules/query/execution/src/joins/broadcast_hash_join_exec.cpp
   modules/query/execution/src/exchange/validate_requirements.cpp)

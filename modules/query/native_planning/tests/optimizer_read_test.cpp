@@ -56,7 +56,7 @@
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <limits>
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include <algorithm>
@@ -1121,10 +1121,9 @@ void original_default_chain(Fixture &f) {
     const std::vector<std::string> expected_scan_rules{
         "org.apache.spark.sql.execution.datasources.SchemaPruning",
         "org.apache.spark.sql.execution.datasources.v2.GroupBasedRowLevelOperationScanPlanning",
-        "org.apache.spark.sql.execution.datasources.V1Writes",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanPartitioningAndOrdering",
-        "org.apache.spark.sql.execution.datasources.v2.V2Writes",
+        "lemo.query.WritePreparation",
         "org.apache.spark.sql.execution.datasources.PruneFileSourcePartitions",
         "org.apache.spark.sql.execution.datasources.PushVariantIntoScan"};
     std::vector<std::string> scan_rules;
@@ -1142,9 +1141,9 @@ void original_default_chain(Fixture &f) {
         node<c::Alias>(filtered->output()[1], "same"),
         node<c::Alias>(filtered->output()[1], "same"), filtered->output()[0]}, filtered);
     const auto optimized = optimizer->execute(input);
-    check(!optimized->exists([](const LP &node) { return bool(cast_node<const c::DataSourceV2Relation>(node)) ||
+    check(!optimized->exists([](const LP &node) { return bool(cast_node<const c::DataSourceRelation>(node)) ||
         bool(cast_node<const c::SubqueryAlias>(node)); }), "real FinishAnalysis and V2 scan preparation consumed raw inputs");
-    check(optimized->exists([](const LP &node) { return bool(cast_node<const c::DataSourceV2ScanRelation>(node)); }),
+    check(optimized->exists([](const LP &node) { return bool(cast_node<const c::DataSourceScanRelation>(node)); }),
         "default chain actually produced permanent ScanRelation");
     check(optimized->output().size() == 3 && optimized->output()[0]->expr_id() == input->output()[0]->expr_id() &&
         optimized->output()[1]->expr_id() == input->output()[1]->expr_id(), "duplicate alias names retain distinct ExprIds and original output order");
@@ -1156,7 +1155,7 @@ void original_default_chain(Fixture &f) {
             node<c::Literal>(d::Value(d::LogicalType::BOOLEAN))}) {
         auto value = optimizer->execute(node<c::Filter>(condition, f.scan()));
         if (condition == c::Literal::true_literal())
-            check(cast_node<const c::DataSourceV2ScanRelation>(value) != nullptr, "true Filter removed by actual optimizer");
+            check(cast_node<const c::DataSourceScanRelation>(value) != nullptr, "true Filter removed by actual optimizer");
         else check(cast_node<const c::LocalRelation>(value) != nullptr, "false/NULL Filter becomes legal empty LocalRelation");
     }
     auto literal = node<c::Literal>(d::Value::BIGINT(7));
@@ -1392,7 +1391,7 @@ private:
 };
 void fixed_scan_identity(Fixture &f) {
     auto source = f.scan();
-    const auto raw = cast_node<const c::DataSourceV2Relation>(
+    const auto raw = cast_node<const c::DataSourceRelation>(
         cast_node<const c::SubqueryAlias>(source)->child());
     const auto table = cast_node<const NativeQueryTable>(raw->table());
     auto built = table->new_scan_builder(raw->options())->build();
@@ -1405,20 +1404,20 @@ void fixed_scan_identity(Fixture &f) {
     rejects<std::invalid_argument>([&] { validate_native_fixed_scan(*built, stale_snapshot); });
     auto foreign = node<ForeignScan>(built->read_schema());
     rejects<c::UnsupportedScanPath>([&] { validate_native_fixed_scan(*foreign, table->relation()); });
-    auto foreign_plan = node<c::DataSourceV2ScanRelation>(raw, foreign, raw->output());
+    auto foreign_plan = node<c::DataSourceScanRelation>(raw, foreign, raw->output());
     rejects<c::UnsupportedScanPath>([&] {
         validate_native_optimizer_read_plan(*f.connection, foreign_plan, c::OptimizerReadPhase::After);
     });
-    const auto plain = node<c::DataSourceV2ScanRelation>(raw, built, raw->output());
+    const auto plain = node<c::DataSourceScanRelation>(raw, built, raw->output());
     for (const auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
         validate_native_optimizer_read_plan(*f.connection, plain, phase);
-        const auto keyed = node<c::DataSourceV2ScanRelation>(raw, built, raw->output(), c::LogicalPlan::Expressions{raw->output()[0]});
-        const auto ordered = node<c::DataSourceV2ScanRelation>(raw, built, raw->output(), std::nullopt,
+        const auto keyed = node<c::DataSourceScanRelation>(raw, built, raw->output(), c::LogicalPlan::Expressions{raw->output()[0]});
+        const auto ordered = node<c::DataSourceScanRelation>(raw, built, raw->output(), std::nullopt,
             c::SortOrder::Ordering{node<c::SortOrder>(raw->output()[0], c::SortDirection::ascending())});
         rejects<std::invalid_argument>([&] { validate_native_optimizer_read_plan(*f.connection, keyed, phase); });
         rejects<std::invalid_argument>([&] { validate_native_optimizer_read_plan(*f.connection, ordered, phase); });
         auto wrong_output = raw->output(); wrong_output[0] = wrong_output[0]->with_data_type(d::LogicalType::INTEGER);
-        const auto wrong = node<c::DataSourceV2ScanRelation>(raw, built, wrong_output);
+        const auto wrong = node<c::DataSourceScanRelation>(raw, built, wrong_output);
         rejects<std::invalid_argument>([&] { validate_native_optimizer_read_plan(*f.connection, wrong, phase); });
     }
     check(f.splits->value() == 0, "native Scan proof never invokes partition policy");
@@ -1980,9 +1979,9 @@ void cbo_configuration_profile(Fixture &f) {
             return std::vector<physical::PhysicalSourcePartition>{};
         }));
         auto table=node<NativeQueryTable>(bound,provider);
-        auto access=CurrentAccess::get();auto relation=c::DataSourceV2Relation::create(access,table);
+        auto access=CurrentAccess::get();auto relation=c::DataSourceRelation::create(access,table);
         auto scan=table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
-        return node<c::DataSourceV2ScanRelation>(relation,scan,relation->output());
+        return node<c::DataSourceScanRelation>(relation,scan,relation->output());
     };
     const auto make_plan=[&](bool known=true) {
         auto large=make_scan(10000),medium=make_scan(100),small=make_scan(1,known);

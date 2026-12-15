@@ -20,7 +20,7 @@
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -187,7 +187,7 @@ std::optional<MergeRows::Instructions> delta_instructions(PlanningOwnerAccess &a
 }
 
 std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access, const MergeIntoTable &merge,
-        const PlanningBorrow<const DataSourceV2Relation> &relation,
+        const PlanningBorrow<const DataSourceRelation> &relation,
         const PlanningBorrow<const connector::SupportsDelta> &operation, bool checked) {
     const auto row = relation->output();
     DeltaMergeLayout layout{row, {}, {}, {}, row.size(), operation->represent_update_as_delete_and_insert()};
@@ -232,9 +232,9 @@ std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access,
     if (!matched || !inserts || !target_only) return {};
 
     const auto operation_table = NodeFactory<connector::RowLevelOperationTable>::make(access, relation->table(), operation);
-    const auto read = NodeFactory<DataSourceV2Relation>::make(access, operation_table, layout.read,
+    const auto read = NodeFactory<DataSourceRelation>::make(access, operation_table, layout.read,
         relation->catalog(), relation->identifier(), relation->options());
-    const auto write = NodeFactory<DataSourceV2Relation>::make(access, operation_table, row,
+    const auto write = NodeFactory<DataSourceRelation>::make(access, operation_table, row,
         relation->catalog(), relation->identifier(), relation->options());
     JoinType::Ptr type;
     if (target_only->empty() && inserts->empty()) type = NodeFactory<Inner>::make(access);
@@ -317,7 +317,7 @@ std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access,
 }
 
 std::optional<LogicalPlan::Ptr> rewrite_group_merge(PlanningOwnerAccess &access, const MergeIntoTable &merge,
-        const PlanningBorrow<const DataSourceV2Relation> &relation) {
+        const PlanningBorrow<const DataSourceRelation> &relation) {
     const auto matched = merge.matched_actions();
     const bool checked = !matched.empty() && (matched.size() != 1 ||
         !access.cast<const DeleteAction>(matched.front()) || matched.front()->condition());
@@ -366,9 +366,9 @@ std::optional<LogicalPlan::Ptr> rewrite_group_merge(PlanningOwnerAccess &access,
     matched_steps->push_back(keep_original);
     target_steps->push_back(keep_original);
 
-    const auto read = NodeFactory<DataSourceV2Relation>::make(access, operation_table, read_fields,
+    const auto read = NodeFactory<DataSourceRelation>::make(access, operation_table, read_fields,
         relation->catalog(), relation->identifier(), relation->options());
-    const auto write = NodeFactory<DataSourceV2Relation>::make(access, operation_table, row,
+    const auto write = NodeFactory<DataSourceRelation>::make(access, operation_table, row,
         relation->catalog(), relation->identifier(), relation->options());
     JoinType::Ptr join_type = insert_steps->empty() ? JoinType::Ptr(NodeFactory<LeftOuter>::make(access))
         : JoinType::Ptr(NodeFactory<FullOuter>::make(access));
@@ -437,7 +437,7 @@ LogicalPlan::Ptr RewriteMergeIntoTable::apply(const Ptr &plan) const {
 
         auto target = merge->target_table();
         while (const auto alias = access.cast<const SubqueryAlias>(target)) target = alias->child();
-        const auto relation = access.cast<const DataSourceV2Relation>(target);
+        const auto relation = access.cast<const DataSourceRelation>(target);
         if (!relation) return {};
         const auto output = relation->output();
         for (const auto &column : output)

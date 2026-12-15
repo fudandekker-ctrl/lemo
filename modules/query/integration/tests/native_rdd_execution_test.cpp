@@ -389,7 +389,7 @@ public:
                 ++std::get<0>(capture)->value; return std::get<1>(capture)(domain);
             });
         auto provider = make_native_fixed_read_builder(access, {{"orders", fixed}}, split);
-        auto relation = c::DataSourceV2Relation::create(access, make<NativeQueryTable>(descriptor, provider));
+        auto relation = c::DataSourceRelation::create(access, make<NativeQueryTable>(descriptor, provider));
         auto attrs = relation->output();
         return make<c::Project>(c::Project::ProjectList{make<c::Alias>(attrs[1],"duplicate"),
             make<c::Alias>(attrs[0],"duplicate"), make<c::Alias>(attrs[0],"duplicate")},
@@ -490,7 +490,7 @@ LP source_only(Borrow<Session> session,const TableDefinition &fixed) {
             ++std::get<0>(capture)->value;return p::fixed_source_domain_partitions(domain);
         });
     auto read=make_native_fixed_read_builder(access,{{"orders",fixed}},policy);
-    return c::DataSourceV2Relation::create(access,make<NativeQueryTable>(descriptor,read));
+    return c::DataSourceRelation::create(access,make<NativeQueryTable>(descriptor,read));
 }
 void bad_external_contract(Borrow<e::SQLPlanningRDD> wrapper) {
     auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());

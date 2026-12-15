@@ -18,7 +18,7 @@
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
-#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 #include "lemo/catalyst/analysis/unresolved_deserializer.hpp"
 namespace lemo::catalyst {
 namespace object_tail_description {
@@ -169,114 +169,9 @@ std::string SerializeFromObject::arg_string(int32_t fields) const {
     }
     return text + ']';
 }
-AppendColumns::GCArgs AppendColumns::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
-        ObjectArgumentClassPtr argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Serializer serializer, Ptr child) {
-    Children raw_children{std::move(child)};
-    auto origin = capture_origin();
-    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
-    if (!func || !argument_class || !deserializer) throw std::invalid_argument("missing AppendColumns function/class/deserializer");
-    for (const auto &expression : serializer) if (!expression) throw std::invalid_argument("null AppendColumns serializer");
-    StoredSerializer stored;
-    stored.reserve(serializer.size());
-    for (const auto &expression : serializer) stored.push_back(access.member(expression));
-    return {std::move(origin), std::move(children), {access.member(func), access.member(argument_class),
-        qualify_native(std::move(argument_schema)), access.member(deserializer), std::move(stored)}};
-}
-AppendColumns::GCArgs AppendColumns::prepare(PlanningOwnerAccess &access, NativeCallablePtr function, duckdb::LogicalType argument_class,
-        PlanSchema schema, Expression::Ptr deserializer, Serializer serializer, Ptr child) {
-    return prepare(access, ObjectFunctionPtr(function), NodeFactory<NativeArgumentClassDescription>::make(access, std::move(argument_class)), std::move(schema), deserializer, std::move(serializer), child);
-}
-AppendColumns::AppendColumns(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-PlanningBorrow<const AppendColumns> AppendColumns::from_encoders(PlanningOwnerAccess &access, ObjectFunctionPtr function,
-        PlanningBorrow<const ObjectEncoderPlan> input, PlanningBorrow<const ObjectEncoderPlan> output, Ptr child, Attributes attributes) {
-    if (!input || !output) throw std::invalid_argument("missing AppendColumns input/output encoder AST");
-    // All three source companion forms observe input Class/schema/decoder,
-    // validate explicit input bindings, then request the output serializer.
-    const auto argument_class = input->runtime_class();
-    const auto argument_schema = input->schema();
-    const auto expression = input->deserializer();
-    const auto deserializer = NodeFactory<UnresolvedDeserializer>::make(access, expression, std::move(attributes));
-    const auto serializer = output->named_expressions();
-    return NodeFactory<AppendColumns>::make(access, function, argument_class, argument_schema, deserializer, serializer, child);
-}
-LogicalPlan::Attributes AppendColumns::new_columns() const {
-    Attributes result;
-    for (const auto &expression : serializer()) result.push_back(expression->to_attribute());
-    return result;
-}
-LogicalPlan::Attributes AppendColumns::output() const {
-    auto result = child()->output();
-    auto columns = new_columns();
-    result.insert(result.end(), columns.begin(), columns.end());
-    return result;
-}
-LogicalPlan::Expressions AppendColumns::expression_arguments() const {
-    Expressions result{deserializer()};
-    const auto values = serializer();
-    result.insert(result.end(), values.begin(), values.end());
-    return result;
-}
-LogicalPlan::Ptr AppendColumns::copy_with_expressions(Expressions expressions) const {
-    auto access = CurrentAccess::get();
-    if (expressions.size() != fields_.get<4>().size() + 1) throw std::invalid_argument("AppendColumns expression arity");
-    Serializer serializer;
-    for (size_t i = 1; i < expressions.size(); ++i) {
-        auto named = access.cast<const NamedExpression>(expressions[i]);
-        if (!named) throw std::invalid_argument("AppendColumns serializer requires NamedExpression");
-        serializer.push_back(std::move(named));
-    }
-    return NodeFactory<AppendColumns>::make(access, func(), argument_class(), argument_schema(), expressions[0], std::move(serializer), child());
-}
-LogicalPlan::Ptr AppendColumns::copy_with_children(Children children) const {
-    auto access = CurrentAccess::get();
-    if (children.size() != 1) throw std::invalid_argument("AppendColumns child arity");
-    return NodeFactory<AppendColumns>::make(access, func(), argument_class(), argument_schema(), deserializer(), serializer(), children[0]);
-}
-bool AppendColumns::same_parameters(const LogicalPlan &plan) const {
-    const auto &other = static_cast<const AppendColumns &>(plan);
-    if (!func()->equals(*other.func()) || !argument_class()->equals(*other.argument_class()) ||
-        argument_schema().fields != other.argument_schema().fields || fields_.get<4>().size() != other.fields_.get<4>().size() ||
-        !deserializer()->fast_equals(*other.deserializer())) return false;
-    const auto values = serializer(), other_values = other.serializer();
-    for (size_t i = 0; i < values.size(); ++i) {
-        if (!values[i]->fast_equals(*other_values[i])) return false;
-    }
-    return true;
-}
-size_t AppendColumns::parameter_hash() const {
-    size_t hash = func()->hash_code() ^ argument_class()->hash_code();
-    const auto combine = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-    for (const auto &field : argument_schema().fields) combine(field.hash_code());
-    combine(deserializer()->hash_code());
-    for (const auto &expression : serializer()) combine(expression->hash_code());
-    return hash;
-}
-std::string AppendColumns::arg_string(int32_t fields) const {
-    std::string text = function_name(func()) + ", " + class_text(argument_class());
-    const auto schema = argument_schema_text(argument_schema(), fields);
-    if (!schema.empty()) text += ", " + schema;
-    text += ", " + deserializer()->simple_string(fields);
-    const auto values = serializer();
-    if (!values.empty()) {
-        const auto count = std::min(diagnostic_field_count(fields), values.size());
-        text += ", [";
-        for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += values[i]->simple_string(fields); }
-        if (count < values.size()) { if (count) text += ", "; text += "... " + std::to_string(values.size() - count) + " more fields"; }
-        text += ']';
-    }
-    return text;
-}
+
 std::string DeserializeToObject::code_arguments() const { return deserializer()->as_code() + ',' + output_obj_attr()->as_code() + ',' + child()->as_code(); }
 std::string SerializeFromObject::code_arguments() const { return object_tail_description::list(serializer(), false) + ',' + child()->as_code(); }
-std::string AppendColumns::code_arguments() const {
-    return object_tail_description::identity(func()) + ',' + class_text(argument_class()) + ',' + object_plan_description::schema_fields_text(argument_schema().fields) + ',' +
-        deserializer()->as_code() + ',' + object_tail_description::list(serializer(), false) + ',' + child()->as_code();
-}
-AppendColumns::JsonFields AppendColumns::json_fields() const {
-    return {{"func", object_tail_description::identity(func())}, {"argumentClass", class_text(argument_class())}, {"argumentSchema", object_plan_description::schema_fields_text(argument_schema().fields)},
-        {"deserializer", deserializer()->to_json()}, {"serializer", object_tail_description::list(serializer(), true)}, {"child", child()->to_json()}};
-}
 
 TypedFilter::GCArgs TypedFilter::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
         ObjectArgumentClassPtr argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Ptr child) {
@@ -345,89 +240,14 @@ size_t TypedFilter::parameter_hash() const {
     for (const auto &field : argument_schema().fields) hash ^= field.hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
-AppendColumnsWithObject::GCArgs AppendColumnsWithObject::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
-        Serializer child_serializer, Serializer new_columns_serializer, Ptr child) {
-    if (!func) throw std::invalid_argument("AppendColumnsWithObject requires function metadata");
-    auto origin = capture_origin();
-    auto children = ObjectConsumer::prepare_children(access, Children{std::move(child)});
-    const auto store = [&](const Serializer &values) {
-        StoredSerializer result;
-        for (const auto &value : values) {
-            if (!value) throw std::invalid_argument("null AppendColumnsWithObject serializer");
-            result.push_back(access.member(value));
-        }
-        return result;
-    };
-    return {std::move(origin), std::move(children), Fields(std::make_tuple(access.member(func),
-        store(child_serializer), store(new_columns_serializer)))};
-}
-LogicalPlan::Expressions AppendColumnsWithObject::expression_arguments() const {
-    const auto old = child_serializer(), added = new_columns_serializer();
-    Expressions result(old.begin(), old.end());
-    result.insert(result.end(), added.begin(), added.end());
-    return result;
-}
-LogicalPlan::Attributes AppendColumnsWithObject::output() const {
-    Attributes result;
-    for (const auto &item : child_serializer()) result.push_back(item->to_attribute());
-    for (const auto &item : new_columns_serializer()) result.push_back(item->to_attribute());
-    return result;
-}
-LogicalPlan::Ptr AppendColumnsWithObject::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != fields_.get<1>().size() + fields_.get<2>().size())
-        throw std::invalid_argument("AppendColumnsWithObject expression arity");
-    auto access = CurrentAccess::get();
-    Serializer old, added;
-    for (size_t i = 0; i < expressions.size(); ++i) {
-        const auto item = access.cast<const NamedExpression>(expressions[i]);
-        if (!item) throw std::invalid_argument("AppendColumnsWithObject requires named serializers");
-        (i < fields_.get<1>().size() ? old : added).push_back(item);
-    }
-    return NodeFactory<AppendColumnsWithObject>::make(access, func(), std::move(old), std::move(added), child());
-}
-LogicalPlan::Ptr AppendColumnsWithObject::copy_with_children(Children children) const {
-    if (children.size() != 1) throw std::invalid_argument("AppendColumnsWithObject child arity");
-    auto access = CurrentAccess::get();
-    return NodeFactory<AppendColumnsWithObject>::make(access, func(), child_serializer(), new_columns_serializer(), children[0]);
-}
-bool AppendColumnsWithObject::same_parameters(const LogicalPlan &plan) const {
-    const auto &other = static_cast<const AppendColumnsWithObject &>(plan);
-    if (!func()->equals(*other.func()) || fields_.get<1>().size() != other.fields_.get<1>().size() ||
-        fields_.get<2>().size() != other.fields_.get<2>().size()) return false;
-    const auto lhs = expression_arguments(), rhs = other.expression_arguments();
-    for (size_t i = 0; i < lhs.size(); ++i) if (!lhs[i]->fast_equals(*rhs[i])) return false;
-    return true;
-}
-size_t AppendColumnsWithObject::parameter_hash() const {
-    size_t hash = func()->hash_code();
-    for (const auto &item : expression_arguments()) hash ^= item->hash_code() + (hash << 6) + (hash >> 2);
-    return hash;
-}
-std::string AppendColumnsWithObject::code_arguments() const {
-    return object_tail_description::identity(func()) + ',' + object_tail_description::list(child_serializer(), false) + ',' + object_tail_description::list(new_columns_serializer(), false) + ',' + child()->as_code();
-}
-AppendColumnsWithObject::JsonFields AppendColumnsWithObject::json_fields() const {
-    return {{"func", object_tail_description::identity(func())}, {"childSerializer", object_tail_description::list(child_serializer(), true)}, {"newColumnsSerializer", object_tail_description::list(new_columns_serializer(), true)}, {"child", child()->to_json()}};
-}
-bool AppendColumns::deterministic() const { return function_deterministic(func()) && UnaryNode::deterministic(); }
+
 bool TypedFilter::deterministic() const { return function_deterministic(func()) && UnaryNode::deterministic(); }
-bool AppendColumnsWithObject::deterministic() const { return function_deterministic(func()) && ObjectConsumer::deterministic(); }
+
 std::string TypedFilter::arg_string(int32_t limit) const {
     std::string text = function_name(func()) + ", " + class_text(argument_class());
     const auto schema = argument_schema_text(argument_schema(), limit);
     if (!schema.empty()) text += ", " + schema;
     return text + ", " + deserializer()->simple_string(limit);
 }
-std::string AppendColumnsWithObject::arg_string(int32_t fields) const {
-    std::string text = function_name(func());
-    for (const auto &values : {child_serializer(), new_columns_serializer()}) {
-        if (values.empty()) continue;
-        const auto count = std::min(diagnostic_field_count(fields), values.size());
-        text += ", [";
-        for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += values[i]->simple_string(fields); }
-        if (count < values.size()) { if (count) text += ", "; text += "... " + std::to_string(values.size() - count) + " more fields"; }
-        text += ']';
-    }
-    return text;
-}
+
 } // namespace lemo::catalyst

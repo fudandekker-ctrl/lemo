@@ -21,7 +21,7 @@
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command/data_writing_command_exec.hpp"
 #include "lemo/execution/command_result_exec.hpp"
-#include "lemo/execution/datasources/v1_writes.hpp"
+#include "lemo/execution/datasources/file_write_support.hpp"
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
@@ -103,7 +103,7 @@ InsertAdaptiveSparkPlan::Ptr InsertAdaptiveSparkPlan::apply_internal(Ptr plan, b
         return command_plan->with_new_children(std::move(children));
     }
     if (auto writing = access.cast<const command::DataWritingCommandExec>(plan);
-            writing && (!access.cast<const datasources::V1WriteCommand>(writing->cmd()) || !conf->planned_write_enabled()))
+            writing && (!access.cast<const datasources::FileWriteCommand>(writing->cmd()) || !conf->planned_write_enabled()))
         return writing->with_new_children({apply(writing->child())});
     if (!should_apply_aqe(plan, subquery) || !support_adaptive(plan)) return plan;
     try {

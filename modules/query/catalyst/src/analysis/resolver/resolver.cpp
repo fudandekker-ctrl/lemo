@@ -22,7 +22,7 @@
 #include "lemo/catalyst/analysis/resolver/view_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "lemo/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include "lemo/catalyst/analysis/resolver/metadata_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
@@ -186,8 +186,8 @@ void Resolver::handle_unmatched_operator(const LogicalPlan::Ptr &plan) const {
     // Fixed source's companion allowlist includes precisely this concrete V2
     // node, not every NamedRelation or unknown/failed resolver path. Streaming
     // relation classes are not in the current permanent node domain.
-    if (CurrentAccess::get().cast<const DataSourceV2Relation>(plan))
-        throw ExplicitlyUnsupportedResolverFeature("unsupported operator: org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation");
+    if (CurrentAccess::get().cast<const DataSourceRelation>(plan))
+        throw ExplicitlyUnsupportedResolverFeature("unsupported operator: org.apache.spark.sql.execution.datasources.v2.DataSourceRelation");
     throw AnalysisException("UNSUPPORTED_SINGLE_PASS_ANALYZER_FEATURE", "0A000",
         {{"feature", plan->node_name() + " operator resolution"}}, plan->origin(), "Unsupported single-pass operator: " + plan->node_name());
 }

@@ -32,7 +32,7 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 
 兼容目标固定在 Spark 4.0.1 的提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
 当前实现见[能力矩阵](capabilities.md)，前端与后端交接见[查询协议](../reference/protocols/frontend-master.md)。
-本节维护验收基线和顺序。完整 SQL 兼容仍待交付。
+本节维护产品范围内批处理 SQL 的兼容基线和验收顺序；不以覆盖全部 Spark 语法、API、连接器或运行器为关闭条件。具体范围沿[算子迁移边界](../design/planning/spark-framework.md#算子迁移范围)判断。
 
 | 验收范围 | 固定源证据和实施前置 |
 |---|---|

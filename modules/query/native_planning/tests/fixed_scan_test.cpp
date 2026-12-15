@@ -13,7 +13,7 @@
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
-#include "lemo/execution/datasources/v2/v2_writes.hpp"
+#include "lemo/execution/datasources/v2/write_preparation.hpp"
 #include "lemo/catalyst/analysis/rewrite_update_table.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
@@ -29,7 +29,7 @@
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
 #include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include <cppgc/member.h>
@@ -239,7 +239,7 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
 
     const auto key = make<c::AttributeReference>("key", duckdb::LogicalType::BIGINT, false);
     const auto optional = make<c::AttributeReference>("optional", duckdb::LogicalType::VARCHAR, true);
-    const auto input = make<c::DataSourceV2Relation>(target, c::LogicalPlan::Attributes{key, optional});
+    const auto input = make<c::DataSourceRelation>(target, c::LogicalPlan::Attributes{key, optional});
     const auto assignment = make<c::Assignment>(key, make<c::Literal>(duckdb::Value::BIGINT(9)));
     const auto keep_optional = make<c::Assignment>(optional, optional);
     const auto update = make<c::UpdateTable>(input, c::MergeAction::Assignments{assignment, keep_optional},
@@ -248,8 +248,8 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
     check(replace && !replace->write(), "aligned UPDATE did not produce unconfigured ReplaceData");
     const auto local = make<c::LocalRelation>(replace->query()->output());
     const auto without_scan = cast<const c::ReplaceData>(
-        make<v::V2Writes>()->apply(replace->with_new_query(local)));
-    check(bool(without_scan), "V2Writes lost the empty replacement command");
+        make<v::WritePreparation>()->apply(replace->with_new_query(local)));
+    check(bool(without_scan), "WritePreparation lost the empty replacement command");
     const auto local_write = cast<const FixedReplacementWrite>(without_scan->write());
     check(local_write && !local_write->scan() && without_scan->query() == local,
         "eliminated target scan did not retain its existing output query");
@@ -258,7 +258,7 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
         c::connector::RowLevelOperation::Command::MERGE, c::CaseInsensitiveStringMap{});
     const auto merge_operation = target->new_row_level_operation_builder(merge_info)->build();
     const auto merge_table = make<c::connector::RowLevelOperationTable>(target, merge_operation);
-    const auto merge_relation = make<c::DataSourceV2Relation>(merge_table, input->output());
+    const auto merge_relation = make<c::DataSourceRelation>(merge_table, input->output());
     const auto slots = replace->query()->output();
     const auto inserted = make<c::Project>(c::Project::ProjectList{
         make<c::Alias>(make<c::Literal>(duckdb::Value::INTEGER(c::RowDeltaUtils::WRITE_OPERATION)),
@@ -269,17 +269,17 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
             slots.at(2)->name(), slots.at(2)->expr_id())}, make<c::OneRowRelation>());
     const auto merge = cast<const c::ReplaceData>(replace->with_new_table(merge_relation));
     const auto insert_only = merge->with_new_query(inserted);
-    const auto planned_insert = cast<const c::ReplaceData>(make<v::V2Writes>()->apply(insert_only));
+    const auto planned_insert = cast<const c::ReplaceData>(make<v::WritePreparation>()->apply(insert_only));
     check(planned_insert && planned_insert->write() && planned_insert->query() == inserted &&
         planned_insert->operation()->command() == c::connector::RowLevelOperation::Command::MERGE,
         "scan-free MERGE lost its nonempty insertion query");
     const auto prepared = make<v::GroupBasedRowLevelOperationScanPlanning>()->apply(replace);
-    const auto planned = cast<const c::ReplaceData>(make<v::V2Writes>()->apply(prepared));
-    check(bool(planned), "V2Writes lost the fixed replacement command");
+    const auto planned = cast<const c::ReplaceData>(make<v::WritePreparation>()->apply(prepared));
+    check(bool(planned), "WritePreparation lost the fixed replacement command");
     const auto actual_write = cast<const FixedReplacementWrite>(planned->write());
-    const auto planned_scan = cast<const c::DataSourceV2ScanRelation>(planned->query()->children()[0]);
+    const auto planned_scan = cast<const c::DataSourceScanRelation>(planned->query()->children()[0]);
     check(actual_write && planned_scan && actual_write->scan() == planned_scan->scan(),
-        "RewriteUpdateTable and V2Writes disagreed on the configured group scan");
+        "RewriteUpdateTable and WritePreparation disagreed on the configured group scan");
 }
 void real_catalog_and_lifetimes() {
     Temporary temporary;execution::PlanningHeapHost host;
@@ -363,14 +363,14 @@ void real_catalog_and_lifetimes() {
     observer_root.reset();host.collect();host.close();
     temporary.success = true;
 }
-c::PlanningBorrow<const c::DataSourceV2ScanRelation> statistics_scan(TableDefinition actual,Count splits={}) {
+c::PlanningBorrow<const c::DataSourceScanRelation> statistics_scan(TableDefinition actual,Count splits={}) {
     auto access=c::CurrentAccess::get();if(!splits)splits=make<Counter>();
     auto relation=descriptor(actual);
     auto provider=make_native_fixed_read_builder(access,{{"orders",actual}},fixed_split(access,splits));
     auto table=make<NativeQueryTable>(relation,provider);
     auto scan=table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
-    auto logical=c::DataSourceV2Relation::create(access,table);
-    return make<c::DataSourceV2ScanRelation>(logical,scan,logical->output());
+    auto logical=c::DataSourceRelation::create(access,table);
+    return make<c::DataSourceScanRelation>(logical,scan,logical->output());
 }
 void fixed_statistics_and_cbo() {
     auto access=c::CurrentAccess::get();
@@ -390,7 +390,7 @@ void fixed_statistics_and_cbo() {
     auto stats = scan->stats(options);
     check(stats.row_count == std::optional<c::BigInt>(41) && stats.size_in_bytes == c::BigInt(321) &&
         stats.attribute_stats.size() == 0 && !stats.is_runtime, "fixed scan statistics must reach real Catalyst leaf");
-    auto clone = cast<const c::DataSourceV2ScanRelation>(scan->clone());
+    auto clone = cast<const c::DataSourceScanRelation>(scan->clone());
     check(clone && clone->scan() == scan->scan() && clone->output() == scan->output() &&
         clone->stats(options).row_count == std::optional<c::BigInt>(41), "fixed scan clone lost source/output statistics identity");
     auto changed_options = options; changed_options.default_size_in_bytes = 654;
@@ -429,7 +429,7 @@ void fixed_statistics_and_cbo() {
         "three real fixed Scan LPs must enter original CBO search and preserve ordered output identity");
     unsigned leaves = 0, left_leaves = 0, middle_leaves = 0, right_leaves = 0;
     optimized->foreach([&](const c::LogicalPlan::Ptr &node) {
-        if (auto leaf = cast<const c::DataSourceV2ScanRelation>(node)) {
+        if (auto leaf = cast<const c::DataSourceScanRelation>(node)) {
             ++leaves;
             left_leaves += leaf->scan() == left->scan();
             middle_leaves += leaf->scan() == middle->scan();
@@ -477,18 +477,18 @@ void fixed_validation() {
     wrong = actual; wrong.empty_source = true;
     source_error([&] { make_native_fixed_read_builder(access,{{"orders", wrong}})(relation, c::CaseInsensitiveStringMap()); }, "unsupported_source");
     auto table = make<NativeQueryTable>(relation, make_native_fixed_read_builder(access,{{"orders", actual}},split));
-    auto source = c::DataSourceV2Relation::create(access, table);
+    auto source = c::DataSourceRelation::create(access, table);
     auto sampled = make<c::Sample>(0.0,0.5,false,17,source);
     duckdb::DuckDB database;
     duckdb::Connection connection(database);
     validate_native_analyzer_read_plan(connection, sampled);
     validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::Before);
-    auto prepared = make<c::DataSourceV2ScanRelation>(source,
+    auto prepared = make<c::DataSourceScanRelation>(source,
         table->new_scan_builder(c::CaseInsensitiveStringMap())->build(), source->output());
     auto prepared_sample = make<c::Sample>(0.0, 0.5, false, 17, prepared);
     validate_native_optimizer_read_plan(connection, prepared_sample, c::OptimizerReadPhase::After);
     rejects([&] { validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::After); },
-        "unprepared DataSourceV2Relation");
+        "unprepared DataSourceRelation");
     for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
         auto input = phase == c::OptimizerReadPhase::Before ? c::LogicalPlan::Ptr(source) : c::LogicalPlan::Ptr(prepared);
         auto replacement = make<c::Sample>(0.0, 0.5, true, 17, input);
@@ -603,8 +603,8 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     check(locations(other->to_batch()->plan_input_partitions()) == original_locations,
         "runtime-filtered scan state must not leak into another scan occurrence");
     auto table = make<NativeQueryTable>(relation, build);
-    auto logical = c::DataSourceV2Relation::create(access, table);
-    auto logical_scan = make<c::DataSourceV2ScanRelation>(
+    auto logical = c::DataSourceRelation::create(access, table);
+    auto logical_scan = make<c::DataSourceScanRelation>(
         logical, table->new_scan_builder(c::CaseInsensitiveStringMap())->build(), logical->output());
     auto build_scan = statistics_scan(actual);
     auto make_pruning = [&](bool broadcast_only, c::Expression::Ptr key) {
@@ -629,7 +629,7 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     renamed_output.front() = make<c::AttributeReference>("renamed_partition", renamed_output.front()->data_type(),
         renamed_output.front()->nullable())->with_expr_id(renamed_output.front()->expr_id());
     renamed_output.back() = disguised;
-    auto renamed_scan = make<c::DataSourceV2ScanRelation>(logical, logical_scan->scan(), renamed_output);
+    auto renamed_scan = make<c::DataSourceScanRelation>(logical, logical_scan->scan(), renamed_output);
     auto renamed_pruning = make<c::DynamicPruningSubquery>(disguised, build_scan,
         c::Expression::Children{build_scan->output().front()}, std::vector<int32_t>{0}, false);
     rejects([&] { validate(make<c::Filter>(renamed_pruning, renamed_scan)); }, "name does not match its connector field");

@@ -6,7 +6,7 @@
 
 And 与 Literal 使用永久表达式节点类型，经 [NodeFactory](../../modules/query/catalyst/include/lemo/catalyst/trees/planning_fields.hpp) 在当前 `PlanningOwnerAccess` 下准备 Origin、孩子引用及输入字段，再由受 `nothrow` 静态约束的 consuming 构造器消费 `GCArgs`。孩子及其他规划引用保存为可追踪 Member，局部返回值为 Borrow；不使用旧公开构造器或 shared 图桥。And 仍允许未解析或类型待检查的描述，不把 Analyzer 的 Boolean 检查前移。Literal 单值入口先构造原生注释再验证，显式注释入口按实际类型校验；Value 和注释以具体原生资格保存，true/false 通过同一 owner 的受控服务创建。构造与寿命合同归[Tree owner](catalyst-trees.md#现有节点的构造准备)。早期 shared 图首批记录中的 catalyst_expressions、catalyst_literal 和 catalyst_combine_filters 仅证明对应制品的原场景，不能认证当前 Member/collector 或全部派生类。
 
-AttributeReference 与 Alias 同样通过 NodeFactory 的 prepare/GCArgs 路径构造；NamedExpression/Attribute 父链消费已捕获的 Origin。AttributeReference 保留注释缺省与显式 nullptr 的区别，ExprId 的缺省生成仍在调用准备路径中保持原身份语义；Alias 的孩子保存于 `PlanningFields<vector<Member<const Expression>>>`，其原生 metadata 等字段使用具体 `QualifiedNative` 资格，未解析描述不提前拒绝。实际 [native query builder](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 与 [关系工厂](../../modules/query/catalyst/src/plans/logical/data_source_v2_relation.cpp)消费这些永久节点；clone/with_*/new_instance/to_attribute 的身份及 metadata 合同保持。历史 source2 首轮记录为 9 个 main 项中 8 通过、ingress 1 失败，修正前置 signature 拒绝的期待后，catalyst_query_ingress 与 documentation 补验通过；该拒绝发生在节点 prepare 前，不证明构造失败清理，也不认证当前 GC 字段、PG 或所有派生类。现有断言见 [expressions_test](../../modules/query/catalyst/tests/expressions_test.cpp)，运行结论须匹配对应制品报告。
+AttributeReference 与 Alias 同样通过 NodeFactory 的 prepare/GCArgs 路径构造；NamedExpression/Attribute 父链消费已捕获的 Origin。AttributeReference 保留注释缺省与显式 nullptr 的区别，ExprId 的缺省生成仍在调用准备路径中保持原身份语义；Alias 的孩子保存于 `PlanningFields<vector<Member<const Expression>>>`，其原生 metadata 等字段使用具体 `QualifiedNative` 资格，未解析描述不提前拒绝。实际 [native query builder](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 与 [关系工厂](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp)消费这些永久节点；clone/with_*/new_instance/to_attribute 的身份及 metadata 合同保持。历史 source2 首轮记录为 9 个 main 项中 8 通过、ingress 1 失败，修正前置 signature 拒绝的期待后，catalyst_query_ingress 与 documentation 补验通过；该拒绝发生在节点 prepare 前，不证明构造失败清理，也不认证当前 GC 字段、PG 或所有派生类。现有断言见 [expressions_test](../../modules/query/catalyst/tests/expressions_test.cpp)，运行结论须匹配对应制品报告。
 
 ## 固定来源与接口对应
 
@@ -1254,7 +1254,7 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 实际验证限定于当前平台的plain/ASCII域：单Like对照独立DuckDB SQL，含动态模式、UTF8/%/_/NULL、合法escape、DuckDB允许的普通字符转义与尾escape错误；四Multi覆盖保序/重复/NULL/空/逐项否定及原源合法输入实例。完整Task计划经原生binary serialize/restore执行；不可变定义在producer销毁后于新实例恢复，环境/类型/escape/pattern/量词和foreign provider拒绝已验证。单次求值的动态探针直接替换恢复后原生表达式的外部输入，不是compiler接复合/volatile Catalyst子树的集成证明；compiler恰好一次的槽位替换另有静态合同。实际catalog callback/深层lambda kernel篡改注入、全部配置组合/平台/MPP/取消恢复未测，内核恢复检查只核当前源码及正常/已选拒绝路径。不能以本批通过关闭完整LikeSimplification或默认Optimizer。
 
 
-全图迁移集中注册构建的剩余描述消费者配套（隔离分支，尚未重验）：Round Origin.sql_text继续使用原native不可变字符串，不能把std::u16string当规划节点分配；原Origin资格快照与诊断预期不变。ScriptTransformation表达式观察通过现有成员视图快照；浮点构造/规则Task Input的拒绝出口返回现有PlanningRDD合同，完整Optimizer派生夹具直接包含其owner头。NativeReadSession夹具补SQLExecutionRDD完整声明、显式使用托管LocalRelationData句柄而非私有便捷别名。全部原断言字符串及数量保留，未改产品计算/命名/类型/分布机制。固定collector 4e8556c99仍在424项构建收集阶段，未执行测试，本配套不作为运行通过证据。
+全图迁移集中注册构建的剩余描述消费者配套（隔离分支，尚未重验）：Round Origin.sql_text继续使用原native不可变字符串，不能把std::u16string当规划节点分配；原Origin资格快照与诊断预期不变。浮点构造/规则Task Input的拒绝出口返回现有PlanningRDD合同，完整Optimizer派生夹具直接包含其owner头。NativeReadSession夹具补SQLExecutionRDD完整声明、显式使用托管LocalRelationData句柄而非私有便捷别名。全部原断言字符串及数量保留，未改产品计算/命名/类型/分布机制。固定collector 4e8556c99仍在424项构建收集阶段，未执行测试，本配套不作为运行通过证据。
 
 
 <a id="element-at-native"></a>
