@@ -782,7 +782,7 @@ def run_distributed_limit(*, args, db, execute_native, explain_native, literal, 
             assert any(explain_task_count(stage)>=3 and local.search(stage)
                        for stage in explain_stage_sections(described)),(name,described)
         elif candidate:
-            assert any('required_task_protocol '+str(version) in stage and explain_task_count(stage)>=3 for stage in explain_stage_sections(described) for version in (49,50)),(name,described)
+            assert any(re.search(r'(?m)^required_task_protocol 1$', stage) and explain_task_count(stage)>=3 for stage in explain_stage_sections(described)),(name,described)
         output=execute_native(root/name,options)
         result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
         if candidate or name in ('offset_unordered','offset_nested'):
@@ -821,8 +821,7 @@ def run_distributed_limit(*, args, db, execute_native, explain_native, literal, 
                            for producer,exchange in reachable_reads),(name,actual_plan)
             elif candidate:
                 matches=[stage for stage in actual_stages if explain_task_count(stage)>=3 and
-                         (local.search(stage) if ordered else any('required_task_protocol '+str(version) in stage
-                                                                 for version in (49,50)))]
+                         (local.search(stage) if ordered else re.search(r'(?m)^required_task_protocol 1$', stage))]
                 assert matches,(name,actual_plan)
                 candidate_stages=[int(stage.split()[0]) for stage in matches]
                 executions.update((stage_query[stage],stage) for stage in candidate_stages)
