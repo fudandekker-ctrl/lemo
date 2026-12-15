@@ -1850,6 +1850,102 @@ void window_operator_backend(lemo::execution::PlanningHeapHost &heap) {
     check(retained_connection.expired(), "last window rule root releases its native backend connection");
 }
 
+void column_pruning_operator_options(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &short_name : std::vector<std::string>{"ColumnPruning"}) {
+        for (bool schema : {false, true}) {
+            const auto name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            std::weak_ptr<duckdb::Connection> unrelated_connection;
+            auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+                using Conf = lemo::sql::internal::SQLConf;
+                Conf::ExistingScope scope(std::make_shared<Conf>());
+                auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+                unrelated_connection = connection.get();
+                using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+                OptimizerServices::Arguments args;
+                args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(connection)},
+                    [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+                args.eliminate_outer_join.evaluate = args.constant_evaluator;
+                args.scalar_subqueries.evaluator = args.constant_evaluator;
+                args.window_functions = lemo::make_native_window_functions_backend(access, connection);
+                args.column_pruning = {schema, false, true, AliasProjectionOptions{17, true}};
+                OptimizerSettings settings;
+                settings.services = make<OptimizerServices>(args);
+                args.column_pruning = {!schema, true, false, AliasProjectionOptions{99, false}};
+                const auto captured = settings.services->column_pruning();
+                check(captured.nested_schema_pruning_enabled == schema && !captured.nested_pruning_on_expressions &&
+                    captured.case_sensitive && captured.projection.candidate_limit == 17 &&
+                    captured.projection.empty_to_null_ordering_compatible,
+                    "column pruning reads all existing snapshot fields without caller mutation");
+                auto probe = make<BatchProbe>(settings);
+                const auto build = [&] {
+                    OptimizerAssemblyTrace trace;
+                    return probe->operator_optimization_rule_set();
+                };
+                OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+                const auto rules = build();
+                const auto included = operator_service_record;
+                const auto conf = Conf::get();
+                conf->set_conf_string("spark.sql.optimizer.excludedRules", name);
+                const auto excluded = build();
+                const auto omitted = operator_service_record;
+                conf->unset_conf("spark.sql.optimizer.excludedRules");
+                check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                    included.values_expression.calls == omitted.values_expression.calls,
+                    "enabling column pruning consumer adds no full-service expansion");
+                const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+                check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                    std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                    "column pruning consumer honors actual construction-time exclusion");
+                return *selected;
+            });
+            heap.collect();
+            check(unrelated_connection.expired(), "column pruning configuration does not retain unrelated native services");
+            heap.invoke([&](PlanningOwnerAccess &access) {
+                auto rule = access.borrow(root);
+                auto type = duckdb::LogicalType::STRUCT({{"kept", duckdb::LogicalType::INTEGER}, {"unused", duckdb::LogicalType::INTEGER}});
+                auto structure = make<AttributeReference>("s", type);
+                auto key = make<AttributeReference>("k", duckdb::LogicalType::INTEGER);
+                auto leaf = make<LocalRelation>(LogicalPlan::Attributes{structure, key});
+                auto order = make<SortOrder>(key, SortDirection::ascending(), NullOrdering::nulls_last());
+                auto sort = make<Sort>(SortOrder::Ordering{order}, false, leaf);
+                auto field = make<GetStructField>(structure, 0);
+                auto alias = make<Alias>(field, "result");
+                auto input = make<Project>(Project::ProjectList{alias}, sort);
+                auto output = rule->apply(input);
+                if (!schema) {
+                    check(output == input, "disabled nested schema pruning preserves field access after GC");
+                } else {
+                    auto upper = cast<const Project>(output);
+                    auto rewritten_sort = upper ? cast<const Sort>(upper->child()) : PlanningBorrow<const Sort>{};
+                    auto lower = rewritten_sort ? cast<const Project>(rewritten_sort->child()) : PlanningBorrow<const Project>{};
+                    auto extracted = lower ? cast<const Alias>(lower->project_list()[0]) : PlanningBorrow<const Alias>{};
+                    check(extracted && extracted->child()->fast_equals(*field) && lower->project_list().size() == 2 &&
+                        lower->project_list()[1] == key && lower->child() == leaf && rewritten_sort->order() == sort->order() &&
+                        upper->project_list()[0]->references() == AttributeSet(extracted->to_attribute()) && upper->same_output(*input),
+                        "captured schema flag extracts exactly the referenced field and keeps sort key and output identity");
+                    check(lower->projection_options().candidate_limit == 17,
+                        "nested extraction carries the captured nondefault projection limit");
+                }
+                auto unused = make<AttributeReference>("unused", duckdb::LogicalType::INTEGER);
+                auto wide_leaf = make<LocalRelation>(LogicalPlan::Attributes{key, unused});
+                auto wide_sort = make<Sort>(SortOrder::Ordering{order}, false, wide_leaf);
+                auto ordinary = cast<const Project>(rule->apply(make<Project>(Project::ProjectList{key}, wide_sort)));
+                auto ordinary_sort = ordinary ? cast<const Sort>(ordinary->child()) : PlanningBorrow<const Sort>{};
+                auto pruned = ordinary_sort ? cast<const Project>(ordinary_sort->child()) : PlanningBorrow<const Project>{};
+                check(pruned && pruned->project_list().size() == 1 && pruned->project_list()[0] == key &&
+                    pruned->child() == wide_leaf && pruned->projection_options().candidate_limit == 17 &&
+                    !pruned->projection_options().empty_to_null_ordering_compatible,
+                    "ordinary pruning keeps its explicit ordering compatibility override and captured limit for either schema flag");
+            });
+            root.reset();
+            heap.collect();
+        }
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1875,7 +1971,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 21) {
+        if (scenario == 22) {
+            column_pruning_operator_options(heap);
+        } else if (scenario == 21) {
             window_operator_backend(heap);
         } else if (scenario == 20) {
             window_operator_threshold(heap);
@@ -2066,4 +2164,8 @@ TEST(CatalystOptimizerFramework, OperatorWindowThresholdIsScalarAndSurvivesGC) {
 
 TEST(CatalystOptimizerFramework, OperatorWindowBackendOwnsOnlyRequiredConnection) {
     EXPECT_EQ(run_contract(21), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorColumnPruningSnapshotSurvivesGC) {
+    EXPECT_EQ(run_contract(22), 0);
 }

@@ -302,6 +302,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S11>::read(access, fields_.get<11>());
     }
+    NestedColumnAliasingOptions column_pruning() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S31>::read(access, fields_.get<31>());
+    }
     CommutativeOptions predicate_comparisons() const {
         auto access = CurrentAccess::get();
         return FieldRead<S32>::read(access, fields_.get<32>());
