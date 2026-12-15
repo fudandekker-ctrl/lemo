@@ -269,6 +269,42 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S4>::read(access, fields_.get<4>());
     }
+    OptimizeRand::Qualification random_range() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S57>::read(access, fields_.get<57>());
+    }
+    DistinctKeyOptions distinct_keys() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S21>::read(access, fields_.get<21>());
+    }
+    PlanningBorrow<const FormatOptimizerBackend> format_expressions() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S55>::read(access, fields_.get<55>());
+    }
+    UnwrapCastInBinaryComparison::ComparisonBinder unwrap_comparison() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S49>::read(access, fields_.get<49>());
+    }
+    UnwrapCastInBinaryComparison::InBinder unwrap_in() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S50>::read(access, fields_.get<50>());
+    }
+    UnwrapCastInBinaryComparison::InSetBinder unwrap_in_set() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S51>::read(access, fields_.get<51>());
+    }
+    UnwrapCastInBinaryComparison::NumericLiteral unwrap_numeric_literal() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S52>::read(access, fields_.get<52>());
+    }
+    UnwrapCastInBinaryComparison::NumericQualification unwrap_numeric_qualification() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S53>::read(access, fields_.get<53>());
+    }
+    UnwrapCastInBinaryComparison::TemporalLiteral unwrap_temporal_literal() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S54>::read(access, fields_.get<54>());
+    }
     ScalarSubqueryRewriteOptions scalar_subqueries() const {
         auto access = CurrentAccess::get();
         return FieldRead<S15>::read(access, fields_.get<15>());
