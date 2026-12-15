@@ -182,6 +182,27 @@ void original_pushdown_and_guards() {
         !projection->projection_options().empty_to_null_ordering_compatible,
         "post-Python LimitPushDown uses supplied options without changing its group-only rewrite");
     rejects([&] { full->infer_window_group_limit_batch(); }, "requires native constant evaluation");
+    c::OptimizerServices::Arguments invalid_window;
+    invalid_window.window_group_limit.threshold=-2;
+    c::OptimizerSettings invalid_settings;
+    invalid_settings.services=make<c::OptimizerServices>(invalid_window);
+    auto invalid_host=make<Host>(methods,invalid_settings);
+    auto excluded_conf=s::internal::SQLConf::get()->clone();
+    excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules",
+        cp+"ConstantFolding,"+cp+"InferWindowGroupLimit");
+    s::internal::SQLConf::with_existing_conf(excluded_conf,[&] {
+        rejects([&]{invalid_host->infer_window_group_limit_batch();},"requires native constant evaluation");
+    });
+    auto access=c::CurrentAccess::get();
+    invalid_window.constant_evaluator=c::ConstantEvaluator::make(access,std::tuple<>{},
+        [](e::PlanningOwnerAccess &,const std::tuple<> &,const c::Expression::Ptr &) {return c::ConstantEvaluation::not_foldable();});
+    invalid_settings.services=make<c::OptimizerServices>(std::move(invalid_window));
+    bool invalid_threshold=false;
+    try {make<Host>(methods,invalid_settings)->infer_window_group_limit_batch();}
+    catch(const std::invalid_argument &error) {
+        invalid_threshold=std::string(error.what())=="The threshold of window group limit must be -1, 0 or positive integer.";
+    }
+    check(invalid_threshold,"window threshold validation follows the mandatory evaluator gate");
     auto cte_batch = full->replace_cte_with_repartition_batch();
     check(cte_batch.name == "Replace CTE with Repartition" && cte_batch.rules.size() == 1 && cte_batch.strategy.kind == Host::Strategy::Kind::Once, "source final CTE batch is fully assembled");
     auto protected_rules = full->non_excludable_rules();

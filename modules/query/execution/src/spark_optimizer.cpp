@@ -184,14 +184,16 @@ SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
 }
 SparkOptimizer::Batch SparkOptimizer::infer_window_group_limit_batch() const {
     auto access = catalyst::CurrentAccess::get();
-    const auto &native = services();
-    if (!native.constant_evaluator) throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Infer window group limit requires native constant evaluation");
+    const auto context = service_context();
+    const auto evaluator = context->constant_evaluator();
+    if (!evaluator) throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Infer window group limit requires native constant evaluation");
+    const auto window = context->window_group_limit();
     return Batch{"Infer window group limit", once, {
-        catalyst::NodeFactory<catalyst::InferWindowGroupLimit>::make(access, native.window_group_limit),
-        catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, native.limit_push_down),
-        catalyst::NodeFactory<catalyst::LimitPushDownThroughWindow>::make(access, native.window_group_limit.top_k_sort_fallback_threshold),
-        catalyst::NodeFactory<catalyst::EliminateLimits>::make(access, catalyst::EliminateLimitsOptions{native.constant_evaluator, native.bind_least}),
-        catalyst::NodeFactory<catalyst::ConstantFolding>::make(access, native.constant_evaluator, prevent_constant_folding_for_count_bug(), native.associative_arithmetic)}};
+        catalyst::NodeFactory<catalyst::InferWindowGroupLimit>::make(access, window),
+        catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, context->limit_push_down()),
+        catalyst::NodeFactory<catalyst::LimitPushDownThroughWindow>::make(access, window.top_k_sort_fallback_threshold),
+        catalyst::NodeFactory<catalyst::EliminateLimits>::make(access, context->eliminate_limits()),
+        catalyst::NodeFactory<catalyst::ConstantFolding>::make(access, evaluator, prevent_constant_folding_for_count_bug(), context->associative_arithmetic())}};
 }
 SparkOptimizer::Batch SparkOptimizer::user_provided_optimizers_batch() const {
     return Batch{"User Provided Optimizers", optimizer_fixed_point(), experimental_methods()->extra_optimizations()};
