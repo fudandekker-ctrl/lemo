@@ -204,7 +204,7 @@ void original_pushdown_and_guards() {
     auto leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{key});
     auto aggregate=make<c::Aggregate>(c::Expression::Children{key},c::Aggregate::AggregateList{key},leaf);
     auto count=make<c::Literal>(duckdb::Value::INTEGER(1));
-    auto limited=cast<c::GlobalLimit>(python_batch.rules.at(7)->apply(c::Limit::apply(count,aggregate)));
+    auto limited=cast<c::GlobalLimit>(python_batch.rules.at(6)->apply(c::Limit::apply(count,aggregate)));
     const auto pair=limited ? c::Limit::unapply(*limited) : std::nullopt;
     auto projection=pair ? cast<c::Project>(pair->second) : e::PlanningBorrow<const c::Project>{};
     check(projection && projection->projection_options().candidate_limit==7 &&
@@ -268,7 +268,7 @@ void simple_configuration_across_collection() {
                 check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 &&
                     shared_batch_trace.values_expression.calls == 0,
                     "both Spark configuration batches have no full-service expansion");
-                check(batch.strategy.kind == Host::Strategy::Kind::Once && batch.rules.size() == (cte ? 1u : 11u),
+                check(batch.strategy.kind == Host::Strategy::Kind::Once && batch.rules.size() == (cte ? 1u : 10u),
                     "Spark configuration migration preserves source batch strategy and arity");
                 return batch.rules[cte ? 0 : 1];
             });
@@ -317,7 +317,7 @@ void predicate_options_across_collection(int threshold, size_t selection) {
         args.predicate_comparisons.multi_commutative_op_threshold = 3;
         if (selection == 0) return optimizer->pushdown_partition_pruning_filters_batch().rules.at(0);
         if (selection == 1) return optimizer->cleanup_partition_pruning_filters_batch().rules.at(1);
-        return optimizer->extract_python_udfs_batch().rules.at(8);
+        return optimizer->extract_python_udfs_batch().rules.at(7);
     });
     host.collect();
     host.invoke([&](e::PlanningOwnerAccess &access) {
@@ -453,7 +453,7 @@ void cleanup_callback_across_collection() {
 void supplemental_batches_across_collection() {
     e::PlanningHeapHost heap;
     for (size_t group = 0; group < 4; ++group) {
-        const size_t counts[] = {8, 2, 1, 2};
+        const size_t counts[] = {7, 2, 1, 2};
         for (size_t index = 0; index < counts[group]; ++index) {
             auto root = heap.export_root([&](e::PlanningOwnerAccess &) {
                 c::OptimizerServices::Arguments args;

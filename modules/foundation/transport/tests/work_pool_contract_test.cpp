@@ -6,7 +6,19 @@
 #include "lemo/transport/client.hpp"
 #include <future>
 #include <atomic>
+#include <cstdlib>
 namespace {
+// This owner is created before the process-local admission state, so normal
+// exit releases it after that state's static owner has been destroyed.
+std::shared_ptr<void> exit_permit;
+TEST(FoundationRpcAdmissionDeathTest, PermitReleaseAfterProcessOwnerDestruction) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ASSERT_EXIT({
+        exit_permit = lemo::transport_detail::admit_rpc(
+            {"shutdown-fixture", 1}, lemo::transport_detail::RpcClass::Control);
+        std::exit(0);
+    }, ::testing::ExitedWithCode(0), "");
+}
 TEST(FoundationWorkPool, PendingBudgetFinalizerPriorityAndDestructorDrain) {
     std::promise<void> entered, release; auto gate = release.get_future().share();
     std::vector<int> order;

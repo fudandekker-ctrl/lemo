@@ -43,6 +43,7 @@ RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关
 临时LRU的命中splice、最旧项淘汰和在途共享引用存活约束，另对照固定DuckDB **v2.0.0**（提交 `d54cbbe3df17e8e5ce68312f483b4155836112aa`）的 `common/lru_cache.hpp::SharedLruCache::Get/EvictIfNeeded` 与 `test/common/test_lru_cache.cpp` 的LRU ordering、批量淘汰断言；不链接其缓存实现，不据此扩张gRPC生命周期。当前缓存用 `unordered_map` 索引，查找/删除平均 O(1)、最坏 O(C)；哈希桶可能保留扩容后的规模，条目上限不代表字节预算。临时容量降低时立即清退超预算项；有效对端持有项不计入临时容量。上游测试未运行；本地传输检查覆盖分域、命中刷新、缩容及淘汰后在途引用仍可调用，不将结构成本变化直接外推为真实集群吞吐。`transport_channel_lookup` 保留原上游集成的独立命中计量：128/1024/4096 项、每样本 65536 次命中、一次预热及五个样本；只测包含键格式化、锁、索引和共享引用的局部调用，不发起 RPC，不设性能门槛。
 
 控制调用从入口设置总 deadline，覆盖 channel 获取、连接就绪等待与 RPC。客户端按 endpoint 和普通控制/生命周期类别分别准入：每端点普通控制最多 128 项、生命周期最多 32 项，每类全进程最多 4096 项；额度满立即返回 WorkerBusy，请求尚未发送，不阻塞等待额度。这些是调用数量保护上限，不是内存字节预算或已验证容量。普通同步适配入口使用控制类别；取消、关闭、结果续租/释放及 Worker 注册/心跳/状态通知显式使用生命周期类别和独立 channel，避免普通控制的额度或 HTTP/2 stream 饱和挡住生命周期请求。
+每个活跃准入许可同时持有其准入状态；进程静态入口释放不提前销毁仍会被许可析构访问的互斥量、计数及等待通知。最后一个许可释放后才结束状态寿命。此所有权与固定 gRPC 1.76.0 `src/core/util/ref_counted_ptr.h` 及 `test/core/util/ref_counted_ptr_test.cc` 的最后引用释放原则一致，使用本项目既有 `shared_ptr`，不改变额度、状态权威或取消语义。
 
 托管调度的 SubmitTask、TaskStatus、CancelTask，以及 Worker 注册、HeartbeatReport、TaskStatusUpdates 使用固定 gRPC 的原生 callback unary API。请求、响应、ClientContext、stub 和准入许可由每次调用的共享状态持有到终态回调；等待远端不占用通信工作池线程。gRPC 异步等待连接就绪，不另建无界 Outbox；完成回调只交付回复和唤醒所有者。注册线程分别推进最多一个心跳/注册调用和一个通知批次，心跳等待不阻止通知发送，通知回执按原注册关系应用。
 

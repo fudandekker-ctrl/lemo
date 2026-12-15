@@ -199,7 +199,7 @@ void wide_source_descriptions() {
     const auto node = make<c::DataSourceScanRelation>(source, scan, output);
     bool output_json = false;
     for (const auto &field : node->json_fields()) if (field.first == "output") output_json = field.second.find("scan_slot_26") != std::string::npos;
-    check(output_json && node->as_code().find("scan_slot_26") != std::string::npos && node->simple_string(1).find("RelationV2[") == 0 &&
+    check(output_json && node->as_code().find("scan_slot_26") != std::string::npos && node->simple_string(1).find("Relation[") == 0 &&
         node->clone()->as_code() == node->as_code(), "scan-specific output beyond25 is complete, not just hidden relation output, without provider schema calls");
 }
 void reported_statistics() {

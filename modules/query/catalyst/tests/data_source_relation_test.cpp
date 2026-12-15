@@ -324,7 +324,7 @@ void full_product_descriptions() {
     const auto node = make<DataSourceRelation>(source, output, catalog, id, CaseInsensitiveStringMap({{"MiXeD", "value"}}));
     check(node->as_code().find("v2_output_26") != std::string::npos && node->to_json().find("v2_output_26") != std::string::npos &&
         node->to_json().find("namespace") != std::string::npos && node->to_json().find("MiXeD") != std::string::npos &&
-        node->clone()->as_code() == node->as_code() && node->simple_string(1).find("RelationV2[") == 0 && source->column_reads() == 0, "five complete native Product fields preserve output, identifier segments and original option keys without provider reads");
+        node->clone()->as_code() == node->as_code() && node->simple_string(1).find("Relation[") == 0 && source->column_reads() == 0, "five complete native Product fields preserve output, identifier segments and original option keys without provider reads");
     const auto raw_char = make<Data>();
     raw_char->add_column(Column::create(access, "unqualified_char", AnnotatedType(duckdb::LogicalType(duckdb::LogicalTypeId::CHAR)), true));
     rejects<UnsupportedAnalysisPath>([&] { DataSourceRelation::create(access, raw_char); }, "unqualified source CHAR must refuse rather than inventing raw length metadata");

@@ -15,13 +15,17 @@ struct Admission {
     size_t control = 0, lifecycle = 0, waiting = 0;
     std::condition_variable changed;
 };
-Admission &admission_state() { static Admission state; return state; }
+std::shared_ptr<Admission> admission_state() {
+    static auto state = std::make_shared<Admission>();
+    return state;
+}
 struct Permit {
+    std::shared_ptr<Admission> state = admission_state();
     std::pair<std::string, RpcClass> key;
     bool held = false;
     ~Permit() {
         if (!held) return;
-        auto &state = admission_state();
+        auto &state = *this->state;
         bool wake=false;
         {
             std::lock_guard<std::mutex> lock(state.mutex);
@@ -102,7 +106,7 @@ struct PeerOwner {
 std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
     auto permit = std::make_shared<Permit>();
     permit->key = {endpoint.str(), kind};
-    auto &state = admission_state();
+    auto &state = *permit->state;
     std::lock_guard<std::mutex> lock(state.mutex);
     auto &total = kind == RpcClass::Control ? state.control : state.lifecycle;
     const auto found = state.peers.find(permit->key);
@@ -115,7 +119,7 @@ std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
 std::shared_ptr<void> admit_rpc_until(const Endpoint &endpoint,RpcClass kind,
     std::chrono::steady_clock::time_point until,const CancellationContext &cancelled) {
     auto permit=std::make_shared<Permit>();permit->key={endpoint.str(),kind};
-    auto &state=admission_state();std::atomic<bool> interrupted{false};
+    auto &state=*permit->state;std::atomic<bool> interrupted{false};
     auto subscription=cancelled.subscribe([&] {
         {std::lock_guard<std::mutex> guard(state.mutex);interrupted.store(true);}
         state.changed.notify_all();
