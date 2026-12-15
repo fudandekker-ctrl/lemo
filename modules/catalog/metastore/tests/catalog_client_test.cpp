@@ -177,20 +177,37 @@ TEST_F(CatalogClientUnit, ReferenceLookupsPreservePresenceAndSnapshotCoordinates
     rpc.reply<wire::ReferenceIndexResponse>(); EXPECT_FALSE(client.snapshot_reference_index("table-id", 4294967301LL));
     EXPECT_EQ(rpc.calls, 4);
 }
-TEST_F(CatalogClientUnit, OwnedAndPublishedListsPreserveOrderDuplicatesAndLegacyDigest) {
+TEST_F(CatalogClientUnit, OwnedAndPublishedListsPreserveOrderAndChecksummedDescriptors) {
     expect_id("OwnedFiles"); EXPECT_TRUE(client.owned_files("operation").empty());
     auto &strings = rpc.reply<wire::StringListResponse>(); strings.add_values("/z"); strings.add_values("/a"); strings.add_values("/z");
     EXPECT_EQ(client.owned_files("operation"), (std::vector<std::string>{"/z", "/a", "/z"}));
     for (const auto &method : {"PublishedFiles", "FenceOrphanFiles"}) {
         expect_id(method); auto &files = rpc.reply<wire::PublishedFilesResponse>();
-        auto *first = files.add_files(); first->set_uri("/z"); first->set_bytes(4294967302LL); first->set_sha256("digest");
-        auto *second = files.add_files(); second->set_uri("/a"); second->set_bytes(0);
+        auto *first = files.add_files(); first->set_uri("/z"); first->set_bytes(4294967302LL); first->set_sha256(std::string(64,'a'));
+        auto *second = files.add_files(); second->set_uri("/a"); second->set_bytes(0); second->set_sha256(std::string(64,'b'));
         const auto result = method == std::string("PublishedFiles") ? client.published_files("operation") : client.fence_orphan_files("operation");
-        ASSERT_EQ(result.size(), 2u); EXPECT_EQ(result[0].uri, "/z"); EXPECT_EQ(result[0].bytes, 4294967302LL); EXPECT_EQ(result[0].sha256, "digest");
-        EXPECT_EQ(result[1].uri, "/a"); EXPECT_EQ(result[1].bytes, 0); EXPECT_TRUE(result[1].sha256.empty());
+        ASSERT_EQ(result.size(), 2u); EXPECT_EQ(result[0].uri, "/z"); EXPECT_EQ(result[0].bytes, 4294967302LL); EXPECT_EQ(result[0].sha256, std::string(64,'a'));
+        EXPECT_EQ(result[1].uri, "/a"); EXPECT_EQ(result[1].bytes, 0); EXPECT_EQ(result[1].sha256,std::string(64,'b'));
     }
     EXPECT_EQ(rpc.calls, 4);
 }
+TEST_F(CatalogClientUnit, InvalidPublicationResponseFailsWithoutFallbackAndNextCallRecovers) {
+    for (const auto &method : {"PublishedFiles", "FenceOrphanFiles"}) {
+        expect_id(method);
+        for (const auto &digest : {std::string{},std::string(63,'a'),std::string(64,'g'),std::string(64,'A'),std::string(64,'a')+std::string("\0tail",5)}) {
+            auto &response=rpc.reply<wire::PublishedFilesResponse>();
+            auto *file=response.add_files();file->set_uri("/object");file->set_bytes(0);file->set_sha256(digest);
+            const auto before=rpc.calls;
+            EXPECT_THROW((method==std::string("PublishedFiles")?client.published_files("operation"):client.fence_orphan_files("operation")),std::runtime_error);
+            EXPECT_EQ(rpc.calls,before+1);
+        }
+        auto &response=rpc.reply<wire::PublishedFilesResponse>();
+        auto *file=response.add_files();file->set_uri("/object");file->set_bytes(0);file->set_sha256(std::string(64,'a'));
+        const auto result=method==std::string("PublishedFiles")?client.published_files("operation"):client.fence_orphan_files("operation");
+        ASSERT_EQ(result.size(),1u);EXPECT_EQ(result[0].sha256,std::string(64,'a'));
+    }
+}
+
 TEST_F(CatalogClientUnit, ReserveAndFlatSealKeepRequestIdAndOriginalUriSequence) {
     rpc.inspect = [](const auto &message) {
         const auto *value = dynamic_cast<const wire::CatalogFileList *>(&message);

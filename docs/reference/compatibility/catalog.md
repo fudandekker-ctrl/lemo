@@ -103,8 +103,8 @@ cleanup. No delete operation is provided by this API.
 
 `record_published_file(request_id, PublishedFile{uri, bytes, sha256})` records a trusted
 writer's acknowledgement after publication; `published_files(request_id)` lists
-canonical URIs, sizes and SHA-256 values in URI order. The independent RPCs are
-`record-published-file-v2` and `published-files-v2` for checksummed records; the older size-only operations remain supported. Records persist in SQLite alongside
+canonical URIs, sizes and SHA-256 values in URI order. The typed RPCs are
+`RecordPublishedFile` and `PublishedFiles`; size-only acknowledgements are not accepted. Records persist in SQLite alongside
 reservations, with the same transaction/sync discipline.
 
 The URI must already belong to this request. Exact acknowledgement replay remains
@@ -119,11 +119,26 @@ URI/size alone does not detect same-size replacement, prove exclusive creation,
 validate references, or authorize deletion. No GC endpoint is added by this change.
 
 
-SHA-256 is a lowercase 64-digit hexadecimal value. Empty digests represent legacy
-size-only acknowledgements, never verified content; they cannot be silently
-upgraded by replay. Startup adds the digest column to old databases with an empty
-default. New clients read old records explicitly as empty; new checksum RPCs fail
-against older servers rather than falling back to size-only recording.
+SHA-256 is a lowercase 64-digit hexadecimal value. Fresh databases create the
+digest column as NOT NULL without an empty default. Startup rejects a database
+missing that column; it does not add columns, migrate records or delete old data.
+Recording, reading and reclaim fencing validate the complete digest bytes and
+reject empty or malformed values, including embedded NULs,
+including replay after commit or abort. A valid digest cannot backfill an old
+empty acknowledgement. Rejection preserves the original receipt and write state;
+failed fencing rolls back every fence and the indexed-commit gate in that call.
+CatalogClient also rejects incomplete publication/fence responses without retrying
+a size-only operation; pure wire conversion remains representation-only.
+
+The scope is the self-owned Catalog receipt format. The fixed iceberg-cpp
+`62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` implementation was inspected:
+[SqlCatalog::Make](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc),
+Sqlpp23CatalogStore::Initialize and SingleConnectionSource::RunInTransaction, plus
+[SqliteCatalogStoreTest](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc)
+initialization, legacy-null row and rollback tests. Its own record-type column
+migration remains an upstream compatibility contract. Lemo retains failure rollback
+but retires its separate receipt migration; no new Iceberg mechanism or dependency
+is adopted. Upstream tests were not executed.
 
 The local append writer streams each object through SHA-256 after publication and
 compares it through exact acknowledgement replay before recovering a Prepared
@@ -131,7 +146,8 @@ commit. The Catalog stores the writer's declaration and does not independently
 hash storage. Same-size changes are detected relative to an existing digest, but
 this does not prove exclusive creation or absence of references. Missing
 acknowledgements have no prior digest to compare, and committed-result replay does
-not rescan table contents. GC remains disabled.
+not rescan table contents. Deletion requires the reclamation gate and permanent
+object fences described below.
 
 ## Sealed reference sets
 
@@ -191,8 +207,9 @@ snapshots, so backfilling once does not by itself establish a permanent GC gate.
 `fence_orphan_files(request_id)` (RPC `fence-orphan-files`) requires an Aborted
 intent and a reference index for **every** committed snapshot in this Catalog.
 It returns only owned, checksum-acknowledged objects absent from historical
-snapshot references and Prepared/Committed write references. Unacknowledged and
-legacy size-only objects are retained. It does not expire snapshots or delete
+snapshot references and Prepared/Committed write references. Unacknowledged
+objects remain excluded; an invalid stored acknowledgement rejects the entire
+fencing transaction. It does not expire snapshots or delete
 storage objects.
 
 In one write transaction it enables the persistent `indexed_commits` gate and

@@ -20,7 +20,13 @@ Response exchange(Rpc &rpc,const Endpoint &endpoint,int timeout,const Request &r
 inline std::optional<CatalogSnapshot> snapshot(const wire::CatalogSnapshotResponse &value) {return value.has_snapshot()?std::optional<CatalogSnapshot>(convert(value.snapshot())):std::nullopt;}
 inline std::optional<ReferenceIndex> index(const wire::ReferenceIndexResponse &value) {return value.has_index()?std::optional<ReferenceIndex>(convert(value.index())):std::nullopt;}
 inline std::vector<PublishedFile> files(const wire::PublishedFilesResponse &value) {
-    std::vector<PublishedFile> result;for(const auto &file:value.files())result.push_back(convert(file));return result;
+    std::vector<PublishedFile> result;
+    for (const auto &file : value.files()) {
+        if (file.sha256().size() != 64 || file.sha256().find_first_not_of("0123456789abcdef") != std::string::npos)
+            throw std::runtime_error("catalog: invalid SHA-256 in publication response");
+        result.push_back(convert(file));
+    }
+    return result;
 }
 struct NativeRpc {
     template<class Response, class Request, class Method>

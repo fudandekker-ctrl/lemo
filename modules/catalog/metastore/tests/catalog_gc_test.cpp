@@ -1,6 +1,6 @@
 #include "catalog_sqlite_fixture.hpp"
 #include "../../../../tests/schema_fixture.hpp"
-#include "legacy_receipt_fixture.hpp"
+#include "obsolete_receipt_fixture.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include <atomic>
 #include <chrono>
@@ -36,7 +36,6 @@ static int run_contract(const fs::path &root) {
         store.reserve_files(orphan.request_id, {orphan.metadata_uri, "s3://bucket/data", "s3://bucket/unconfirmed", "s3://bucket/size-only"});
         store.record_published_file(orphan.request_id, {orphan.metadata_uri, 10, std::string(64, 'a')});
         store.record_published_file(orphan.request_id, {"s3://bucket/data", 20, std::string(64, 'b')});
-        test::seed_size_only_receipt(root / "catalog.sqlite", {"s3://bucket/size-only", 30});
         conflict([&] { store.fence_orphan_files(orphan.request_id); });
         store.abort_write(orphan.request_id);
         conflict([&] { store.fence_orphan_files(orphan.request_id); });
@@ -180,6 +179,31 @@ static int run_contract(const fs::path &root) {
 }
 
 class CatalogGc : public lemo::test::CatalogSqliteFixture {};
+
+TEST_F(CatalogGc, InvalidDigestRollsBackEveryFence) {
+    CatalogStore store(database);
+    CatalogCommit request{"orphan", "table", "orders", 0, "s3://bucket/a", raw_schema()};
+    store.begin_write(request);store.reserve_files(request.request_id,{request.metadata_uri,"s3://bucket/z"});
+    store.record_published_file(request.request_id,{request.metadata_uri,10,std::string(64,'a')});
+    store.abort_write(request.request_id);
+    test::seed_obsolete_receipt(database,{"s3://bucket/z",20});
+    for (const auto &digest : {std::string{},std::string(63,'a'),std::string(64,'g'),std::string(64,'A'),std::string(64,'a')+std::string("\0tail",5)}) {
+        std::string encoded;
+        constexpr const char *hex="0123456789ABCDEF";
+        for (unsigned char value : digest) { encoded+=hex[value>>4];encoded+=hex[value&15]; }
+        sql("UPDATE published_files SET sha256=CAST(X'"+encoded+"' AS TEXT) WHERE uri='s3://bucket/z'");
+        try { store.fence_orphan_files(request.request_id); FAIL() << "invalid digest was accepted or silently skipped"; }
+        catch(const std::runtime_error &error) { EXPECT_NE(std::string(error.what()).find("SHA-256"),std::string::npos); }
+        EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT count(*) FROM orphan_fences"),"0");
+        EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT count(*) FROM catalog_settings WHERE name='indexed_commits'"),"0");
+        EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT hex(sha256) FROM published_files WHERE uri='s3://bucket/z'"),encoded);
+    }
+    EXPECT_EQ(store.write_state(request.request_id),WriteState::Aborted);
+    sql("DELETE FROM published_files WHERE uri='s3://bucket/z'"); // Repair only the deliberately invalid fixture.
+    const auto fenced=store.fence_orphan_files(request.request_id);
+    ASSERT_EQ(fenced.size(),1u);EXPECT_EQ(fenced[0].uri,request.metadata_uri);
+    EXPECT_EQ(fenced[0].sha256,std::string(64,'a'));
+}
 
 TEST_F(CatalogGc, RetentionFenceAndHistoricalClosure) {
     const int status = run_contract(root);

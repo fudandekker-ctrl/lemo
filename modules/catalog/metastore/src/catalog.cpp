@@ -56,6 +56,19 @@ struct Transaction {
     ~Transaction() { if (!done) sqlite3_exec(db.handle, "ROLLBACK", nullptr, nullptr, nullptr); }
     void commit() { db.exec("COMMIT"); done = true; }
 };
+void validate_digest(const std::string &digest) {
+    require(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos,
+        "invalid SHA-256");
+}
+std::string receipt_digest(Statement &row, int column) {
+    require(sqlite3_column_type(row.stmt, column) == SQLITE_TEXT, "invalid SHA-256");
+    const auto *data = sqlite3_column_text(row.stmt, column);
+    const auto bytes = sqlite3_column_bytes(row.stmt, column);
+    require(data != nullptr && bytes == 64, "invalid SHA-256");
+    const std::string digest(reinterpret_cast<const char *>(data), static_cast<size_t>(bytes));
+    validate_digest(digest);
+    return digest;
+}
 void valid_text(const std::string &s) {
     require(!s.empty() && s.size() <= 16384 && s.find('\0') == std::string::npos, "invalid string");
 }
@@ -199,11 +212,11 @@ CatalogStore::CatalogStore(std::filesystem::path database) : database_(std::move
     db.exec("CREATE INDEX IF NOT EXISTS snapshot_groups_uri ON snapshot_reference_groups(uri)");
     db.exec("CREATE TABLE IF NOT EXISTS catalog_settings(name TEXT PRIMARY KEY,value INTEGER NOT NULL)");
     db.exec("CREATE TABLE IF NOT EXISTS orphan_fences(uri TEXT PRIMARY KEY,request_id TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL)");
-    db.exec("CREATE TABLE IF NOT EXISTS published_files(uri TEXT PRIMARY KEY,bytes INTEGER NOT NULL CHECK(bytes>=0))");
+    db.exec("CREATE TABLE IF NOT EXISTS published_files(uri TEXT PRIMARY KEY,bytes INTEGER NOT NULL CHECK(bytes>=0),sha256 TEXT NOT NULL)");
     bool has_digest = false;
     { Statement fields(db, "PRAGMA table_info(published_files)");
       while (fields.next()) if (fields.text(1) == "sha256") has_digest = true; }
-    if (!has_digest) db.exec("ALTER TABLE published_files ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''");
+    require(has_digest, "unsupported published_files schema: missing SHA-256 column");
     transaction.commit();
 }
 CatalogSnapshot CatalogStore::commit(const CatalogCommit &request) const {
@@ -454,21 +467,19 @@ std::vector<std::string> CatalogStore::owned_files(const std::string &request_id
 void CatalogStore::record_published_file(const std::string &request_id, const PublishedFile &file) const {
     valid_text(request_id); const auto key = object_key(file.uri);
     require(file.bytes >= 0, "invalid published file size");
-    require(file.sha256.empty() || (file.sha256.size() == 64 &&
-        file.sha256.find_first_not_of("0123456789abcdef") == std::string::npos), "invalid SHA-256");
+    validate_digest(file.sha256);
     Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);
     Statement owner(db, "SELECT request_id FROM write_files WHERE uri=?"); owner.bind(1, key);
     if (!owner.next() || owner.text(0) != request_id) throw CatalogConflict("catalog: publication requires owned reservation");
     Statement previous(db, "SELECT bytes,sha256 FROM published_files WHERE uri=?"); previous.bind(1, key);
     if (previous.next()) {
-        if (previous.number(0) != file.bytes || previous.text(1) != file.sha256) throw CatalogConflict("catalog: publication receipt changed");
+        if (previous.number(0) != file.bytes || receipt_digest(previous, 1) != file.sha256) throw CatalogConflict("catalog: publication receipt changed");
         transaction.commit(); return;
     }
     Statement intent(db, "SELECT state FROM write_intents WHERE request_id=?"); intent.bind(1, request_id);
     require(intent.next(), "unknown write intent");
     if (decode_state(intent.text(0)) != WriteState::Prepared)
         throw CatalogConflict("catalog: cannot add publication receipt to terminated write");
-    require(!file.sha256.empty(), "new publication receipt requires nonempty SHA-256");
     Statement insert(db, "INSERT INTO published_files(uri,bytes,sha256) VALUES(?,?,?)"); insert.bind(1, key); insert.bind(2, file.bytes); insert.bind(3, file.sha256); insert.next();
     transaction.commit();
 }
@@ -478,7 +489,7 @@ std::vector<PublishedFile> CatalogStore::published_files(const std::string &requ
     require(intent.next(), "unknown write intent");
     Statement files(db, "SELECT p.uri,p.bytes,p.sha256 FROM published_files p JOIN write_files w ON w.uri=p.uri WHERE w.request_id=? ORDER BY p.uri");
     files.bind(1, request_id); std::vector<PublishedFile> result;
-    while (files.next()) result.push_back({files.text(0), files.number(1), files.text(2)});
+    while (files.next()) result.push_back({files.text(0), files.number(1), receipt_digest(files, 2)});
     transaction.commit(); return result;
 }
 void CatalogStore::register_reference_group(const std::string &request_id, const PublishedFile &object,
@@ -713,17 +724,18 @@ std::vector<PublishedFile> CatalogStore::fence_orphan_files(const std::string &r
     // reference registration. Future legacy/untracked commits cannot bypass it.
     db.exec("INSERT OR REPLACE INTO catalog_settings VALUES('indexed_commits',1)");
     Statement files(db, "SELECT w.uri,p.bytes,p.sha256 FROM write_files w JOIN published_files p ON p.uri=w.uri "
-        "WHERE w.request_id=? AND length(p.sha256)=64 ORDER BY w.uri"); files.bind(1, request_id);
+        "WHERE w.request_id=? ORDER BY w.uri"); files.bind(1, request_id);
     std::vector<PublishedFile> result;
     while (files.next()) {
         const auto uri = files.text(0);
+        const auto digest = receipt_digest(files, 2);
         Statement live(db, "SELECT 1 FROM snapshot_references WHERE uri=? UNION ALL "
             "SELECT 1 FROM write_references r JOIN write_intents i ON i.request_id=r.request_id "
             "WHERE r.uri=? AND i.state IN ('prepared','committed') LIMIT 1"); live.bind(1, uri); live.bind(2, uri);
         if (live.next() || live_group_leaf(db, uri)) continue;
         Statement insert(db, "INSERT OR IGNORE INTO orphan_fences VALUES(?,?,?,?)");
-        insert.bind(1, uri); insert.bind(2, request_id); insert.bind(3, files.number(1)); insert.bind(4, files.text(2)); insert.next();
-        result.push_back({uri, files.number(1), files.text(2)});
+        insert.bind(1, uri); insert.bind(2, request_id); insert.bind(3, files.number(1)); insert.bind(4, digest); insert.next();
+        result.push_back({uri, files.number(1), digest});
     }
     transaction.commit(); return result;
 }

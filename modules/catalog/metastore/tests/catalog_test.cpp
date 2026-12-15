@@ -1,6 +1,6 @@
 #include "catalog_sqlite_fixture.hpp"
 #include "../../../../tests/schema_fixture.hpp"
-#include "legacy_receipt_fixture.hpp"
+#include "obsolete_receipt_fixture.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include <atomic>
 #include <cerrno>
@@ -31,48 +31,39 @@ void conflict(const std::function<void()> &action) {
     throw std::runtime_error("expected catalog conflict");
 }
 void publication_receipt_contract(const fs::path &path) {
-    CatalogStore original(path);
+    CatalogStore store(path);
     CatalogCommit request{"receipt-write", "receipt-table", "receipts", 0, "s3://receipt/metadata", raw_schema()};
-    original.begin_write(request);
-    original.reserve_files(request.request_id, {request.metadata_uri, "s3://receipt/new", "s3://receipt/late"});
-    CatalogCommit committed{"receipt-committed", "receipt-committed-table", "committed_receipts", 0,
-        "s3://receipt/committed", raw_schema()};
-    original.begin_write(committed);
-    original.reserve_files(committed.request_id, {committed.metadata_uri});
-    test::seed_size_only_receipt(path, {committed.metadata_uri, 13});
-    original.commit(committed); // Historical unindexed commit remains readable.
-    test::seed_size_only_receipt(path, {request.metadata_uri, 10}, true);
-    CatalogStore migrated(path); // Restores the missing column without rewriting old evidence.
-    const auto old = migrated.published_files(request.request_id);
-    check(old.size()==1 && old[0].bytes==10 && old[0].sha256.empty(), "legacy receipt migration changed evidence");
-    migrated.record_published_file(request.request_id, old[0]);
-    const auto committed_old = migrated.published_files(committed.request_id);
-    check(committed_old.size()==1 && committed_old[0].sha256.empty() &&
-        migrated.write_state(committed.request_id)==WriteState::Committed,"migration lost committed legacy evidence");
-    migrated.record_published_file(committed.request_id, committed_old[0]);
-    conflict([&]{migrated.record_published_file(committed.request_id, {committed.metadata_uri,13,std::string(64,'a')});});
-
-    conflict([&]{migrated.record_published_file(request.request_id, {request.metadata_uri, 11});});
-    conflict([&]{migrated.record_published_file(request.request_id, {request.metadata_uri, 10, std::string(64,'a')});});
+    store.begin_write(request);
+    store.reserve_files(request.request_id, {request.metadata_uri, "s3://receipt/new", "s3://receipt/late"});
+    const PublishedFile first{request.metadata_uri, 10, std::string(64,'a')};
+    store.record_published_file(request.request_id, first);
     for (const auto &digest : {std::string{}, std::string(63,'a'), std::string(64,'g'), std::string(64,'A')}) {
         bool rejected=false;
-        try {migrated.record_published_file(request.request_id, {"s3://receipt/new", 20, digest});}
+        try {store.record_published_file(request.request_id, {"s3://receipt/new", 20, digest});}
         catch(const std::runtime_error &error) {rejected=std::string(error.what()).find("SHA-256")!=std::string::npos;}
-        check(rejected && migrated.published_files(request.request_id).size()==1, "invalid new receipt mutated publication evidence");
+        check(rejected && store.published_files(request.request_id).size()==1, "invalid receipt mutated publication evidence");
     }
     const PublishedFile complete{"s3://receipt/new",20,std::string(64,'b')};
-    migrated.record_published_file(request.request_id, complete);
-    migrated.record_published_file(request.request_id, complete);
-    migrated.abort_write(request.request_id);
+    store.record_published_file(request.request_id, complete);
+    store.record_published_file(request.request_id, complete);
+    store.abort_write(request.request_id);
     CatalogStore reopened(path);
-    reopened.record_published_file(request.request_id, old[0]);
+    reopened.record_published_file(request.request_id, first);
     reopened.record_published_file(request.request_id, complete);
-    reopened.record_published_file(committed.request_id, committed_old[0]);
-    check(reopened.commit(committed).revision==1 && reopened.load(committed.name).metadata_uri==committed.metadata_uri,
-        "committed legacy replay changed historical snapshot");
     check(reopened.published_files(request.request_id).size()==2, "receipt restart/replay lost evidence");
-    conflict([&]{reopened.record_published_file(request.request_id, {"s3://receipt/late",30});});
-    conflict([&]{reopened.record_published_file("wrong-owner", old[0]);});
+    conflict([&]{reopened.record_published_file(request.request_id, {"s3://receipt/late",30,std::string(64,'c')});});
+    conflict([&]{reopened.record_published_file("wrong-owner", first);});
+    conflict([&]{reopened.record_published_file(request.request_id, {first.uri,first.bytes+1,first.sha256});});
+    conflict([&]{reopened.record_published_file(request.request_id, {first.uri,first.bytes,std::string(64,'d')});});
+    CatalogCommit committed{"receipt-committed", "committed-table", "committed_receipts", 0,
+        "s3://receipt/committed", raw_schema()};
+    reopened.begin_write(committed);reopened.reserve_files(committed.request_id,{committed.metadata_uri});
+    const PublishedFile receipt{committed.metadata_uri,13,std::string(64,'e')};
+    reopened.record_published_file(committed.request_id,receipt);
+    reopened.seal_references(committed.request_id,{committed.metadata_uri});reopened.commit(committed);
+    CatalogStore restarted(path);restarted.record_published_file(committed.request_id,receipt);
+    check(restarted.commit(committed).revision==1 && restarted.load(committed.name).metadata_uri==committed.metadata_uri,
+        "committed receipt replay changed historical snapshot");
 }
 static CatalogCommit initial_commit() {
     return {"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
@@ -83,8 +74,61 @@ std::string catalog_test_program;
 class Catalog : public lemo::test::CatalogSqliteFixture {};
 }
 
-TEST_F(Catalog, ReceiptMigration) {
+TEST_F(Catalog, ChecksummedReceiptReplay) {
     publication_receipt_contract(root / "receipt-migration.sqlite");
+}
+
+TEST_F(Catalog, FreshReceiptSchemaRequiresDigestWithoutDefault) {
+    CatalogStore store(database);
+    EXPECT_EQ(test::receipt_fixture_scalar(database,
+        "SELECT count(*) FROM pragma_table_info('published_files') WHERE name='sha256' AND \"notnull\"=1 AND dflt_value IS NULL"),"1");
+    EXPECT_THROW(sql("INSERT INTO published_files(uri,bytes) VALUES('s3://receipt/absent',0)"),std::runtime_error);
+    EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT count(*) FROM published_files"),"0");
+}
+
+TEST_F(Catalog, MissingDigestColumnIsRejectedWithoutMigration) {
+    CatalogStore original(database);
+    test::seed_obsolete_receipt(database, {"s3://receipt/old",17},true);
+    const auto before=test::receipt_fixture_scalar(database,"SELECT sql FROM sqlite_schema WHERE name='published_files'");
+    try { CatalogStore rejected(database); FAIL() << "obsolete schema accepted"; }
+    catch(const std::runtime_error &error) { EXPECT_NE(std::string(error.what()).find("missing SHA-256 column"),std::string::npos); }
+    EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT sql FROM sqlite_schema WHERE name='published_files'"),before);
+    EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT count(*) FROM pragma_table_info('published_files') WHERE name='sha256'"),"0");
+    EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT bytes FROM published_files WHERE uri='s3://receipt/old'"),"17");
+}
+TEST_F(Catalog, EmbeddedNullDigestCannotBeReadOrReplayed) {
+    CatalogStore store(database);
+    CatalogCommit request{"receipt", "table", "orders", 0, "s3://receipt/old", raw_schema()};
+    store.begin_write(request);store.reserve_files(request.request_id,{request.metadata_uri});
+    const PublishedFile valid{request.metadata_uri,17,std::string(64,'a')};
+    store.record_published_file(request.request_id,valid);
+    sql("UPDATE published_files SET sha256='"+valid.sha256+"' || char(0) || 'tail'");
+    const auto before=test::receipt_fixture_scalar(database,"SELECT hex(sha256) FROM published_files");
+    EXPECT_THROW(store.published_files(request.request_id),std::runtime_error);
+    EXPECT_THROW(store.record_published_file(request.request_id,valid),std::runtime_error);
+    EXPECT_EQ(test::receipt_fixture_scalar(database,"SELECT hex(sha256) FROM published_files"),before);
+    EXPECT_EQ(store.write_state(request.request_id),WriteState::Prepared);
+}
+
+TEST_F(Catalog, EmptyDigestCannotBeReadOrReplayedInAnyWriteState) {
+    for (const auto state : {WriteState::Prepared,WriteState::Committed,WriteState::Aborted}) {
+        const auto path=root/(std::to_string(static_cast<int>(state))+".sqlite");
+        CatalogStore store(path);
+        CatalogCommit request{"obsolete", "table", "orders", 0, "s3://receipt/old", raw_schema()};
+        store.begin_write(request);store.reserve_files(request.request_id,{request.metadata_uri});
+        if(state==WriteState::Committed)store.commit(request);
+        if(state==WriteState::Aborted)store.abort_write(request.request_id);
+        test::seed_obsolete_receipt(path,{request.metadata_uri,17});
+        CatalogStore reopened(path);
+        for(const auto &action:std::vector<std::function<void()>>{
+                [&]{reopened.published_files(request.request_id);},
+                [&]{reopened.record_published_file(request.request_id,{request.metadata_uri,17});},
+                [&]{reopened.record_published_file(request.request_id,{request.metadata_uri,17,std::string(64,'a')});}}) {
+            EXPECT_THROW(action(),std::runtime_error);
+            EXPECT_EQ(reopened.write_state(request.request_id),state);
+            EXPECT_EQ(test::receipt_fixture_scalar(path,"SELECT bytes || ':' || length(sha256) FROM published_files"),"17:0");
+        }
+    }
 }
 
 TEST_F(Catalog, DurableRevisionHistoryAndFreshProcess) {

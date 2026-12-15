@@ -580,7 +580,7 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 状态：本轮直接 UT 补强已完成。新增 15 个具名 UT、文档及模块边界检查全部通过，报告为 runs/test-runner/20261213T064942Z-0f876c63；独立静态复审未发现可操作问题。范围为独立构建目标 `lemo_catalog_wire`，只调用生产转换函数，不启动服务、不打开数据库、不涉及 IT/E2E。`catalog_wire_unit` 链接模型、生产 wire 转换与既有 transport 值转换依赖，禁止 Store、client、RPC 宿主、执行器、完整存储和 SQLite 依赖。
 
-独立构造原生输入与 protobuf 输入，分别断言 Commit/Snapshot 完整身份、64 位修订号、19 种公开标量类型的具名枚举对应、Schema 顺序/字段 ID/类型/precision/scale/nullable，以及 PublishedFile 的完整或历史空摘要、ReferenceIndex 的顺序与重复项。显式 Prepared 与缺失状态分开，三个合法状态按具名 protobuf 枚举断言；未知传入状态和非法嵌套字段类型拒绝后仍能处理后续合法输入。此处“嵌套字段类型”指 Commit/Snapshot 内携带的 Schema 字段，不声明测试内部 Struct 树。
+独立构造原生输入与 protobuf 输入，分别断言 Commit/Snapshot 完整身份、64 位修订号、19 种公开标量类型的具名枚举对应、Schema 顺序/字段 ID/类型/precision/scale/nullable，以及 PublishedFile 的完整及缺失摘要表示（仅编解码保真，不代表 Catalog 接口接纳缺失摘要）、ReferenceIndex 的顺序与重复项。显式 Prepared 与缺失状态分开，三个合法状态按具名 protobuf 枚举断言；未知传入状态和非法嵌套字段类型拒绝后仍能处理后续合法输入。此处“嵌套字段类型”指 Commit/Snapshot 内携带的 Schema 字段，不声明测试内部 Struct 树。
 
 依据为[模块转换职责](../reference/modules.md#跨模块接口与实现隔离)、Catalog protobuf 字段定义及公开值模型。空值、负修订号、重复项等按转换层保真处理，不将其视为通过 Store 业务准入，也不在此新增校验策略；默认消息、含 NUL 字符串和有符号边界用于检查转换损失。生产实现与协议未改；不以对称往返或覆盖率百分比代替独立字段断言。
 

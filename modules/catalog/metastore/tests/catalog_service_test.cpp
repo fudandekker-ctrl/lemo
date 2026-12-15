@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "../../../../tests/schema_fixture.hpp"
-#include "legacy_receipt_fixture.hpp"
+#include "obsolete_receipt_fixture.hpp"
 #include "../../../../tests/catalog_proxy.hpp"
 #include "lemo/transport/server.hpp"
 #include <atomic>
@@ -262,13 +262,23 @@ int main(int argc, char **argv) {
         {
             CatalogStore seed(root / "catalog.sqlite"); seed.begin_write(legacy);
             seed.reserve_files(legacy.request_id, {legacy.metadata_uri});
-            test::seed_size_only_receipt(root / "catalog.sqlite", {legacy.metadata_uri, 17}, true);
+            test::seed_obsolete_receipt(root / "catalog.sqlite", {legacy.metadata_uri, 17});
         }
         Service service; service.start(argv[1], root / "first", root / "catalog.sqlite");
         CatalogClient client(service.endpoint);
-        auto historical = client.published_files(legacy.request_id);
-        check(historical.size()==1 && historical[0].uri==legacy.metadata_uri && historical[0].bytes==17 && historical[0].sha256.empty(),"RPC lost migrated legacy receipt");
-        client.record_published_file(legacy.request_id, historical[0]);
+        const auto reject_obsolete_receipt = [&](CatalogClient &peer) {
+            for (const auto &action : std::vector<std::function<void()>>{
+                    [&]{peer.published_files(legacy.request_id);},
+                    [&]{peer.record_published_file(legacy.request_id,{legacy.metadata_uri,17});},
+                    [&]{peer.record_published_file(legacy.request_id,{legacy.metadata_uri,17,std::string(64,'a')});}}) {
+                bool rejected=false;
+                try {action();}catch(const std::exception &error){rejected=std::string(error.what()).find("SHA-256")!=std::string::npos;}
+                check(rejected,"RPC accepted or upgraded an obsolete receipt");
+                check(test::receipt_fixture_scalar(root/"catalog.sqlite","SELECT bytes || ':' || length(sha256) FROM published_files WHERE uri='s3://bucket/legacy-receipt'")=="17:0",
+                    "RPC rejection changed obsolete receipt");
+            }
+        };
+        reject_obsolete_receipt(client);
 
         CatalogCommit request{"request-1", "stable-table", "orders", 0, "s3://bucket/metadata/1.json", raw_schema()};
         check(client.commit(request).revision == 1, "remote create failed");
@@ -304,7 +314,7 @@ int main(int argc, char **argv) {
         auto receipts = client.published_files(pending.request_id);
         check(receipts.size() == 1 && receipts[0].uri == pending.metadata_uri && receipts[0].bytes == 123 && receipts[0].sha256 == std::string(64, 'a'),
               "remote publication receipt missing");
-        for (const auto &bad : std::vector<PublishedFile>{{pending.metadata_uri, 123, std::string(64, 'b')}, {pending.metadata_uri, 124}, {pending.metadata_uri + ".unreserved", 0}}) {
+        for (const auto &bad : std::vector<PublishedFile>{{pending.metadata_uri, 123, std::string(64, 'b')}, {pending.metadata_uri, 124, std::string(64, 'a')}, {pending.metadata_uri + ".unreserved", 0, std::string(64, 'a')}}) {
             rejected = false;
             try { client.record_published_file(pending.request_id, bad); } catch (const CatalogConflict &) { rejected = true; }
             check(rejected, "changed or unowned publication accepted");
@@ -397,14 +407,13 @@ int main(int argc, char **argv) {
         service.stop();
         service.start(argv[1], root / "restarted", root / "catalog.sqlite");
         CatalogClient restarted(service.endpoint);
-        historical = restarted.published_files(legacy.request_id);
-        check(historical.size()==1 && historical[0].uri==legacy.metadata_uri && historical[0].bytes==17 && historical[0].sha256.empty(),"restart rewrote historical RPC receipt");
+        reject_obsolete_receipt(restarted);
         restarted.abort_write(legacy.request_id);
-        restarted.record_published_file(legacy.request_id, historical[0]);
-        rejected=false;
-        try {restarted.record_published_file(legacy.request_id, {legacy.metadata_uri,17,std::string(64,'a')});}
-        catch(const CatalogConflict &) {rejected=true;}
-        check(rejected,"RPC backfilled historical checksum during replay");
+        reject_obsolete_receipt(restarted);
+        restarted.record_published_file(pending.request_id,receipts[0]);
+        const auto replayed=restarted.published_files(pending.request_id);
+        check(replayed.size()==receipts.size() && replayed[0].uri==receipts[0].uri && replayed[0].bytes==receipts[0].bytes &&
+            replayed[0].sha256==receipts[0].sha256,"restart lost valid publication receipt");
 
         for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt})
             check(restarted.load(type_sql({kind})).schema==Schema{{1,"value",{kind},true}},"integer catalog restart lost schema");
@@ -446,7 +455,7 @@ int main(int argc, char **argv) {
         check(rejected, "committed reference set was mutable");
         restarted.record_published_file(pending.request_id, {pending.metadata_uri, 123, std::string(64, 'a')});
         rejected = false;
-        try { restarted.record_published_file(pending.request_id, {pending.metadata_uri + ".data", 99}); }
+        try { restarted.record_published_file(pending.request_id, {pending.metadata_uri + ".data", 99, std::string(64,'a')}); }
         catch (const CatalogConflict &) { rejected = true; }
         check(rejected && restarted.published_files(pending.request_id).size() == 1,
               "terminated write gained new publication receipt");
