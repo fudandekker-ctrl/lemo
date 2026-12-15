@@ -50,28 +50,26 @@ bool ListQuery::resolved() const {
     return resolved_;
 }
 bool ListQuery::nullable() const {
-    if (!legacy_in_subquery_nullability()) throw std::logic_error("ListQuery nullability is not defined. To restore the legacy behavior before "
-        "Spark 3.5.0, set spark.sql.legacy.inSubqueryNullability=true");
-    return false;
+    throw std::logic_error("ListQuery nullability is not defined; inspect InSubquery or child outputs");
 }
 execution::PlanningBorrow<const PlanExpression<LogicalPlan>> ListQuery::with_new_plan(PlanPtr next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<ListQuery>::make(access, std::move(next), outer_attrs(), expr_id(), num_cols(), join_cond(), owned_hint(), legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, std::move(next), outer_attrs(), expr_id(), num_cols(), join_cond(), owned_hint());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ListQuery::with_new_outer_attrs(Expressions next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<ListQuery>::make(access, plan(), std::move(next), expr_id(), num_cols(), join_cond(), owned_hint(), legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, plan(), std::move(next), expr_id(), num_cols(), join_cond(), owned_hint());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ListQuery::with_new_hint(std::shared_ptr<const HintInfo> next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<ListQuery>::make(access, plan(), outer_attrs(), expr_id(), num_cols(), join_cond(), std::move(next), legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, plan(), outer_attrs(), expr_id(), num_cols(), join_cond(), std::move(next));
 }
 Expression::Ptr ListQuery::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get();
     if (children.size() != outer_attrs().size() + join_cond().size()) throw std::invalid_argument("ListQuery expression arity");
     Expressions outer(children.begin(), children.begin() + outer_attrs().size());
     Expressions join(children.begin() + outer_attrs().size(), children.end());
-    return NodeFactory<ListQuery>::make(access, plan(), std::move(outer), expr_id(), num_cols(), std::move(join), owned_hint(), legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, plan(), std::move(outer), expr_id(), num_cols(), std::move(join), owned_hint());
 }
 Expression::Ptr ListQuery::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();
@@ -79,7 +77,7 @@ Expression::Ptr ListQuery::compute_canonicalized() const {
     Expressions outer, join;
     for (const auto &e : outer_attrs()) outer.push_back(e->canonicalized());
     for (const auto &e : join_cond()) join.push_back(e->canonicalized());
-    return NodeFactory<ListQuery>::make(access, canonical_plan, std::move(outer), ExprId(0), num_cols(), std::move(join), nullptr, legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, canonical_plan, std::move(outer), ExprId(0), num_cols(), std::move(join), nullptr);
 }
 bool ListQuery::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const ListQuery &>(expression);

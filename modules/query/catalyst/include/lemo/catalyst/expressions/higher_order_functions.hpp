@@ -112,36 +112,32 @@ private:
 };
 // Source higherOrderFunctions.scala; planning/binding only. DuckDB owns evaluation.
 // Fixed Spark ArraySort: comparator arguments retain element NULL facts.
-// The NULL-result policy is captured in the bound LP, never read by a Worker.
+// A reached NULL comparator result is always an error.
 class ArraySort final : public ArrayBasedSimpleHigherOrderFunction {
-    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; std::tuple<bool> fields; };
+    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
     friend struct NodeFactory<ArraySort>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function, bool allow_null_result = false) {
-        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function}), {allow_null_result}};
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function) {
+        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function})};
     }
 public:
     ArraySort(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : ArrayBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)),
-          allow_null_result_(std::move(args.fields)) {}
-    bool allow_null_comparison_result() const { return allow_null_result_.get<0>(); }
+        : ArrayBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)) {}
     bool throwable() const override { return true; }
     duckdb::LogicalType data_type() const override { return argument()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return argument()->type_annotations(); }
     NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::INTEGER); }
     std::string node_name() const override { return "array_sort"; }
     std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
-    std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code() + ", " + (allow_null_comparison_result() ? "true" : "false"); }
-    JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}, {"allowNullComparisonResult", allow_null_comparison_result() ? "true" : "false"}}; }
+    std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
+    JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
 protected:
     PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
     Ptr copy_with_children(Children children) const override {
         auto access = CurrentAccess::get();
-        return NodeFactory<ArraySort>::make(access, children.at(0), children.at(1), allow_null_comparison_result());
+        return NodeFactory<ArraySort>::make(access, children.at(0), children.at(1));
     }
-    bool same_parameters(const Expression &other) const override { return allow_null_comparison_result() == static_cast<const ArraySort &>(other).allow_null_comparison_result(); }
-    size_t parameter_hash() const override { return allow_null_comparison_result(); }
-private:
-    PlanningFields<bool> allow_null_result_;
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
 };
 
 class ArrayFilter final : public ArrayBasedSimpleHigherOrderFunction {

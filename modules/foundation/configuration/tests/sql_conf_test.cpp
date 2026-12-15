@@ -36,7 +36,10 @@ TEST(SQLConf, RetiredSemanticSettingsAreNotRegistered) {
                             "spark.sql.legacy.sizeOfNull", "spark.sql.legacy.doLooseUpcast",
                             "spark.sql.legacy.negativeIndexInArrayInsert",
                             "spark.sql.legacy.followThreeValuedLogicInArrayExists",
-                            "spark.sql.legacy.disableMapKeyNormalization"}) {
+                            "spark.sql.legacy.disableMapKeyNormalization",
+                            "spark.sql.legacy.allowNullComparisonResultInArraySort",
+                            "spark.sql.legacy.inSubqueryNullability",
+                            "spark.sql.legacy.bucketedTableScan.outputOrdering"}) {
         EXPECT_FALSE(SQLConf::get_config_entry(key));
         EXPECT_THROW(conf.get_conf_string(key), std::out_of_range);
     }

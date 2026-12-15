@@ -30,19 +30,18 @@ class InSubquery final : public UnevaluableExpression<Predicate<Expression>> {
         std::vector<QualifiedNative<duckdb::LogicalType>>, std::optional<QualifiedNative<duckdb::LogicalType>>>;
     using StoredBinding = std::tuple<QualifiedNative<std::vector<duckdb::LogicalType>>, QualifiedNative<std::vector<duckdb::LogicalType>>,
         std::optional<StoredRow>, QualifiedNative<NativeOrderingBinding>>;
-    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, cppgc::Member<const ListQuery>, bool,
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, cppgc::Member<const ListQuery>,
         std::optional<StoredBinding>, std::vector<cppgc::Member<const Expression>>, cppgc::Member<const Expression>>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };
     friend struct NodeFactory<InSubquery>;
-    static GCArgs prepare(PlanningOwnerAccess &, Children, execution::PlanningBorrow<const ListQuery>, bool = false,
+    static GCArgs prepare(PlanningOwnerAccess &, Children, execution::PlanningBorrow<const ListQuery>,
         std::optional<NativeInSubqueryBinding> = {});
 public:
     InSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : UnevaluableExpression<Predicate<Expression>>(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
     PlanningChildrenView<const Expression> values() const { return member_view(fields_.get<0>()); }
     execution::PlanningBorrow<const ListQuery> query() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
-    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<4>()); }
-    bool legacy_in_subquery_nullability() const { return fields_.get<2>(); }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<3>()); }
     std::optional<NativeInSubqueryBinding> native_binding() const;
     Ptr value() const;
     bool nullable() const override;

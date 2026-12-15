@@ -91,7 +91,7 @@ d::unique_ptr<d::Expression> bind_native_list_transform(d::Connection &connectio
         parameter_count, std::move(captures));
 }
 d::unique_ptr<d::Expression> bind_native_list_sort(d::Connection &connection,
-    d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> comparator, bool allow_null_result,
+    d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> comparator,
     d::vector<d::unique_ptr<d::Expression>> captures) {
     if (!argument || !comparator || !comparator->GetReturnType().EqualsIncludingCollation(d::LogicalType::INTEGER))
         throw std::invalid_argument("native comparator sort requires an argument and INTEGER comparator");
@@ -119,7 +119,6 @@ d::unique_ptr<d::Expression> bind_native_list_sort(d::Connection &connection,
     arguments.push_back(std::move(argument));
     arguments.push_back(d::make_uniq<d::BoundLambdaExpression>(d::ExpressionType::LAMBDA,
         d::LogicalType::LAMBDA, std::move(comparator), 2));
-    arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(allow_null_result)));
     auto result = bind_native_scalar(connection, "main", "list_sort_lambda", std::move(arguments));
     if (result->GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
         !result->GetReturnType().EqualsIncludingCollation(list_type))

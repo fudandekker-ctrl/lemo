@@ -253,11 +253,10 @@ TEST(CatalystAnalyzerBatches, InCoercionPreservesWidthMismatchForAnalysisWithout
         for (const size_t count : {size_t(1), size_t(3)}) {
             Expression::Children values;
             for (size_t i = 0; i < count; ++i) values.push_back(make<Literal>(d::Value::BIGINT(i)));
-            const auto input = make<InSubquery>(values, query, true);
+            const auto input = make<InSubquery>(values, query);
             EXPECT_FALSE(input->resolved());
             EXPECT_EQ(helper->apply(input), input);
             EXPECT_EQ(input->query(), query);
-            EXPECT_TRUE(input->legacy_in_subquery_nullability());
             EXPECT_EQ(input->values().to_vector(), values);
             const auto diagnostic = input->check_input_data_types();
             EXPECT_EQ(diagnostic.kind, TypeCheckResult::Kind::DataTypeMismatch);

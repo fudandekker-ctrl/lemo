@@ -257,7 +257,7 @@ PlanningBorrow<const HigherOrderFunction> ArraySort::bind_internal(const BindFun
     auto bound = binder(function(), {parameter, parameter});
     if (!bound) throw std::logic_error("ArraySort lambda binder returned null");
     auto access = CurrentAccess::get();
-    return NodeFactory<ArraySort>::make(access, argument(), bound, allow_null_comparison_result());
+    return NodeFactory<ArraySort>::make(access, argument(), bound);
 }
 PlanningBorrow<const HigherOrderFunction> ZipWith::bind_internal(const BindFunction &binder) const {
     ArgumentTypes parameters;

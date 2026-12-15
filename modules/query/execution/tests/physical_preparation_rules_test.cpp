@@ -235,38 +235,33 @@ void aggregates() {
 }
 // Planning-only relation facts: no files or native reader are simulated.
 class BucketRelation final : public e::FileSourceScanRelation {
-    struct GCArgs { c::QualifiedNative<c::NativeSQLConfLease> conf; int32_t buckets; bool single; };
+    struct GCArgs { c::QualifiedNative<c::NativeSQLConfLease> conf; int32_t buckets; };
     friend struct c::NodeFactory<BucketRelation>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, c::NativeSQLConfLease conf, int32_t buckets, bool single = true) {
-        return {c::qualify_native(std::move(conf)), buckets, single};
+    static GCArgs prepare(e::PlanningOwnerAccess &, c::NativeSQLConfLease conf, int32_t buckets) {
+        return {c::qualify_native(std::move(conf)), buckets};
     }
 public:
     BucketRelation(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : FileSourceScanRelation(access), conf_(std::move(args.conf)), buckets_(args.buckets), single_(args.single) {}
+        : FileSourceScanRelation(access), conf_(std::move(args.conf)), buckets_(args.buckets) {}
     std::optional<c::BucketSpec> bucket_spec() const override { return c::BucketSpec(buckets_, {"k"}, {"k", "absent"}, 100000); }
     lemo::sql::internal::SQLConf::Ptr sql_conf() const override { return conf_.get().get(); }
-    bool buckets_contain_single_file() const override { return single_; }
     bool supports_columnar(e::PlanningBorrow<const e::FileSourceScanExec>) const override { return false; }
 private:
     c::QualifiedNative<c::NativeSQLConfLease> conf_;
     const int32_t buckets_;
-    const bool single_;
 };
 void bucket_preparations() {
     lemo::test::initialize_planner_conf();
     using Conf = lemo::sql::internal::SQLConf;
     auto conf = Conf::create_native_safe(); Conf::ExistingScope scope(conf);
     auto k = attr("k"), r = attr("k");
-    auto scan = [&](c::AttributePtr key, int32_t count, bool single = true) {
-        return make<e::FileSourceScanExec>(make<BucketRelation>(c::NativeSQLConfLease::acquire(conf), count, single),
+    auto scan = [&](c::AttributePtr key, int32_t count) {
+        return make<e::FileSourceScanExec>(make<BucketRelation>(c::NativeSQLConfLease::acquire(conf), count),
             e::SparkPlan::Attributes{key}, c::PlanSchema{});
     };
     auto left = scan(k, 4), right = scan(r, 8);
     check(left->bucketed_scan() && left->output_partitioning()->num_partitions() == 4 && left->output_ordering().empty(),
-        "bucket facts provide Hash partitioning but legacy ordering is off by default");
-    conf->set_conf_string("spark.sql.legacy.bucketedTableScan.outputOrdering", "true");
-    check(scan(k, 4)->output_ordering().size() == 1 && scan(k, 4, false)->output_ordering().empty(),
-        "sort prefix requires actual single-file buckets");
+        "bucket facts provide Hash partitioning without claiming output ordering");
     check(cast<e::FileSourceScanExec>(right->with_bucket_options(4, false))->output_ordering().empty(),
         "coalesced buckets do not claim ordering");
     auto join = make<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{k}, e::SparkPlan::Expressions{r},

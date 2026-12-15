@@ -58,12 +58,12 @@ LogicalPlan::Ptr ResolveSubquery::resolve_sub_queries(const Ptr &plan, const Ptr
                 const auto count = p->output().size();
                 if (count > size_t(std::numeric_limits<int32_t>::max())) throw std::overflow_error("ListQuery column count exceeds Int32");
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(access, p, refs, in->query()->expr_id(), int32_t(count),
-                    Expression::Children{}, nullptr, in->query()->legacy_in_subquery_nullability()); }();
+                    Expression::Children{}, nullptr); }();
             });
             const auto list = CurrentAccess::get().cast<const ListQuery>(query);
             if (!list) throw std::logic_error("resolved ListQuery lost expression type");
             // Native comparison/row binding is re-established after child rewrite.
-            return [&] { auto access = CurrentAccess::get(); return NodeFactory<InSubquery>::make(access, in->values().to_vector(), list, in->legacy_in_subquery_nullability()); }();
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<InSubquery>::make(access, in->values().to_vector(), list); }();
         }
         if (const auto lateral = CurrentAccess::get().cast<const LateralSubquery>(expression); lateral && !lateral->plan()->resolved()) {
             return resolve_sub_query(lateral, outer, [&](const Ptr &p, const Expression::Children &refs) {

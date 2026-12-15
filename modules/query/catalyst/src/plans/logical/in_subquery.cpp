@@ -36,7 +36,7 @@ template<class Values> std::string columns(const Values &values, bool types) {
 }
 }
 InSubquery::GCArgs InSubquery::prepare(PlanningOwnerAccess &access, Children values,
-        execution::PlanningBorrow<const ListQuery> query, bool legacy, std::optional<NativeInSubqueryBinding> binding) {
+        execution::PlanningBorrow<const ListQuery> query, std::optional<NativeInSubqueryBinding> binding) {
     auto origin = capture_origin();
     const auto children = children_of(values, query);
     std::vector<cppgc::Member<const Expression>> stored_values, stored_children;
@@ -63,12 +63,12 @@ InSubquery::GCArgs InSubquery::prepare(PlanningOwnerAccess &access, Children val
         auto ordering = qualify_native(std::move(binding->ordering));
         stored_binding.emplace(std::move(value_types), std::move(query_types), std::move(row), std::move(ordering));
     }
-    return {std::move(origin), Fields(std::make_tuple(std::move(stored_values), stored_query, legacy,
+    return {std::move(origin), Fields(std::make_tuple(std::move(stored_values), stored_query,
         std::move(stored_binding), std::move(stored_children), cppgc::Member<const Expression>{}))};
 }
 std::optional<NativeInSubqueryBinding> InSubquery::native_binding() const {
     auto access = execution::CurrentAccess::get();
-    const auto &binding = fields_.get<3>();
+    const auto &binding = fields_.get<2>();
     if (!binding) return {};
     NativeInSubqueryBinding result;
     result.value_types = std::get<0>(*binding).get();
@@ -87,7 +87,7 @@ std::optional<NativeInSubqueryBinding> InSubquery::native_binding() const {
 Expression::Ptr InSubquery::value() const {
     auto access = execution::CurrentAccess::get();
     std::call_once(value_once_, [&] {
-        if (this->values().size() <= 1) { fields_.get<5>() = access.member(this->values()[0]); return; }
+        if (this->values().size() <= 1) { fields_.get<4>() = access.member(this->values()[0]); return; }
         const auto binding_ = native_binding();
         Children fields;
         for (size_t i = 0; i < this->values().size(); ++i) {
@@ -95,13 +95,12 @@ Expression::Ptr InSubquery::value() const {
             fields.push_back(NodeFactory<Literal>::make(access, duckdb::Value(named ? named->name() : "_" + std::to_string(i))));
             fields.push_back(this->values()[i]);
         }
-        fields_.get<5>() = access.member(NodeFactory<CreateNamedStruct>::make(access, std::move(fields), binding_ ? binding_->row : std::optional<NativeNamedStructBinding>{}));
+        fields_.get<4>() = access.member(NodeFactory<CreateNamedStruct>::make(access, std::move(fields), binding_ ? binding_->row : std::optional<NativeNamedStructBinding>{}));
     });
-    return access.local(fields_.get<5>());
+    return access.local(fields_.get<4>());
 }
 bool InSubquery::nullable() const {
     if (std::any_of(this->values().begin(), this->values().end(), [](const Ptr &e) { return e->nullable(); })) return true;
-    if (legacy_in_subquery_nullability()) return false;
     const auto output = query()->child_outputs();
     return std::any_of(output.begin(), output.end(), [](const auto &e) { return e->nullable(); });
 }
@@ -136,7 +135,7 @@ TypeCheckResult InSubquery::check_input_data_types() const {
 }
 execution::PlanningBorrow<const InSubquery> InSubquery::with_native_binding(NativeInSubqueryBinding binding) const {
     auto access = execution::CurrentAccess::get();
-    auto result = NodeFactory<InSubquery>::make(access, Children(this->values().begin(), this->values().end()), query(), legacy_in_subquery_nullability(), std::move(binding)); result->copy_tags_from(*this); return result;
+    auto result = NodeFactory<InSubquery>::make(access, Children(this->values().begin(), this->values().end()), query(), std::move(binding)); result->copy_tags_from(*this); return result;
 }
 Expression::Ptr InSubquery::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get();
@@ -145,21 +144,21 @@ Expression::Ptr InSubquery::copy_with_children(Children children) const {
     if (!query) throw std::invalid_argument("InSubquery final child must be ListQuery");
     children.pop_back();
     const auto binding_ = native_binding();
-    return NodeFactory<InSubquery>::make(access, std::move(children), query, legacy_in_subquery_nullability(), binding_);
+    return NodeFactory<InSubquery>::make(access, std::move(children), query, binding_);
 }
 bool InSubquery::same_parameters(const Expression &other) const {
     const auto binding_ = native_binding();
     const auto &rhs = static_cast<const InSubquery &>(other);
     const auto rhs_binding = rhs.native_binding();
-    if (legacy_in_subquery_nullability() != rhs.legacy_in_subquery_nullability() || bool(binding_) != bool(rhs_binding)) return false;
+    if (bool(binding_) != bool(rhs_binding)) return false;
     if (!binding_) return true;
     return same_types(binding_->value_types, rhs_binding->value_types) && same_types(binding_->query_types, rhs_binding->query_types) &&
         binding_->ordering == rhs_binding->ordering && value()->fast_equals(*rhs.value());
 }
 size_t InSubquery::parameter_hash() const {
     const auto binding_ = native_binding();
-    if (!binding_) return std::hash<bool>{}(legacy_in_subquery_nullability());
-    size_t hash = std::hash<bool>{}(legacy_in_subquery_nullability()) ^ value()->hash_code() ^ binding_->ordering.input_type.Hash() ^ binding_->ordering.prepared_type.Hash();
+    if (!binding_) return 0;
+    size_t hash = value()->hash_code() ^ binding_->ordering.input_type.Hash() ^ binding_->ordering.prepared_type.Hash();
     for (const auto &type : binding_->value_types) hash ^= type.Hash() + (hash << 6) + (hash >> 2);
     for (const auto &type : binding_->query_types) hash ^= type.Hash() + (hash << 6) + (hash >> 2);
     return hash;

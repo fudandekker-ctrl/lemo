@@ -2353,13 +2353,13 @@ apply先处理UnresolvedHaving+分组Aggregate，再检查childrenResolved。普
 
 [接口](../../modules/query/catalyst/include/lemo/catalyst/analysis/resolve_subquery.hpp)/[实现](../../modules/query/catalyst/src/analysis/resolve_subquery.cpp)对应固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的Analyzer.scala:2369–2446；完整专属ResolveSubquerySuite及subquery.scala:212–237、QueryCompilationErrors.scala:2296–2302已核读。此规则只递归分析计划，不执行子查询、不降低为Join，不接管CheckAnalysis。
 
-ExecuteSameContext回调由拥有规则的Analyzer提供，必须运行其完整规则批次并保留当前AnalysisContext，不能调用会reset context的公开execute或另建Analyzer。规则在with_outer_plan作用域内调用；正常和异常均恢复原context并共享relation cache。完全resolved后才提取外层引用；pending仅withNewPlan保留原字段。成功时Scalar/Exists/Lateral按源仅plan、outerAttrs、exprId重建，原joinCond/hint及Scalar额外标志回到默认。IN左值必须全部resolved，ListQuery按表达式resolved而非plan.resolved判断，以补齐numCols；成功时numCols来自output长度。C++捕获的两份legacy nullability设置保留，旧native IN绑定清除，交原生适配重绑。
+ExecuteSameContext回调由拥有规则的Analyzer提供，必须运行其完整规则批次并保留当前AnalysisContext，不能调用会reset context的公开execute或另建Analyzer。规则在with_outer_plan作用域内调用；正常和异常均恢复原context并共享relation cache。完全resolved后才提取外层引用；pending仅withNewPlan保留原字段。成功时Scalar/Exists/Lateral按源仅plan、outerAttrs、exprId重建，原joinCond/hint及Scalar额外标志回到默认。IN左值必须全部resolved，ListQuery按表达式resolved而非plan.resolved判断，以补齐numCols；成功时numCols来自output长度。旧的两份legacy nullability设置已移除，旧native IN绑定清除，交原生适配重绑。
 
 apply保留向上遍历、PLAN_EXPRESSION pruning：LateralJoin只需left resolved，outer用Project(empty,left)；普通Unary在childrenResolved后处理；Join还需duplicateResolved；SupportsSubquery按源处理。表达式遍历不自动进入embedded plan，递归入口唯一通过ExecuteSameContext。尚未定义的表函数参数、RelationTimeTravel、UnresolvedTableValuedFunction分支不能据规则名称声明支持。
 
 SubExprUtils新增表达式/计划get_outer_references重载，按源首次顺序保留重复项，不进入embedded plan。普通OuterReference去壳后收集；outer-only AggregateExpression整体去壳收集一次，保留原聚合元信息、不请求state；混合outer/local references按源condition、SQLSTATE 0A000、function参数和聚合Origin抛AnalysisException。实现归expressions，以既有header-only异常值传播，不增加到analysis链接库的反向依赖。[相关性等价推断helper](#subquery-correlation)已有，[ValidateSubqueryExpression主干](#validate-subquery-expression)已有，完整CheckAnalysis主体与未定义节点域仍待闭合。
 
-[合同测试](../../modules/query/catalyst/tests/resolve_subquery_test.cpp)使用真实RuleExecutor固定点+ResolveReferences+本规则进行递归，覆盖correlated Scalar/Exists/IN/Lateral、Join宿主、outer引用暴露、pending字段保留/成功默认重建、ListQuery列数补齐、IN legacy/未绑定输出、Join身份冲突等待、已分析跳过、异常context恢复、aggregate outer收集/混合拒绝及真实Grouping HAVING fake Project交接。该局部Host不是默认Analyzer，不证明整个上游suite中的star、去重、CheckAnalysis、完整嵌套相关语义或PG SQL/Task执行。
+[合同测试](../../modules/query/catalyst/tests/resolve_subquery_test.cpp)使用真实RuleExecutor固定点+ResolveReferences+本规则进行递归，覆盖correlated Scalar/Exists/IN/Lateral、Join宿主、outer引用暴露、pending字段保留/成功默认重建、ListQuery列数补齐、IN当前可空性/未绑定输出、Join身份冲突等待、已分析跳过、异常context恢复、aggregate outer收集/混合拒绝及真实Grouping HAVING fake Project交接。该局部Host不是默认Analyzer，不证明整个上游suite中的star、去重、CheckAnalysis、完整嵌套相关语义或PG SQL/Task执行。
 
 ### 剩余待办
 
@@ -3118,7 +3118,7 @@ DecorrelateInnerQueryServices 只承载源配置和原生语义服务，结果 L
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 optimizer/subquery.scala:462–687、851–883、1085–1093 已逐支核读。[PullupCorrelatedPredicates](../../modules/query/catalyst/include/lemo/catalyst/optimizer/pullup_correlated_predicates.hpp)与[RewriteLateralSubquery](../../modules/query/catalyst/include/lemo/catalyst/optimizer/rewrite_lateral_subquery.hpp)提供真实 Rule，消费既有递归去关联和 DomainJoin 还原；没有安装缩减的默认 Optimizer。
 
-Pullup 沿源 ordinary transformUpWithPruning(PLAN_EXPRESSION)，只改写 outerAttrs 非空的 ScalarSubquery/Exists/ListQuery/LateralSubquery，保留 exprId、hint、outerAttrs；新 joinCond 为空时保存旧条件，不能在重入时丢掉已经提升的谓词。ListQuery 保留 decorrelate 前 numCols，额外域列不会变成 IN 值列；本项目额外冻结的 legacy nullability 实例字段也保留，沿既有 InSubquery copy 规则保持原生绑定资格。LateralJoin 若右计划域列改变整体 output，外补 Project 原 output，不能将域列泄漏给上层。
+Pullup 沿源 ordinary transformUpWithPruning(PLAN_EXPRESSION)，只改写 outerAttrs 非空的 ScalarSubquery/Exists/ListQuery/LateralSubquery，保留 exprId、hint、outerAttrs；新 joinCond 为空时保存旧条件，不能在重入时丢掉已经提升的谓词。ListQuery 保留 decorrelate 前 numCols，额外域列不会变成 IN 值列；旧legacy nullability实例字段已移除，沿当前InSubquery copy规则保持或失效重建原生绑定资格。LateralJoin 若右计划域列改变整体 output，外补 Project 原 output，不能将域列泄漏给上层。
 
 当前query-owned options只保留inner-query decorrelation=true、scalarUseSingleJoin=true和predicate-subquery-in-join=true。Scalar/Exists/IN/Lateral统一使用当前去关联入口。显式关闭inner-query decorrelation时仍使用pullOutCorrelatedPredicates，其职责是受限的合法谓词提取回退：先 BooleanSimplification，再以结构 LogicalPlan 为键记录谓词，纯相关 Filter 记录 child，混合 Filter 记录新 local Filter；Project/聚合补齐该子树关联谓词引用，按 outer.inputSet 去重后 stripOuterReferences。谓词提取回退遇到 Limit 且 predicateMap 非空明确拒绝，不以全局 Limit 或 Gather 接受。
 

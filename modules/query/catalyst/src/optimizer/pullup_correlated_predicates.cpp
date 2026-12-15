@@ -117,7 +117,7 @@ LogicalPlan::Ptr PullupCorrelatedPredicates::rewrite_subqueries(const Ptr &plan)
             }
             if(const auto list=CurrentAccess::get().cast<const ListQuery>(e);list&&!list->outer_attrs().empty()) {
                 auto result=decorrelate(list->plan(),true);
-                return [&] { auto access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(access, result.first,list->outer_attrs(),list->expr_id(),list->num_cols(),result.second.empty()?list->join_cond():result.second,list->owned_hint(),list->legacy_in_subquery_nullability()); }();
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(access, result.first,list->outer_attrs(),list->expr_id(),list->num_cols(),result.second.empty()?list->join_cond():result.second,list->owned_hint()); }();
             }
             if(const auto lateral=CurrentAccess::get().cast<const LateralSubquery>(e);lateral&&!lateral->outer_attrs().empty()) {
                 auto result=decorrelate(lateral->plan(),true);

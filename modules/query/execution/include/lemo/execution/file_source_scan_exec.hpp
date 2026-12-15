@@ -37,7 +37,6 @@ public:
     using Ptr = PlanningBorrow<const FileSourceScanRelation>;
     virtual std::optional<catalyst::BucketSpec> bucket_spec() const = 0;
     virtual sql::internal::SQLConf::Ptr sql_conf() const = 0;
-    virtual bool buckets_contain_single_file() const = 0;
     virtual bool supports_columnar(PlanningBorrow<const FileSourceScanExec>) const = 0;
 protected:
     explicit FileSourceScanRelation(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
@@ -88,11 +87,10 @@ protected:
     PlanningRDD::Ptr do_execute() const override;
     PlanningRDD::Ptr do_execute_columnar() const override;
 private:
-    void initialize_properties() const;
+    void initialize_partitioning() const;
     catalyst::PlanningFields<cppgc::Member<const FileSourceScanRelation>, Attrs, catalyst::QualifiedNative<catalyst::PlanSchema>,
         Exprs, Buckets, std::optional<int32_t>, Exprs, Identifier, bool> fields_;
     mutable std::optional<bool> bucketed_;
     mutable cppgc::Member<const catalyst::Partitioning> partitioning_;
-    mutable std::vector<cppgc::Member<const catalyst::SortOrder>> ordering_;
 };
 } // namespace lemo::execution

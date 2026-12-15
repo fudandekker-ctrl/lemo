@@ -187,9 +187,9 @@ void nodes() {
         query->type_annotations()->fields()[0].name == "a" && !query->type_annotations()->fields()[0].nullable,
         "native multi-column type preserves names and field annotations, excluding decorrelated output");
     rejects([&] { query->nullable(); }, "ListQuery nullability is not defined");
-    auto legacy = planning_node<c::ListQuery>(plan, c::Expression::Children{a}, id, 2, c::Expression::Children{b}, hint, true);
-    check(!legacy->nullable() && legacy->fast_equals(*query) && legacy->hash_code() == query->hash_code(),
-        "query configuration changes nullable access but is not another source case-class field");
+    auto copy_query = planning_node<c::ListQuery>(plan, c::Expression::Children{a}, id, 2, c::Expression::Children{b}, hint);
+    check(copy_query->fast_equals(*query) && copy_query->hash_code() == query->hash_code(),
+        "equivalent ListQuery fields preserve source structural identity");
     check(query->has_own_pattern(c::TreePattern::LIST_SUBQUERY) && query->has_own_pattern(c::TreePattern::PLAN_EXPRESSION), "list and plan patterns compose");
     for (int32_t count : {-2, -1, 0, 1, 2, 99}) {
         auto q = planning_node<c::ListQuery>(plan, c::Expression::Children{}, c::ExprId::new_expr_id(), count);
@@ -207,18 +207,20 @@ void nodes() {
     check(duplicate_query->data_type().id() == d::LogicalTypeId::TUPLE && duplicate_query->type_annotations()->fields()[1].name == "A",
         "existing native positional TUPLE adaptation preserves case-colliding logical field names");
     auto next = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{b});
-    auto new_plan = planning_cast<const c::ListQuery>(legacy->with_new_plan(next));
-    check(new_plan && new_plan->plan() == next && new_plan->expr_id() == id && new_plan->num_cols() == 2 && (new_plan->hint() && *new_plan->hint() == *hint) && !new_plan->nullable(),
-        "list withNewPlan retains source fields, hint value and configuration snapshot");
+    auto new_plan = planning_cast<const c::ListQuery>(copy_query->with_new_plan(next));
+    check(new_plan && new_plan->plan() == next && new_plan->expr_id() == id && new_plan->num_cols() == 2 && (new_plan->hint() && *new_plan->hint() == *hint),
+        "list withNewPlan retains source fields and hint value");
+    rejects([&] { new_plan->nullable(); }, "ListQuery nullability is not defined");
     auto new_outer = planning_cast<const c::ListQuery>(query->with_new_outer_attrs({b}));
     check(new_outer->outer_attrs()[0] == b && new_outer->join_cond()[0] == b && (new_outer->hint() && *new_outer->hint() == *hint), "list outer replacement preserves join partition and hint value");
     auto no_hint = planning_cast<const c::ListQuery>(query->with_new_hint({}));
     check(!no_hint->hint() && no_hint->num_cols() == 2, "list hint replacement");
     auto copied = planning_cast<const c::ListQuery>(query->with_new_children({b, a}));
     check(copied->outer_attrs()[0] == b && copied->join_cond()[0] == a && copied->expr_id() == id, "list children copy retains partition sizes and identity");
-    auto canonical = planning_cast<const c::ListQuery>(legacy->canonicalized());
-    check(canonical->expr_id() == c::ExprId(0) && !canonical->hint() && canonical->num_cols() == 2 && canonical->plan()->is_canonicalized_plan() &&
-        !canonical->nullable(), "list canonicalizes embedded plan and children, clears source identity/hint, retains numCols and query snapshot");
+    auto canonical = planning_cast<const c::ListQuery>(copy_query->canonicalized());
+    check(canonical->expr_id() == c::ExprId(0) && !canonical->hint() && canonical->num_cols() == 2 && canonical->plan()->is_canonicalized_plan(),
+        "list canonicalizes embedded plan and children, clears source identity/hint and retains numCols");
+    rejects([&] { canonical->nullable(); }, "ListQuery nullability is not defined");
     auto bad_plan = planning_node<CanonicalPlanFailure>();
     auto bad_outer = planning_node<CanonicalExpressionFailure>();
     rejects([&] { planning_node<c::ListQuery>(bad_plan, c::Expression::Children{bad_outer})->canonicalized(); }, "plan canonical failed");
@@ -246,7 +248,7 @@ void nodes() {
     auto scalar_clone=planning_cast<const c::ScalarSubquery>(scalar->clone());
     check(scalar_clone->may_have_count_bug()==scalar->may_have_count_bug() && scalar_clone->need_single_join()==scalar->need_single_join(),
         "scalar hint-preserving clone also retains its original count-bug and single-join flags");
-    check(same_hint_owner(new_plan->hint(),legacy->hint()),"legacy ListQuery withNewPlan also preserves the exact original owned hint");
+    check(same_hint_owner(new_plan->hint(),copy_query->hint()),"ListQuery withNewPlan also preserves the exact original owned hint");
     caller_hint_control_block(scalar_plan,a,b);
 }
 void join_gate() {

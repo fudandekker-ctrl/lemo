@@ -25,22 +25,21 @@
 namespace lemo::catalyst {
 // Concrete logical subquery; implementation belongs to lemo_catalyst_plans.
 class ListQuery final : public UnevaluableExpression<SubqueryExpression<LogicalPlan>> {
-    using LocalFields = PlanningFields<int32_t, bool>;
+    using LocalFields = PlanningFields<int32_t>;
     struct GCArgs { PreparedBase base; LocalFields fields; };
     friend struct NodeFactory<ListQuery>;
-    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer = {}, ExprId id = ExprId::new_expr_id(), int32_t num_cols = -1, Expressions join = {}, std::shared_ptr<const HintInfo> hint = {}, bool legacy_nullability = false) {
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer = {}, ExprId id = ExprId::new_expr_id(), int32_t num_cols = -1, Expressions join = {}, std::shared_ptr<const HintInfo> hint = {}) {
         auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
-        return {std::move(base), LocalFields(std::make_tuple(num_cols, legacy_nullability))};
+        return {std::move(base), LocalFields(std::make_tuple(num_cols))};
     }
-    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer, ExprId id, int32_t num_cols, Expressions join, PreparedHint hint, bool legacy_nullability = false) {
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer, ExprId id, int32_t num_cols, Expressions join, PreparedHint hint) {
         auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
-        return {std::move(base), LocalFields(std::make_tuple(num_cols, legacy_nullability))};
+        return {std::move(base), LocalFields(std::make_tuple(num_cols))};
     }
 public:
     ListQuery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : UnevaluableExpression<SubqueryExpression<LogicalPlan>>(access, std::move(args.base)), local_fields_(std::move(args.fields)) {}
     int32_t num_cols() const { return local_fields_.get<0>(); }
-    bool legacy_in_subquery_nullability() const { return local_fields_.get<1>(); }
     LogicalPlan::Attributes child_outputs() const;
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override;

@@ -508,7 +508,7 @@ Native bind_native_sort_array(d::Connection &connection, Native array, Native as
     Native comparator = d::make_uniq<d::BoundCaseExpression>(std::move(greater), std::move(positive), constant(d::Value::INTEGER(0)));
     comparator = d::make_uniq<d::BoundCaseExpression>(std::move(less), std::move(negative), std::move(comparator));
     d::vector<Native> sort_captures; sort_captures.push_back(reference(d::LogicalType::BOOLEAN, 0));
-    auto sorted = bind_native_list_sort(connection, reference(type, 1), std::move(comparator), false, std::move(sort_captures));
+    auto sorted = bind_native_list_sort(connection, reference(type, 1), std::move(comparator), std::move(sort_captures));
     Native body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(d::LogicalType::BOOLEAN, 0)),
         constant(d::Value(type)), std::move(sorted));
     d::vector<Native> inner;

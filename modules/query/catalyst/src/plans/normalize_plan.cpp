@@ -69,7 +69,7 @@ NormalizePlan::Ptr NormalizePlan::normalize_expr_ids(const Ptr &plan) {
         if (const auto s = CurrentAccess::get().cast<const Exists>(e))
             return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Exists>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->join_cond(),s->owned_hint()); }();
         if (const auto s = CurrentAccess::get().cast<const ListQuery>(e))
-            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->num_cols(),s->join_cond(),s->owned_hint(),s->legacy_in_subquery_nullability()); }();
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->num_cols(),s->join_cond(),s->owned_hint()); }();
         if (const auto a = CurrentAccess::get().cast<const AttributeReference>(e)) return normalized_attribute(*a);
         if (const auto a = CurrentAccess::get().cast<const Alias>(e)) return normalized_alias(*a);
         if (const auto outer = CurrentAccess::get().cast<const OuterReference>(e)) {

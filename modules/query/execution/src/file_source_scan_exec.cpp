@@ -73,11 +73,10 @@ bool FileSourceScanExec::bucketed_scan() const {
     }
     bucketed_ = value; return value;
 }
-void FileSourceScanExec::initialize_properties() const {
+void FileSourceScanExec::initialize_partitioning() const {
     if (partitioning_) return;
     auto access = c::CurrentAccess::get();
     c::PartitioningPtr partitioning;
-    c::SortOrder::Ordering ordering;
     if (bucketed_scan()) {
         const auto spec = *relation()->bucket_spec(); const auto attrs = output();
         const auto attribute = [&](const std::string &name) -> c::AttributePtr {
@@ -86,23 +85,11 @@ void FileSourceScanExec::initialize_properties() const {
         };
         Expressions keys; for (const auto &name : spec.bucket_column_names) keys.push_back(attribute(name));
         partitioning = c::NodeFactory<c::HashPartitioning>::make(access, keys, optional_num_coalesced_buckets().value_or(spec.num_buckets));
-        Attributes prefix;
-        for (const auto &name : spec.sort_column_names) { auto a = attribute(name); if (!a) break; prefix.push_back(a); }
-        if (sql::internal::SQLConf::get()->legacy_bucketed_table_scan_output_ordering() && !prefix.empty()) {
-            const bool single = relation()->buckets_contain_single_file();
-            if (single && !optional_num_coalesced_buckets()) for (auto a : prefix)
-                ordering.push_back(c::NodeFactory<c::SortOrder>::make(access, a, c::SortDirection::ascending()));
-        }
     } else partitioning = c::NodeFactory<c::UnknownPartitioning>::make(access, 0);
-    std::vector<cppgc::Member<const c::SortOrder>> stored;
-    for (auto order : ordering) stored.push_back(access.member(order));
-    ordering_ = std::move(stored); partitioning_ = access.member(partitioning);
+    partitioning_ = access.member(partitioning);
 }
-c::PartitioningPtr FileSourceScanExec::output_partitioning() const { initialize_properties(); return c::CurrentAccess::get().local(partitioning_); }
-c::SortOrder::Ordering FileSourceScanExec::output_ordering() const {
-    initialize_properties(); auto access = c::CurrentAccess::get(); c::SortOrder::Ordering result;
-    for (auto order : ordering_) result.push_back(access.local(order)); return result;
-}
+c::PartitioningPtr FileSourceScanExec::output_partitioning() const { initialize_partitioning(); return c::CurrentAccess::get().local(partitioning_); }
+c::SortOrder::Ordering FileSourceScanExec::output_ordering() const { return {}; }
 SparkPlan::Ptr FileSourceScanExec::with_bucket_options(std::optional<int32_t> count, bool disable) const {
     auto access = c::CurrentAccess::get();
     auto result = c::NodeFactory<FileSourceScanExec>::make(access, relation(), output(), required_schema(), partition_filters(),
@@ -156,5 +143,5 @@ PlanningRDD::Ptr FileSourceScanExec::do_execute_columnar() const {
     if (!result) throw std::logic_error("FileSourceScan native backend returned no columnar RDD");
     return result;
 }
-void FileSourceScanExec::Trace(cppgc::Visitor *v) const { LeafExecNode::Trace(v); fields_.Trace(v); v->Trace(partitioning_); for (auto x : ordering_) v->Trace(x); }
+void FileSourceScanExec::Trace(cppgc::Visitor *v) const { LeafExecNode::Trace(v); fields_.Trace(v); v->Trace(partitioning_); }
 } // namespace lemo::execution

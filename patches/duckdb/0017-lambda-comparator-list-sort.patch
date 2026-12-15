@@ -15,9 +15,9 @@
      },
      {
 +        "name": "list_sort_lambda",
-+        "parameters": "list,lambda,allow_null_result",
++        "parameters": "list,lambda",
 +        "description": "Stably sorts a list using an INTEGER binary lambda comparator.",
-+        "example": "list_sort_lambda([3, 1, 2], lambda x, y : CAST(x-y AS INTEGER), false)",
++        "example": "list_sort_lambda([3, 1, 2], lambda x, y : CAST(x-y AS INTEGER))",
 +        "categories": ["list", "lambda"],
 +        "type": "scalar_function"
 +    },
@@ -37,7 +37,7 @@
      {"list_value", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
 --- /dev/null
 +++ b/extension/core_functions/scalar/list/list_sort_lambda.cpp
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,233 @@
 +// Native comparator execution for bound Spark 4.0.1 ArraySort semantics.
 +// DuckDB owns vectors, expression execution, memory accounting and interruption.
 +#include "core_functions/scalar/list_functions.hpp"
@@ -49,15 +49,14 @@
 +#include "duckdb/function/lambda_functions.hpp"
 +#include "duckdb/main/client_context.hpp"
 +#include "duckdb/planner/expression/bound_cast_expression.hpp"
-+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 +#include "duckdb/planner/expression/bound_reference_expression.hpp"
 +#include "duckdb/planner/expression_iterator.hpp"
 +
 +namespace duckdb {
 +namespace {
 +struct ListSortLambdaBindData final : public LambdaFunctionData {
-+	ListSortLambdaBindData(LogicalType type, unique_ptr<Expression> body, bool allow_null)
-+	    : return_type(std::move(type)), comparator(std::move(body)), allow_null(allow_null) {
++	ListSortLambdaBindData(LogicalType type, unique_ptr<Expression> body)
++	    : return_type(std::move(type)), comparator(std::move(body)) {
 +		if (!comparator || !comparator->GetReturnType().EqualsIncludingCollation(LogicalType::INTEGER) ||
 +		    (return_type.id() != LogicalTypeId::LIST && return_type.id() != LogicalTypeId::SQLNULL)) {
 +			throw InvalidInputException("Invalid native comparator sort binding");
@@ -65,14 +64,13 @@
 +	}
 +	LogicalType return_type;
 +	unique_ptr<Expression> comparator;
-+	bool allow_null;
 +
 +	unique_ptr<FunctionData> Copy() const override {
-+		return make_uniq<ListSortLambdaBindData>(return_type, comparator->Copy(), allow_null);
++		return make_uniq<ListSortLambdaBindData>(return_type, comparator->Copy());
 +	}
 +	bool Equals(const FunctionData &other_p) const override {
 +		auto &other = other_p.Cast<ListSortLambdaBindData>();
-+		return return_type.EqualsIncludingCollation(other.return_type) && allow_null == other.allow_null &&
++		return return_type.EqualsIncludingCollation(other.return_type) &&
 +		       Expression::Equals(comparator, other.comparator);
 +	}
 +	optional_ptr<const Expression> GetLambdaExpression() const override {
@@ -85,13 +83,11 @@
 +		auto &info = data->Cast<ListSortLambdaBindData>();
 +		serializer.WriteProperty(100, "return_type", info.return_type);
 +		serializer.WriteProperty(101, "comparator", info.comparator);
-+		serializer.WriteProperty(102, "allow_null", info.allow_null);
 +	}
 +	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunction &function) {
 +		auto type = deserializer.ReadProperty<LogicalType>(100, "return_type");
 +		auto body = deserializer.ReadProperty<unique_ptr<Expression>>(101, "comparator");
-+		auto allow = deserializer.ReadProperty<bool>(102, "allow_null");
-+		auto result = make_uniq<ListSortLambdaBindData>(std::move(type), std::move(body), allow);
++		auto result = make_uniq<ListSortLambdaBindData>(std::move(type), std::move(body));
 +		function.SetReturnType(result->return_type);
 +		if (result->comparator->IsVolatile()) {
 +			function.SetVolatile();
@@ -103,14 +99,8 @@
 +unique_ptr<FunctionData> ListSortLambdaBind(BindScalarFunctionInput &input) {
 +	auto &arguments = input.GetArguments();
 +	auto &function = input.GetBoundFunction();
-+	if (arguments.size() != 3 || arguments[1]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA ||
-+	    arguments[2]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
-+	    !arguments[2]->GetReturnType().EqualsIncludingCollation(LogicalType::BOOLEAN)) {
-+		throw BinderException("Comparator sort requires a list, binary lambda and constant Boolean NULL policy");
-+	}
-+	auto &policy = arguments[2]->Cast<BoundConstantExpression>().GetValue();
-+	if (policy.IsNull()) {
-+		throw BinderException("Comparator sort NULL policy cannot be NULL");
++	if (arguments.size() != 2 || arguments[1]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
++		throw BinderException("Comparator sort requires a list and binary lambda");
 +	}
 +	auto &lambda = arguments[1]->Cast<BoundLambdaExpression>();
 +	if (lambda.ParameterCount() != 2 ||
@@ -126,12 +116,12 @@
 +	if (lambda.LambdaExpr()->IsVolatile()) {
 +		function.SetVolatile();
 +	}
-+	return make_uniq<ListSortLambdaBindData>(type, lambda.LambdaExpr()->Copy(), policy.GetValue<bool>());
++	return make_uniq<ListSortLambdaBindData>(type, lambda.LambdaExpr()->Copy());
 +}
 +
 +LogicalType ListSortLambdaBindParameter(ClientContext &, const vector<LogicalType> &types, idx_t parameter,
 +                                       optional_ptr<BindLambdaContext>) {
-+	if (types.size() != 3 || parameter >= 2) {
++	if (types.size() != 2 || parameter >= 2) {
 +		throw BinderException("Comparator sort requires exactly two lambda parameters");
 +	}
 +	return LambdaFunctions::DetermineListChildType(types[0]);
@@ -155,11 +145,8 @@
 +void ListSortLambdaFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 +	auto &context = state.GetContext();
 +	auto &info = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<ListSortLambdaBindData>();
-+	if (args.ColumnCount() < 3 || args.data[1].GetType().id() != LogicalTypeId::LAMBDA ||
-+	    args.data[2].GetType() != LogicalType::BOOLEAN ||
-+	    args.data[2].GetVectorType() != VectorType::CONSTANT_VECTOR || ConstantVector::IsNull(args.data[2]) ||
-+	    *ConstantVector::GetData<bool>(args.data[2]) != info.allow_null) {
-+		throw InvalidInputException("Comparator sort argument/NULL-policy layout changed");
++	if (args.ColumnCount() < 2 || args.data[1].GetType().id() != LogicalTypeId::LAMBDA) {
++		throw InvalidInputException("Comparator sort argument layout changed");
 +	}
 +	if (args.data[0].GetType().id() == LogicalTypeId::SQLNULL) {
 +		ConstantVector::SetNull(result, count_t(args.size()));
@@ -167,7 +154,7 @@
 +	}
 +	const auto element_type = ListType::GetChildType(args.data[0].GetType());
 +	vector<LogicalType> slots {element_type, element_type};
-+	for (idx_t i = 3; i < args.ColumnCount(); ++i) {
++	for (idx_t i = 2; i < args.ColumnCount(); ++i) {
 +		slots.push_back(args.data[i].GetType());
 +	}
 +	ValidateComparator(*info.comparator, slots);
@@ -227,9 +214,9 @@
 +			continue;
 +		}
 +		capture.set_index(0, row);
-+		for (idx_t i = 3; i < args.ColumnCount(); ++i) {
-+			input.data[i - 1].Reference(args.data[i]);
-+			input.data[i - 1].Slice(capture, 1);
++		for (idx_t i = 2; i < args.ColumnCount(); ++i) {
++			input.data[i].Reference(args.data[i]);
++			input.data[i].Slice(capture, 1);
 +		}
 +		const auto less = [&](sel_t a, sel_t b) {
 +			if ((++calls & 1023) == 0) {
@@ -249,10 +236,7 @@
 +			compared.data[0].ToUnifiedFormat(format);
 +			auto index = format.sel->get_index(0);
 +			if (!format.validity.RowIsValid(index)) {
-+				if (!info.allow_null) {
-+					throw InvalidInputException("ArraySort comparator returned NULL");
-+				}
-+				return false; // Source legacy mode treats a NULL comparison as zero.
++				throw InvalidInputException("ArraySort comparator returned NULL");
 +			}
 +			return UnifiedVectorFormat::GetData<int32_t>(format)[index] < 0;
 +		};
@@ -278,7 +262,7 @@
 +ScalarFunction ListSortLambdaFun::GetFunction() {
 +	ScalarFunction fun({}, LogicalType::LIST(LogicalType::ANY), ListSortLambdaFunction, ListSortLambdaBind);
 +	fun.GetSignature().AddParameter("list", LogicalType::LIST(LogicalType::ANY))
-+	    .AddParameter("lambda", LogicalType::LAMBDA).AddParameter("allow_null_result", LogicalType::BOOLEAN);
++	    .AddParameter("lambda", LogicalType::LAMBDA);
 +	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 +	fun.SetSerializeCallback(ListSortLambdaBindData::Serialize);
 +	fun.SetDeserializeCallback(ListSortLambdaBindData::Deserialize);

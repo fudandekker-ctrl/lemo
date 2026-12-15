@@ -114,10 +114,10 @@ void subquery_rewrite_and_consumers() {
     auto lhs = attr("outer_value", d::LogicalType::DOUBLE), rhs = attr("right_value", d::LogicalType::INTEGER);
     auto right = planning_node<LocalRelation>(LogicalPlan::Attributes{rhs});
     auto query = planning_node<ListQuery>(right, Expression::Children{}, ExprId::new_expr_id(), 1);
-    auto original = planning_node<InSubquery>(Expression::Children{lhs}, query, true);
+    auto original = planning_node<InSubquery>(Expression::Children{lhs}, query);
     auto converted = as<InSubquery>(value(rule->apply(project(original)))); auto projected = as<Project>(converted->query()->plan()); auto alias = as<Alias>(projected->project_list()[0]);
     check(converted->values()[0] == lhs && as<Cast>(alias->child())->child() == rhs && alias->name() == rhs->name() && alias->expr_id() != rhs->expr_id(), "RHS-only Cast has original name and new Alias identity");
-    check(projected->child() == right && converted->query()->expr_id() == query->expr_id() && converted->query()->num_cols() == 1 && converted->legacy_in_subquery_nullability(), "Project has original child, ListQuery identity and binding retained");
+    check(projected->child() == right && converted->query()->expr_id() == query->expr_id() && converted->query()->num_cols() == 1, "Project retains original child, ListQuery identity and column count");
     check(!converted->native_binding() && !converted->resolved(), "rewritten subquery requires separate native row/order preparation");
     auto bound = compiler.bind_in_subquery(converted); check(bound->resolved(), "actual native IN-subquery preparation consumes coerced types");
     check(helper->apply(bound) == bound && helper->apply(converted) == converted, "resolved and same-typed unbound subqueries do not grow Projects");

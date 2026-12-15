@@ -59,7 +59,7 @@ Expression::Ptr InTypeCoercion::apply(const Expression::Ptr &expression) const {
         if (!changed) return expression;
         // Source always adds Project when either side changed, even for LHS-only casts.
         auto query = CurrentAccess::get().cast<const ListQuery>(in->query()->with_new_plan([&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projected), in->query()->plan()); }()));
-        return [&] { auto access = CurrentAccess::get(); return NodeFactory<InSubquery>::make(access, std::move(values), std::move(query), in->legacy_in_subquery_nullability()); }();
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<InSubquery>::make(access, std::move(values), std::move(query)); }();
     }
     if (const auto *in = dynamic_cast<const In *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); in &&
         [&] { const auto planning_range_0 = in->list(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), [&](const auto &item) { return !(type_of(item) == type_of(in->value())); }); }()) {

@@ -337,14 +337,26 @@ TEST_F(EngineContract, ComparatorSortPreservesStableValuesAndRejectsNullComparat
     args.push_back(ref(d::LogicalType::INTEGER,1));
     args.push_back(ref(d::LogicalType::INTEGER,0));
     auto comparator=bind_native_scalar(connection,"main","-",std::move(args),true);
-    auto sorted=bind_native_list_sort(connection,list({3,1,2,1}),std::move(comparator),false);
+    auto sorted=bind_native_list_sort(connection,list({3,1,2,1}),std::move(comparator));
     const auto result=d::ListValue::GetChildren(evaluate(sorted));
     ASSERT_EQ(result.size(),4u);
     for (unsigned i=0;i<4;++i) EXPECT_EQ(result[i].GetValue<int32_t>(),(std::vector<int>{1,1,2,3})[i]);
-    EXPECT_THROW(execute(bind_native_list_sort(connection,list(),value(d::Value(d::LogicalType::INTEGER)),false)),std::exception);
-    auto unchanged=execute(bind_native_list_sort(connection,list(),value(d::Value(d::LogicalType::INTEGER)),true));
-    EXPECT_EQ(d::ListValue::GetChildren(unchanged)[0].GetValue<int32_t>(),3);
-    EXPECT_THROW(bind_native_list_sort(connection,list(),value(d::Value::BIGINT(1)),false),std::invalid_argument);
+    EXPECT_THROW(execute(bind_native_list_sort(connection,list(),value(d::Value(d::LogicalType::INTEGER)))),std::exception);
+    auto unchanged=execute(bind_native_list_sort(connection,list({7}),value(d::Value(d::LogicalType::INTEGER))));
+    EXPECT_EQ(d::ListValue::GetChildren(unchanged)[0].GetValue<int32_t>(),7);
+    EXPECT_THROW(bind_native_list_sort(connection,list(),value(d::Value::BIGINT(1))),std::invalid_argument);
+    d::vector<Expr> captured_arguments;
+    d::vector<Expr> difference_arguments;
+    difference_arguments.push_back(ref(d::LogicalType::INTEGER,1));
+    difference_arguments.push_back(ref(d::LogicalType::INTEGER,0));
+    captured_arguments.push_back(bind_native_scalar(connection,"main","-",std::move(difference_arguments),true));
+    captured_arguments.push_back(ref(d::LogicalType::INTEGER,2));
+    auto captured_comparator=bind_native_scalar(connection,"main","*",std::move(captured_arguments),true);
+    d::vector<Expr> captures; captures.push_back(value(d::Value::INTEGER(-1)));
+    auto captured=bind_native_list_sort(connection,list({3,1,2}),std::move(captured_comparator),std::move(captures));
+    const auto values=d::ListValue::GetChildren(evaluate(captured));
+    ASSERT_EQ(values.size(),3u);
+    for(unsigned i=0;i<3;++i) EXPECT_EQ(values[i].GetValue<int32_t>(),int(3-i));
 }
 TEST_F(EngineContract, LambdaCapturesAndIndexesUseDeclaredSlots) {
     d::vector<Expr> captures;

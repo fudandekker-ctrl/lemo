@@ -22,20 +22,20 @@ auto project(Expr expression,Plan child){return planning_node<c::Project>(c::Pro
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture{d::DuckDB db{nullptr};d::Connection connection{db};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};};
 void scalar_and_nullability(Fixture &f){
-    for(bool left_nullable:{false,true})for(bool right_nullable:{false,true})for(bool legacy:{false,true}){
+    for(bool left_nullable:{false,true})for(bool right_nullable:{false,true}){
         auto left=attr("left",left_nullable),right=attr("right",right_nullable);auto q=query(relation({right}),1);
-        auto raw=planning_node<c::InSubquery>(c::Expression::Children{left},q,legacy);auto bound=f.compiler.bind_in_subquery(raw);
+        auto raw=planning_node<c::InSubquery>(c::Expression::Children{left},q);auto bound=f.compiler.bind_in_subquery(raw);
         check(bound->resolved()&&bound->binding_matches_input()&&!bound->foldable(),"native-bound InSubquery is resolved and unevaluable/nonfoldable");
-        check(bound->nullable()==(left_nullable||(!legacy&&right_nullable)),"source left/right nullable matrix and explicit legacy snapshot");
+        check(bound->nullable()==(left_nullable||right_nullable),"source left/right nullable matrix");
         check(bound->value()==left&&c::Expression::Children(bound->children().begin(),bound->children().end())==c::Expression::Children{left,q},"scalar value and values-plus-query children layout");
         check(bound->references()==c::AttributeSet(left),"query local outputs do not become outer references");
         check(bound->tree_pattern_bits().contains_pattern(c::TreePattern::IN_SUBQUERY)&&dynamic_cast<const c::detail::UnevaluableMarker *>(bound.operator->()),"real InSubquery pattern and Unevaluable trait");
         check(bound->sql().find(" IN (")!=std::string::npos,"source SQL diagnostic shape");
-        auto clone=bound->clone();check(clone->fast_equals(*bound)&&clone->hash_code()==bound->hash_code(),"clone preserves native binding and explicit policy");
-        auto other=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{left},q,!legacy));
-        check(!other->fast_equals(*bound),"explicit native query option participates in C++ identity");
+        auto clone=bound->clone();check(clone->fast_equals(*bound)&&clone->hash_code()==bound->hash_code(),"clone preserves native binding and current nullable semantics");
+        auto other=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{left},q));
+        check(other->fast_equals(*bound) && other->hash_code()==bound->hash_code(),"equivalent current bindings preserve C++ identity");
         auto changed=left->with_nullability(!left_nullable);auto copy=planning_cast<const c::InSubquery>(bound->with_new_children({changed,q}));
-        check(copy->resolved()&&copy->nullable()==(!left_nullable||(!legacy&&right_nullable))&&copy->legacy_in_subquery_nullability()==legacy,"child copies refresh nullable and retain type-only binding");
+        check(copy->resolved()&&copy->nullable()==(!left_nullable||right_nullable),"child copies refresh nullable and retain type-only binding");
         // SPARK-43413: the real predicate, not a stand-in, controls literal unwrapping.
         for(bool truth:{false,true}){
             auto literal=truth?c::Literal::true_literal():c::Literal::false_literal();auto comparison=f.compiler.bind_equality(planning_node<c::EqualNullSafe>(bound,literal));

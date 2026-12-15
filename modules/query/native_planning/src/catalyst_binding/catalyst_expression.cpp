@@ -912,7 +912,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_lam
             local.parameters.push_back({parameters[i], d::make_uniq<d::BoundReferenceExpression>(local.slots[i], 1 - i)});
         auto comparator = compile_bound(sort->function_for_eval(), local);
         result = bind_native_list_sort(connection_, std::move(argument), std::move(comparator),
-            sort->allow_null_comparison_result(), std::move(local.native_captures));
+            std::move(local.native_captures));
     } else if (auto zip = access.cast<const c::ZipWith>(expression)) {
         if (!zip->check_argument_data_types().is_success())
             throw std::invalid_argument("ZipWith requires two LIST/ARRAY arguments");

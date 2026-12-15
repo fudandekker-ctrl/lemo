@@ -84,11 +84,11 @@ void expression_families(duckdb::Connection&connection,const DecorrelateInnerQue
  auto eh=host(exists,input);auto e1=pull->apply(eh);auto ex=subquery<Exists>(e1);unchanged_fields(*exists,*ex);
  check(!SubExprUtils::has_outer_references(*ex->plan())&&ex->join_cond().size()==1&&ex->plan()->output().size()==2,"Exists joins collected and hidden key preserved");
  check(pull->apply(e1)->fast_equals(*e1),"Exists idempotency preserves old conditions");
- auto list=make<ListQuery>(projected,Expression::Children{x},ExprId::new_expr_id(),1,Expression::Children{},hint,true);
+ auto list=make<ListQuery>(projected,Expression::Children{x},ExprId::new_expr_id(),1,Expression::Children{},hint);
  auto lh=host(list,input);auto l1=pull->apply(lh);auto ls=subquery<ListQuery>(l1);unchanged_fields(*list,*ls);
- check(ls->num_cols()==1&&ls->legacy_in_subquery_nullability()&&ls->child_outputs().size()==1&&ls->plan()->output().size()==2,"ListQuery original value column count and legacy mode preserved");
+ check(ls->num_cols()==1&&ls->child_outputs().size()==1&&ls->plan()->output().size()==2,"ListQuery original value column count preserved");
  check(pull->apply(l1)->fast_equals(*l1),"ListQuery idempotency");
- auto in=lemo::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_in_subquery(make<InSubquery>(Expression::Children{x},list,true));
+ auto in=lemo::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_in_subquery(make<InSubquery>(Expression::Children{x},list));
  auto in_host=make<Filter>(in,input);auto in_result=pull->apply(in_host);auto in_expression=as<InSubquery>(as<Filter>(in_result)->condition());
  check(in_result->resolved() && in_expression->binding_matches_input() && in_expression->query()->num_cols()==1,"IN remains resolved and native binding valid when ListQuery adds hidden columns");
  check(pull->apply(in_result)->fast_equals(*in_result),"IN expression idempotency");

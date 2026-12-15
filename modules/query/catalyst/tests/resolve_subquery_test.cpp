@@ -139,12 +139,12 @@ void recursive_resolution() {
     auto filtered=CurrentAccess::get().cast<const Filter>(host->execute(make_node<Filter>(exists,f.outer)));
     auto e=CurrentAccess::get().cast<const Exists>(filtered->condition());
     check(e && e->resolved() && e->outer_attrs().size()==1,"EXISTS resolves recursively");
-    auto query=make_node<ListQuery>(f.pending(),Expression::Children{},ExprId::new_expr_id(),-1,Expression::Children{},nullptr,true);
-    auto in=make_node<InSubquery>(Expression::Children{f.a},query,true);
+    auto query=make_node<ListQuery>(f.pending(),Expression::Children{},ExprId::new_expr_id(),-1,Expression::Children{},nullptr);
+    auto in=make_node<InSubquery>(Expression::Children{f.a},query);
     auto in_filter=CurrentAccess::get().cast<const Filter>(host->execute(make_node<Filter>(in,f.outer)));
     auto in_out=CurrentAccess::get().cast<const InSubquery>(in_filter->condition());
     check(in_out && in_out->query()->resolved() && in_out->query()->num_cols()==1 && in_out->query()->expr_id()==query->expr_id(),"IN list records output count and identity");
-    check(in_out->legacy_in_subquery_nullability() && in_out->query()->legacy_in_subquery_nullability() && !in_out->native_binding(),"IN preserves configuration and invalidates native proof");
+    check(!in_out->native_binding(),"IN invalidates native proof after the query-output rewrite");
     auto join=make_node<Join>(f.outer,f.inner,make_node<Inner>(),make_node<Exists>(f.pending()));
     auto joined=CurrentAccess::get().cast<const Join>(host->execute(join));
     check(CurrentAccess::get().cast<const Exists>(joined->condition().value())->resolved(),"join condition host resolves subquery");

@@ -91,7 +91,7 @@ void predicates_and_sample() {
 void subqueries_and_cte() {
     auto a=attr(); auto relation=input(a);
     auto scalar=make_node<ScalarSubquery>(relation,Expression::Children{},ExprId::new_expr_id(),Expression::Children{},nullptr,true,false);
-    auto list=make_node<ListQuery>(relation,Expression::Children{},ExprId::new_expr_id(),1,Expression::Children{},nullptr,true);
+    auto list=make_node<ListQuery>(relation,Expression::Children{},ExprId::new_expr_id(),1,Expression::Children{},nullptr);
     auto lateral=make_node<LateralSubquery>(relation);
     auto exists=make_node<Exists>(relation);
     for (const Expression::Ptr &e : Expression::Children{scalar,list,lateral,exists}) {

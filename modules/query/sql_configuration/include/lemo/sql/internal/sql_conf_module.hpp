@@ -102,7 +102,6 @@ public:
     const Entry<bool> in_memory_partition_pruning;
     const Entry<bool> in_memory_table_scan_statistics_enabled;
     const Entry<bool> can_change_cached_plan_output_partitioning;
-    const Entry<bool> legacy_bucketed_table_scan_output_ordering;
     const Entry<bool> coalesce_buckets_in_join_enabled;
     const Entry<int32_t> coalesce_buckets_in_join_max_bucket_ratio;
     const Entry<int32_t> default_num_shuffle_partitions;
