@@ -2,6 +2,17 @@
 
 本文集中解释当前关键语义及实现边界；支持清单只在[能力矩阵](../development/capabilities.md)维护，类型基准见[类型设计](../design/types.md)。版本号表示最早格式门禁或当前兼容点，不是开发时间线。固定参考为 PG 17.4、DuckDB 2.0.0 与 Spark 4.0.1。
 
+<a id="native-binding-environment"></a>
+## 原生绑定环境与连接访问
+
+原生表达式的绑定/恢复要求使用匹配的引擎、构建和语义设置。连接内的 `EnvironmentState` 持有一份不可变的结构化预期设置及安装完成标记；实际设置仍归 DuckDB 配置管理。冻结将受控设置固定到当前连接以隔离后续全局默认值变化，不禁止 `SET SESSION`，因此每次访问仍须读取实际设置，不能缓存“已经校验”的结论。
+
+[环境接口](../../modules/engine/duckdb/include/lemo/duckdb/binding_environment.hpp)区分检查与导出：`check_native_binding_environment` 读取实际九项设置并与已安装的冻结环境比较，不生成环境字节；未冻结连接沿用原 capture 语义，仅检查设置本身的有效性。`capture_native_binding_environment` 完成同一检查后编码环境描述；`validate_native_binding_environment` 先校验输入字节的格式、引擎/构建及规范编码，再检查实际设置与输入环境是否一致。`NativePlanningConnection::get()` 保留原连接/取消/环境检查的调用位置，使用只检查接口，不再生成随后被丢弃的描述字符串。
+
+预期环境只有一份结构化权威，不另存字符串镜像或结果缓存。`LEMO_BINDING_ENVIRONMENT 1` 的编码/解码规则、快照恢复的环境匹配、同环境重复安装、混合环境拒绝和失败安装标记保持。此修改不减少设置读取次数，不跨事务、绑定或扩展回调复用校验结论，也不宣称 getter 无分配或已测得查询延迟收益。
+
+依据项目固定 DuckDB v2.0.0 的 `ClientContext::TryGetCurrentSetting`、`PhysicalSet::SetVariable` 与 `RegisteredStateManager::Get/GetOrCreate`：设置由原生配置权威读取/修改，连接局部附加状态通过现有 registry 管理。这里只改变 Lemo 预期环境的内部表示及检查/导出接口，不迁移或重写 DuckDB 设置机制。上游 `test/sql/settings/connection_local_settings.test` 与 `test/extension/reset_global_extension_option.test` 的设置作用域用例仅作源码核读，未运行；Lemo 验证由 `engine_contract` 的冻结/篡改/恢复及连接取消用例、`native_semantic` 的环境安装/恢复/失败场景承接，具体结果以正式报告为准。
+
 <a id="joins"></a>
 <a id="set-operations-slice"></a>
 <a id="null-safe-hash-join"></a>

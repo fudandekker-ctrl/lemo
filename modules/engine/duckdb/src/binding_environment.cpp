@@ -22,8 +22,8 @@ void require(bool condition, const std::string &message) {
     if (!condition) throw std::invalid_argument("native binding environment: " + message);
 }
 struct EnvironmentState : d::ClientContextState {
-    explicit EnvironmentState(std::string value, bool ready_p) : environment(std::move(value)), ready(ready_p) {}
-    const std::string environment;
+    explicit EnvironmentState(Settings value, bool ready_p) : settings(std::move(value)), ready(ready_p) {}
+    const Settings settings;
     bool ready;
 };
 std::string canonical(size_t index, std::string value) {
@@ -77,23 +77,28 @@ Settings decode(const std::string &bytes) {
     require(in.eof() && encode(settings) == bytes, "noncanonical or trailing metadata");
     return settings;
 }
-void check_state(d::ClientContext &context, const std::string &actual) {
+void check_state(d::ClientContext &context, const Settings &actual) {
     const auto state = context.registered_state->Get<EnvironmentState>(state_key);
-    if (state) require(state->ready && state->environment == actual, "frozen connection changed or installation failed");
+    if (state) require(state->ready && state->settings == actual, "frozen connection changed or installation failed");
 }
 } // namespace
 std::string capture_native_binding_environment(d::Connection &connection) {
-    auto result = encode(read_settings(*connection.context));
-    check_state(*connection.context, result);
-    return result;
+    const auto settings = read_settings(*connection.context);
+    check_state(*connection.context, settings);
+    return encode(settings);
+}
+void check_native_binding_environment(d::Connection &connection) {
+    check_state(*connection.context, read_settings(*connection.context));
 }
 void freeze_native_binding_environment(d::Connection &connection) {
     auto environment = capture_native_binding_environment(connection);
     adopt_native_binding_environment(connection, environment);
 }
 void validate_native_binding_environment(d::Connection &connection, const std::string &environment) {
-    (void)decode(environment);
-    require(capture_native_binding_environment(connection) == environment, "connection settings mismatch");
+    const auto expected = decode(environment);
+    const auto actual = read_settings(*connection.context);
+    check_state(*connection.context, actual);
+    require(actual == expected, "connection settings mismatch");
 }
 void adopt_native_binding_environment(d::Connection &connection, const std::string &environment) {
     adopt_native_binding_environment(*connection.context, environment);
@@ -102,23 +107,23 @@ void adopt_native_binding_environment(d::ClientContext &context, const std::stri
     const auto settings = decode(environment);
     const auto previous = context.registered_state->Get<EnvironmentState>(state_key);
     if (previous) {
-        require(previous->ready && previous->environment == environment, "mixed execution environments");
-        const auto actual = encode(read_settings(context));
+        require(previous->ready && previous->settings == settings, "mixed execution environments");
+        const auto actual = read_settings(context);
         check_state(context, actual);
-        require(actual == environment, "connection settings mismatch");
+        require(actual == settings, "connection settings mismatch");
         return;
     }
     const auto available = read_settings(context);
     for (size_t i = 0; i < settings.size(); ++i)
         require(bool(settings[i]) == bool(available[i]), std::string("setting capability mismatch: ") + setting_names[i]);
-    auto state = context.registered_state->GetOrCreate<EnvironmentState>(state_key, environment, false);
+    auto state = context.registered_state->GetOrCreate<EnvironmentState>(state_key, settings, false);
     const auto apply = [&] {
         // Pin even equal values locally: otherwise a later global SET would
         // change an apparently frozen connection through inherited defaults.
         for (size_t i = 0; i < settings.size(); ++i) if (settings[i])
             d::PhysicalSet::SetVariable(context, d::Identifier(setting_names[i]),
                 d::SetScope::SESSION, d::Value(*settings[i]));
-        require(encode(read_settings(context)) == environment, "installed settings mismatch");
+        require(read_settings(context) == settings, "installed settings mismatch");
     };
     // Native callbacks may access the catalog (collation/extension settings).
     // Do not recursively lock a context already borrowed by native restore.

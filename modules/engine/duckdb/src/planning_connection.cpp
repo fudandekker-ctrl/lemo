@@ -12,7 +12,7 @@ NativePlanningConnection NativePlanningConnection::create(std::unique_ptr<duckdb
 std::shared_ptr<duckdb::Connection> NativePlanningConnection::get() const {
     if (!connection_) throw std::logic_error("empty native read Connection attachment");
     if (const auto cancelled=cancellation_.lock()) (*cancelled)();
-    (void)capture_native_binding_environment(*connection_);
+    check_native_binding_environment(*connection_);
     return connection_;
 }
 NativePlanningCancellationScope::NativePlanningCancellationScope(CancellationContext cancelled)

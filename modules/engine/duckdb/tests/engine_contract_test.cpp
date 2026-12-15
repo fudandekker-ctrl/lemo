@@ -142,7 +142,9 @@ TEST_F(EngineContract, BindingEnvironmentAdoptionIsLocalAndIdempotent) {
 TEST_F(EngineContract, MalformedEnvironmentDoesNotAttachOrMutateConnection) {
     const auto env = capture_native_binding_environment(connection);
     for (const auto &bad : {std::string{},env+" ",env+" trailing",std::string(65537,'x'),std::string("LEMO_BINDING_ENVIRONMENT 99")}) {
+        EXPECT_THROW(validate_native_binding_environment(connection,bad),std::invalid_argument);
         EXPECT_THROW(adopt_native_binding_environment(connection,bad),std::invalid_argument);
+        EXPECT_NO_THROW(check_native_binding_environment(connection));
         EXPECT_EQ(capture_native_binding_environment(connection),env);
     }
     adopt_native_binding_environment(connection,env);
@@ -151,12 +153,37 @@ TEST_F(EngineContract, MalformedEnvironmentDoesNotAttachOrMutateConnection) {
 TEST_F(EngineContract, FrozenEnvironmentDetectsMutationAndPinsInheritedDefaults) {
     d::Connection admin(database);
     const auto env = capture_native_binding_environment(connection);
+    EXPECT_NO_THROW(check_native_binding_environment(connection));
     freeze_native_binding_environment(connection);
     auto changed = admin.Query("SET GLOBAL default_order='DESC'");
     ASSERT_FALSE(changed->HasError());
     EXPECT_EQ(capture_native_binding_environment(connection),env);
+    EXPECT_NO_THROW(check_native_binding_environment(connection));
     sql("SET SESSION default_order='DESC'");
     EXPECT_THROW(capture_native_binding_environment(connection),std::invalid_argument);
+    EXPECT_THROW(check_native_binding_environment(connection),std::invalid_argument);
+}
+TEST_F(EngineContract, PlanningConnectionRechecksSettingsAfterEveryMutation) {
+    auto source = std::make_unique<d::Connection>(database);
+    auto initialized = source->Query("SET SESSION integer_division=false");
+    ASSERT_FALSE(initialized->HasError());
+    auto owner = NativePlanningConnection::create(std::move(source));
+    const auto native = owner.get();
+    const auto environment = capture_native_binding_environment(*native);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        SCOPED_TRACE(attempt);
+        auto changed = native->Query("SET SESSION integer_division=true");
+        ASSERT_FALSE(changed->HasError());
+        EXPECT_THROW(owner.get(), std::invalid_argument);
+        EXPECT_THROW(check_native_binding_environment(*native), std::invalid_argument);
+        EXPECT_THROW(capture_native_binding_environment(*native), std::invalid_argument);
+        EXPECT_THROW(validate_native_binding_environment(*native, environment), std::invalid_argument);
+        auto restored = native->Query("SET SESSION integer_division=false");
+        ASSERT_FALSE(restored->HasError());
+        EXPECT_EQ(owner.get(), native);
+        EXPECT_NO_THROW(validate_native_binding_environment(*native, environment));
+        EXPECT_EQ(capture_native_binding_environment(*native), environment);
+    }
 }
 TEST_F(EngineContract, PlanningConnectionOwnsIdentityAndChecksCancellation) {
     EXPECT_THROW(NativePlanningConnection{}.get(),std::logic_error);

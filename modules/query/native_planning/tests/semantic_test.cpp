@@ -168,6 +168,8 @@ void binding_environment() {
     wrong.replace(collation, 8, "\"lemo_missing_collation\"");
     try { adopt_native_binding_environment(invalid, wrong); }
     catch (const std::exception &) {
+        rejects([&] { check_native_binding_environment(invalid); }, "frozen connection changed or installation failed");
+        rejects([&] { (void)capture_native_binding_environment(invalid); }, "frozen connection changed or installation failed");
         rejects([&] { adopt_native_binding_environment(invalid, baseline); }, "mixed execution environments");
         return;
     }
