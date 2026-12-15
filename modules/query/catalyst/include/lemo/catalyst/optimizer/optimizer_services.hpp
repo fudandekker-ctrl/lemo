@@ -253,6 +253,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S18>::read(access, fields_.get<18>());
     }
+    RewriteWithExpressionOptions with_expression() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S19>::read(access, fields_.get<19>());
+    }
     Arguments values() const {
         auto access = CurrentAccess::get();
         return {FieldRead<S0>::read(access, fields_.get<0>()),

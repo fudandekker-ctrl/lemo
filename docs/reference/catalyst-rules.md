@@ -216,7 +216,7 @@ Bloom/runtime filter、CBO/metadata-only等可选优化的provider，MapObjects/
 <a id="optimizer-service-access"></a>
 服务所有权、借用/长期持有、线程权限及访问成本的规范正文归[规划服务的所有权与访问契约](../design/planning.md#planning-service-ownership)。以下只说明当前源码接入与未迁移范围，不将局部验证外推为全量符合。
 
-Optimizer 服务按需访问先覆盖 `finish_analysis_batch`：`Optimizer::service_context()` 只读取已有 Settings 中的服务 Member，返回当前 owner frame 的受控 Borrow；`OptimizerServices::finish_analysis()` 只读取该规则组的八项依赖/配置，不重建完整 Settings 或 59 项 `Arguments`。服务继续归查询级 `OptimizerServices` 持有，规则 prepare 后以自身 Member 保活；没有新增缓存、跨查询共享或裸引用。缺服务上下文仍抛 `UnsupportedOptimizerPath`，七个必需语义服务缺失仍由原 FinishAnalysis prepare 拒绝，17 条规则及 FixedPoint(1) 顺序保持。其余组装路径仍使用 `values()`，本次不表示全部服务访问已迁移或总体延迟已下降。底层连接的检查与环境描述导出边界见[原生绑定环境](sql-semantics.md#native-binding-environment)。
+Optimizer 服务按需访问先覆盖 `finish_analysis_batch`：`Optimizer::service_context()` 只读取已有 Settings 中的服务 Member，返回当前 owner frame 的受控 Borrow；`OptimizerServices::finish_analysis()` 只读取该规则组的八项依赖/配置，不重建完整 Settings 或 59 项 `Arguments`。服务继续归查询级 `OptimizerServices` 持有，规则 prepare 后以自身 Member 保活；没有新增缓存、跨查询共享或裸引用。缺服务上下文仍抛 `UnsupportedOptimizerPath`，七个必需语义服务缺失仍由原 FinishAnalysis prepare 拒绝，17 条规则及 FixedPoint(1) 顺序保持。`rewrite_with_expression_batch` 也通过受控服务上下文仅读取自身两个标量选项，规则仍自行保存选项值；非默认别名命名和 testing 冲突检查由实际 batch 组装用例承接。其余组装路径仍使用 `values()`，本次不表示全部服务访问已迁移或总体延迟已下降。底层连接的检查与环境描述导出边界见[原生绑定环境](sql-semantics.md#native-binding-environment)。
 
 `FinishAnalysis::prepare` 仅接收 CatalogManager 的当前帧借用和该组服务参数，不依赖整个 Optimizer。batch 从原受管 Catalog 字段取得借用；缺服务仍先拒绝，缺 Catalog 仍在构造 ReplaceCurrentLike 的原位置抛出 `UnsupportedOptimizerPath`。规则继续自行以 Member 保活 Catalog，17 条规则及其顺序不变。 FinishAnalysis 外层仅保存子规则序列；HintErrorHandler 由实际使用它的 EliminateResolvedHint 通过 Member 保活，不在外层重复持有，准备时的必需服务检查保留。直接规则夹具可在不构造 Optimizer 的情况下供给 Catalog；具体运行范围以报告为准。
 

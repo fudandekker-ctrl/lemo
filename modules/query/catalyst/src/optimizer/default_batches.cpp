@@ -130,7 +130,7 @@ Optimizer::Batch Optimizer::finish_analysis_batch() const {
     return {"Finish Analysis", fixed_point(1), {[&] { auto access = CurrentAccess::get(); return NodeFactory<FinishAnalysis>::make(access, access.local(fields_.get<0>()), service_context()->finish_analysis()); }()}};
 }
 Optimizer::Batch Optimizer::rewrite_with_expression_batch() const {
-    return {"Rewrite With expression", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteWithExpression>::make(access, services().with_expression); }()}};
+    return {"Rewrite With expression", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteWithExpression>::make(access, service_context()->with_expression()); }()}};
 }
 Optimizer::Batch Optimizer::eliminate_distinct_batch() const {
     return {"Eliminate Distinct", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateDistinct>::make(access, services().distinct_keys); }()}};

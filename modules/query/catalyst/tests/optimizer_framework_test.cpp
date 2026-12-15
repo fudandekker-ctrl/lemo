@@ -541,6 +541,8 @@ void native_batch_assembly() {
     OptimizerServices::Arguments service_args;
     service_args.local_relations=make<lemo::NativeLocalRelationEvaluator>(connection);
     service_args.cross_join_enabled=false;
+    service_args.with_expression.use_common_expr_id_for_alias=false;
+    service_args.with_expression.testing=true;
     service_args.set_operations=make<lemo::NativeSetOperationBackend>(connection);
     auto services=make<OptimizerServices>(service_args);
     lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "9");
@@ -557,6 +559,26 @@ void native_batch_assembly() {
     check(replacements.strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
         replacements.strategy.max_iterations == 9, "Replace Operators uses configured fixed point");
     const auto groups = probe->available();
+    auto with_a = make<AttributeReference>("with_a", duckdb::LogicalType::INTEGER);
+    auto with_b = make<AttributeReference>("with_b", duckdb::LogicalType::INTEGER);
+    auto with_input = make<LocalRelation>(LogicalPlan::Attributes{with_a,with_b});
+    auto with_def = make<CommonExpressionDef>(make<IsNull>(with_a),CommonExpressionId(37));
+    auto with_ref = make<CommonExpressionRef>(*with_def);
+    auto with_expr = make<With>(make<And>(with_ref,with_ref),With::Definitions{with_def});
+    auto rewritten = cast<const Project>(groups.front().rules.front()->apply(
+        make<Project>(Project::ProjectList{make<Alias>(with_expr,"x")},with_input)));
+    auto with_lower = cast<const Project>(rewritten->child());
+    check(with_lower && with_lower->project_list().back()->name()=="_common_expr_0",
+        "actual batch preserves the nondefault common-expression alias naming option");
+    auto wrong_def = make<CommonExpressionDef>(make<IsNull>(with_b),with_def->id());
+    auto wrong_ref = make<CommonExpressionRef>(*wrong_def);
+    auto wrong_expr = make<With>(make<And>(wrong_ref,wrong_ref),With::Definitions{wrong_def});
+    bool with_rejected=false;
+    try { groups.front().rules.front()->apply(make<Project>(Project::ProjectList{
+        make<Alias>(with_expr,"x"),make<Alias>(wrong_expr,"y")},with_input)); }
+    catch(const std::logic_error &) { with_rejected=true; }
+    check(with_rejected,"actual batch preserves the testing check for conflicting common definitions");
+
     const std::vector<std::string> names{"Rewrite With expression", "Eliminate Distinct", "Inline CTE",
         "Union", "LocalRelation early", "Pullup Correlated Expressions", "Subquery", "Aggregate", "Clean Up Temporary CTE Info",
         "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Distinct Aggregate Rewrite", "LocalRelation",
