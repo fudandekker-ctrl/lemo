@@ -235,8 +235,8 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
             R::RoundedDecimal{}, native.unwrap_numeric_literal, native.unwrap_numeric_qualification, native.unwrap_temporal_literal);
     });
     append("RemoveNoopOperators", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }(); });
-    append("OptimizeUpdateFields", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, services().update_fields_binder); }(); });
-    append("SimplifyExtractValueOps", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyExtractValueOps>::make(access, services().collapse_project.equality, services().collapse_project.map_keys); }(); });
+    append("OptimizeUpdateFields", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, service_context()->update_fields_binder()); }(); });
+    append("SimplifyExtractValueOps", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyExtractValueOps>::make(access, service_context()->extract_value_equality(), service_context()->map_key_proof()); }(); });
     append("OptimizeCsvJsonExprs", [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeCsvJsonExprs>::make(access, services().format_expressions); });
     append("CombineConcats", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CombineConcats>::make(access, service_context()->combine_concats()); }(); });
     append("PushdownPredicatesAndPruneColumnsForCTEDef", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushdownPredicatesAndPruneColumnsForCTEDef>::make(access, service_context()->collapse_project()); }(); });

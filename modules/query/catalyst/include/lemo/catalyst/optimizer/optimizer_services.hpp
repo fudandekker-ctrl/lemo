@@ -321,6 +321,18 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S24>::read(access, fields_.get<24>());
     }
+    OptimizeUpdateFields::Binder update_fields_binder() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S0>::read(access, fields_.get<0>());
+    }
+    SimplifyExtractValueOps::EqualityFactory extract_value_equality() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S20>::extract_value_equality(access, fields_.get<20>());
+    }
+    SimplifyExtractValueOps::MapKeyProof map_key_proof() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S20>::map_key_proof(access, fields_.get<20>());
+    }
     SimplifyConditionals::EqualityFactory conditional_equality() const {
         auto access = CurrentAccess::get();
         return FieldRead<S20>::null_safe_equality(access, fields_.get<20>());

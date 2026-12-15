@@ -49,6 +49,7 @@
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/update_fields.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -2770,6 +2771,147 @@ void simple_batch_configuration(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void structural_operator_dependencies(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &short_name : std::vector<std::string>{"SimplifyExtractValueOps", "OptimizeUpdateFields"}) {
+        std::weak_ptr<duckdb::Connection> retained_connection;
+        std::weak_ptr<duckdb::Connection> unrelated_connection;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            const std::string name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            auto unrelated = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            retained_connection = connection.get();
+            unrelated_connection = unrelated.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(unrelated)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, unrelated);
+            const Captures captures{qualify_native(connection)};
+            args.collapse_project.constant_evaluator = args.constant_evaluator;
+            args.collapse_project.equality = decltype(args.collapse_project.equality)::make(access, captures,
+                [](PlanningOwnerAccess &owner, const Captures &stored, const Expression::Ptr &left, const Expression::Ptr &right) {
+                    return owner.cast<const EqualTo>(lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_equality(
+                        NodeFactory<EqualTo>::make(owner, left, right)));
+                });
+            args.collapse_project.map_keys = decltype(args.collapse_project.map_keys)::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &stored, const CreateMap &map, const Expression::Ptr &key) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).map_lookup_rewrite_keys_safe(map, key);
+                });
+            args.update_fields_binder = OptimizeUpdateFields::Binder::make(access, captures,
+                [](PlanningOwnerAccess &, const Captures &stored, const PlanningBorrow<const UpdateFields> &request) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).bind_update_fields(request);
+                });
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(args);
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] {
+                OptimizerAssemblyTrace trace;
+                return probe->operator_optimization_rule_set();
+            };
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+            const auto rules = build();
+            const auto included = operator_service_record;
+            Conf::get()->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            const auto excluded = build();
+            const auto omitted = operator_service_record;
+            Conf::get()->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls,
+                "enabling structural consumer adds no full-service expansion");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "structural rule honors actual construction-time exclusion");
+            return *selected;
+        });
+        heap.collect();
+        check(!retained_connection.expired() && unrelated_connection.expired(),
+            "structural rule retains only its needed native binding connection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root);
+            auto connection = retained_connection.lock();
+            const auto rewritten = [&](const Expression::Ptr &expression) {
+                try {
+                    auto result = cast<const Project>(rule->apply(project(expression)));
+                    return cast<const Alias>(result->project_list()[0])->child();
+                } catch (const std::exception &error) {
+                    throw std::runtime_error(short_name + " rewrite " + expression->node_name() + ": " + error.what());
+                }
+            };
+            lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+            if (short_name == "SimplifyExtractValueOps") {
+                for (const auto &probe : std::vector<duckdb::Value>{duckdb::Value::INTEGER(1), duckdb::Value::INTEGER(9), duckdb::Value(duckdb::LogicalType::INTEGER)}) {
+                    auto map = make<CreateMap>(Expression::Children{literal(1), literal(10), literal(2), literal(20)});
+                    auto input = make<GetMapValue>(map, make<Literal>(probe));
+                    auto result = rewritten(input);
+                    auto conditional = cast<const CaseWhen>(result);
+                    check(conditional && conditional->branches().size() == 2,
+                        "actual extraction rule consumes retained Map key proof after GC");
+                    for (const auto &branch : conditional->branches()) {
+                        auto comparison = cast<const EqualTo>(branch.first);
+                        check(comparison && comparison->binding_matches_input(),
+                            "retained extraction equality callback binds native comparisons");
+                    }
+                    duckdb::Value observed;
+                    try { observed = compiler.evaluate_constant(result); }
+                    catch (const std::exception &error) { throw std::runtime_error("map probe " + probe.ToString() + ": " + error.what()); }
+                    check(probe.IsNull() || probe.GetValue<int32_t>() == 9 ? observed.IsNull() : observed == duckdb::Value::INTEGER(10),
+                        "map extraction preserves fixed matching, missing-key and NULL-probe results");
+                }
+            } else {
+                const auto type = duckdb::LogicalType::STRUCT({{"a1", duckdb::LogicalType::INTEGER}});
+                for (bool sensitive : {false, true}) {
+                    for (bool missing : {false, true}) {
+                        auto input = make<AttributeReference>("s", type, missing);
+                        lemo::CatalystExpressionCompiler update_compiler(*connection, AttributeSeq({input}));
+                        auto first = make<WithField>("x", literal(4), sensitive);
+                        auto last = make<WithField>("x", literal(5), sensitive);
+                        auto original = update_compiler.bind_update_fields(make<UpdateFields>(input, UpdateFields::Operations{first, last}));
+                        auto result = cast<const UpdateFields>(rewritten(original));
+                        check(result && result->binding_matches_input() && result->struct_expr() == input &&
+                            result->field_ops().size() == 1 && result->field_ops()[0] == last &&
+                            result->data_type() == original->data_type() &&
+                            same_type_annotations(result->type_annotations(), original->type_annotations()),
+                            "actual field-update rule rebinds last-write operations with exact output contract after GC");
+                        auto native = update_compiler.compile(result->eval_expr());
+                        duckdb::DataChunk source;
+                        source.Initialize(duckdb::Allocator::DefaultAllocator(), {type});
+                        source.SetChildCardinality(1);
+                        source.data[0].SetValue(0, missing ? duckdb::Value(type) :
+                            duckdb::Value::STRUCT({{"a1", duckdb::Value::INTEGER(7)}}));
+                        duckdb::DataChunk output;
+                        output.Initialize(duckdb::Allocator::DefaultAllocator(), {native->GetReturnType()});
+                        connection->context->RunFunctionInTransaction([&] {
+                            duckdb::ExpressionExecutor executor(*connection->context, *native);
+                            executor.Execute(source, output);
+                        });
+                        check(output.size() == 1 && output.data[0].GetType() == result->data_type(),
+                            "native field update preserves bound output type and input cardinality");
+                        auto observed = output.GetValue(0, 0);
+                        if (missing) {
+                            check(observed.IsNull(), "nullable struct input retains original NULL guard");
+                        } else {
+                            const auto &values = duckdb::StructValue::GetChildren(observed);
+                            check(values.size() == 2 && values[0] == duckdb::Value::INTEGER(7) && values[1] == duckdb::Value::INTEGER(5),
+                                "field update preserves fixed original and last-write field values for both resolver modes");
+                        }
+                    }
+                }
+            }
+        });
+        root.reset();
+        heap.collect();
+        check(retained_connection.expired(), "last structural rule root releases its native binding connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -2795,7 +2937,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 29) {
+        if (scenario == 30) {
+            structural_operator_dependencies(heap);
+        } else if (scenario == 29) {
             simple_batch_configuration(heap);
         } else if (scenario == 28) {
             membership_case_aggregate_dependencies(heap);
@@ -3034,4 +3178,8 @@ TEST(CatalystOptimizerFramework, OperatorMembershipCaseAndEmptyAggregateSurviveG
 
 TEST(CatalystOptimizerFramework, SimpleConfigurationConsumersSurviveGC) {
     EXPECT_EQ(run_contract(29), 0);
+}
+
+TEST(CatalystOptimizerFramework, OperatorStructuralDependenciesSurviveGC) {
+    EXPECT_EQ(run_contract(30), 0);
 }
