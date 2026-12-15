@@ -45,6 +45,53 @@
 #include <cmath>
 namespace lemo {
 namespace c = catalyst;
+namespace {
+c::ConstantEvaluator make_constant_evaluator(c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
+    using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+    const Captures captures{c::qualify_native(std::move(connection))};
+    return c::ConstantEvaluator::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
+        const auto connection = std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);
+    });
+}
+c::EliminateLimitsOptions::LeastBinder make_least_binder(c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
+    using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+    const Captures captures{c::qualify_native(std::move(connection))};
+    return c::EliminateLimitsOptions::LeastBinder::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::Least> &expression) {
+        const auto connection = std::get<0>(stored).get().get();
+        return bind_native_least(*connection, expression);
+    });
+}
+c::ExprUtils::GroupingTypeCheck make_grouping_type_check(c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
+    using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+    const Captures captures{c::qualify_native(std::move(connection))};
+    return c::ExprUtils::GroupingTypeCheck::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const duckdb::LogicalType &type) {
+        const auto connection = std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).check_grouping_type(type);
+    });
+}
+c::CastSupport::CastFactory make_cast_factory(c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
+    using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+    const Captures captures{c::qualify_native(std::move(connection))};
+    return c::CastSupport::CastFactory::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, c::Expression::Ptr child, duckdb::LogicalType target) {
+        const auto connection = std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
+            c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
+}
+} // namespace
+NativeOptimizerLocalServices make_native_optimizer_local_services(
+        c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
+    (void)connection.get();
+    return {c::NodeFactory<NativeLocalRelationEvaluator>::make(access, connection),
+        make_cast_factory(access, connection),
+        {make_constant_evaluator(access, connection), make_least_binder(access, connection)},
+        make_grouping_type_check(access, connection)};
+}
 c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess &access,
         NativePlanningConnection connection_lease, c::PlanningBorrow<const c::CatalogManager> manager,
         c::PlanningBorrow<const c::HintErrorHandler> hints, c::NativeSQLConfLease conf_lease,
@@ -69,16 +116,8 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     result.rule_executor = c::planning_rule_executor_settings_from_sql_conf(access, conf_lease);
     c::OptimizerServices::Arguments native;
     native.partition_expression_options.num_shuffle_partitions = query_conf->num_shuffle_partitions();
-    native.constant_evaluator = decltype(native.constant_evaluator)::make(access, captures,
-        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
-        const auto connection = std::get<0>(stored).get().get();
-        return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);
-    });
-    native.bind_least = decltype(native.bind_least)::make(access, captures,
-        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::Least> &expression) {
-        const auto connection = std::get<0>(stored).get().get();
-        return bind_native_least(*connection, expression);
-    });
+    native.constant_evaluator = make_constant_evaluator(access, connection_lease);
+    native.bind_least = make_least_binder(access, connection_lease);
     native.associative_arithmetic = decltype(native.associative_arithmetic)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::BinaryArithmetic> request) {
             return bind_native_binary_arithmetic(*std::get<0>(stored).get().get(), request);
@@ -117,17 +156,8 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             throw c::UnsupportedOptimizerPath("native empty aggregate evaluator requires NativeAggregateFunction");
         return evaluate_native_aggregate_empty_result(*connection, *native_function);
     });
-    result.grouping_type_check = decltype(result.grouping_type_check)::make(access, captures,
-        [](c::PlanningOwnerAccess &access, const Captures &stored, const duckdb::LogicalType &type) {
-        const auto connection = std::get<0>(stored).get().get();
-        return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).check_grouping_type(type);
-    });
-    native.cast = decltype(native.cast)::make(access, captures,
-        [](c::PlanningOwnerAccess &access, const Captures &stored, c::Expression::Ptr child, duckdb::LogicalType target) {
-        const auto connection = std::get<0>(stored).get().get();
-        return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
-            c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
-    });
+    result.grouping_type_check = make_grouping_type_check(access, connection_lease);
+    native.cast = make_cast_factory(access, connection_lease);
     native.simplify_casts.is_safe_numeric_widening = decltype(native.simplify_casts.is_safe_numeric_widening)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &stored, const duckdb::LogicalType &source,
                 const duckdb::LogicalType &target) {

@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
@@ -1038,6 +1039,24 @@ void adaptive_session_dependencies(const Directory &directory) {
     check(inputs.local_relations && inputs.cast && inputs.limits.evaluate && inputs.limits.bind_least &&
         inputs.grouping_type_check && inputs.default_literals,
         "native AQE collaborators use the existing controlled DuckDB planning services");
+    check(inputs.alias_projection.candidate_limit==100 &&
+        !inputs.alias_projection.empty_to_null_ordering_compatible && !inputs.log_sink,
+        "narrow AQE inputs preserve the existing projection and logging defaults");
+    auto seven=make<c::Literal>(d::Value::INTEGER(7));
+    auto evaluation=inputs.limits.evaluate(seven);
+    check(evaluation.value() && *evaluation.value()==d::Value::INTEGER(7),
+        "AQE constant evaluation uses the fixed native value");
+    auto least=inputs.limits.bind_least(make<c::Least>(c::Expression::Children{
+        seven,make<c::Literal>(d::Value::INTEGER(2))}));
+    auto minimum=inputs.limits.evaluate(least);
+    check(minimum.value() && *minimum.value()==d::Value::INTEGER(2),
+        "AQE Least binder and evaluator agree with the independently specified minimum");
+    auto typed_null=inputs.cast(make<c::Literal>(d::Value(d::LogicalType::SQLNULL)),d::LogicalType::INTEGER);
+    auto null_result=inputs.limits.evaluate(typed_null);
+    check(typed_null->mode()==c::CastMode::Native && typed_null->binding_matches_input() &&
+        null_result.value() && null_result.value()->IsNull() && null_result.value()->type()==d::LogicalType::INTEGER,
+        "AQE Cast callback produces an actually evaluable typed native NULL");
+    check(inputs.grouping_type_check(d::LogicalType::INTEGER).is_success(),"AQE grouping qualification accepts native INTEGER");
     auto optimizer = make<e::adaptive::AQEOptimizer>(owner.conf_lease, inputs,
         extended->adaptive_rules_holder()->runtime_optimizer_rules());
     auto row = make<c::OneRowRelation>();
@@ -1278,6 +1297,57 @@ void session_and_connection_lifetime(const Directory &directory) {
     host.close();
 }
 
+void adaptive_inputs_lifetime(const Directory &directory) {
+    e::PlanningHeapHost host;
+    std::weak_ptr<d::Connection> connection;
+    auto optimizer=host.export_root([&](e::PlanningOwnerAccess &) {
+        auto root=util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        Owner owner(directory.path/"adaptive-input-lifetime");
+        connection=owner.connection.get();
+        auto session=owner.session();
+        return make<e::adaptive::AQEOptimizer>(owner.conf_lease,session->adaptive_optimizer_inputs());
+    });
+    host.collect();
+    check(!connection.expired(),"AQE optimizer alone retains narrow native service captures after Session collection");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto root=util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        auto a=make<c::AttributeReference>("a",d::LogicalType::INTEGER,false);
+        auto empty=make<c::LocalRelation>(c::LogicalPlan::Attributes{a});
+        d::DuckDB database(nullptr);
+        auto input_connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto rows=input_connection.get()->Query("VALUES (7::INTEGER),(11::INTEGER)");
+        check(!rows->HasError(),"fixed AQE local input succeeds");
+        auto chunk=rows->Fetch();
+        auto data=catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(input_connection,
+            rows->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk}));
+        auto nonempty=make<c::LocalRelation>(c::LogicalPlan::Attributes{a},data);
+        auto projected=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::Literal>(d::Value::INTEGER(42)),"value")},nonempty);
+        auto result=access.cast<const c::LocalRelation>(access.borrow(optimizer)->execute(projected));
+        check(result && result->data() && result->output().size()==1 &&
+            result->output()[0]->data_type()==d::LogicalType::INTEGER,
+            "retained actual AQE optimizer uses the native local evaluator across frames");
+        std::vector<int32_t> values;
+        native_local_relation_data(*result->data())->for_each_chunk([&](const d::DataChunk &batch) {
+            for(d::idx_t row=0;row<batch.size();++row) values.push_back(batch.GetValue(0,row).GetValue<int32_t>());
+        });
+        check(values==std::vector<int32_t>({42,42}),"retained AQE evaluator produces both independently expected projection values");
+        auto left=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::Literal>(d::Value::INTEGER(7)),"left")},make<c::OneRowRelation>());
+        auto joined=make<c::Join>(left,empty,make<c::LeftOuter>());
+        auto outer=access.cast<const c::Project>(access.borrow(optimizer)->execute(joined));
+        check(outer && outer->output().size()==2 && outer->output()[1]->expr_id()==a->expr_id(),
+            "retained actual AQE empty propagation preserves the NULL-side output identity");
+        auto alias=outer ? access.cast<const c::Alias>(outer->project_list()[1]) : Borrow<c::Alias>{};
+        auto cast=alias ? access.cast<const c::Cast>(alias->child()) : Borrow<c::Cast>{};
+        check(cast && cast->mode()==c::CastMode::Native && cast->resolved() && cast->binding_matches_input(),
+            "retained actual AQE optimizer invokes the narrow native Cast callback");
+    });
+    optimizer.reset(); host.collect();
+    check(connection.expired(),"releasing the final AQE optimizer root releases its native connection");
+    host.close();
+}
+
 } // namespace
 
 static int run_contract() {
@@ -1300,6 +1370,14 @@ TEST(NativeReadSession, NativeReadSessionDependenciesAndExecution) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(NativeReadSession, AdaptiveInputsOwnershipAcrossCollection) {
+    try {
+        Directory directory;
+        adaptive_inputs_lifetime(directory);
+        directory.success=true;
+    } catch(const std::exception &error) { ADD_FAILURE() << error.what(); }
 }
 
 int main(int argc, char **argv) {
