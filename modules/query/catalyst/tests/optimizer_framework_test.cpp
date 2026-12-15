@@ -17,6 +17,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer_assembly_trace.hpp"
+#include "lemo/catalyst/expressions/commutative_expression.hpp"
 #include "lemo/catalyst/optimizer/optimize_rand.hpp"
 #include "lemo/catalyst/optimizer/eliminate_serialization.hpp"
 #include "lemo/catalyst/optimizer/object_rules.hpp"
@@ -1481,6 +1483,115 @@ void limit_consumer_ownership(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+thread_local OptimizerAssemblyTrace::Record prune_operator_record;
+void record_prune_operator_assembly(const OptimizerAssemblyTrace::Record &record) noexcept {
+    prune_operator_record = record;
+}
+void prune_operator_ownership(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    const std::string name = "org.apache.spark.sql.catalyst.optimizer.PruneFilters";
+    for (int variant : {0, 1, 2}) {
+        const bool enabled = variant != 0;
+        const int threshold = variant == 2 ? 99 : 2;
+        std::weak_ptr<duckdb::Connection> lifetime;
+        auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+            using Conf = lemo::sql::internal::SQLConf;
+            Conf::ExistingScope scope(std::make_shared<Conf>());
+            auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+            lifetime = connection.get();
+            using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+            OptimizerServices::Arguments args;
+            args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(connection)},
+                [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                    return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                });
+            args.eliminate_outer_join.evaluate = args.constant_evaluator;
+            args.scalar_subqueries.evaluator = args.constant_evaluator;
+            args.window_functions = lemo::make_native_window_functions_backend(access, connection);
+            args.prune_filters.can_prune_streaming_subplan = enabled;
+            args.prune_filters.constraints.constraint_propagation_enabled = enabled;
+            args.prune_filters.conjunction.multi_commutative_op_threshold = threshold;
+            using FailureCaptures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>, Expression::Ptr>;
+            args.prune_filters.constraints.null_safe_equality = ConstraintOptions::EqualityFactory::make(access,
+                FailureCaptures{qualify_native(connection), make<Literal>(duckdb::Value("retained operator constraint binder failure"))},
+                [](PlanningOwnerAccess &owner, const FailureCaptures &stored, const Expression::Ptr &, const Expression::Ptr &)
+                    -> PlanningBorrow<const EqualNullSafe> {
+                    (void)std::get<0>(stored).get().get();
+                    throw std::runtime_error(owner.cast<const Literal>(std::get<1>(stored))->value().GetValue<std::string>());
+                });
+            OptimizerSettings settings;
+            settings.services = make<OptimizerServices>(std::move(args));
+            auto probe = make<BatchProbe>(settings);
+            const auto build = [&] {
+                OptimizerAssemblyTrace trace;
+                return probe->operator_optimization_rule_set();
+            };
+            OptimizerAssemblyTrace::Scope observer(record_prune_operator_assembly);
+            const auto rules = build();
+            const auto included = prune_operator_record;
+            const auto conf = Conf::get();
+            conf->set_conf_string("spark.sql.optimizer.excludedRules", name);
+            const auto excluded = build();
+            const auto omitted = prune_operator_record;
+            conf->unset_conf("spark.sql.optimizer.excludedRules");
+            check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                included.values_expression.calls == omitted.values_expression.calls,
+                "enabling PruneFilters adds no full-service expansion to actual Operator assembly");
+            const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+            check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                "actual Operator assembly honors PruneFilters construction-time exclusion");
+            const auto batches = probe->operator_optimization_batches();
+            check(batches[0].rules == batches[2].rules, "both Operator fixed-point rounds share the assembled rule objects");
+            return *selected;
+        });
+        heap.collect();
+        check(!lifetime.expired(), "independent Operator PruneFilters root retains its callback connection after optimizer collection");
+        heap.invoke([&](PlanningOwnerAccess &access) {
+            auto rule = access.borrow(root);
+            auto a = make<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+            for (bool streaming : {false, true}) for (int value : {0, 1, 2}) {
+                auto child = make<LocalRelation>(LogicalPlan::Attributes{a}, nullptr, streaming);
+                auto predicate = make<Literal>(value == 2 ? duckdb::Value(duckdb::LogicalType::BOOLEAN) : duckdb::Value::BOOLEAN(value == 1));
+                auto input = make<Filter>(predicate, child);
+                auto result = rule->apply(input);
+                if (value == 1) check(result == child, "TRUE pruning survives independent Operator root collection");
+                else if (streaming && !enabled) check(result == input, "captured streaming policy retains FALSE/NULL filter");
+                else {
+                    auto empty = cast<const LocalRelation>(result);
+                    check(empty && empty->max_rows() == 0 && empty->is_streaming() == streaming && empty->output() == child->output(),
+                        "FALSE/NULL pruning preserves output and streaming identity");
+                }
+            }
+            auto b = make<AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
+            auto d = make<AttributeReference>("d", duckdb::LogicalType::BOOLEAN);
+            auto child = make<Filter>(a, make<LocalRelation>(LogicalPlan::Attributes{a, b, d}));
+            auto input = make<Filter>(make<And>(a, make<And>(b, d)), child);
+            auto result = rule->apply(input);
+            if (!enabled) check(result == input, "captured disabled constraints preserve the original Filter");
+            else {
+                auto filter = cast<const Filter>(result);
+                auto remaining = filter ? cast<const And>(filter->condition()) : PlanningBorrow<const And>{};
+                check(remaining && filter->child() == child && remaining->left() == b && remaining->right() == d,
+                    "Operator PruneFilters removes only the implied predicate");
+                check(bool(cast<const MultiCommutativeOp>(remaining->canonicalized())) == (threshold == 2),
+                    "Operator assembly preserves the nondefault conjunction threshold");
+                auto literal = make<Alias>(Literal::true_literal(), "constant");
+                auto aggregate = make<Aggregate>(Expression::Children{}, Aggregate::AggregateList{literal}, make<OneRowRelation>());
+                auto nondeterministic = make<Filter>(make<IsNull>(Rand::from_seed(10)), aggregate);
+                check(rule->apply(nondeterministic) == nondeterministic, "non-deterministic predicate does not enter the retained fault callback");
+                bool rejected = false;
+                try { rule->apply(make<Filter>(make<IsNull>(literal->to_attribute()), aggregate)); }
+                catch (const std::runtime_error &error) { rejected = std::string(error.what()) == "retained operator constraint binder failure"; }
+                check(rejected, "deterministic predicate reaches retained callback and propagates its test-worker failure after GC");
+            }
+        });
+        root.reset();
+        heap.collect();
+        check(lifetime.expired(), "last Operator PruneFilters root releases its callback connection");
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1506,7 +1617,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 17) {
+        if (scenario == 18) {
+            prune_operator_ownership(heap);
+        } else if (scenario == 17) {
             limit_consumer_ownership(heap);
         } else if (scenario == 16) {
             arithmetic_consumer_ownership(heap);
@@ -1666,6 +1779,11 @@ TEST(CatalystOptimizerFramework, LimitConsumersOwnershipAcrossCollection) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(CatalystOptimizerFramework, PruneFiltersOperatorServiceOwnership) {
+    const int status = run_contract(18);
+    if (!HasFailure()) EXPECT_EQ(status, 0);
 }
 
 int main(int argc, char **argv) {

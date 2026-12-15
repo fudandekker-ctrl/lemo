@@ -217,7 +217,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("PushFoldableIntoBranches", [&] { auto access = CurrentAccess::get(); return NodeFactory<PushFoldableIntoBranches>::make(access); });
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceNullWithFalseInPredicate>::make(access); }(); });
-    append("PruneFilters", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PruneFilters>::make(access, services().prune_filters); }(); });
+    append("PruneFilters", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PruneFilters>::make(access, service_context()->prune_filters()); }(); });
     append("SimplifyCasts", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCasts>::make(access, services().simplify_casts); }(); });
     append("SimplifyCaseConversionExpressions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCaseConversionExpressions>::make(access, services().case_conversion); }(); });
     append("RewriteCorrelatedScalarSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCorrelatedScalarSubquery>::make(access, services().scalar_subqueries); }(); });
