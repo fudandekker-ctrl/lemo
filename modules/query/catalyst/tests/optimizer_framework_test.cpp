@@ -2615,7 +2615,7 @@ void membership_case_aggregate_dependencies(lemo::execution::PlanningHeapHost &h
             if (short_name == "OptimizeIn") {
                 auto value = make<AttributeReference>("v", duckdb::LogicalType::INTEGER);
                 lemo::CatalystExpressionCompiler membership_compiler(*connection, AttributeSeq({value}));
-                auto request = membership_compiler.bind_in(make<In>(value, Expression::Children{literal(1), literal(2), literal(3), literal(1)}, false));
+                auto request = membership_compiler.bind_in(make<In>(value, Expression::Children{literal(1), literal(2), literal(3), literal(1)}));
                 auto result = rewritten(request);
                 const bool convert = threshold < 3;
                 if (convert) {
@@ -2627,7 +2627,7 @@ void membership_case_aggregate_dependencies(lemo::execution::PlanningHeapHost &h
                     check(in && in->binding_matches_input() && in->value() == value && in->list().size() == 3,
                         "threshold equality deduplicates and rebinds IN without conversion");
                 }
-                auto one = rewritten(membership_compiler.bind_in(make<In>(value, Expression::Children{literal(1), literal(1)}, false)));
+                auto one = rewritten(membership_compiler.bind_in(make<In>(value, Expression::Children{literal(1), literal(1)})));
                 auto equality = cast<const EqualTo>(one);
                 check(equality && equality->binding_matches_input() && equality->left() == value,
                     "single distinct IN item uses retained native equality binder");

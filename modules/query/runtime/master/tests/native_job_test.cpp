@@ -925,13 +925,13 @@ INSTANTIATE_TEST_SUITE_P(InstallationSteps, NativeJobInstallationFailure,
     ::testing::Combine(::testing::Values(InstallationFailurePoint::Outputs,
         InstallationFailurePoint::NativeJob, InstallationFailurePoint::Dag, InstallationFailurePoint::CurrentPlan),
         ::testing::Bool(), ::testing::Bool()),
-    [](const auto &info) {
+    ([](const auto &info) {
         const auto [point, reading, cancelled] = info.param;
         const std::string step = point == InstallationFailurePoint::Outputs ? "AfterOutputs" :
             point == InstallationFailurePoint::NativeJob ? "AfterNativeJob" :
             point == InstallationFailurePoint::Dag ? "AfterDag" : "AfterCurrentPlan";
         return step + (reading ? "ResultCallback" : "Submission") + (cancelled ? "Cancelled" : "Failed");
-    });
+    }));
 
 TEST(NativeJob, ZeroResultJob) {
     zero_result_job();
