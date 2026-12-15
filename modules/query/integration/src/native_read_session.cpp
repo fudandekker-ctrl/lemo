@@ -734,9 +734,7 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
 }
 c::StatisticsOptions NativeReadSession::cache_statistics_options() const {
     auto access = e::CurrentAccess::get();
-    const auto settings = make_native_read_optimizer_settings(access, fields_.get<0>().get(),
-        access.local(fields_.get<1>()), access.local(fields_.get<2>()), fields_.get<3>().get());
-    return settings.services->values().statistics;
+    return make_native_read_statistics_options(access, fields_.get<0>().get(), fields_.get<3>().get());
 }
 e::PlanningBorrow<const e::columnar::CacheRuntime> NativeReadSession::cache_runtime() const {
     return e::CurrentAccess::get().local(std::get<11>(fields_.get<7>()));

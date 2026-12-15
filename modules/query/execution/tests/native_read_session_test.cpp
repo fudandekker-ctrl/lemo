@@ -1,3 +1,6 @@
+#include "../../catalyst/tests/cache_description_fixture.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
@@ -1348,6 +1351,62 @@ void adaptive_inputs_lifetime(const Directory &directory) {
     host.close();
 }
 
+void cache_statistics_boundaries(const Directory &directory) {
+    auto access=e::CurrentAccess::get();
+    Owner owner(directory.path/"statistics-boundaries");
+    auto session=owner.session();
+    owner.conf->set_conf_string("spark.sql.cbo.enabled","false");
+    auto before=session->cache_statistics_options();
+    owner.conf->set_conf_string("spark.sql.cbo.enabled","true");
+    auto after=session->cache_statistics_options();
+    check(!before.cbo_enabled && after.cbo_enabled && !before.cbo_enabled,
+        "estimation inputs freeze CBO at each call rather than reuse a Session snapshot");
+    check(!after.testing && !after.local_relation_row_count_in_tests && !after.histogram_enabled &&
+        after.histogram_num_bins==254 && after.default_size_in_bytes==std::numeric_limits<int64_t>::max() &&
+        after.distinct_keys.propagate_distinct_keys_enabled,"narrow estimation keeps the existing option defaults");
+    auto seven=make<c::Literal>(d::Value::INTEGER(7));
+    auto evaluated=after.constant_evaluator(seven);
+    check(evaluated.value() && *evaluated.value()==d::Value::INTEGER(7),"narrow estimation retains native constant evaluation");
+    auto sentinel=after.distinct_keys.default_literal(seven);
+    check(sentinel && sentinel->value()==d::Value::INTEGER(0),"narrow distinct-key input retains the typed default literal");
+    const auto attr=make<c::AttributeReference>("cached",d::LogicalType::INTEGER);
+    const auto empty=test::cache_description::make_relation(access,c::LogicalPlan::Attributes{attr});
+    using Relation=e::columnar::InMemoryRelation;
+    const c::Statistics initial(100,c::BigInt(3));
+    auto relation=make<Relation>(empty->output(),empty->cache_builder(),c::SortOrder::Ordering{},initial);
+    // The description Session has no estimation service and all computation
+    // methods reject. Both the real relation and scan must only read metadata.
+    auto scan=make<e::columnar::InMemoryTableScanExec>(relation->output(),c::LogicalPlan::Expressions{},relation);
+    check(scan->runtime_statistics()==initial && relation->compute_stats()==relation->compute_stats(after),
+        "cold cache reads saved statistics without requesting estimation services");
+    relation->update_stats(9,{});
+    auto updated=scan->runtime_statistics();
+    check(updated.size_in_bytes==100 && updated.row_count==c::BigInt(9),"cache statistic reads see the owner's update without re-estimation");
+    bool uninitialized=false;
+    try {empty->compute_stats();} catch(const std::logic_error &error) {
+        uninitialized=std::string(error.what())=="cache relation has no source plan statistics";
+    }
+    check(uninitialized,"uninitialized cache statistics still reject instead of inventing zeros");
+    auto native_scan=make<e::columnar::InMemoryTableScanExec>(relation->output(),c::LogicalPlan::Expressions{},relation,session);
+    auto raw=owner.connection.get();
+    auto mutation=raw->Query("SET SESSION integer_division=true");
+    check(!mutation->HasError(),"native environment mutation fixture succeeds");
+    bool invalid_environment=false;
+    try {session->cache_statistics_options();} catch(const std::invalid_argument &) {invalid_environment=true;}
+    check(invalid_environment,"new estimation inputs retain native environment admission");
+    check(native_scan->runtime_statistics()==updated,"saved statistic reads do not depend on a usable native computation connection");
+    auto restored=raw->Query("SET SESSION integer_division=false");
+    check(!restored->HasError(),"native environment mutation is restored");
+    CancellationSource cancellation;
+    NativePlanningCancellationScope scope(CancellationContext{}.with(cancellation.token()));
+    auto cancelled_connection=scope.create_connection(std::make_unique<d::Connection>(owner.database));
+    cancellation.cancel();
+    bool cancelled=false;
+    try {make_native_read_statistics_options(access,cancelled_connection,owner.conf_lease);}
+    catch(const Cancelled &) {cancelled=true;}
+    check(cancelled,"estimation input creation still rejects cancellation before native work");
+}
+
 } // namespace
 
 static int run_contract() {
@@ -1376,6 +1435,19 @@ TEST(NativeReadSession, AdaptiveInputsOwnershipAcrossCollection) {
     try {
         Directory directory;
         adaptive_inputs_lifetime(directory);
+        directory.success=true;
+    } catch(const std::exception &error) { ADD_FAILURE() << error.what(); }
+}
+
+TEST(NativeReadSession, CacheStatisticsEstimationAndReadBoundaries) {
+    try {
+        Directory directory;
+        e::PlanningHeapHost heap;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto root=util::ThreadContext::bind_root(); test::initialize_planner_conf();
+            cache_statistics_boundaries(directory);
+        });
+        heap.close();
         directory.success=true;
     } catch(const std::exception &error) { ADD_FAILURE() << error.what(); }
 }

@@ -79,7 +79,7 @@ PlanningRDD::Ptr InMemoryTableScanExec::do_execute_columnar() const {
     return builder->runtime()->with_scan_metrics(batches,scan_counters(),false);
 }
 c::Statistics InMemoryTableScanExec::runtime_statistics() const {
-    return relation()->compute_stats(session()->cache_statistics_options());
+    return relation()->compute_stats();
 }
 std::string InMemoryTableScanExec::node_name() const {
     auto builder=relation()->cache_builder();return builder->table_name()?"Scan "+builder->cached_name():"InMemoryTableScan";

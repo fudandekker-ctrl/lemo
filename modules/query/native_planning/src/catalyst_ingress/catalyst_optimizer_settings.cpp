@@ -83,6 +83,19 @@ c::CastSupport::CastFactory make_cast_factory(c::PlanningOwnerAccess &access, Na
             c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
     });
 }
+c::DefaultLiteralFactory make_default_literal(c::PlanningOwnerAccess &access) {
+    return c::DefaultLiteralFactory::make(access, std::tuple<>{},
+        [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) {
+            return native_null_safe_join_default_literal(key);
+        });
+}
+c::StatisticsOptions complete_statistics_options(c::StatisticsOptions options, bool cbo_enabled,
+        c::ConstantEvaluator evaluator, c::DistinctKeyOptions distinct_keys) {
+    options.cbo_enabled = cbo_enabled;
+    options.constant_evaluator = std::move(evaluator);
+    options.distinct_keys = std::move(distinct_keys);
+    return options;
+}
 } // namespace
 NativeOptimizerLocalServices make_native_optimizer_local_services(
         c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
@@ -91,6 +104,15 @@ NativeOptimizerLocalServices make_native_optimizer_local_services(
         make_cast_factory(access, connection),
         {make_constant_evaluator(access, connection), make_least_binder(access, connection)},
         make_grouping_type_check(access, connection)};
+}
+c::StatisticsOptions make_native_read_statistics_options(c::PlanningOwnerAccess &access,
+        NativePlanningConnection connection, c::NativeSQLConfLease conf) {
+    (void)connection.get();
+    const bool cbo_enabled = conf.get()->cbo_enabled();
+    c::DistinctKeyOptions distinct_keys;
+    distinct_keys.default_literal = make_default_literal(access);
+    return complete_statistics_options({}, cbo_enabled, make_constant_evaluator(access, std::move(connection)),
+        std::move(distinct_keys));
 }
 c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess &access,
         NativePlanningConnection connection_lease, c::PlanningBorrow<const c::CatalogManager> manager,
@@ -301,10 +323,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     // private witness scan and the existing collection input pipeline.
     native.materialize_nonempty_zero_column_relations = true;
     native.set_operations = c::NodeFactory<NativeSetOperationBackend>::make(access, connection_lease);
-    native.normalize_floating_numbers.default_literal = c::DefaultLiteralFactory::make(access, std::tuple<>{},
-        [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) {
-            return native_null_safe_join_default_literal(key);
-        });
+    native.normalize_floating_numbers.default_literal = make_default_literal(access);
     native.distinct_keys.default_literal = native.normalize_floating_numbers.default_literal;
     native.eliminate_outer_join.distinct_keys = native.distinct_keys;
     native.normalize_floating_numbers.bind_normalize = decltype(native.normalize_floating_numbers.bind_normalize)::make(access, captures,
@@ -407,10 +426,8 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         });
     // One query snapshot reaches every first reader of the LP stats cache.
     // Install it after native evaluators/projection evidence are complete.
-    auto statistics = native.statistics;
-    statistics.cbo_enabled = cbo_enabled;
-    statistics.constant_evaluator = native.constant_evaluator;
-    statistics.distinct_keys = native.distinct_keys;
+    auto statistics = complete_statistics_options(native.statistics, cbo_enabled,
+        native.constant_evaluator, native.distinct_keys);
     native.statistics = statistics;
     semi_anti_push_down.default_literal = native.distinct_keys.default_literal;
     semi_anti_push_down.join_selection.statistics = statistics;

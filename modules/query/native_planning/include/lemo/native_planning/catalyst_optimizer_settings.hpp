@@ -35,6 +35,12 @@ struct NativeOptimizerLocalServices {
 NativeOptimizerLocalServices make_native_optimizer_local_services(
     catalyst::PlanningOwnerAccess &, NativePlanningConnection);
 
+// Capture estimation inputs at this call boundary. Requires a usable controlled
+// connection; result callbacks retain it and recheck it on computation. This is
+// not a reader of saved/materialized cache statistics.
+catalyst::StatisticsOptions make_native_read_statistics_options(
+    catalyst::PlanningOwnerAccess &, NativePlanningConnection, catalyst::NativeSQLConfLease);
+
 // Uses the original Optimizer/SparkOptimizer assembly. Caller must explicitly
 // configure the seven qualified native exclusions; this factory never edits
 // SQLConf. The actual host activates query_conf and native TimeZone remains a

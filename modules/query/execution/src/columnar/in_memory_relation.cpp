@@ -165,6 +165,9 @@ void InMemoryRelation::update_stats(int64_t rows,c::AttributeMap<c::ColumnStat> 
     auto access=c::CurrentAccess::get();stats_.emplace(c::FieldCodec<c::Statistics>::store(access,std::move(stats)));
 }
 c::Statistics InMemoryRelation::compute_stats(const c::StatisticsOptions &) const {
+    return compute_stats();
+}
+c::Statistics InMemoryRelation::compute_stats() const {
     const auto builder = cache_builder();
     auto stats=stats_of_plan_to_cache();
     if (builder->uses_disk_fill()) {
