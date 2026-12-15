@@ -81,7 +81,9 @@ std::optional<Expression::Ptr> RewriteCorrelatedScalarSubquery::eval_subquery_on
                 for (const auto &entry:bindings.iterator()) result.emplace_back(entry.first,[&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, condition,entry.second,typed_null(entry.second)); }());
                 return AttributeMap<Expr>(std::move(result));
             }
-            const auto literal=CurrentAccess::get().cast<const Literal>(try_eval(condition));
+            // binding_expr has already evaluated a foldable condition.
+            // Consume its value rather than compiling that Literal again.
+            const auto literal=CurrentAccess::get().cast<const Literal>(condition);
             if (!literal || literal->data_type()!=duckdb::LogicalType::BOOLEAN) throw std::logic_error("scalar empty-input filter must evaluate to native BOOLEAN");
             if (literal->value().IsNull() || !literal->value().GetValue<bool>()) return {};
             return bindings;

@@ -23,6 +23,7 @@
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_set_operations.hpp"
@@ -166,6 +167,71 @@ void zero_tuple_stale_binding(Fixture &f) {
     }, "aggregate binding refusal precedes any literal default shortcut");
     check(calls->value() == 0, "stale binding is rejected before evaluation");
 }
+void filter_zero_tuple_condition(Fixture &f, int mode) {
+    auto x = attr("outer_key"), a = attr("inner_value");
+    auto input = relation({x});
+    auto filtered = make<Filter>(eq(a, make<OuterReference>(x), f.services), relation({a}));
+    auto count = make<Alias>(lemo::bind_native_count(*f.connection, a)->to_aggregate_expression(), "count_value");
+    auto aggregate = make<Aggregate>(Expression::Children{}, Names{count}, filtered);
+    Expr condition;
+    if (mode == 0) condition = f.services.domain.bind_comparison(
+        make<GreaterThanOrEqual>(count->to_attribute(), make<Literal>(duckdb::Value::BIGINT(0))));
+    else if (mode == 1) condition = gt(count->to_attribute(), make<Literal>(duckdb::Value::BIGINT(0)), f.services);
+    else if (mode == 2) condition = f.services.domain.bind_comparison(
+        make<EqualTo>(count->to_attribute(), make<Literal>(duckdb::Value(duckdb::LogicalType::BIGINT))));
+    else if (mode == 3) condition = lemo::CatalystExpressionCompiler(*f.connection, AttributeSeq({})).bind_cast(
+        make<Cast>(make<Literal>(duckdb::Value("not_a_boolean")), duckdb::LogicalType::BOOLEAN, CastMode::Native));
+    else if (mode == 4) condition = make<IsNull>(make<Rand>(make<Literal>(duckdb::Value::BIGINT(7))));
+    else condition = lit(1);
+    auto having = make<Filter>(condition, aggregate);
+    Plan prepared;
+    if (mode == 5) {
+        // Deliberately malformed consumer input: bypass the producer's Boolean
+        // admission so this rule's retained result-type check is exercised.
+        auto subquery = make<ScalarSubquery>(having, Expression::Children{x}, ExprId::new_expr_id(),
+            Expression::Children{}, nullptr, true, false);
+        prepared = host(subquery, input);
+    } else prepared = f.pull(host(scalar(having, x), input), true);
+    auto calls = make<ZeroEvaluationCalls>();
+    auto options = f.options;
+    options.evaluator = counted_evaluator(f, calls);
+    auto rule = make<RewriteCorrelatedScalarSubquery>(options);
+    if (mode == 3) {
+        rejects<duckdb::Exception>([&] { rule->apply(prepared); }, "first native condition error propagates");
+    } else if (mode == 5) {
+        bool rejected = false;
+        try { rule->apply(prepared); }
+        catch (const std::logic_error &error) {
+            if (std::string(error.what()) != "scalar empty-input filter must evaluate to native BOOLEAN") throw;
+            rejected = true;
+        }
+        check(rejected, "non-Boolean evaluated condition is rejected at the consumer");
+    } else {
+        auto result = as<Project>(rule->apply(prepared));
+        no_scalar(result);
+        check(result->output()[0]->expr_id() == prepared->output()[0]->expr_id(), "Filter handling retains public output identity");
+        auto field = as<Project>(result->child())->project_list().back();
+        if (mode == 1 || mode == 2) {
+            check(bool(planning_cast<const Attribute>(field)), "false or NULL empty-input condition needs no COUNT correction");
+            check(joins(result).at(0)->right()->exists([](const Plan &p) { return bool(planning_cast<const Filter>(p)); }),
+                "false or NULL HAVING remains on the joined subquery");
+        } else {
+            auto correction = as<CaseWhen>(as<Alias>(field)->child());
+            auto empty_value = correction->branches()[0].second;
+            if (mode == 0) check(as<Literal>(empty_value)->value() == duckdb::Value::BIGINT(0),
+                "true empty-input condition retains the native COUNT default");
+            else {
+                auto deferred = as<If>(empty_value);
+                check(bool(planning_cast<const Rand>(as<IsNull>(deferred->predicate())->child())),
+                    "nonfoldable condition is retained symbolically rather than evaluated");
+                check(as<Literal>(deferred->true_value())->value() == duckdb::Value::BIGINT(0) &&
+                    as<Literal>(deferred->false_value())->value().IsNull(), "deferred condition preserves value and NULL branches");
+            }
+        }
+    }
+    check(calls->value() == (mode == 4 ? 0u : 1u),
+        "Filter consumes a computed condition once without reevaluating the returned Literal");
+}
 void single_and_duplicates(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto inner=make<Project>(Names{a},make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a})));
  auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});auto s=scalar(inner,x,hint);auto original=host(s,input);
@@ -276,6 +342,17 @@ TEST(ScalarSubqueryRewrite, ZeroTupleNativeError) {
 TEST(ScalarSubqueryRewrite, ZeroTupleStaleBinding) {
     with_fixture([](auto &fixture) { zero_tuple_stale_binding(fixture); });
 }
+
+class FilterZeroTupleCondition : public testing::TestWithParam<int> {};
+TEST_P(FilterZeroTupleCondition, ConsumesBindingResult) {
+    const auto mode = GetParam();
+    with_fixture([&](auto &fixture) { filter_zero_tuple_condition(fixture, mode); });
+}
+INSTANTIATE_TEST_SUITE_P(Conditions, FilterZeroTupleCondition, testing::Values(0, 1, 2, 3, 4, 5),
+    ([](const testing::TestParamInfo<int> &info) {
+        const std::string names[] = {"True", "False", "Null", "NativeError", "NonFoldable", "NonBoolean"};
+        return names[info.param];
+    }));
 
 int main(int argc, char **argv) {
     lemo::test::initialize_planner_conf();
