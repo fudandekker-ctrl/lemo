@@ -25,7 +25,7 @@
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -129,8 +129,8 @@ struct Fixture {
                 std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
             });
         auto table=native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{"orders",fixed}},split));
-        auto logical=native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(c::DataSourceV2Relation::create(access,table));
-        auto scan_relation=native_rdd::cast<c::DataSourceV2ScanRelation>(logical);
+        auto logical=native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(c::DataSourceRelation::create(access,table));
+        auto scan_relation=native_rdd::cast<c::DataSourceScanRelation>(logical);
         check(bool(scan_relation),"actual V2 scan builder did not produce ScanRelation");
         auto scan=native_rdd::make<e::datasources::v2::BatchScanExec>(scan_relation->output(),scan_relation->scan(),
             e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
