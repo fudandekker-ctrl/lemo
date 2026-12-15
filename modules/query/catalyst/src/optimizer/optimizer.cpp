@@ -26,11 +26,11 @@ Optimizer::BaseGCArgs Optimizer::prepare_base(PlanningOwnerAccess &access,
 
 Optimizer::~Optimizer() = default;
 Optimizer::Ptr Optimizer::execute(const Ptr &plan) const {
-    if (configuration().validate_read_plan)
-        configuration().validate_read_plan(plan, OptimizerReadPhase::Before);
+    if (const auto validate = read_plan_validator())
+        validate(plan, OptimizerReadPhase::Before);
     const auto result = RuleExecutor<LogicalPlan>::execute(plan);
-    if (configuration().validate_read_plan)
-        configuration().validate_read_plan(result, OptimizerReadPhase::After);
+    if (const auto validate = read_plan_validator())
+        validate(result, OptimizerReadPhase::After);
     return result;
 }
 std::vector<Optimizer::Batch> Optimizer::flatten_batches(const std::vector<NestedBatch> &nested) {
@@ -45,10 +45,10 @@ std::set<std::string> Optimizer::excluded_once_batches() const {
     return {"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"};
 }
 std::optional<std::string> Optimizer::validate_plan_changes(const Ptr &previous, const Ptr &current) const {
-    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, false, configuration().grouping_type_check);
+    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, false, grouping_type_check());
 }
 std::optional<std::string> Optimizer::validate_plan_changes_lightweight(const Ptr &previous, const Ptr &current) const {
-    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, true, configuration().grouping_type_check);
+    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, true, grouping_type_check());
 }
 std::vector<std::string> Optimizer::non_excludable_rules() const {
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
@@ -110,7 +110,7 @@ std::vector<Optimizer::Batch> Optimizer::batches() const {
     for (const auto &rule : parse_excluded_rules(conf()->optimizer_excluded_rules())) {
         const auto protected_rules = non_excludable_rules();
         if (std::find(protected_rules.begin(), protected_rules.end(), rule) != protected_rules.end()) {
-            if (configuration().log_sink) configuration().log_sink(PlanChangeLogLevel::Warn,
+            if (const auto sink = log_sink()) sink(PlanChangeLogLevel::Warn,
                 "Optimization rule '" + rule + "' was not excluded from the optimizer because this rule is a non-excludable rule.");
         } else excluded.push_back(rule);
     }
@@ -123,12 +123,12 @@ std::vector<Optimizer::Batch> Optimizer::batches() const {
         for (const auto &rule : batch.rules) {
             if (!rule) throw std::invalid_argument("null Catalyst rule");
             if (std::find(excluded.begin(), excluded.end(), rule->rule_name()) == excluded.end()) kept.push_back(rule);
-            else if (configuration().log_sink) configuration().log_sink(PlanChangeLogLevel::Info,
+            else if (const auto sink = log_sink()) sink(PlanChangeLogLevel::Info,
                 "Optimization rule '" + rule->rule_name() + "' is excluded from the optimizer.");
         }
         if (batch.rules == kept) result.push_back(batch);
         else if (!kept.empty()) result.push_back({batch.name, batch.strategy, std::move(kept)});
-        else if (configuration().log_sink) configuration().log_sink(PlanChangeLogLevel::Info,
+        else if (const auto sink = log_sink()) sink(PlanChangeLogLevel::Info,
             "Optimization batch '" + batch.name + "' is excluded from the optimizer as all enclosed rules have been excluded.");
     }
     return result;

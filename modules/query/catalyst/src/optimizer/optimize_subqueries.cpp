@@ -102,9 +102,9 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
         // again can break broadcast/subquery reuse (Optimizer.scala:362-364).
         if (CurrentAccess::get().cast<const DynamicPruningSubquery>(e)) return e;
         const auto scalar = CurrentAccess::get().cast<const ScalarSubquery>(e);
-        if (scalar && owner()->configuration().prevent_constant_folding_for_count_bug && scalar->may_have_count_bug().value_or(false)) {
+        if (scalar && owner()->prevent_constant_folding_for_count_bug() && scalar->may_have_count_bug().value_or(false)) {
             auto access = CurrentAccess::get();
-            const auto operation = NodeFactory<PhysicalOperation>::make(access, owner()->configuration().subquery_collapse_project)->unapply(scalar->plan());
+            const auto operation = NodeFactory<PhysicalOperation>::make(access, owner()->subquery_collapse_project())->unapply(scalar->plan());
             const auto aggregate = operation ? CurrentAccess::get().cast<const Aggregate>(operation->child) : nullptr;
             if (aggregate) {
                 const auto refs = aggregate->references();

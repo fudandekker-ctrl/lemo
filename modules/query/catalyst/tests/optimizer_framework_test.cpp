@@ -449,6 +449,7 @@ public:
     int default_calls()const{return fields_.get<2>();}int protected_calls()const{return fields_.get<3>();}
     using Optimizer::batches;using Optimizer::optimizer_fixed_point;using Optimizer::excluded_once_batches;
     using Optimizer::validate_plan_changes;using Optimizer::validate_plan_changes_lightweight;
+    using Optimizer::has_read_profile;
 private:mutable PlanningFields<StoredBatches,Protected,int,int>fields_;
 };
 auto custom(std::vector<Optimizer::Batch>batches,OptimizerSettings settings={},std::optional<std::vector<std::string>>protected_rules={}){return make<CustomOptimizer>(std::move(batches),std::move(settings),std::move(protected_rules));}
@@ -922,6 +923,13 @@ void exclusion_and_flattening() {
     check(batches.at(0).rules == Optimizer::RuleList({required, b}) && batches.at(0).strategy.max_iterations == 7 &&
         batches.at(0).strategy.max_iterations_setting == "test.maximum", "preserve retained order and complete strategy");
     check(logs->entries().size() == 4 && logs->entries().at(0).first == PlanChangeLogLevel::Warn, "one protected warning, two removed occurrences and one removed batch");
+    check(logs->entries().at(0).second.find(protected_name) != std::string::npos &&
+        logs->entries().at(1).first == PlanChangeLogLevel::Info &&
+        logs->entries().at(1).second.find("optional.a") != std::string::npos &&
+        logs->entries().at(1) == logs->entries().at(2) &&
+        logs->entries().at(3).first == PlanChangeLogLevel::Info &&
+        logs->entries().at(3).second.find("batch 'removed'") != std::string::npos,
+        "exclusion log retains protected warning then occurrence and removed-batch order");
     opt->execute(row());
     check(a_calls->value() == 0 && b_calls->value() == 1 && c_calls->value() == 1, "excluded optional rule never executes, required fixture does");
     configuration->set_conf_string(exclusion_key, "optional.b");
@@ -3864,6 +3872,83 @@ void final_batch_dependencies(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+// The query adapter validator brackets successful execution. Exceptions stop
+// at their original phase; it is not a finally/cleanup callback.
+void settings_validation_boundaries(lemo::execution::PlanningHeapHost &heap) {
+    using Conf = lemo::sql::internal::SQLConf;
+    duckdb::DuckDB database(nullptr);
+    std::weak_ptr<duckdb::Connection> connection_weak;
+    auto logs = heap.export_root([](PlanningOwnerAccess &) { return make<Log>(); });
+    auto mode = heap.export_root([](PlanningOwnerAccess &) { return make<Counter>(); });
+    auto optimizer = heap.export_root([&](PlanningOwnerAccess &access) {
+        Conf::ExistingScope scope(Conf::create_native_safe());
+        auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        connection_weak = connection.get();
+        using Captures = std::tuple<PlanningBorrow<const Log>, PlanningBorrow<const Counter>,
+            QualifiedNative<lemo::NativePlanningConnection>>;
+        const Captures captures{access.borrow(logs), access.borrow(mode), qualify_native(connection)};
+        OptimizerSettings settings;
+        settings.rule_executor.full_validation = false;
+        settings.rule_executor.lightweight_validation = false;
+        settings.validate_read_plan = decltype(settings.validate_read_plan)::make(access, captures,
+            [](PlanningOwnerAccess &, const Captures &stored, const Plan &, OptimizerReadPhase phase) {
+                (void)std::get<2>(stored).get().get();
+                const auto text = phase == OptimizerReadPhase::Before ? "before" : "after";
+                std::get<0>(stored)->entries().emplace_back(PlanChangeLogLevel::Info, text);
+                const auto failure = std::get<1>(stored)->value();
+                if ((failure == 1 && phase == OptimizerReadPhase::Before) ||
+                    (failure == 3 && phase == OptimizerReadPhase::After)) throw std::runtime_error(text);
+            });
+        settings.log_sink = decltype(settings.log_sink)::make(access, captures,
+            [](PlanningOwnerAccess &, const Captures &stored, PlanChangeLogLevel, const std::string &) {
+                std::get<0>(stored)->entries().emplace_back(PlanChangeLogLevel::Info, "log");
+                if (std::get<1>(stored)->value() == 4) throw std::runtime_error("log");
+            });
+        auto action = Action::make(access, captures,
+            [](PlanningOwnerAccess &, const Captures &stored, const Plan &plan) -> Plan {
+                std::get<0>(stored)->entries().emplace_back(PlanChangeLogLevel::Info, "rule");
+                if (std::get<1>(stored)->value() == 2) throw std::runtime_error("rule");
+                return plan;
+            });
+        auto rule = make<TraceRule>("fixture.validation_boundary", make<Counter>(), action);
+        return custom({{"validation boundary", Optimizer::fixed_point(1), {rule}}}, settings);
+    });
+    heap.collect();
+    check(!connection_weak.expired(), "optimizer keeps validator and rule captures alive across collection");
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        Conf::ExistingScope scope(Conf::create_native_safe());
+        auto owner = access.borrow(optimizer);
+        check(owner->has_read_profile() && !custom({})->has_read_profile(),
+            "read profile remains the presence of the original validator capability");
+        const std::vector<std::vector<std::string>> expected{
+            {"before", "rule", "after"}, {"before"}, {"before", "rule"}, {"before", "rule", "after"},
+            {"before", "log"}, {"before", "log", "log", "after"}};
+        for (int failure : {0, 1, 2, 3, 4, 5, 0}) {
+            access.borrow(mode)->value() = failure;
+            auto log = access.borrow(logs);
+            log->entries().clear();
+            const std::string exclusion_key = "spark.sql.optimizer.excludedRules";
+            if (failure >= 4) Conf::get()->set_conf_string(exclusion_key, "fixture.validation_boundary");
+            else Conf::get()->unset_conf(exclusion_key);
+            auto input = row();
+            bool rejected = false;
+            try { check(owner->execute(input) == input, "successful validation preserves original plan identity"); }
+            catch (const std::runtime_error &error) {
+                rejected = true;
+                const std::string messages[] = {"", "before", "rule", "after", "log", ""};
+                check(error.what() == messages[failure], "failure propagates from its original phase");
+            }
+            check(rejected == (failure >= 1 && failure <= 4), "only requested boundary failure rejects execution");
+            std::vector<std::string> actual;
+            for (const auto &entry : log->entries()) actual.push_back(entry.second);
+            check(actual == expected.at(failure), "validator/rule order and failure short circuit remain unchanged");
+        }
+    });
+    optimizer.reset(); heap.collect();
+    check(connection_weak.expired(), "last optimizer root releases callback connection despite observer roots");
+    logs.reset(); mode.reset(); heap.collect();
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -3889,7 +3974,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 36) {
+        if (scenario == 37) {
+            settings_validation_boundaries(heap);
+        } else if (scenario == 36) {
             final_batch_dependencies(heap);
         } else if (scenario == 35) {
             composite_batch_dependencies(heap);
@@ -4170,4 +4257,8 @@ TEST(CatalystOptimizerFramework, CompositeBatchDependenciesSurviveGC) {
 
 TEST(CatalystOptimizerFramework, FinalBatchDependenciesSurviveGC) {
     EXPECT_EQ(run_contract(36), 0);
+}
+
+TEST(CatalystOptimizerFramework, SettingsValidationBoundariesAcrossCollection) {
+    EXPECT_EQ(run_contract(37), 0);
 }
