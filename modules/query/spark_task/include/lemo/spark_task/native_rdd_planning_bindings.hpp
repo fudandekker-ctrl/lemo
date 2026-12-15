@@ -345,8 +345,10 @@ public:
 
     void validate(const execution::aggregate::HashAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
     void validate(const execution::aggregate::SortAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
-    void revalidate(duckdb::Connection &, const execution::aggregate::HashAggregateExec &) const;
-    void revalidate(duckdb::Connection &, const execution::aggregate::SortAggregateExec &) const;
+    void revalidate(duckdb::Connection &, const execution::aggregate::HashAggregateExec &,
+        const execution::SparkPlan::Attributes &, const Schema &) const;
+    void revalidate(duckdb::Connection &, const execution::aggregate::SortAggregateExec &,
+        const execution::SparkPlan::Attributes &, const Schema &) const;
     bool is_sort_aggregate() const { return std::get<1>(fields_.get<0>()); }
     catalyst::SortOrder::Ordering required_input_ordering() const;
     catalyst::SortOrder::Ordering output_ordering() const;
@@ -357,7 +359,8 @@ private:
     execution::SparkPlan::Attributes input() const;
     execution::SparkPlan::Attributes function_input_buffers() const;
     void validate_actual(const execution::SparkPlan &, const execution::SparkPlan::Attributes &, const Schema &) const;
-    void revalidate_actual(duckdb::Connection &, const execution::SparkPlan &) const;
+    void revalidate_actual(duckdb::Connection &, const execution::SparkPlan &,
+        const execution::SparkPlan::Attributes &, const Schema &) const;
     catalyst::PlanningFields<Stored> fields_;
 };
 NativeHashShuffleBinding::Ptr qualify_native_window_group_limit_input(
