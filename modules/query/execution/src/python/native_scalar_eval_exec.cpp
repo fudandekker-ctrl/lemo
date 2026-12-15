@@ -1,5 +1,4 @@
-// Fixed Spark 4.0.1 29434ea: EvalPythonExec, EvalPythonEvaluatorFactory,
-// EvalPythonUDTFExec and concrete node metadata. Apache 2.0.
+// Fixed Spark 4.0.1 29434ea: scalar EvalPythonExec/EvalPythonEvaluatorFactory. Apache 2.0.
 #include "lemo/execution/python/native_scalar_eval_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
@@ -128,68 +127,6 @@ EvalInputLayout NativeScalarEvalExec::input_layout() const {
 PlanningRDD::Ptr NativeScalarEvalExec::do_execute() const {
     const auto result = rdd_backend()->eval_native_scalar(local_self<NativeScalarEvalExec>(), child()->execute());
     if (!result) throw std::logic_error("Python scalar Eval native backend returned no RDD");
-    return result;
-}
-EvalPythonUDTFExec::EvalArgs EvalPythonUDTFExec::prepare_eval(PlanningOwnerAccess &access,
-        PlanningBorrow<const c::PythonUDTF> function, Attributes required, Attributes results, Ptr child) {
-    auto base = UnaryExecNode::prepare_base(access, child);
-    if (!function) throw std::invalid_argument("null Python Eval UDTF");
-    auto required_fields = store_attrs(access, required), result_fields = store_attrs(access, results);
-    return {std::move(base), Fields({access.member(function), std::move(required_fields), std::move(result_fields)})};
-}
-PlanningBorrow<const c::PythonUDTF> EvalPythonUDTFExec::udtf() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
-SparkPlan::Attributes EvalPythonUDTFExec::required_child_output() const {
-    auto access = c::CurrentAccess::get(); return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access, fields_.get<1>());
-}
-SparkPlan::Attributes EvalPythonUDTFExec::result_attrs() const {
-    auto access = c::CurrentAccess::get(); return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access, fields_.get<2>());
-}
-SparkPlan::Attributes EvalPythonUDTFExec::output() const {
-    auto result = required_child_output(); const auto attributes = result_attrs();
-    result.insert(result.end(), attributes.begin(), attributes.end()); return result;
-}
-c::AttributeSet EvalPythonUDTFExec::produced_attributes() const {
-    const auto attributes = result_attrs(); return c::AttributeSet::from_expressions({attributes.begin(), attributes.end()});
-}
-SparkPlan::Expressions EvalPythonUDTFExec::expression_arguments() const {
-    Expressions result{udtf()};
-    for (auto attribute : required_child_output()) result.push_back(attribute);
-    for (auto attribute : result_attrs()) result.push_back(attribute);
-    return result;
-}
-SparkPlan::Ptr EvalPythonUDTFExec::copy_with_expressions(Expressions expressions) const {
-    const auto required_count = required_child_output().size();
-    if (expressions.size() != 1 + required_count + result_attrs().size()) throw std::invalid_argument("Python UDTF Eval expression arity");
-    auto access = c::CurrentAccess::get();
-    const auto function = access.cast<const c::PythonUDTF>(expressions.front());
-    if (!function) throw std::invalid_argument("Python UDTF Eval requires PythonUDTF");
-    Attributes required, results;
-    for (size_t i = 1; i < expressions.size(); ++i) {
-        const auto attribute = access.cast<const c::Attribute>(expressions[i]);
-        if (!attribute) throw std::invalid_argument("Python UDTF Eval requires Attribute fields");
-        (i <= required_count ? required : results).push_back(attribute);
-    }
-    return rebuild(function, std::move(required), std::move(results), child());
-}
-bool EvalPythonUDTFExec::same_parameters(const SparkPlan &plan) const {
-    const auto &other = static_cast<const EvalPythonUDTFExec &>(plan);
-    return eval_type() == other.eval_type() && required_child_output().size() == other.required_child_output().size() &&
-        equal_expressions(expression_arguments(), other.expression_arguments());
-}
-size_t EvalPythonUDTFExec::parameter_hash() const { return hash_expressions(expression_arguments(), size_t(eval_type()) ^ required_child_output().size()); }
-std::string EvalPythonUDTFExec::arg_string(int32_t fields) const { return udtf()->simple_string(fields) + ", " + std::to_string(eval_type()); }
-EvalInputLayout EvalPythonUDTFExec::input_layout() const {
-    EvalInputLayout result;
-    const auto function = udtf();
-    result.chains.push_back({{function->function()}, function->result_id()});
-    c::Expression::Children inputs;
-    for (auto input : function->children()) inputs.push_back(input);
-    result.arguments.push_back(collect_arguments(result, inputs));
-    return result;
-}
-PlanningRDD::Ptr EvalPythonUDTFExec::do_execute() const {
-    const auto result = rdd_backend()->eval_python_udtf(local_self<EvalPythonUDTFExec>(), child()->execute());
-    if (!result) throw std::logic_error("Python UDTF Eval native backend returned no RDD");
     return result;
 }
 } // namespace lemo::execution::python

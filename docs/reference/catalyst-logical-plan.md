@@ -1627,18 +1627,7 @@ ReturnAnswer/Distinct 保原 output/maxRows，Subquery 保 correlated 与 compan
 
 ### 既有 Python UDF、UDTF 与序列描述逐项复核
 
-核对 BatchEvalPython、ArrowEvalPython、BatchEvalPythonUDTF、ArrowEvalPythonUDTF、
-AttachDistributedSequence 与 BaseEvalPython/BaseEvalPythonUDTF 两角色。实际核读固定
-pythonLogicalOperators.scala:255–370 及本地 python_logical_operators.hpp/.cpp、
-udtf.hpp、attach_distributed_sequence.hpp 和 SparkStrategies 消费。上游
-ExtractPythonUDFsSuite 的 LocalLimit、PythonUDTFSuite 的函数声明、ColumnPruningSuite
-的分布式序列输出删除案例作消费者取证，未执行 Python、优化器家族回归或 PP。
-
-保原 UDF/UDTF 字段、evalType 原 Int、requiredChildOutput/resultAttrs 有序序列；
-scalar eval 追加结果列，table eval 只拼接显式 required 列与结果，producedAttributes
-仅为结果列。序列描述前置 sequenceAttr，完整保 child 输出，使用源 simpleString 形状。
-新增默认父合同、pattern、引用/produced、类型替换拒绝、复制/hash/tag 与五项真实准入
-断言；表达式夹具只保存既有原生描述，不安装可执行函数。本五项及两角色已通过独立审查与聚焦合同/准入运行。
+保留 BatchEvalPython / ArrowEvalPython 的原生标量适配，以及 AttachDistributedSequence 的独立批处理辅助职责。标量追加结果列、序列前置 sequenceAttr，完整保留 child 输出、类型/身份及复制合同。Python UDTF 两类逻辑 Eval 和专属夹具已移除；BaseEvalUDTF 的通用表函数输出与合法性合同仍保留。本次未编译、未运行测试。
 
 ### SQL scripting 基础描述
 

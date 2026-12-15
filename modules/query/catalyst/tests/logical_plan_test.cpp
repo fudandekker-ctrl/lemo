@@ -1613,27 +1613,6 @@ void python_evaluation_description_contracts() {
             return {};
         }); }, "EvalPython requires PythonUDF");
     }
-    const auto element_type = d::LogicalType::STRUCT({{"value", d::LogicalType::INTEGER}});
-    const auto schema = c::AnnotatedType(element_type, c::TypeAnnotations::native_empty(element_type));
-    const auto udtf = make<c::PythonUDTF>("metadata_udtf", c::PlanningBorrow<const c::NativeTableFunction>{}, schema,
-        c::PythonUDTF::AnalyzeResult{}, Exprs{a}, 300, true);
-    const auto batch_udtf = make<c::BatchEvalPythonUDTF>(udtf, Attrs{b, b}, Attrs{out}, child);
-    const auto arrow_udtf = make<c::ArrowEvalPythonUDTF>(udtf, Attrs{b, b}, Attrs{out}, child, -7);
-    check(batch_udtf->python_udtf() == udtf && batch_udtf->udtf() == udtf && batch_udtf->required_child_output() == Attrs({b, b}) &&
-        batch_udtf->result_attrs() == Attrs({out}) && arrow_udtf->eval_type() == -7 &&
-        !arrow_udtf->fast_equals(*make<c::ArrowEvalPythonUDTF>(udtf, Attrs{b, b}, Attrs{out}, child, 301)),
-        "Python UDTF descriptions retain typed function, explicit required output and exact Arrow evalType");
-    for (const Ptr &plan : {Ptr(batch_udtf), Ptr(arrow_udtf)}) {
-        check(plan->output() == Attrs({b, b, out}) && plan->expressions().to_vector() == Exprs({udtf, b, b, out}) &&
-            plan->produced_attributes() == c::AttributeSet::from_expressions({out}) &&
-            plan->references() == c::AttributeSet::from_expressions({a, b}) &&
-            plan->tree_pattern_bits().contains_pattern(c::TreePattern::EVAL_PYTHON_UDTF),
-            "BaseEvalPythonUDTF concatenates required output and results, retains expression order and source references");
-        rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-            if (expr == udtf) return literal;
-            return {};
-        }); }, "EvalPythonUDTF requires PythonUDTF");
-    }
     const auto sequence = make<c::AttachDistributedSequence>(out, child);
     check(sequence->sequence_attr() == out && sequence->output() == Attrs({out, a, b}) &&
         sequence->expressions().to_vector() == Exprs({out}) && sequence->references().empty() &&

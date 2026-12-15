@@ -190,7 +190,7 @@ void original_pushdown_and_guards() {
     auto kept_column = make<c::AttributeReference>("kept", duckdb::LogicalType::INTEGER);
     auto wide_leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{kept_column, unused_column});
     auto wide_sort = make<c::Sort>(c::SortOrder::Ordering{make<c::SortOrder>(kept_column, c::SortDirection::ascending())}, false, wide_leaf);
-    auto trimmed = cast<const c::Project>(python_batch.rules[6]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
+    auto trimmed = cast<const c::Project>(python_batch.rules[5]->apply(make<c::Project>(c::Project::ProjectList{kept_column}, wide_sort)));
     auto trimmed_sort = trimmed ? cast<const c::Sort>(trimmed->child()) : e::PlanningBorrow<const c::Sort>{};
     auto trim = trimmed_sort ? cast<const c::Project>(trimmed_sort->child()) : e::PlanningBorrow<const c::Project>{};
     check(trim && trim->project_list().size() == 1 && trim->project_list()[0] == kept_column &&
@@ -198,7 +198,7 @@ void original_pushdown_and_guards() {
         "actual Python extraction ColumnPruning keeps nondefault configuration and ordering override");
     assert_names(python_batch.rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
         ep+"python.ExtractPythonUDFFromAggregate",ep+"python.ExtractGroupingPythonUDFFromAggregate",
-        ep+"python.ExtractPythonUDFs",ep+"python.ExtractPythonUDTFs",cp+"ColumnPruning",cp+"LimitPushDown",
+        ep+"python.ExtractPythonUDFs",cp+"ColumnPruning",cp+"LimitPushDown",
         cp+"PushPredicateThroughNonJoin",cp+"PushProjectionThroughLimit",cp+"RemoveNoopOperators"});
     auto key=make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
     auto leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{key});

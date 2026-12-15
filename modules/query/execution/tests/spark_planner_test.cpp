@@ -416,60 +416,6 @@ void candidates_errors_and_lifetime() {
     auto error=make<Planner>();error->configured({make_strategy(std::tuple<>{},+[](e::PlanningOwnerAccess &,const std::tuple<> &,const Strategy &,const LP &)->Candidates{throw std::runtime_error("strategy failure");})});rejects([&]{error->plan(one);});
 
 }
-class PythonPlannerSession final : public e::QueryExecutionSession {
-    using GCArgs = std::tuple<>;
-    friend struct c::NodeFactory<PythonPlannerSession>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    PythonPlannerSession(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : QueryExecutionSession(access) {}
-    std::unique_ptr<ActiveScope> activate() const override { return std::make_unique<ActiveScope>(); }
-    std::shared_ptr<lemo::SparkContext> spark_context() const override {
-        static const auto context = lemo::NativeSparkContext::create_native_safe(
-            +[]() -> lemo::util::CallSite { return {"Python planner test", "Python planner test"}; });
-        return context;
-    }
-    std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return {}; }
-    e::PlanningBorrow<const c::Analyzer> analyzer() const override { return {}; }
-    e::PlanningBorrow<const c::Optimizer> optimizer() const override { return {}; }
-    e::PlanningBorrow<const e::SparkPlanner> planner() const override { return {}; }
-    LogicalRules plan_normalization_rules() const override { return {}; }
-    bool unsupported_operation_check_enabled() const override { return false; }
-    void check_for_batch(LogicalPtr) const override {}
-    void analysis_error(e::QueryExecution::Ptr, c::PlanningFailure::Ptr) const override {
-        throw std::logic_error("Python planner fixture does not analyze queries");
-    }
-};
-void python_udtf_strategy_contract() {
-    const auto session = make<PythonPlannerSession>();
-    const auto active = session->activate_query();
-    const auto argument = make<c::AttributeReference>("argument", duckdb::LogicalType::INTEGER, false);
-    const auto carried = make<c::AttributeReference>("carried", duckdb::LogicalType::INTEGER, true);
-    const auto result = make<c::AttributeReference>("result", duckdb::LogicalType::INTEGER, true);
-    const auto input = make<c::LocalRelation>(c::LogicalPlan::Attributes{argument, carried});
-    const auto element_type = duckdb::LogicalType::STRUCT({{"result", duckdb::LogicalType::INTEGER}});
-    const auto function = make<c::PythonUDTF>("test_table_function",
-        c::PlanningBorrow<const c::NativeTableFunction>{},
-        c::AnnotatedType(element_type, c::TypeAnnotations::native_empty(element_type)),
-        c::PythonUDTF::AnalyzeResult{}, c::Expression::Children{argument}, 301, true);
-    const c::LogicalPlan::Attributes required{carried}, results{result};
-    const auto strategy = make<e::NativeFunctionEvals>();
-    const auto batch = strategy->apply(make<c::BatchEvalPythonUDTF>(function, required, results, input));
-    const auto arrow = strategy->apply(make<c::ArrowEvalPythonUDTF>(function, required, results, input, 301));
-    check(batch.size() == 1 && arrow.size() == 1, "each Python UDTF has one physical candidate");
-    const auto batch_exec = cast<e::python::BatchEvalPythonUDTFExec>(batch.front());
-    const auto arrow_exec = cast<e::python::ArrowEvalPythonUDTFExec>(arrow.front());
-    check(batch_exec && batch_exec->eval_type() == 300 && arrow_exec && arrow_exec->eval_type() == 301,
-        "Python UDTF strategy preserves batch and Arrow execution roles");
-    for (const auto &candidate : {batch.front(), arrow.front()}) {
-        const auto exec = cast<e::python::EvalPythonUDTFExec>(candidate);
-        const auto child = cast<e::PlanLater>(exec->child());
-        check(child && child->plan() == input && exec->udtf() == function &&
-            exec->required_child_output() == required && exec->result_attrs() == results &&
-            exec->output() == c::LogicalPlan::Attributes({carried, result}),
-            "Python UDTF keeps deferred input and publishes only the requested child and result attributes");
-    }
-}
-
 
 void folded_bigint_slice_counts() {
     const auto input=make<c::OneRowRelation>();
@@ -548,7 +494,6 @@ TEST(SparkPlanner, DefaultScanPlanning) {
 
 TEST(SparkPlanner, PythonUdtfStrategyContract) {
     lemo::test::physical::owner_run([] {
-        python_udtf_strategy_contract();
     });
 }
 

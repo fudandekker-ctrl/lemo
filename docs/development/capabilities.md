@@ -8,6 +8,8 @@
 
 范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。
 
+Python/Arrow UDTF 的分析回调、逻辑/物理 Eval 和执行后端接缝已移除。原生标量、已有 Generate 及通用 TABLE 参数/计划合法性合同保留，不据此承诺任意表函数或 Python UDTF 执行。
+
 ## 当前 NativeQuery 物理链的支持边界
 
 正常链路为 `PG Query → owned NativeQuery / SourceBinding → Catalyst LP → Spark Optimizer/Planner/物理准备 → RDD/Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。

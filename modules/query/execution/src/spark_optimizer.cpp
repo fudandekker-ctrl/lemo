@@ -173,7 +173,6 @@ SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
         catalyst::NodeFactory<python::ExtractGroupingPythonUDFFromAggregate>::make(access),
         catalyst::NodeFactory<python::ExtractPythonUDFs>::make(access,
             session ? session->python_udf_type_support() : PlanningBorrow<const python::PythonUDFTypeSupport>{}),
-        catalyst::NodeFactory<python::ExtractPythonUDTFs>::make(access),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, service_context()->column_pruning()),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, service_context()->limit_push_down()),
         catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, service_context()->predicate_comparisons()),

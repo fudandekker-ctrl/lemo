@@ -45,7 +45,7 @@ SortOrder::Ordering FunctionTableSubqueryArgumentExpression::order_by_expression
     auto access = CurrentAccess::get(); return FieldRead<std::vector<cppgc::Member<const SortOrder>>>::read(access, fields_.get<2>());
 }
 FunctionTableSubqueryArgumentExpression::Selected FunctionTableSubqueryArgumentExpression::selected_input_expressions() const {
-    auto access = CurrentAccess::get(); return FieldRead<std::vector<cppgc::Member<const PythonUDTFSelectedExpression>>>::read(access, fields_.get<3>());
+    auto access = CurrentAccess::get(); return FieldRead<std::vector<cppgc::Member<const TableFunctionSelectedExpression>>>::read(access, fields_.get<3>());
 }
 FunctionTableSubqueryArgumentExpression::Aliases FunctionTableSubqueryArgumentExpression::extra_projected_partitioning_expressions() const {
     auto access = CurrentAccess::get();

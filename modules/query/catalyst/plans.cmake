@@ -5,8 +5,6 @@ lemo_module(lemo_catalyst_plans
   modules/query/catalyst/src/catalog/function_properties.cpp
   modules/query/catalyst/src/catalog/user_defined_function.cpp
   modules/query/catalyst/src/plans/logical/function_table_subquery_argument_expression.cpp
-  modules/query/catalyst/src/plans/logical/python_udtf_analyze_result.cpp
-  modules/query/catalyst/src/plans/logical/unresolved_polymorphic_python_udtf.cpp
   modules/query/catalyst/src/plans/logical/unresolved_table_valued_function.cpp
   modules/query/catalyst/src/plans/logical/unresolved_star.cpp
   modules/query/catalyst/src/plans/logical/resolved_function_plans.cpp

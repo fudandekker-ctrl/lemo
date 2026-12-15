@@ -18,8 +18,8 @@
 #pragma once
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 namespace lemo::catalyst {
-// pythonLogicalOperators.scala BaseEvalPythonUDTF output contract, shared by
-// concrete Python UDTF logical descriptors and native Generator adaptations.
+// Generic table-evaluation output contract retained for plan integrity and
+// native Generator adaptations. No Python-specific logical descriptor remains.
 // This boundary does not introduce an evaluator or a Python process.
 class BaseEvalUDTF : public UnaryNode {
 public:
@@ -35,6 +35,7 @@ public:
     }
 protected:
     using UnaryNode::UnaryNode;
+    // Preserve the source pattern identity for generic plan validation.
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::EVAL_PYTHON_UDTF}; }
 };
 } // namespace lemo::catalyst

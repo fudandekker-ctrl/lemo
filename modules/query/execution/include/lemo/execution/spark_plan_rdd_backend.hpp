@@ -34,7 +34,7 @@ class CollectLimitExec;
 class CollectTailExec;
 class TakeOrderedAndProjectExec;
 namespace datasources::v2 { class BatchScanExec; class MergeRowsExec; }
-namespace python { class NativeScalarEvalExec; class EvalPythonUDTFExec; }
+namespace python { class NativeScalarEvalExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
 // Installed on the final prepared physical clone before execute's LazyTry starts.
 // It produces managed owner-local planning views around the actual graph-free
@@ -128,15 +128,13 @@ public:
     }
     virtual BatchRDDPtr project(PlanningBorrow<const ProjectExec>, BatchRDDPtr parent) const = 0;
     // Existing native Task computation boundary. Scalar preserves one result
-    // per input in partition order; table evaluation must retain per-input
-    // groups, required child columns, null-result and termination association.
+    // per input in partition order. Table-function execution stays with the
+    // existing Generate path, not a Python table-evaluation backend.
     // No successful empty fallback or Python row/socket codec is installed.
     virtual BatchRDDPtr eval_native_scalar(PlanningBorrow<const python::NativeScalarEvalExec>, BatchRDDPtr) const {
         throw std::logic_error("Python scalar Eval requires its qualified native function/RDD backend");
     }
-    virtual BatchRDDPtr eval_python_udtf(PlanningBorrow<const python::EvalPythonUDTFExec>, BatchRDDPtr) const {
-        throw std::logic_error("Python table Eval requires its qualified native table-function/RDD backend");
-    }
+
     virtual BatchRDDPtr shuffle_exchange(PlanningBorrow<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {
         throw std::logic_error("ShuffleExchange requires the Stage/Task Shuffle backend");
     }

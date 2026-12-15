@@ -263,23 +263,4 @@ LogicalPlan::Ptr ExtractPythonUDFs::apply(const Ptr &plan) const {
         return extract(node);
     });
 }
-LogicalPlan::Ptr ExtractPythonUDTFs::apply(const Ptr &plan) const {
-    auto access = CurrentAccess::get();
-    if (const auto subquery = access.cast<const Subquery>(plan); subquery && subquery->correlated()) return plan;
-    return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
-        return bits.contains_pattern(TreePattern::GENERATE);
-    }, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto generate = access.cast<const Generate>(node);
-        if (!generate) return {};
-        const auto function = access.cast<const PythonUDTF>(generate->generator());
-        if (!function) return {};
-        switch (function->eval_type()) {
-        case 300: return NodeFactory<BatchEvalPythonUDTF>::make(access, function,
-            generate->required_child_output(), generate->generator_output(), generate->child());
-        case 301: return NodeFactory<ArrowEvalPythonUDTF>::make(access, function,
-            generate->required_child_output(), generate->generator_output(), generate->child(), function->eval_type());
-        default: throw CatalystInternalError("Unexpected PythonUDTF evalType: " + std::to_string(function->eval_type()), function->origin());
-        }
-    });
-}
 } // namespace lemo::execution::python

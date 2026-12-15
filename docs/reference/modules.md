@@ -1348,7 +1348,7 @@ PythonUDF scalar 描述与 PythonFuncExpression 元数据角色归表达式模�
 BaseEvalPython/BatchEvalPython/ArrowEvalPython 的永久逻辑描述归 `lemo_catalyst_plans`；通用 ExtractPythonUDFs 与 PythonUDFTypeSupport 接缝归 `lemo_spark_execution`，Session 仅注入只读类型分类服务。既有 optimizer 消费逻辑描述完成 Limit/谓词下推，不反向依赖 execution 或计算内核。所有权及未接的类型/物理边界归[scalar 提取 owner](optimizer-framework.md#python-scalar-udf-extraction)。
 
 
-NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunction 描述及 trait 组合归表达式模块；BaseEvalPythonUDTF/BatchEvalPythonUDTF/ArrowEvalPythonUDTF 复用既有 BaseEvalUDTF，归逻辑计划模块；ExtractPythonUDTFs 及完整 Once 批次归 Spark execution。新身份基类不引入执行库、计算器、元信息权威或协议；已解析描述/未接的分析和物理计算边界见[UDTF owner](optimizer-framework.md#python-udtf-extraction)。
+NativeFunctionDefinition 身份与原生标量描述继续归表达式模块；Python UDTF 表达式、逻辑/物理 Eval、AnalyzeResult 和多态 callback 已移除。通用 TABLE 选列描述位于 expressions/table_function_selected_expression.hpp；BaseEvalUDTF 仍归 plans，用于表函数输出与 PlanHelper 合法性检查。
 
 
 `execution/python/native_scalar_eval_exec.hpp/.cpp` 与 `native_function_evals.cpp` 归 Spark execution：前者拥有四类 PP 描述及 frame-local 参数/函数链布局，后者仅做 logical→physical 策略映射。SparkPlanRDDBackend 增加两个 typed 原生接缝，不依赖 Spark Task 实现或导入 Python runner。实际 native provider/Task lowering 仍属原 Spark Task/原生编译模块且未接，见[物理 owner](spark-plan.md#python-evals)。
@@ -1357,13 +1357,13 @@ NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunctio
 `spark_task/scalar_eval.hpp/.cpp` 拥有 scalar Eval 的原生投影视图与参数/函数链/最终输出编译，归 Spark Task；既有 native_planning/catalyst_callable 只核对真实 scalar 定义的类型/确定性/实参资格。执行模块不反向依赖 Spark Task；Scalar NativeRDD→Task 仍封存原物理 Eval，CLI 只消费既有 Task/列来源边界，不生成第二份计算或状态 authority。边界和未验收范围归[原生 scalar owner](spark-plan.md#native-scalar-eval)。
 
 
-PythonUDTFSelectedExpression 只含 Expression/alias，归表达式模块；FunctionTableSubqueryArgumentExpression 与 PythonUDTFAnalyzeResult 含逻辑 plan/重分区/排序改写，虽沿源表达式命名空间/header 路径，实施归 `lemo_catalyst_plans`（源文件明确列入该 target）。ResolveSubquery 是 analysis 的原消费者，单向依赖 plans；可选 STRUCT binder 不导入 DuckDB/执行库反向依赖。字段、缓存及未接边界归[TABLE 参数 owner](catalyst-rules.md#function-table-argument)。
+TableFunctionSelectedExpression 只含 Expression/alias，归表达式模块；FunctionTableSubqueryArgumentExpression 含逻辑 plan/重分区/排序改写，虽沿表达式命名空间/header 路径，实施归 `lemo_catalyst_plans`。Python 专属 AnalyzeResult 已删除。ResolveSubquery 是 analysis 的原消费者，单向依赖 plans；可选 STRUCT binder 不导入 DuckDB/执行库反向依赖。字段、缓存及未接边界归[TABLE 参数 owner](catalyst-rules.md#function-table-argument)。
 
 
 `analysis/table_function_registry.hpp` 的 Table/Simple/Empty 三类与原 FunctionRegistry 共同基座归 Catalyst analysis；SessionCatalog 只持有真实 scalar/table 注册表引用并复用源会话/视图查找，不拥有函数计算或另一份 temp 名字权威。Builder 返回 LP 但不反向依赖 execution/native Task；原生种子/provider 填充仍在原边界。来源及未接范围见[表函数注册表 owner](catalyst-catalog.md#table-function-registry)。
 
 
-TVF 未解析叶子/一元节点（`analysis/unresolved_table_valued_function.hpp`、`plans/logical/unresolved_table_valued_function.cpp`）归 `lemo_catalyst_plans`，沿用既有 UnresolvedPlanNode 基座，无目录/运行依赖。`expressions/unresolved_polymorphic_python_udtf.hpp` 的实现同归 plans：其 typed metadata callback 连接 plan-owned PythonUDTFAnalyzeResult；不会让 expressions target 反向依赖 plans。ResolveFunctions/ResolveSubquery/ExtractGenerator 在 analysis 单向消费。机制及未接边界归[TVF 分析 owner](catalyst-rules.md#unresolved-tvf-analysis)。
+TVF 未解析叶子/一元节点（`analysis/unresolved_table_valued_function.hpp`、`plans/logical/unresolved_table_valued_function.cpp`）归 `lemo_catalyst_plans`，沿用既有 UnresolvedPlanNode 基座，无目录/运行依赖。Python 专属多态分析已删除；ResolveFunctions/ResolveSubquery 的通用 TVF/TABLE 职责保持原模块归属。
 
 
 `analysis/unresolved_generator.hpp` 为 expressions 依赖内的纯永久表达式描述；`analysis/unresolved_star.hpp` 的实现 `plans/logical/unresolved_star.cpp` 消费 LogicalPlan/schema，因此归 `lemo_catalyst_plans`。`plans/logical/resolved_function_plans.hpp/.cpp` 同归 plans；`sql/catalog/functions/v1_function.hpp` 为复用 ExpressionInfo/UnboundFunction 的无运行依赖 metadata wrapper，供 plans 和 analysis 直接使用，不链接 sql/core 执行库。ResolveFunctions 与 CatalogV2Util.load_function/SessionCatalog.lookup_function/persistent table 路由归 analysis；新增 TVF 配置沿原 lemo_sql_configuration。所有者与未实现 loader 边界见[整组规则 owner](catalyst-rules.md#resolve-functions-tvf-routing)。

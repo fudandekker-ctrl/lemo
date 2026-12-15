@@ -12,12 +12,6 @@ NativeFunctionEvals::Candidates NativeFunctionEvals::apply(const catalyst::Logic
     if (const auto eval = access.cast<const catalyst::BatchEvalPython>(plan))
         return {catalyst::NodeFactory<python::NativeBatchScalarEvalExec>::make(access,
             eval->udfs(), eval->result_attrs(), plan_later(eval->child()))};
-    if (const auto eval = access.cast<const catalyst::BatchEvalPythonUDTF>(plan))
-        return {catalyst::NodeFactory<python::BatchEvalPythonUDTFExec>::make(access,
-            eval->python_udtf(), eval->required_child_output(), eval->result_attrs(), plan_later(eval->child()))};
-    if (const auto eval = access.cast<const catalyst::ArrowEvalPythonUDTF>(plan))
-        return {catalyst::NodeFactory<python::ArrowEvalPythonUDTFExec>::make(access,
-            eval->python_udtf(), eval->required_child_output(), eval->result_attrs(), plan_later(eval->child()), eval->eval_type())};
     return {};
 }
 } // namespace lemo::execution

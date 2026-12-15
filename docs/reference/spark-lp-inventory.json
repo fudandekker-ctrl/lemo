@@ -3325,18 +3325,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 313,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
+      "scope": "excluded",
+      "exclusion_reason": "Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
       "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
-      }
+      "verification_evidence": {}
     },
     {
       "name": "ArrowEvalPythonUDTF",
@@ -3348,18 +3344,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 331,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
+      "scope": "excluded",
+      "exclusion_reason": "Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
       "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
-      }
+      "verification_evidence": {}
     },
     {
       "name": "AttachDistributedSequence",
@@ -8853,18 +8845,14 @@
       ],
       "path": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala",
       "line": 266,
-      "scope": "included",
-      "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-derived-contracts-passed",
+      "scope": "excluded",
+      "exclusion_reason": "Python/Arrow UDTF 专属分析、提取和执行外壳已删除，不再补齐跨语言 provider。原生标量、Generate、通用 TABLE 参数和计划合法性职责保留；未实现通用原生 UDTF 执行或结束输出。本次未编译、未运行测试。",
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-run",
       "physical_admission": "abstract-composition-no-independent-admission",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
-      }
+      "verification_evidence": {}
     },
     {
       "name": "ParsedStatement",

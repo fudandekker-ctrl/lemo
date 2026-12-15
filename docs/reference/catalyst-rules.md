@@ -4566,7 +4566,7 @@ r5 内联表转换失败的 cause 迁移缺口：通用 PlanningFailure 捕获�
 <a id="function-table-argument"></a>
 ## TABLE 参数表达式与 UDTF 分析结果属性
 
-固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 FunctionTableSubqueryArgumentExpression 全文件和 PythonUDTFSelectedExpression/PythonUDTFAnalyzeResult 已翻译；ResolveSubquery 按源新增对应分支，沿 executeSameContext/AnalysisContext 解析内嵌 plan，保 outerAttrs、完整 ExprId 和原有分区/排序/选列属性。没有新建 Analyzer 或将 TABLE 参数当 scalar/list subquery。
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 FunctionTableSubqueryArgumentExpression 的通用字段与 TableFunctionSelectedExpression 选列描述保留；Python 专属 AnalyzeResult 已移除；ResolveSubquery 按源新增对应分支，沿 executeSameContext/AnalysisContext 解析内嵌 plan，保 outerAttrs、完整 ExprId 和原有分区/排序/选列属性。没有新建 Analyzer 或将 TABLE 参数当 scalar/list subquery。
 
 TABLE 参数为不可普通求值的 SubqueryExpression，类型是 plan 的真实 schema，nullable=false，hint 固定无且 with_new_hint 忽略传入 hint。普通 expression children 仅为 outerAttrs；partitionByExpressions、single flag、orderByExpressions、selectedInputExpressions 是单独的有序参数字段，使用 Member/Trace，不假装处于外层表达式作用域。with_new_plan/outer/children 和 with_properties 都生成保原身份的不可变副本，重新建立各自 lazy 缓存。canonicalized 精确保源：plan/outerAttrs canonicalize、ExprId(0)，partition/order 保原表达式，selectedInputExpressions 按源构造器默认省略；不自行“修正”这一差异。
 
@@ -4574,13 +4574,13 @@ extraProjectedPartitioningExpressions 在未出现在 plan.output 的分区表�
 
 `evaluable` 完整生成源 LP：PARTITION BY 先 Project 原输出+额外分区列，按索引引用属性，再 RepartitionByExpression(None) 并局部 Sort（升序分区键在显式 ORDER BY 前）；WITH SINGLE PARTITION 用 Repartition(1,true)，有 ORDER BY 时随后局部 Sort。选列存在时 Project 指定表达式后接额外分区 Alias；非 Attribute 的无别名选列保源错误 condition/参数。最终 CreateStruct(当前全部输出) AS c，构成单列 TABLE 输入。保 single 与非空 PARTITION BY 的互斥检查，不擅自为独立 ORDER BY 添加另一分区策略。
 
-最终 STRUCT 的计算类型只在 DuckDB 边界绑定。`evaluable` 接受既有签名的可选 BindStruct 以及 query 的 PartitionExpressionOptions；表达式已解析且 binder 存在时校验真实绑定及原 name/value 顺序/身份。无 binder 或子表达式未解析时只保未绑定 LP blueprint，不捏造 STRUCT type、不据此声称可执行。缓存保源首次求值语义；后续 Analyzer 应重写其不可变 LP 中的表达式来绑定，不通过换 binder 修改已发布缓存。尚未接通的 TVF/多态解析不会因存在 blueprint 而被绕过。
+最终 STRUCT 的计算类型只在 DuckDB 边界绑定。`evaluable` 接受既有签名的可选 BindStruct 以及 query 的 PartitionExpressionOptions；表达式已解析且 binder 存在时校验真实绑定及原 name/value 顺序/身份。无 binder 或子表达式未解析时只保未绑定 LP blueprint，不捏造 STRUCT type、不据此声称可执行。缓存保源首次求值语义；后续 Analyzer 应重写其不可变 LP 中的表达式来绑定，不通过换 binder 修改已发布缓存。尚未接通的 TVF 解析不会因存在 blueprint 而被绕过。
 
-PythonUDTFAnalyzeResult 保真实带附件 STRUCT schema、single、partition/order/selected 及不解释的 Analyze bytes。apply_to_table_argument 按源顺序拒绝 single+partition、无自身分区要求的 order、analyze 分区与显式调用分区冲突；只以非空/true 的请求覆盖原 TABLE 属性，其余保原值，不改变 TABLE plan/outer/id。SelectedExpression 为独立 traced 元数据，值比较包含 expression 结构和可选 alias，不以对象地址冒充源 case class 相等。
+TableFunctionSelectedExpression 保选列表达式与可选别名的 traced 元数据、结构比较和 hash；不含 Python analyze callback 或 pickle 分析结果。
 
 来源实读[固定 TABLE 参数源码](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/FunctionTableSubqueryArgumentExpression.scala)全文、PythonUDF.scala 中两个元数据类、Analyzer.scala:2403–2448 的子查询分支、2188–2256/2270–2310 的上游消费者，以及 QueryCompilationErrors 对应 condition/参数；未核完整错误目录 SQLSTATE。测试源码实读 PythonUDTFSuite:178–240 的 TABLE 分区/单分区/复合表达式与排序计划形状，仅阅读、未执行。本项目核对 SubqueryExpression/PlanExpression、ResolveSubquery、CreateStruct 原生绑定、Repartition/Sort 和字段寿命合同。
 
-UnresolvedTableValuedFunction/TVF aliases 永久节点与多态 analyze 调用已由[后续源码包](#unresolved-tvf-analysis)接续；ResolveFunctions TVF 查找及 TABLE Lateral 改写已按[整组规则包](#resolve-functions-tvf-routing)接续，实际永久目录 loader/native provider 与 SQL 执行仍未闭合。TABLE/选列表达式完整绑定、注册、Lateral 消费、UDTF native Task、PG/多 Worker 和 collector 运行均未由此验收。按用户要求未编译、测试、新增 tests 或独立 review；不能把结构/元数据源码翻译算成 TABLE SQL 已可运行。
+UnresolvedTableValuedFunction/TVF aliases 永久节点由[后续源码包](#unresolved-tvf-analysis)接续；ResolveFunctions TVF 查找及 TABLE Lateral 改写已按[整组规则包](#resolve-functions-tvf-routing)接续，实际永久目录 loader/native provider 与 SQL 执行仍未闭合。TABLE/选列表达式完整绑定、注册、Lateral 消费、UDTF native Task、PG/多 Worker 和 collector 运行均未由此验收。按用户要求未编译、测试、新增 tests 或独立 review；不能把结构/元数据源码翻译算成 TABLE SQL 已可运行。
 
 
 TableFunctionRegistry 三类、克隆与 SessionCatalog 的 builtin/temp table 元数据及 LP 构造查找已按[目录 owner](catalyst-catalog.md#table-function-registry)接续。上层 ResolveFunctions 的多态解析已由[后续源码包](#unresolved-tvf-analysis)接续；完整 TVF 查找及 TABLE Lateral 改写的源码分支已由[整组规则包](#resolve-functions-tvf-routing)接续，不能把注册表源码接入记作解析模块运行闭合。
@@ -4593,7 +4593,7 @@ TableFunctionRegistry 三类、克隆与 SessionCatalog 的 builtin/temp table �
 
 `UnresolvedTableValuedFunction` 是永久未解析叶子，保 multipart name、functionArgs、streaming；参数列入 plan expression 改写与追踪，不误作逻辑子节点。`UnresolvedTVFAliases` 是永久未解析一元节点，保 name/outputNames 与 child。两类保各自 pattern、结构相等/哈希与不可变复制；String 和 FunctionIdentifier 构造沿源转换 multipart，输出仍为空、resolved 永为 false。ResolveSubquery 在 TVF 上解析参数内子查询；ExtractGenerator 保留 TVF 豁免。ResolveFunctions 在 child 已解析时校验别名数并生成真实 Project/Alias（新别名身份），保 `NUM_TABLE_VALUE_ALIASES_MISMATCH` 三个参数；完整错误目录 SQLSTATE 尚未核对，因此不捏造 SQLSTATE。
 
-`UnresolvedPolymorphicPythonUDTF` 保 NativeTableFunction 身份、children、evalType、determinism、元数据 callback、完整 resultId；metadata callback 用 PlanningClosure/Member/Trace 存储。仅作源码 PythonFunction 边界适配，不新增 Python 进程或计算器。elementSchema 在未解析阶段拒绝访问；换子和普通 canonicalization 保原 callback 与 resultId，不套用已解析 PythonUDTF 的 id=-1 特例。
+Python 多态 UDTF 分析与专属回调已移除；通用 TVF 和 TABLE 参数元描述继续保留。
 
 ResolveFunctions 等 children_resolved 后，在原 origin 调用 metadata resolver；对直接 TABLE 及 NamedArgumentExpression 中的 TABLE 应用已有 AnalyzeResult 合并/冲突检查，其余参数原样保留，生成 PythonUDTF 并携带真实 schema、opaque analyze bytes 和原 resultId。空 callback/空结果显式失败。后续[整组规则包](#resolve-functions-tvf-routing)在父 plan 已 resolved 时执行 TABLE Lateral 改写；metadata 分支先运行，未开放未经资格验证的执行。
 
@@ -4607,9 +4607,9 @@ ResolveFunctions 等 children_resolved 后，在原 origin 调用 metadata resol
 
 命令先查 builtin/temp scalar、再 table metadata；requirePersistent 保源错误参数/hint，否则构造 ResolvedNonPersistentFunc 与 V1Function。永久名字先 expandIdentifier 和 CatalogAndIdentifier，再由 CatalogV2Util.load_function 只过滤 NoSuchFunction/NoSuchDatabase；成功保真实 FunctionCatalog/Identifier/UnboundFunction，失败回写 possibleQualifiedName。ResolvedPersistentFunc/ResolvedNonPersistentFunc 均为无输出/无普通统计意义的永久叶子，trace 真实目录与函数对象；V1Function 只包装 ExpressionInfo name/usage，bind 明确拒绝，不把文档元数据作为绑定证明。V1 case-class 等价以原 info 身份比较/hash，普通 UnboundFunction 保对象身份。
 
-TVF 等所有参数 resolved 后先 builtin/temp，未命中再按源 session catalog 路由 persistent table；非 session catalog 保缺 table-valued functions 能力错误，typed NoSuchFunction 转为 UNRESOLVABLE_TABLE_VALUED_FUNCTION。只有根 Generate(PythonUDTF/UnresolvedPolymorphicPythonUDTF) 允许 TABLE repartition 请求，其他形状保源不变量失败。SessionCatalog 增加原 resolvePersistentTableFunction 入口，默认与已有 scalar persistent loader 一样明确拒绝 qualification/loading/registration 未配置；**没有移植外部目录装载与注册核心，不把这个入口写作已实现的 loader**。UnresolvedGenerator 的完整 name/children/未解析 getter 已写入，SessionCatalog.lookup_function 保无 database 时先 builtin/temp、否则 persistent，ResolveFunctions 保结果必须是真实 Generator。
+ResolveFunctions 保留普通 TVF 查找、别名校验、TABLE 参数及 Lateral 改写；Python 多态分析、AnalyzeResult 和专属分区索引重建已删除。TABLE PARTITION BY 在缺少合资格原生消费者时继续拒绝，不因保留元描述而开放执行。
 
-已 resolved 的含 TABLE plan 只在自身表达式中向下替换每个 TABLE：按出现顺序生成 `_0...` SubqueryAlias，调用原 evaluable，用 UnresolvedAttribute(alias,c) 占位；不遍历并重写 TABLE 内层作用域。沿原 SQLConf 注册 `spark.sql.tvf.allowMultipleTableArguments.enabled`（默认 false），超一参数保源错误；启用时左侧按顺序生成无条件 Inner Join，右侧是独立 alias 包裹的 LateralSubquery，最外层 Project(UnresolvedStar(alias))。首 TABLE 的额外分区列按源两路计算索引：无 selected 用原 partitioningExpressionIndexes，有 selected 则用 selected.size + 额外列序号；复制 PythonUDTF 保原 schema/bytes/resultId，复制 Generate 保全部原字段。Int32 域显式检查。分区数取原 SQLConf.num_shuffle_partitions，STRUCT binder 从同一个 AnalyzerResolutionServices.named_struct 传入 traced PlanningClosure；未配置时仍只有原未绑定 LP blueprint，无第二种计算或旧链回退。
+ResolveFunctions 保留普通 TVF 查找、别名校验、TABLE 参数及 Lateral 改写；Python 多态分析、AnalyzeResult 和专属分区索引重建已删除。TABLE PARTITION BY 在缺少合资格原生消费者时继续拒绝，不因保留元描述而开放执行。
 
 新增必要依赖 UnresolvedStarBase/UnresolvedStar：完整移植源 qualifier 后缀匹配、非限定普通输出、限定 hidden metadata 解限、table 优先于 STRUCT、可选 nested Alias cleanup、逐字段 GetStructField/Alias 和错误路径。公开 expand_star 是 frame-local resolver 入口，可由 plan/scope 传入，回调不持久存储；当前原 ResolveReferences 已消费 Star.expand，single-pass NameScope 的 helper 已由[后续 Star 消费包](#resolve-references-star)接续，完整 single-pass Guard/Project/函数分派仍未验收。Regex/EXCEPT/WithColumns 等独立 star 策略未纳入。TVF companion 的 FunctionIdentifier 转 multipart 按实读 CatalogV2Implicits 保 database+funcName，不引入 catalog 部分。
 

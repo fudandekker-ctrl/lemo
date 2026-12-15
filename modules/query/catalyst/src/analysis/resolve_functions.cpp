@@ -16,11 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_functions.hpp"
+#include "lemo/catalyst/expressions/function_table_subquery_argument_expression.hpp"
 #include "lemo/catalyst/analysis/unresolved_table_valued_function.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
-#include "lemo/catalyst/expressions/unresolved_polymorphic_python_udtf.hpp"
-#include "lemo/catalyst/expressions/python_udtf_analyze_result.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/catalyst/analysis/unresolved_star.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
@@ -135,16 +134,12 @@ LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
                     }
                     if (!resolved) throw std::logic_error("TVF builder returned null plan");
                     auto access = CurrentAccess::get();
-                    const auto generate = access.cast<const Generate>(resolved);
-                    const bool supports_partitioning = generate &&
-                        (access.cast<const PythonUDTF>(generate->generator()) ||
-                         access.cast<const UnresolvedPolymorphicPythonUDTF>(generate->generator()));
                     return resolved->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
                         return bits.contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION);
                     }, unknown_rule_id, [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
                         if (const auto table = access.cast<const FunctionTableSubqueryArgumentExpression>(expression);
-                                table && table->has_repartitioning() && !supports_partitioning)
-                            throw std::logic_error("TABLE PARTITION BY is only supported by user-defined table functions");
+                                table && table->has_repartitioning())
+                            throw std::logic_error("TABLE PARTITION BY requires a qualified native table-function consumer");
                         return {};
                     });
                 } catch (const NoSuchFunctionException &) {
@@ -197,27 +192,6 @@ LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
                     throw AnalysisException("TABLE_VALUED_FUNCTION_TOO_MANY_TABLE_ARGUMENTS", "",
                         {{"num", std::to_string(table_args.size())}}, node->origin(), "too many TABLE arguments");
                 const auto alias = SubqueryAlias::generate_subquery_name("_" + std::to_string(table_args.size()));
-                const auto first = table_args.front().first;
-                if (const auto generate = access.cast<const Generate>(tvf)) {
-                    if (const auto python = access.cast<const PythonUDTF>(generate->generator());
-                            python && !first->extra_projected_partitioning_expressions().empty()) {
-                        std::vector<int32_t> indexes;
-                        const auto selected = first->selected_input_expressions();
-                        if (selected.empty()) indexes = first->partitioning_expression_indexes();
-                        else {
-                            const auto extra = first->extra_projected_partitioning_expressions().size();
-                            if (selected.size() > size_t(std::numeric_limits<int32_t>::max()) ||
-                                    extra > size_t(std::numeric_limits<int32_t>::max()) - selected.size())
-                                throw std::overflow_error("UDTF partition column indexes exceed Int32");
-                            for (size_t i = 0; i < extra; ++i) indexes.push_back(int32_t(selected.size() + i));
-                        }
-                        const auto rewritten = NodeFactory<PythonUDTF>::make(access, python->name(), python->table_function(),
-                            python->schema(), python->pickled_analyze_result(), python->children().to_vector(), python->eval_type(),
-                            python->udf_deterministic(), python->result_id(), PythonUDTF::PartitionColumnIndexes(std::move(indexes)));
-                        tvf = NodeFactory<Generate>::make(access, rewritten, generate->unrequired_child_index(), generate->outer(),
-                            generate->qualifier(), generate->generator_output(), generate->child());
-                    }
-                }
                 const auto inner = NodeFactory<Inner>::make(access);
                 auto left = table_args.front().second;
                 for (size_t i = 1; i < table_args.size(); ++i)
@@ -256,30 +230,7 @@ LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
                 });
             }
             if (u) return function_resolution()->resolve_function(u);
-            if (const auto polymorphic = CurrentAccess::get().cast<const UnresolvedPolymorphicPythonUDTF>(expression)) {
-                return CurrentOrigin::with_origin(polymorphic->origin(), [&]() -> Expression::Ptr {
-                    auto access = CurrentAccess::get();
-                    const auto arguments = polymorphic->children().to_vector();
-                    const auto analyze = polymorphic->resolve_element_metadata()(polymorphic->table_function(), arguments);
-                    if (!analyze) throw std::logic_error("polymorphic UDTF metadata resolver returned null");
-                    Expression::Children rewritten;
-                    for (auto argument : arguments) {
-                        if (const auto named = access.cast<const NamedArgumentExpression>(argument)) {
-                            if (const auto table = access.cast<const FunctionTableSubqueryArgumentExpression>(named->value())) {
-                                rewritten.push_back(NodeFactory<NamedArgumentExpression>::make(access, named->key(),
-                                    analyze->apply_to_table_argument(polymorphic->name(), table)));
-                                continue;
-                            }
-                        }
-                        if (const auto table = access.cast<const FunctionTableSubqueryArgumentExpression>(argument))
-                            rewritten.push_back(analyze->apply_to_table_argument(polymorphic->name(), table));
-                        else rewritten.push_back(argument);
-                    }
-                    return NodeFactory<PythonUDTF>::make(access, polymorphic->name(), polymorphic->table_function(),
-                        analyze->schema(), PythonUDTF::AnalyzeResult(analyze->pickled_analyze_result()),
-                        std::move(rewritten), polymorphic->eval_type(), polymorphic->udf_deterministic(), polymorphic->result_id());
-                });
-            }
+
             return {};
         });
     });
