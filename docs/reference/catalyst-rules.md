@@ -3174,7 +3174,7 @@ RewriteLateralSubquery 沿源 ordinary LATERAL_JOIN up 遍历，先以 left/subp
 
 每个已提取子查询按源顺序：以当前 child 还原域→求空输入结果→考虑重复结果复用→构造 Join/修复。needSingleJoin=Some(true) 才用 LeftSingle，否则 LeftOuter；subHint 仅放右侧。默认 legacyDuplicateBetweenInput=false，以完整原属性结构相等判断当前 child 是否已持有相同 scalar 结果，不能只按显示名或 ExprId 猜测。默认 legacy incorrect-count=false，mayHaveCountBug=false 时跳过额外修复，但保留此前空输入求值顺序；testing 模式要求 Pullup 已设置标志。缺失标量值列或错误输入明确拒绝，不退回逐行子查询或 Gather。
 
-空输入求值保留 Alias/Filter/Project/Aggregate/Leaf 及通用多孩子计划分支。AttributeReference 按完整 ExprId 绑定或换 typed NULL，保留嵌套类型附件；只在 trimAliases 后 foldable 时调用 DuckDB。Filter 原生 NULL/false 清空绑定、true 保留；非 foldable 条件为各值包 If(condition,value,typed NULL)，留待原生 Task。不能将未实现 UDF 拒绝或不可求值结果伪装为空输入 NULL；原生编译、配置、取消和内部错误传播，恢复执行错误由既有 evaluator 合同承担，不吞掉错误。
+空输入求值保留 Alias/Filter/Project/Aggregate/Leaf 及通用多孩子计划分支。聚合表达式替换默认值/typed NULL 并去除 Alias 后，若已是 Literal，直接返回该节点，保留原生值、类型附件和已有默认值身份；不再编译并求值这个现成值。该短路位于聚合 resolved 检查之后，不替代原生绑定校验；非 Literal 仍沿原 foldable/evaluator、错误和返回类型检查。固定 Spark 的默认值替换与 SPARK-43156 Literal 语义保留，这里将直接返回扩展到替换后才出现的 Literal；没有搬动空输入求值与重复复用的顺序。AttributeReference 按完整 ExprId 绑定或换 typed NULL，保留嵌套类型附件；只在 trimAliases 后 foldable 时调用 DuckDB。Filter 原生 NULL/false 清空绑定、true 保留；非 foldable 条件为各值包 If(condition,value,typed NULL)，留待原生 Task。不能将未实现 UDF 拒绝或不可求值结果伪装为空输入 NULL；原生编译、配置、取消和内部错误传播，恢复执行错误由既有 evaluator 合同承担，不吞掉错误。
 
 COUNT 修复无 HAVING 时增加 alwaysTrue 标记，If(marker IS NULL, emptyResult, aggValue) 产生新 Alias，并记录 origOutput→newAttribute。HAVING 分支从 Aggregate 反向重建上层 Project/Alias，向每层 Project 追加全部 aggregate.output；移除原 HAVING，生成有序 CaseWhen(marker IS NULL→emptyResult, NOT(HAVING)→typed NULL, ELSE aggValue)。按固定源使用 Not(condition)，不擅自改为其他三值逻辑测试。空输入 Filter 已拒绝时沿普通 Join，不重复加 COUNT 修复。GROUP BY 的 COUNT 不默认套修复；原 legacy incorrect-count 开关仍按源保留。
 

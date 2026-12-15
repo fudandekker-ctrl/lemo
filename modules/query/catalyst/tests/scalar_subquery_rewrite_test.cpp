@@ -29,6 +29,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
+#include <duckdb.hpp>
 #include <duckdb/common/exception.hpp>
 #include <iostream>
 #include <type_traits>
@@ -88,6 +89,83 @@ struct Fixture {
  Plan pull(const Plan&p,bool legacy_count=false)const{PullupCorrelatedPredicatesOptions settings;settings.legacy_scalar_subquery_count_bug_handling=legacy_count;return make<PullupCorrelatedPredicates>(services,settings)->apply(p);}
  Plan rewrite(const Plan&p)const{return make<RewriteCorrelatedScalarSubquery>(options)->apply(p);}
 };
+class ZeroEvaluationCalls final : public lemo::execution::PlanningHeapObject {
+    struct GCArgs {};
+    friend struct NodeFactory<ZeroEvaluationCalls>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
+public:
+    ZeroEvaluationCalls(PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    void increment() const { ++calls_; }
+    unsigned value() const { return calls_; }
+private:
+    mutable unsigned calls_ = 0;
+};
+ConstantEvaluator counted_evaluator(Fixture &f, PlanningBorrow<const ZeroEvaluationCalls> calls) {
+    using Captures = std::tuple<ConstantEvaluator, PlanningBorrow<const ZeroEvaluationCalls>>;
+    return closure<ConstantEvaluator>(Captures{f.options.evaluator, calls},
+        [](PlanningOwnerAccess &, const Captures &captures, const Expr &expression) {
+            std::get<1>(captures)->increment();
+            return std::get<0>(captures)(expression);
+        });
+}
+void literal_zero_tuple_values(Fixture &f) {
+    auto a = attr("value");
+    auto count_function = lemo::bind_native_count(*f.connection, a);
+    auto count = make<Alias>(count_function->to_aggregate_expression(), "count_value");
+    auto sum = make<Alias>(lemo::bind_native_sum(*f.connection, a)->to_aggregate_expression(), "sum_value");
+    auto aggregate = make<Aggregate>(Expression::Children{}, Names{count, sum}, relation({a}));
+    auto calls = make<ZeroEvaluationCalls>();
+    const auto values = RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate, counted_evaluator(f, calls));
+    auto count_value = as<Literal>(*values.get(*count->to_attribute()));
+    auto sum_value = as<Literal>(*values.get(*sum->to_attribute()));
+    auto oracle = f.connection->Query("SELECT count(v), sum(v) FROM (SELECT CAST(NULL AS INTEGER) AS v WHERE FALSE) AS t");
+    check(!oracle->HasError(), "native empty-input reference query succeeds");
+    auto oracle_batch = oracle->Fetch();
+    check(oracle_batch && oracle_batch->size() == 1, "native aggregate reference returns one row");
+    check(count_value->value() == oracle_batch->GetValue(0, 0), "COUNT default agrees with actual native empty input");
+    check(count_value == count_function->default_result(), "existing native default Literal is returned by identity");
+    check(sum_value->value().IsNull() && oracle_batch->GetValue(1, 0).IsNull() &&
+        sum_value->data_type() == oracle_batch->GetValue(1, 0).type(), "SUM preserves the native typed NULL default");
+    check(same_type_annotations(count_value->type_annotations(), count_function->default_result()->type_annotations()) &&
+        same_type_annotations(sum_value->type_annotations(), sum->type_annotations()), "literal defaults retain type annotations");
+    check(calls->value() == 0, "literal defaults do not invoke native constant evaluation");
+}
+void nonliteral_zero_tuple_values(Fixture &f) {
+    auto a = attr("value");
+    auto count = lemo::bind_native_count(*f.connection, a)->to_aggregate_expression();
+    auto addition = lemo::bind_native_binary_arithmetic(*f.connection,
+        make<Add>(count, make<Literal>(duckdb::Value::BIGINT(3))));
+    auto value = make<Alias>(addition, "value");
+    auto aggregate = make<Aggregate>(Expression::Children{}, Names{value}, relation({a}));
+    auto calls = make<ZeroEvaluationCalls>();
+    const auto values = RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate, counted_evaluator(f, calls));
+    check(as<Literal>(*values.get(*value->to_attribute()))->value() == duckdb::Value::BIGINT(3),
+        "COUNT plus three is computed by the real native evaluator");
+    check(calls->value() == 1, "nonliteral empty-input expression still enters native computation");
+}
+void zero_tuple_native_error(Fixture &f) {
+    auto cast = lemo::CatalystExpressionCompiler(*f.connection, AttributeSeq({})).bind_cast(
+        make<Cast>(make<Literal>(duckdb::Value("invalid_integer")), duckdb::LogicalType::INTEGER, CastMode::Native));
+    auto value = make<Alias>(cast, "invalid_value");
+    auto aggregate = make<Aggregate>(Expression::Children{}, Names{value}, relation({attr("value")}));
+    auto calls = make<ZeroEvaluationCalls>();
+    rejects<duckdb::Exception>([&] {
+        RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate, counted_evaluator(f, calls));
+    }, "actual native conversion error remains visible");
+    check(calls->value() == 1, "failing nonliteral expression reaches the real evaluator");
+}
+void zero_tuple_stale_binding(Fixture &f) {
+    auto count = lemo::bind_native_count(*f.connection, attr("value"));
+    auto stale = as<AggregateFunction>(count->with_new_children({make<Literal>(duckdb::Value("changed_type"))}));
+    check(!stale->resolved(), "changed argument type invalidates the analyzed aggregate binding");
+    auto aggregate = make<Aggregate>(Expression::Children{}, Names{make<Alias>(stale->to_aggregate_expression(), "stale")},
+        relation({attr("value")}));
+    auto calls = make<ZeroEvaluationCalls>();
+    rejects<std::invalid_argument>([&] {
+        RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate, counted_evaluator(f, calls));
+    }, "aggregate binding refusal precedes any literal default shortcut");
+    check(calls->value() == 0, "stale binding is rejected before evaluation");
+}
 void single_and_duplicates(Fixture&f){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto inner=make<Project>(Names{a},make<Filter>(eq(a,make<OuterReference>(x),f.services),relation({a})));
  auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});auto s=scalar(inner,x,hint);auto original=host(s,input);
@@ -184,6 +262,19 @@ TEST(ScalarSubqueryRewrite, HavingAndWrappers) {
 
 TEST(ScalarSubqueryRewrite, AggregateHostAndFailures) {
     with_fixture([](auto &fixture) { aggregate_host_and_failures(fixture); });
+}
+
+TEST(ScalarSubqueryRewrite, LiteralZeroTupleValues) {
+    with_fixture([](auto &fixture) { literal_zero_tuple_values(fixture); });
+}
+TEST(ScalarSubqueryRewrite, NonLiteralZeroTupleValues) {
+    with_fixture([](auto &fixture) { nonliteral_zero_tuple_values(fixture); });
+}
+TEST(ScalarSubqueryRewrite, ZeroTupleNativeError) {
+    with_fixture([](auto &fixture) { zero_tuple_native_error(fixture); });
+}
+TEST(ScalarSubqueryRewrite, ZeroTupleStaleBinding) {
+    with_fixture([](auto &fixture) { zero_tuple_stale_binding(fixture); });
 }
 
 int main(int argc, char **argv) {
