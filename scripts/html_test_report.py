@@ -116,7 +116,7 @@ def render(report, output):
         # parallel runs. Do not substitute case sums or call this wall time.
         elapsed = duration(sum(durations)) if durations else '—'
         if durations and len(durations) < len(groups):
-            elapsed += f'（{len(durations)}/{len(groups)} 入口有记录）'
+            elapsed += f'（{len(durations)}/{len(groups)} 入口有耗时记录）'
         for index, (state, label) in enumerate((('passed', '成功'), ('failed', '失败'), ('skipped', '跳过'), ('not-run', '未执行'))):
             row = f'<td rowspan="4">{heading[layer]}</td>' if index == 0 else ''
             row += f'<td>{label}</td><td>{entry_counts[state]}</td><td>{case_counts[state]}</td>'
