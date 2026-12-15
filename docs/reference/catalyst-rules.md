@@ -1544,7 +1544,7 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 
 本增量不证明完整 Analyzer/默认 Optimizer、全部会话/扩展冻结、PG 入口、跨 Worker 恢复或生产切换；其他结构体函数仍按其模块独立闭合。两规则未安装为临时简化的默认优化器。
 
-**相邻边界待核（已复现，未修复）：** 以 `Literal(NULL::STRUCT<a1 INTEGER>)` 为 base、重复写入 `x` 后，直接编译 `UpdateFields::eval_expr()` 报 `Catalyst expression type differs from native result`；未优化表达式与 OptimizeUpdateFields 后表达式均出现相同错误。当前证据未定位到具体类型适配原因，不将该字面量路径视为已验收；后续沿 Literal 的结构类型表示与原生编译类型检查单独核查。属性输入/原生批次的 NULL guard 证据不能关闭此项。
+**NULL STRUCT 字段提取适配：** `Literal(NULL::STRUCT<...>)` 保留原生类型；相邻失败的根因在 `GetStructField` 原生编译边界。固定 DuckDB 2.0.0（源码包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）`src/function/function_binder.cpp` 的默认 NULL 折叠跳过 bind callback，而 `src/function/scalar/struct/struct_extract.cpp` 的 `StructExtractBindIndex` 才从 ordinal 设置返回类型；其 ANY 返回类型因此可能折叠为 SQLNULL。已核读 `test/sql/function/generic/null_constant_return_type.test`，该测试明确保留仅在 bind callback 推导类型的函数返回无类型 NULL 的行为。Lemo 保留 native binder，仅将 GetStructField 返回的 SQLNULL 类型 NULL 常量恢复为已分析字段类型；序号校验、原生绑定错误及最终精确类型守卫保持有效，不修改 DuckDB 或通用 scalar binder。`CatalystOptimizeUpdateFields.TypedNullStruct` 覆盖 INTEGER/VARCHAR/嵌套 STRUCT 字段的类型与 NULL、非 NULL 提取、越界拒绝，以及两种 resolver 模式下原始/优化 UpdateFields 的 NULL literal、完整类型和注释合同。定向原生集成测试已通过；此项不代表其他结构函数或完整 Analyzer/PG 路径已验收。
 
 
 <a id="push-foldable-into-branches"></a>
