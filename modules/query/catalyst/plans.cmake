@@ -8,7 +8,7 @@ lemo_module(lemo_catalyst_plans
   modules/query/catalyst/src/plans/logical/unresolved_table_valued_function.cpp
   modules/query/catalyst/src/plans/logical/unresolved_star.cpp
   modules/query/catalyst/src/plans/logical/resolved_function_plans.cpp
-  modules/query/catalyst/src/plans/logical/python_logical_operators.cpp
+  modules/query/catalyst/src/plans/logical/native_scalar_eval.cpp
   modules/query/catalyst/src/planning/group_based_row_level_operation.cpp
   modules/query/catalyst/src/connector/write/write_builder.cpp
   modules/query/catalyst/src/plans/logical/v2_write_commands.cpp

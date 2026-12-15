@@ -14,7 +14,7 @@
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
-#include "lemo/execution/python/native_scalar_eval_exec.hpp"
+#include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
@@ -341,7 +341,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(e::Pla
     return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::eval_native_scalar(
-        e::PlanningBorrow<const e::python::NativeScalarEvalExec> node, BatchRDDPtr input) const {
+        e::PlanningBorrow<const e::native_scalar::NativeScalarEvalExec> node, BatchRDDPtr input) const {
     require(bool(native_project_view(node)), "scalar Eval requires its qualified native projection view");
     return narrow(node, input);
 }

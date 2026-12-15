@@ -34,7 +34,7 @@ PruneFileSourcePartitions::Ptr PruneFileSourcePartitions::apply(const Ptr &plan)
         for (auto filter : matched->filters) {
             if (filter->deterministic() && !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*filter))
                 eligible.push_back(filter);
-            // The JVM PythonUDF AST has no producer in this native batch tree;
+            // The JVM NativeScalarUDF AST has no producer in this native batch tree;
             // it is not replaced by a name-based marker or a native UDF guess.
         }
         auto normalized = DataSourceUtils::normalize_exprs(eligible, relation->output());

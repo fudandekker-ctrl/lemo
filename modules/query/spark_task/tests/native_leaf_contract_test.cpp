@@ -6,7 +6,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
-#include "lemo/execution/python/native_scalar_eval_exec.hpp"
+#include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include <duckdb/planner/operator/logical_empty_result.hpp>
@@ -65,14 +65,12 @@ TEST(NativeLeafContract, ScalarEvalProjectionRetainsActualChildAndResultIdentity
         auto logical = c::NodeFactory<c::LocalRelation>::make(access, c::LogicalPlan::Attributes{key});
         auto child = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
         auto function = lemo::bind_native_scalar_function(connection, "main", "abs", {c::AnnotatedType(d::LogicalType::BIGINT)});
-        auto udf = c::NodeFactory<c::PythonUDF>::make(access, "native_abs", function, function->result_type(),
-            c::Expression::Children{key}, 100, function->deterministic());
+        auto udf = c::NodeFactory<c::NativeScalarUDF>::make(access, "native_abs", function, function->result_type(),
+            c::Expression::Children{key}, function->deterministic());
         auto result = udf->result_attribute();
-        auto batch = c::NodeFactory<e::python::NativeBatchScalarEvalExec>::make(access,
-            e::python::NativeScalarEvalExec::UDFs{udf}, e::SparkPlan::Attributes{result}, child);
-        auto arrow = c::NodeFactory<e::python::NativeArrowScalarEvalExec>::make(access,
-            e::python::NativeScalarEvalExec::UDFs{udf}, e::SparkPlan::Attributes{result}, child, 200);
-        for (e::SparkPlan::Ptr eval : e::SparkPlan::Children{batch, arrow}) {
+        auto batch = c::NodeFactory<e::native_scalar::NativeScalarEvalExec>::make(access,
+            e::native_scalar::NativeScalarEvalExec::UDFs{udf}, e::SparkPlan::Attributes{result}, child);
+        for (e::SparkPlan::Ptr eval : e::SparkPlan::Children{batch}) {
             EXPECT_TRUE(lemo::is_native_projection(eval));
             const auto view = lemo::native_project_view(eval);
             ASSERT_TRUE(view);
@@ -100,20 +98,20 @@ TEST(NativeLeafContract, ScalarEvalViewRefusesArityResultAndMissingNativeDefinit
         auto logical = c::NodeFactory<c::LocalRelation>::make(access, c::LogicalPlan::Attributes{key});
         auto child = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
         auto function = lemo::bind_native_scalar_function(connection, "main", "abs", {c::AnnotatedType(d::LogicalType::BIGINT)});
-        auto udf = c::NodeFactory<c::PythonUDF>::make(access, "native_abs", function, function->result_type(),
-            c::Expression::Children{key}, 100, function->deterministic());
-        const auto eval = [&](c::PlanningBorrow<const c::PythonUDF> value, e::SparkPlan::Attributes output) {
-            return c::NodeFactory<e::python::NativeBatchScalarEvalExec>::make(access,
-                e::python::NativeScalarEvalExec::UDFs{value}, std::move(output), child);
+        auto udf = c::NodeFactory<c::NativeScalarUDF>::make(access, "native_abs", function, function->result_type(),
+            c::Expression::Children{key}, function->deterministic());
+        const auto eval = [&](c::PlanningBorrow<const c::NativeScalarUDF> value, e::SparkPlan::Attributes output) {
+            return c::NodeFactory<e::native_scalar::NativeScalarEvalExec>::make(access,
+                e::native_scalar::NativeScalarEvalExec::UDFs{value}, std::move(output), child);
         };
         auto arity = eval(udf, {});
         EXPECT_THROW(lemo::native_project_view(arity), std::invalid_argument);
         auto wrong_type = c::NodeFactory<c::AttributeReference>::make(access, "wrong", d::LogicalType::VARCHAR, true);
         auto mismatched = eval(udf, {wrong_type});
         EXPECT_THROW(lemo::native_project_view(mismatched), std::invalid_argument);
-        auto absent = c::NodeFactory<c::PythonUDF>::make(access, "metadata_only",
+        auto absent = c::NodeFactory<c::NativeScalarUDF>::make(access, "metadata_only",
             c::PlanningBorrow<const c::NativeScalarFunction>{}, c::AnnotatedType(d::LogicalType::BIGINT),
-            c::Expression::Children{key}, 100, true);
+            c::Expression::Children{key}, true);
         auto unbound = eval(absent, {absent->result_attribute()});
         EXPECT_THROW(lemo::native_project_view(unbound), std::invalid_argument);
         EXPECT_NO_THROW(lemo::native_project_view(eval(udf, {udf->result_attribute()})));
@@ -129,10 +127,10 @@ TEST(NativeLeafContract, ScalarEvalCompilationKeepsArgumentsInOneNativeProjectio
         auto logical = c::NodeFactory<c::LocalRelation>::make(access, columns);
         auto child = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
         auto function = lemo::bind_native_scalar_function(connection, "main", "abs", {c::AnnotatedType(d::LogicalType::BIGINT)});
-        auto udf = c::NodeFactory<c::PythonUDF>::make(access, "native_abs", function, function->result_type(),
-            c::Expression::Children{key}, 100, function->deterministic());
-        auto eval = c::NodeFactory<e::python::NativeBatchScalarEvalExec>::make(access,
-            e::python::NativeScalarEvalExec::UDFs{udf}, e::SparkPlan::Attributes{udf->result_attribute()}, child);
+        auto udf = c::NodeFactory<c::NativeScalarUDF>::make(access, "native_abs", function, function->result_type(),
+            c::Expression::Children{key}, function->deterministic());
+        auto eval = c::NodeFactory<e::native_scalar::NativeScalarEvalExec>::make(access,
+            e::native_scalar::NativeScalarEvalExec::UDFs{udf}, e::SparkPlan::Attributes{udf->result_attribute()}, child);
         uint64_t next_index = 17011;
         const auto allocate = [&] { return d::TableIndex(next_index++); };
         auto native = lemo::compile_native_scalar_eval(connection, eval,
@@ -175,12 +173,12 @@ TEST(NativeLeafContract, ScalarEvalChainsShareMaterializedInputsAndHideIntermedi
         auto child = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
         auto function = lemo::bind_native_scalar_function(connection, "main", "abs", {c::AnnotatedType(d::LogicalType::BIGINT)});
         const auto udf = [&](c::Expression::Ptr argument) {
-            return c::NodeFactory<c::PythonUDF>::make(access, "native_abs", function, function->result_type(),
-                c::Expression::Children{argument}, 100, function->deterministic());
+            return c::NodeFactory<c::NativeScalarUDF>::make(access, "native_abs", function, function->result_type(),
+                c::Expression::Children{argument}, function->deterministic());
         };
         auto inner = udf(key); auto outer = udf(inner); auto sibling = udf(key);
-        auto eval = c::NodeFactory<e::python::NativeBatchScalarEvalExec>::make(access,
-            e::python::NativeScalarEvalExec::UDFs{outer, sibling},
+        auto eval = c::NodeFactory<e::native_scalar::NativeScalarEvalExec>::make(access,
+            e::native_scalar::NativeScalarEvalExec::UDFs{outer, sibling},
             e::SparkPlan::Attributes{outer->result_attribute(), sibling->result_attribute()}, child);
         const auto layout = eval->input_layout();
         ASSERT_EQ(layout.inputs.size(), 1U);
@@ -220,10 +218,10 @@ TEST(NativeLeafContract, ScalarEvalRejectsUnqualifiedArgumentMappingAndFabricate
         auto child = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
         auto function = lemo::bind_native_scalar_function(connection, "main", "abs", {c::AnnotatedType(d::LogicalType::BIGINT)});
         const auto refuses = [&](c::Expression::Ptr argument, bool deterministic, const char *reason) {
-            auto udf = c::NodeFactory<c::PythonUDF>::make(access, "native_abs", function, function->result_type(),
-                c::Expression::Children{argument}, 100, deterministic);
-            auto eval = c::NodeFactory<e::python::NativeBatchScalarEvalExec>::make(access,
-                e::python::NativeScalarEvalExec::UDFs{udf}, e::SparkPlan::Attributes{udf->result_attribute()}, child);
+            auto udf = c::NodeFactory<c::NativeScalarUDF>::make(access, "native_abs", function, function->result_type(),
+                c::Expression::Children{argument}, deterministic);
+            auto eval = c::NodeFactory<e::native_scalar::NativeScalarEvalExec>::make(access,
+                e::native_scalar::NativeScalarEvalExec::UDFs{udf}, e::SparkPlan::Attributes{udf->result_attribute()}, child);
             try { (void)lemo::native_project_view(eval); FAIL() << "expected refusal: " << reason; }
             catch (const std::invalid_argument &error) {
                 EXPECT_NE(std::string(error.what()).find(reason), std::string::npos) << error.what();

@@ -1115,7 +1115,7 @@ void original_default_chain(Fixture &f) {
         "Optimize One Row Plan", "Check Cartesian Products", "RewriteSubquery", "NormalizeFloatingNumbers",
         "ReplaceUpdateFieldsExpression", "Optimize Metadata Only Query", "PartitionPruning",
         "InjectRuntimeFilter", "MergeScalarSubqueries", "Pushdown Filters from PartitionPruning",
-        "Cleanup filters that cannot be pushed down", "Extract Python UDFs", "Infer window group limit", "Replace CTE with Repartition"};
+        "Cleanup filters that cannot be pushed down", "Extract Native Scalar UDFs", "Infer window group limit", "Replace CTE with Repartition"};
     check(actual == expected, "original nonempty default groups retain complete source order");
     const auto scan_batch = std::find(actual.begin(), actual.end(), "Early Filter and Projection Push-Down") - actual.begin();
     const std::vector<std::string> expected_scan_rules{

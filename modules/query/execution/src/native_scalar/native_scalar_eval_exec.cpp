@@ -1,16 +1,16 @@
 // Fixed Spark 4.0.1 29434ea: scalar EvalPythonExec/EvalPythonEvaluatorFactory. Apache 2.0.
-#include "lemo/execution/python/native_scalar_eval_exec.hpp"
+#include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <limits>
-namespace lemo::execution::python {
+namespace lemo::execution::native_scalar {
 namespace c = catalyst;
 namespace {
 std::vector<cppgc::Member<const c::Attribute>> store_attrs(PlanningOwnerAccess &access, const SparkPlan::Attributes &attributes) {
     std::vector<cppgc::Member<const c::Attribute>> stored;
     for (auto attribute : attributes) {
-        if (!attribute) throw std::invalid_argument("null Python Eval result attribute");
+        if (!attribute) throw std::invalid_argument("null native scalar Eval result attribute");
         stored.push_back(access.member(attribute));
     }
     return stored;
@@ -25,7 +25,7 @@ std::vector<ArgumentMetadata> collect_arguments(EvalInputLayout &layout, const c
         }
         size_t offset = 0;
         while (offset < layout.inputs.size() && !layout.inputs[offset]->semantic_equals(*argument)) ++offset;
-        if (offset > size_t(std::numeric_limits<int32_t>::max())) throw std::overflow_error("Python Eval argument offset exceeds source Int domain");
+        if (offset > size_t(std::numeric_limits<int32_t>::max())) throw std::overflow_error("native scalar Eval argument offset exceeds source Int domain");
         if (offset == layout.inputs.size()) layout.inputs.push_back(argument);
         result.push_back({int32_t(offset), std::move(name)});
     }
@@ -41,11 +41,11 @@ size_t hash_expressions(const SparkPlan::Expressions &expressions, size_t hash) 
     return hash;
 }
 }
-NativeScalarEvalExec::EvalArgs NativeScalarEvalExec::prepare_eval(PlanningOwnerAccess &access, UDFs udfs, Attributes results, Ptr child) {
+NativeScalarEvalExec::EvalArgs NativeScalarEvalExec::prepare(PlanningOwnerAccess &access, UDFs udfs, Attributes results, Ptr child) {
     auto base = UnaryExecNode::prepare_base(access, child);
-    std::vector<cppgc::Member<const c::PythonUDF>> stored;
+    std::vector<cppgc::Member<const c::NativeScalarUDF>> stored;
     for (auto udf : udfs) {
-        if (!udf) throw std::invalid_argument("null Python Eval UDF");
+        if (!udf) throw std::invalid_argument("null native scalar Eval UDF");
         stored.push_back(access.member(udf));
     }
     auto attributes = store_attrs(access, results);
@@ -53,7 +53,7 @@ NativeScalarEvalExec::EvalArgs NativeScalarEvalExec::prepare_eval(PlanningOwnerA
 }
 NativeScalarEvalExec::UDFs NativeScalarEvalExec::udfs() const {
     auto access = c::CurrentAccess::get();
-    return c::FieldRead<std::vector<cppgc::Member<const c::PythonUDF>>>::read(access, fields_.get<0>());
+    return c::FieldRead<std::vector<cppgc::Member<const c::NativeScalarUDF>>>::read(access, fields_.get<0>());
 }
 SparkPlan::Attributes NativeScalarEvalExec::result_attrs() const {
     auto access = c::CurrentAccess::get();
@@ -74,16 +74,16 @@ SparkPlan::Expressions NativeScalarEvalExec::expression_arguments() const {
 }
 SparkPlan::Ptr NativeScalarEvalExec::copy_with_expressions(Expressions expressions) const {
     const auto count = udfs().size();
-    if (expressions.size() != count + result_attrs().size()) throw std::invalid_argument("Python Eval expression arity");
+    if (expressions.size() != count + result_attrs().size()) throw std::invalid_argument("native scalar Eval expression arity");
     auto access = c::CurrentAccess::get(); UDFs functions; Attributes attributes;
     for (size_t i = 0; i < expressions.size(); ++i) {
         if (i < count) {
-            const auto udf = access.cast<const c::PythonUDF>(expressions[i]);
-            if (!udf) throw std::invalid_argument("Python Eval requires PythonUDF expressions");
+            const auto udf = access.cast<const c::NativeScalarUDF>(expressions[i]);
+            if (!udf) throw std::invalid_argument("native scalar Eval requires NativeScalarUDF expressions");
             functions.push_back(udf);
         } else {
             const auto attribute = access.cast<const c::Attribute>(expressions[i]);
-            if (!attribute) throw std::invalid_argument("Python Eval requires Attribute results");
+            if (!attribute) throw std::invalid_argument("native scalar Eval requires Attribute results");
             attributes.push_back(attribute);
         }
     }
@@ -91,13 +91,13 @@ SparkPlan::Ptr NativeScalarEvalExec::copy_with_expressions(Expressions expressio
 }
 bool NativeScalarEvalExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const NativeScalarEvalExec &>(plan);
-    return eval_type() == other.eval_type() && udfs().size() == other.udfs().size() &&
+    return udfs().size() == other.udfs().size() &&
         equal_expressions(expression_arguments(), other.expression_arguments());
 }
-size_t NativeScalarEvalExec::parameter_hash() const { return hash_expressions(expression_arguments(), size_t(eval_type()) ^ udfs().size()); }
+size_t NativeScalarEvalExec::parameter_hash() const { return hash_expressions(expression_arguments(), udfs().size()); }
 std::string NativeScalarEvalExec::arg_string(int32_t fields) const {
     std::string result; for (auto udf : udfs()) { if (!result.empty()) result += ", "; result += udf->simple_string(fields); }
-    return result + ", " + std::to_string(eval_type());
+    return result;
 }
 EvalInputLayout NativeScalarEvalExec::input_layout() const {
     EvalInputLayout result;
@@ -110,11 +110,11 @@ EvalInputLayout NativeScalarEvalExec::input_layout() const {
             chain.functions.insert(chain.functions.begin(), current->function());
             const auto children = current->children();
             if (children.size() == 1) {
-                if (const auto nested = access.cast<const c::PythonUDF>(children.front())) { current = nested; continue; }
+                if (const auto nested = access.cast<const c::NativeScalarUDF>(children.front())) { current = nested; continue; }
             }
             for (auto input : children) {
-                if (input->exists([&](const c::Expression::Ptr &expression) { return bool(access.cast<const c::PythonUDF>(expression)); }))
-                    throw c::CatalystInternalError("Python Eval arguments contain an unextracted PythonUDF", input->origin());
+                if (input->exists([&](const c::Expression::Ptr &expression) { return bool(access.cast<const c::NativeScalarUDF>(expression)); }))
+                    throw c::CatalystInternalError("native scalar Eval arguments contain an unextracted NativeScalarUDF", input->origin());
                 inputs.push_back(input);
             }
             break;
@@ -126,7 +126,7 @@ EvalInputLayout NativeScalarEvalExec::input_layout() const {
 }
 PlanningRDD::Ptr NativeScalarEvalExec::do_execute() const {
     const auto result = rdd_backend()->eval_native_scalar(local_self<NativeScalarEvalExec>(), child()->execute());
-    if (!result) throw std::logic_error("Python scalar Eval native backend returned no RDD");
+    if (!result) throw std::logic_error("native scalar Eval native backend returned no RDD");
     return result;
 }
-} // namespace lemo::execution::python
+} // namespace lemo::execution::native_scalar

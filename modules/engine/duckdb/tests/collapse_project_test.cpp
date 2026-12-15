@@ -14,7 +14,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
-#include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/native_scalar_udf.hpp"
 namespace {
 namespace c = lemo::catalyst; namespace d = duckdb;
 using Expr = c::Expression::Ptr; using Plan = c::LogicalPlan::Ptr; using Names = c::CollapseProject::NamedList;
@@ -30,8 +30,8 @@ void python_cost_contracts() {
     Conf::with_existing_conf(conf,[&] {
         auto a=make<c::AttributeReference>("udf_input",d::LogicalType::INTEGER);
         const auto udf=[&](Expr input) {
-            return make<c::PythonUDF>("udf",c::PlanningBorrow<const c::NativeScalarFunction>{},
-                c::AnnotatedType(d::LogicalType::INTEGER),c::Expression::Children{input},100,true);
+            return make<c::NativeScalarUDF>("udf",c::PlanningBorrow<const c::NativeScalarFunction>{},
+                c::AnnotatedType(d::LogicalType::INTEGER),c::Expression::Children{input},true);
         };
         auto cheap=udf(a),expensive=udf(cost(a));
         check(c::CollapseProject::is_cheap(cheap) && !c::CollapseProject::is_cheap(expensive),
@@ -200,7 +200,7 @@ auto run(d::DuckDB &database) {
     check(!rule->can_collapse_expressions({expensive, other}, Names{collection}, false), "source distinct-expensive-access TODO remains conservative");
     check(rule->can_collapse_expressions({s, cheap}, Names{collection}, false) &&
         !rule->can_collapse_expressions({s, expensive}, Names{collection}, false), "direct collection access shares noncheap visitor state across consumers");
-    check(c::CollapseProject::is_cheap(a) && c::CollapseProject::is_cheap(number(1)) && !c::CollapseProject::is_cheap(cost(a)), "source cheapness does not classify generic nonfoldable native functions as PythonUDF");
+    check(c::CollapseProject::is_cheap(a) && c::CollapseProject::is_cheap(number(1)) && !c::CollapseProject::is_cheap(cost(a)), "source cheapness does not classify generic nonfoldable native functions as NativeScalarUDF");
     // Genuine DuckDB two-step and collapsed projection execution.
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::INTEGER, d::LogicalType::INTEGER}); input.SetChildCardinality(3);
     input.data[0].SetValue(0, d::Value::INTEGER(10)); input.data[0].SetValue(1, d::Value(d::LogicalType::INTEGER)); input.data[0].SetValue(2, d::Value::INTEGER(30));

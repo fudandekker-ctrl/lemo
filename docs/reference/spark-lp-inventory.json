@@ -3282,14 +3282,14 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/native_scalar_eval.hpp"
       ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
+      "definition_status": "adapted-to-unified-native-scalar-eval",
+      "contract_status": "native-scalar-contract-source-updated",
+      "verification_status": "not-run-after-model-consolidation",
+      "physical_admission": "unified-native-scalar-binding-and-existing-admission-gates",
       "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
+        "current_change": "Source/static inspection only; no compilation or tests. Historical reports do not validate this model change."
       }
     },
     {
@@ -3305,14 +3305,14 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/native_scalar_eval.hpp"
       ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
+      "definition_status": "adapted-to-unified-native-scalar-eval",
+      "contract_status": "native-scalar-contract-source-updated",
+      "verification_status": "not-run-after-model-consolidation",
+      "physical_admission": "unified-native-scalar-binding-and-existing-admission-gates",
       "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
+        "current_change": "Source/static inspection only; no compilation or tests. Historical reports do not validate this model change."
       }
     },
     {
@@ -8825,14 +8825,14 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/python_logical_operators.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/native_scalar_eval.hpp"
       ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-derived-contracts-passed",
-      "physical_admission": "abstract-composition-no-independent-admission",
+      "definition_status": "adapted-to-unified-native-scalar-eval",
+      "contract_status": "native-scalar-contract-source-updated",
+      "verification_status": "not-run-after-model-consolidation",
+      "physical_admission": "unified-native-scalar-binding-and-existing-admission-gates",
       "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123512Z-a3f7de91/report.json"
+        "current_change": "Source/static inspection only; no compilation or tests. Historical reports do not validate this model change."
       }
     },
     {

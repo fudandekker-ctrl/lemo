@@ -1,8 +1,8 @@
 #include "gtest_runner.hpp"
 #include "planner_conf_fixture.hpp"
-#include "lemo/catalyst/optimizer/extract_python_udf_from_join_condition.hpp"
+#include "lemo/catalyst/optimizer/extract_native_scalar_udf_from_join_condition.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
-#include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/native_scalar_udf.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/execution/planning_heap.hpp"
@@ -19,10 +19,10 @@ struct Fixture {
     LogicalPlan::Ptr left = make<LocalRelation>(LogicalPlan::Attributes{a});
     LogicalPlan::Ptr right = make<LocalRelation>(LogicalPlan::Attributes{b});
     JoinHint hint{HintInfo{BROADCAST}, HintInfo{SHUFFLE_HASH}};
-    // Existing PythonUDF is planning metadata; no Python callable or execution.
-    Expression::Ptr udf(Expression::Children children, int32_t eval_type = 100) {
-        return make<PythonUDF>("metadata_only", PlanningBorrow<const NativeScalarFunction>{},
-            AnnotatedType(duckdb::LogicalType::BOOLEAN), std::move(children), eval_type, true);
+    // Existing NativeScalarUDF is planning metadata; no Python callable or execution.
+    Expression::Ptr udf(Expression::Children children) {
+        return make<NativeScalarUDF>("metadata_only", PlanningBorrow<const NativeScalarFunction>{},
+            AnnotatedType(duckdb::LogicalType::BOOLEAN), std::move(children), true);
     }
     auto joined(Expression::Ptr condition, JoinType::Ptr type = {}) {
         return make<Join>(left, right, type ? type : make<Inner>(), condition, hint);
@@ -37,7 +37,7 @@ TEST(ExtractPythonJoinCondition, SplitsConjunctionAndPreservesJoinIdentityFields
         auto equality = make<EqualTo>(f.a, f.b);
         auto condition = make<And>(equality, udf);
         auto input = f.joined(condition);
-        auto rule = make<ExtractPythonUDFFromJoinCondition>();
+        auto rule = make<ExtractNativeScalarUDFFromJoinCondition>();
         auto result = access.cast<const Filter>(rule->apply(input));
         ASSERT_TRUE(result);
         EXPECT_EQ(result->condition(), udf);
@@ -58,7 +58,7 @@ TEST(ExtractPythonJoinCondition, UdfOnlyConditionBecomesFilterAboveConditionless
         Fixture f; auto udf = f.udf({f.a, f.b});
         for (auto type : std::vector<JoinType::Ptr>{make<Inner>(), make<Cross>()}) {
             auto input = f.joined(udf, type);
-            auto result = access.cast<const Filter>(make<ExtractPythonUDFFromJoinCondition>()->apply(input));
+            auto result = access.cast<const Filter>(make<ExtractNativeScalarUDFFromJoinCondition>()->apply(input));
             ASSERT_TRUE(result); EXPECT_EQ(result->condition(), udf);
             auto join = access.cast<const Join>(result->child()); ASSERT_TRUE(join);
             EXPECT_FALSE(join->condition()); EXPECT_EQ(join->join_type(), type);
@@ -68,12 +68,11 @@ TEST(ExtractPythonJoinCondition, UdfOnlyConditionBecomesFilterAboveConditionless
     });
 }
 
-TEST(ExtractPythonJoinCondition, SingleSideAndNonScalarMetadataRemainAtJoin) {
+TEST(ExtractPythonJoinCondition, SingleSideAndNoInputCallsRemainAtJoin) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) {
-        Fixture f; auto rule = make<ExtractPythonUDFFromJoinCondition>();
-        for (auto predicate : Expression::Children{f.udf({f.a}), f.udf({f.b}), f.udf({}),
-                f.udf({f.a, f.b}, 102), f.udf({f.a, f.b}, 201)}) {
+        Fixture f; auto rule = make<ExtractNativeScalarUDFFromJoinCondition>();
+        for (auto predicate : Expression::Children{f.udf({f.a}), f.udf({f.b}), f.udf({})}) {
             auto input = f.joined(predicate, make<LeftOuter>());
             EXPECT_EQ(rule->apply(input), input);
         }
@@ -83,12 +82,12 @@ TEST(ExtractPythonJoinCondition, SingleSideAndNonScalarMetadataRemainAtJoin) {
     });
 }
 
-TEST(ExtractPythonJoinCondition, DisjunctionMovesAsWholeAndScalarEvalTypesAreExact) {
+TEST(ExtractPythonJoinCondition, DisjunctionMovesAsWhole) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &access) {
-        Fixture f; auto rule = make<ExtractPythonUDFFromJoinCondition>();
-        for (int32_t eval_type : {100, 101, 200, 204}) {
-            auto condition = make<Or>(f.udf({f.a, f.b}, eval_type), make<EqualTo>(f.a, f.b));
+        Fixture f; auto rule = make<ExtractNativeScalarUDFFromJoinCondition>();
+        {
+            auto condition = make<Or>(f.udf({f.a, f.b}), make<EqualTo>(f.a, f.b));
             auto result = access.cast<const Filter>(rule->apply(f.joined(condition)));
             ASSERT_TRUE(result); EXPECT_EQ(result->condition(), condition);
             auto join = access.cast<const Join>(result->child()); ASSERT_TRUE(join);
@@ -100,7 +99,7 @@ TEST(ExtractPythonJoinCondition, DisjunctionMovesAsWholeAndScalarEvalTypesAreExa
 TEST(ExtractPythonJoinCondition, UnsupportedJoinReportsStructuredAnalysisFailure) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) {
-        Fixture f; auto rule = make<ExtractPythonUDFFromJoinCondition>();
+        Fixture f; auto rule = make<ExtractNativeScalarUDFFromJoinCondition>();
         for (auto type : std::vector<JoinType::Ptr>{make<LeftOuter>(), make<RightOuter>(),
                 make<FullOuter>(), make<LeftSemi>(), make<LeftAnti>()}) {
             auto input = f.joined(f.udf({f.a, f.b}), type);

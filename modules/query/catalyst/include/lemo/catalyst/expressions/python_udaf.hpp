@@ -16,7 +16,7 @@
  */
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/native_scalar_udf.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/catalyst/expressions/non_sql_expression.hpp"
 namespace lemo::catalyst {
@@ -30,7 +30,7 @@ public:
 protected:
     using AggregateFunction::AggregateFunction;
 };
-class PythonUDAF final : public NonSQLExpression<UnevaluableAggregateFunc>, public PythonFuncExpression {
+class PythonUDAF final : public NonSQLExpression<UnevaluableAggregateFunc>, public NativeFunctionExpression {
     using Shape = NonSQLExpression<UnevaluableAggregateFunc>;
     using Fields = PlanningFields<std::string, cppgc::Member<const NativeFunctionDefinition>,
         QualifiedNative<AnnotatedType>, std::vector<cppgc::Member<const Expression>>, bool, ExprId>;
@@ -46,7 +46,7 @@ public:
     PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<3>()); }
     bool udf_deterministic() const override { return fields_.get<4>(); }
     ExprId result_id() const override { return fields_.get<5>(); }
-    int32_t eval_type() const override { return 202; }
+    int32_t eval_type() const { return 202; }
     duckdb::LogicalType data_type() const override { return result_type().native_type; }
     TypeAnnotationsPtr type_annotations() const override { return result_type().annotations; }
     bool nullable() const override { return true; }

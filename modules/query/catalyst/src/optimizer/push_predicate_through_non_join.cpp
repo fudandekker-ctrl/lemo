@@ -16,7 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
@@ -48,7 +48,7 @@ bool PushPredicateThroughNonJoin::can_push_through(const UnaryNode &plan) {
         dynamic_cast<const Generate *>(&plan) || dynamic_cast<const Pivot *>(&plan) ||
         dynamic_cast<const RepartitionByExpression *>(&plan) || dynamic_cast<const Repartition *>(&plan) ||
         dynamic_cast<const RebalancePartitions *>(&plan) ||
-        dynamic_cast<const BatchEvalPython *>(&plan) || dynamic_cast<const ArrowEvalPython *>(&plan) ||
+        dynamic_cast<const NativeScalarEval *>(&plan) ||
         dynamic_cast<const Sort *>(&plan) || dynamic_cast<const Expand *>(&plan);
 }
 std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const Ptr &node) const {

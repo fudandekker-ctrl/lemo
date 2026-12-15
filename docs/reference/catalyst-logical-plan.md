@@ -128,10 +128,10 @@
 | 108 | `LogicalRDD` | `RDDScanExec` | BasicOperators 对批处理传递实际 RDD、输出属性、分区和排序；流输入明确拒绝。 本轮静态核对，未编译或运行。 |
 | 109 | `ExternalRDD` | `ExternalRDDScanExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
 | 110 | `InMemoryRelation` | `InMemoryTableScanExec` | 默认 InMemoryScans 在 PhysicalOperation 中识别真实缓存关系，经 prune_filter_project 传递扫描属性与批剪枝谓词，同时将原行谓词留给物理 Filter。 本轮静态核对，未编译或运行。 |
-| 111 | `ArrowEvalPython` | `ArrowEvalPythonExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留 UDF、输出属性与 Arrow eval type；现有 native 路径要求合资格原生投影视图。 本轮静态核对，未编译或运行。 |
-| 112 | `BatchEvalPython` | `BatchEvalPythonExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留 UDF 和输出属性；现有 native 路径要求合资格原生投影视图。 本轮静态核对，未编译或运行。 |
-| 113 | `BatchEvalPythonUDTF` | `BatchEvalPythonUDTFExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留表函数、required child 输出、结果属性和待规划子树；普通 batch Python UDTF 的 native provider 尚缺。 本轮静态核对，未编译或运行。 |
-| 114 | `ArrowEvalPythonUDTF` | `ArrowEvalPythonUDTFExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留表函数、required child 输出、结果属性、Arrow eval type 和待规划子树；实际 Arrow UDTF provider 尚缺。 本轮静态核对，未编译或运行。 |
+| 111 | `ArrowEvalPython` | `NativeScalarEvalExec` | 源逻辑节点已统一适配为 NativeScalarEval，不保留 Batch/Arrow 或 eval type；沿既有 NativeScalarFunction 绑定与 Task 计算。当前改动未编译、未运行测试。 |
+| 112 | `BatchEvalPython` | `NativeScalarEvalExec` | 源逻辑节点已统一适配为 NativeScalarEval，不保留 Batch/Arrow 或 eval type；沿既有 NativeScalarFunction 绑定与 Task 计算。当前改动未编译、未运行测试。 |
+| 113 | `BatchEvalPythonUDTF` | 范围外 | Python UDTF 专属节点已删除；通用表函数合法性职责保留，不补齐跨语言 provider。 |
+| 114 | `ArrowEvalPythonUDTF` | 范围外 | Python UDTF 专属节点已删除；通用表函数合法性职责保留，不补齐跨语言 provider。 |
 | 115 | `MapInPandas` | `MapInPandasExec` | BasicOperators 已分派。保留函数、输出、barrier、资源 profile 和子计划；缺实际批 evaluator。 本轮静态核对，未编译或运行。 |
 | 116 | `MapInArrow` | `MapInArrowExec` | BasicOperators 已分派。保留函数、输出、barrier、资源 profile 和子计划；缺实际 Arrow 批 evaluator。 本轮静态核对，未编译或运行。 |
 | 117 | `FlatMapGroupsInPandas` | `FlatMapGroupsInPandasExec` | BasicOperators 已分派。保留分组属性、函数、输出和子计划；缺分组 Pandas evaluator。 本轮静态核对，未编译或运行。 |
@@ -1625,9 +1625,11 @@ ReturnAnswer/Distinct 保原 output/maxRows，Subquery 保 correlated 与 compan
 
 用户确认移除未接通的 Pandas/Arrow 批处理与 R 跨语言能力；不再作为迁移补齐目标。已有 DuckDB 原生标量计算独立保留。 定义、策略分派及专属描述测试已删除；本次未编译、未运行测试。
 
-### 既有 Python UDF、UDTF 与序列描述逐项复核
+### 原生标量 Eval 与序列描述
 
-保留 BatchEvalPython / ArrowEvalPython 的原生标量适配，以及 AttachDistributedSequence 的独立批处理辅助职责。标量追加结果列、序列前置 sequenceAttr，完整保留 child 输出、类型/身份及复制合同。Python UDTF 两类逻辑 Eval 和专属夹具已移除；BaseEvalUDTF 的通用表函数输出与合法性合同仍保留。本次未编译、未运行测试。
+`plans/logical/native_scalar_eval.hpp/.cpp` 定义唯一 NativeScalarEval；原 BaseEvalPython/BatchEvalPython/ArrowEvalPython 已合并。udfs/resultAttrs/child、有序重复结果属性、引用、producedAttributes、表达式改写和带 tag 的 clone/换 child 合同保留，不再有 evalType。表达式 NativeScalarUDF 及提取规则见[优化器 owner](optimizer-framework.md#python-scalar-udf-extraction)。AttachDistributedSequence 保原独立描述。
+
+Python UDTF 专属模型及夹具已移除；BaseEvalUDTF 的通用输出与合法性合同保留。本次现有描述/准入测试源码同步到统一节点，历史报告仅证明其原制品，未编译或运行当前改动。
 
 ### SQL scripting 基础描述
 

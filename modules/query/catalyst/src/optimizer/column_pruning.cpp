@@ -23,7 +23,7 @@
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include <limits>
 #include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 namespace lemo::catalyst {
 namespace {
 bool contains_structurally(const LogicalPlan::Attributes &attrs, const AttributePtr &attribute) {

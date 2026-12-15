@@ -4,17 +4,17 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace lemo::catalyst {
-class ExtractPythonUDFFromJoinCondition final : public Rule<LogicalPlan>, public PredicateHelper {
+class ExtractNativeScalarUDFFromJoinCondition final : public Rule<LogicalPlan>, public PredicateHelper {
     struct GCArgs { std::string name; };
-    friend struct NodeFactory<ExtractPythonUDFFromJoinCondition>;
+    friend struct NodeFactory<ExtractNativeScalarUDFFromJoinCondition>;
     static GCArgs prepare(PlanningOwnerAccess &) {
-        return {"org.apache.spark.sql.catalyst.optimizer.ExtractPythonUDFFromJoinCondition"};
+        return {"org.apache.spark.sql.catalyst.optimizer.ExtractNativeScalarUDFFromJoinCondition"};
     }
 public:
-    ExtractPythonUDFFromJoinCondition(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    ExtractNativeScalarUDFFromJoinCondition(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.name)) {}
     Ptr apply(const Ptr &) const override;
 private:
-    static bool has_unevaluable_python_udf(const Expression::Ptr &, const Join &);
+    static bool has_unevaluable_native_scalar_udf(const Expression::Ptr &, const Join &);
 };
 } // namespace lemo::catalyst

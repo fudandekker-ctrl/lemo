@@ -42,7 +42,7 @@ std::vector<Optimizer::Batch> Optimizer::flatten_batches(const std::vector<Neste
     return result;
 }
 std::set<std::string> Optimizer::excluded_once_batches() const {
-    return {"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"};
+    return {"PartitionPruning", "RewriteSubquery", "Extract Native Scalar UDFs", "Infer Filters"};
 }
 std::optional<std::string> Optimizer::validate_plan_changes(const Ptr &previous, const Ptr &current) const {
     return LogicalPlanIntegrity::validate_optimized_plan(previous, current, false, grouping_type_check());

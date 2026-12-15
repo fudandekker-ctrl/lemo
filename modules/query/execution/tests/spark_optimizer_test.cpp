@@ -63,7 +63,7 @@ public:
     using SparkOptimizer::inject_runtime_filter_batch;
     using SparkOptimizer::merge_scalar_subqueries_batch;
     using SparkOptimizer::cleanup_partition_pruning_filters_batch;
-    using SparkOptimizer::extract_python_udfs_batch;
+    using SparkOptimizer::extract_native_scalar_udfs_batch;
     using SparkOptimizer::infer_window_group_limit_batch;
     using SparkOptimizer::replace_cte_with_repartition_batch;
 private:
@@ -183,7 +183,7 @@ void original_pushdown_and_guards() {
     assert_names(full->merge_scalar_subqueries_batch().rules, {cp+"MergeScalarSubqueries",cp+"RewriteDistinctAggregates"});
     assert_names(full->cleanup_partition_pruning_filters_batch().rules, {ep+"dynamicpruning.CleanupDynamicPruningFilters",
         cp+"BooleanSimplification",cp+"PruneFilters"});
-    const auto python_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_python_udfs_batch(); }();
+    const auto python_batch = [&] { c::OptimizerAssemblyTrace trace; return full->extract_native_scalar_udfs_batch(); }();
     check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 && shared_batch_trace.values_expression.calls == 0,
         "Python extraction has no full-service reads after Cartesian policy migration");
     auto unused_column = make<c::AttributeReference>("unused", duckdb::LogicalType::INTEGER);
@@ -196,9 +196,9 @@ void original_pushdown_and_guards() {
     check(trim && trim->project_list().size() == 1 && trim->project_list()[0] == kept_column &&
         trim->projection_options().candidate_limit == 17 && !trim->projection_options().empty_to_null_ordering_compatible,
         "actual Python extraction ColumnPruning keeps nondefault configuration and ordering override");
-    assert_names(python_batch.rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
-        ep+"python.ExtractPythonUDFFromAggregate",ep+"python.ExtractGroupingPythonUDFFromAggregate",
-        ep+"python.ExtractPythonUDFs",cp+"ColumnPruning",cp+"LimitPushDown",
+    assert_names(python_batch.rules, {cp+"ExtractNativeScalarUDFFromJoinCondition",cp+"CheckCartesianProducts",
+        ep+"native_scalar.ExtractNativeScalarUDFFromAggregate",ep+"native_scalar.ExtractGroupingNativeScalarUDFFromAggregate",
+        ep+"native_scalar.ExtractNativeScalarUDFs",cp+"ColumnPruning",cp+"LimitPushDown",
         cp+"PushPredicateThroughNonJoin",cp+"PushProjectionThroughLimit",cp+"RemoveNoopOperators"});
     auto key=make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
     auto leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{key});
@@ -238,7 +238,7 @@ void original_pushdown_and_guards() {
     auto base_rules = full->lemo::catalyst::Optimizer::non_excludable_rules();
     check(protected_rules.size() == base_rules.size() + 9 &&
         std::equal(base_rules.begin(), base_rules.end(), protected_rules.begin()) &&
-        protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractPythonUDFFromJoinCondition" &&
+        protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractNativeScalarUDFFromJoinCondition" &&
         protected_rules.back() == "org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition", "source nine non-excludable additions preserve base and full rule identity");
 }
 // Spark 4.0.1 BooleanSimplificationSuite's DeMorgan law and
@@ -263,7 +263,7 @@ void simple_configuration_across_collection() {
                 c::OptimizerAssemblyTrace::Scope observer(record_shared_batch);
                 auto batch = [&] {
                     c::OptimizerAssemblyTrace trace;
-                    return cte ? optimizer->replace_cte_with_repartition_batch() : optimizer->extract_python_udfs_batch();
+                    return cte ? optimizer->replace_cte_with_repartition_batch() : optimizer->extract_native_scalar_udfs_batch();
                 }();
                 check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 &&
                     shared_batch_trace.values_expression.calls == 0,
@@ -317,7 +317,7 @@ void predicate_options_across_collection(int threshold, size_t selection) {
         args.predicate_comparisons.multi_commutative_op_threshold = 3;
         if (selection == 0) return optimizer->pushdown_partition_pruning_filters_batch().rules.at(0);
         if (selection == 1) return optimizer->cleanup_partition_pruning_filters_batch().rules.at(1);
-        return optimizer->extract_python_udfs_batch().rules.at(7);
+        return optimizer->extract_native_scalar_udfs_batch().rules.at(7);
     });
     host.collect();
     host.invoke([&](e::PlanningOwnerAccess &access) {

@@ -78,7 +78,7 @@
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
@@ -1585,21 +1585,19 @@ void python_evaluation_description_contracts() {
     const auto child = make<TestLeaf>(411, Attrs{a, b}, Attrs{}, c::Statistics(8, 1));
     const auto replacement = make<c::OneRowRelation>();
     const auto literal = make<c::Literal>(d::Value(1));
-    const auto udf = make<c::PythonUDF>("metadata_only", c::PlanningBorrow<const c::NativeScalarFunction>{},
-        c::AnnotatedType(d::LogicalType::INTEGER), Exprs{a}, 100, true);
-    const auto other_udf = make<c::PythonUDF>("other_metadata", c::PlanningBorrow<const c::NativeScalarFunction>{},
-        c::AnnotatedType(d::LogicalType::INTEGER), Exprs{b}, 200, true);
-    const auto batch = make<c::BatchEvalPython>(c::BaseEvalPython::UDFs{udf, udf}, Attrs{out, out}, child);
-    const auto arrow = make<c::ArrowEvalPython>(c::BaseEvalPython::UDFs{udf, udf}, Attrs{out, out}, child, -9);
-    check(batch->udfs() == c::BaseEvalPython::UDFs({udf, udf}) && batch->result_attrs() == Attrs({out, out}) &&
-        arrow->eval_type() == -9 && !arrow->fast_equals(*make<c::ArrowEvalPython>(arrow->udfs(), arrow->result_attrs(), child, 200)),
-        "Python eval descriptions preserve ordered UDF/result sequences and exact Arrow evalType without extra constructor validation");
-    for (const Ptr &plan : {Ptr(batch), Ptr(arrow)}) {
+    const auto udf = make<c::NativeScalarUDF>("metadata_only", c::PlanningBorrow<const c::NativeScalarFunction>{},
+        c::AnnotatedType(d::LogicalType::INTEGER), Exprs{a}, true);
+    const auto other_udf = make<c::NativeScalarUDF>("other_metadata", c::PlanningBorrow<const c::NativeScalarFunction>{},
+        c::AnnotatedType(d::LogicalType::INTEGER), Exprs{b}, true);
+    const auto batch = make<c::NativeScalarEval>(c::NativeScalarEval::UDFs{udf, udf}, Attrs{out, out}, child);
+    check(batch->udfs() == c::NativeScalarEval::UDFs({udf, udf}) && batch->result_attrs() == Attrs({out, out}),
+        "native scalar eval preserves ordered UDF/result sequences");
+    for (const Ptr &plan : {Ptr(batch)}) {
         check(plan->output() == Attrs({a, b, out, out}) && plan->expressions().to_vector() == Exprs({udf, udf, out, out}) &&
             plan->produced_attributes() == c::AttributeSet::from_expressions({out}) &&
             plan->references() == c::AttributeSet::from_expressions({a}) &&
             plan->tree_pattern_bits().contains_pattern(c::TreePattern::EVAL_PYTHON_UDF),
-            "BaseEvalPython appends result attributes, exposes UDFs before results and excludes produced output from references");
+            "NativeScalarEval appends result attributes, exposes UDFs before results and excludes produced output from references");
         const auto rewritten = plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
             if (expr == udf) return other_udf;
             return {};
@@ -1611,7 +1609,7 @@ void python_evaluation_description_contracts() {
         rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
             if (expr == udf) return literal;
             return {};
-        }); }, "EvalPython requires PythonUDF");
+        }); }, "NativeScalarEval requires NativeScalarUDF");
     }
     const auto sequence = make<c::AttachDistributedSequence>(out, child);
     check(sequence->sequence_attr() == out && sequence->output() == Attrs({out, a, b}) &&
@@ -1623,8 +1621,8 @@ void python_evaluation_description_contracts() {
         [&](const Expr &expr) -> std::optional<Expr> { if (expr == out) return b; return {}; }));
     check(sequence_copy->sequence_attr() == b && sequence_copy->output() == Attrs({b, a, b}),
         "sequence attribute replacement preserves original child output including duplicates");
-    const c::TreeNodeTag<std::string> tag{"python-eval-description-copy"};
-    for (const Ptr &plan : {Ptr(batch), Ptr(arrow), Ptr(sequence)}) {
+    const c::TreeNodeTag<std::string> tag{"native-scalar-eval-description-copy"};
+    for (const Ptr &plan : {Ptr(batch), Ptr(sequence)}) {
         const auto result = plan->output().back();
         if (plan != sequence) rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
             if (expr == result) return literal;
@@ -1635,7 +1633,7 @@ void python_evaluation_description_contracts() {
         const auto copied = plan->with_new_children({replacement});
         check(plan->resolved() && clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() &&
             clone->get_tag_value(tag) == "saved" && copied->children()[0] == replacement &&
-            copied->with_new_children({child})->fast_equals(*plan), "Python eval and sequence clones/child copies retain all declaration fields and tags");
+            copied->with_new_children({child})->fast_equals(*plan), "native scalar eval and sequence clones/child copies retain all declaration fields and tags");
     }
     rejects([&] { sequence->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
         if (expr == out) return literal;

@@ -6,7 +6,7 @@
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/catalyst/expressions/python_udaf.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more

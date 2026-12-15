@@ -28039,12 +28039,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；先按现行产品范围确认必要职责。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：Arrow批次Python scalar UDF runner、evalType与batch结果/schema。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52；本轮静态复核，未修改实现或运行测试。 本轮：PythonEvals 保留 eval type；合资格 NativeScalarFunction 通过 narrow 投影交给 DuckDB，普通 Python Arrow callable 缺 provider。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "跨语言 Batch/Arrow 节点不再补齐；原生标量验收沿既有 owner。",
+        "acceptance": "跨语言 runner 不属于产品范围，必要原生标量职责按统一模型验收。",
+        "note": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "本轮未提交、未推送。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -28055,26 +28055,15 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonExec.scala:64",
         "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp"
+          "modules/query/execution/include/lemo/execution/native_scalar/native_scalar_eval_exec.hpp",
+          "modules/query/spark_task/src/scalar_eval.cpp"
         ],
-        "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "核对 ArrowEvalPythonExec 在当前批处理产品范围内的必要职责及唯一承接者，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "completed_scope": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
+        "goal": "跨语言 runner 不再迁移，必要原生标量职责统一收敛；运行验收沿现有标量 owner。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
-        "pending_verification": [
-          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -28108,20 +28097,17 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
-          "at": "2026-11-25T18:32:09+08:00",
-          "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
+          "at": "2026-12-16",
+          "source": "用户确认统一原生标量表达式/逻辑/物理模型，删除跨语言执行模式。",
           "owner": "docs/design/planning/spark-framework.md#算子迁移范围",
-          "streaming": "范围外，不翻译；保留源身份与排除依据，不计活动/未完成/验收分母，也不算实现完成。",
-          "cross_language": "跨语言运行器不属当前范围；名字相近的原生计算和批处理辅助职责按实际消费者保留。",
-          "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
+          "implementation_authorization": "已授权同范围源码、配套测试源码与文档修改；禁止编译和运行测试。"
         },
         "basic_implementation": {
-          "classification": "确认当前主链缺少承接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "原生职责源码已收敛，跨语言范围外",
+          "basis": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
+          "scope": "必要原生标量职责，不声明 Python runner 或运行验收。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -28130,50 +28116,10 @@
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
         "basic_followup": {
-          "kind": "确认当前主链缺少承接",
-          "source_contract": "Arrow批次Python scalar UDF runner、evalType与batch结果/schema。",
-          "existing": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "confirmed_gap": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "evidence": [
-            {
-              "path": "modules/query/execution/src/spark_planner.cpp",
-              "line": 34,
-              "symbol_or_gate": "SparkPlanner::prepare_planner",
-              "excerpt": "}\nSparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,\n        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {\n    if (!experimental) throw std::invalid_argument(\"SparkPlanner requires ExperimentalMethods\");\n    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||\n        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))",
-              "file_sha256": "c531a676a33a4a35e8df69f45479bf6b425c929e9ed831a55ec265ef8b301332"
-            },
-            {
-              "path": "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-              "line": 167,
-              "symbol_or_gate": "native read analysis expression family is not yet supported",
-              "excerpt": "            \"native analysis comparison binding differs from the actual backend\");\n    } else unsupported(\"native read analysis expression family is not yet supported\");\n    // Validate descendants explicitly: a resolved parent must not hide a UDF,\n    // object expression, subquery, Cast, or stale reference inside its children.\n    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope);\n    require(expression->resolved(), \"native analysis expression is unresolved\");",
-              "file_sha256": "d7e5aaf349c2946f44551bba42fa9ee9d2c52d06d4e6d290f5e59b06193e9120"
-            },
-            {
-              "path": "modules/query/spark_task/src/region.cpp",
-              "line": 132,
-              "symbol_or_gate": "Unsupported physical node ",
-              "excerpt": "        const auto hash=c::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);\n        if(!project && !filter && !sort && !aggregate && !hash && !expand && !limit)throw std::invalid_argument(\"Unsupported physical node \" + node->node_name() + \" in closed native Task region; explicit input binding or implementation required\");\n        if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument(\"Native Task region has unmet physical distribution or ordering requirements at \" + node->node_name());\n        require(node->children().size()==1,\"Native unary region node must have one child\");\n        auto native=compile(node->children()[0]);\n        if(project)native=compile_native_project(connection,*project,std::move(native),allocate());",
-              "file_sha256": "782de89d1392e60e671d7c68fedd10f801970acf1062708df015699dc90e4752"
-            },
-            {
-              "path": "modules/query/native_planning/src/runtime.cpp",
-              "line": 52,
-              "symbol_or_gate": "autoload_known_extensions",
-              "excerpt": "        config.SetOptionByName(\"enable_external_access\", duckdb::Value::BOOLEAN(false));\n        config.SetOptionByName(\"autoload_known_extensions\", duckdb::Value::BOOLEAN(false));\n        config.SetOptionByName(\"autoinstall_known_extensions\", duckdb::Value::BOOLEAN(false));\n        disabled = disabled_native_optimizer_rules(physical_kernel_options(options));\n        apply_native_optimizer_options(config, physical_kernel_options(options));\n        database = std::make_unique<duckdb::DuckDB>(nullptr, &config);",
-              "file_sha256": "083f896100006ac861d7eebf05099a6632c9ff59d4ec05f5e1aec79dd291ef50"
-            }
-          ],
-          "pending": "先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonExec.scala",
-          "upstream_line": 64,
-          "upstream_body_sha256": "6100650827050d636d06f4a3b4b806ec59800e2329a8c889b268ec09d3d3a24d",
-          "upstream_entry_points": [],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "kind": "跨语言范围外；原生验收独立",
+          "remaining": [],
+          "pending_verification": [],
+          "owner": "docs/reference/spark-plan.md#native-scalar-eval"
         }
       },
       {
@@ -28526,12 +28472,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；先按现行产品范围确认必要职责。",
-        "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：pickle批次Python scalar UDF runner与返回值解码，不是Arrow版别名。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52；本轮静态复核，未修改实现或运行测试。 本轮：PythonEvals 已选型；合资格 NativeScalarFunction 通过 narrow 投影交给 DuckDB，普通 Python 批回调缺 provider。 未编译或运行测试。",
+        "status": "范围外",
+        "next": "跨语言 Batch/Arrow 节点不再补齐；原生标量验收沿既有 owner。",
+        "acceptance": "跨语言 runner 不属于产品范围，必要原生标量职责按统一模型验收。",
+        "note": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "本轮未提交、未推送。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -28542,26 +28488,15 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonExec.scala:37",
         "implementation_files": [
-          "modules/query/execution/src/spark_planner.cpp",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-          "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/runtime.cpp"
+          "modules/query/execution/include/lemo/execution/native_scalar/native_scalar_eval_exec.hpp",
+          "modules/query/spark_task/src/scalar_eval.cpp"
         ],
-        "completed_scope": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-        "goal": "核对 BatchEvalPythonExec 在当前批处理产品范围内的必要职责及唯一承接者，形成可执行适配并接入真实消费者；与DuckDB冲突时明确等价方式和影响。",
+        "completed_scope": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
+        "goal": "跨语言 runner 不再迁移，必要原生标量职责统一收敛；运行验收沿现有标量 owner。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
-        "confirmed_gaps": [
-          "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。"
-        ],
-        "pending_verification": [
-          "按现行产品范围判定必要职责；跨语言运行器和任意对象 API 不再整体列为必做。原生表函数职责须与 Python 外壳分开核对。"
-        ],
-        "consumers": [
-          "modules/query/execution/src/spark_planner.cpp:34",
-          "modules/query/native_planning/src/catalyst_analyzer_read.cpp:167",
-          "modules/query/spark_task/src/region.cpp:132",
-          "modules/query/native_planning/src/runtime.cpp:52"
-        ],
+        "confirmed_gaps": [],
+        "pending_verification": [],
+        "consumers": [],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
@@ -28596,20 +28531,17 @@
           },
           "upstream_test_navigation": []
         },
-        "scope": "required",
+        "scope": "excluded",
         "scope_decision": {
-          "at": "2026-11-25T18:32:09+08:00",
-          "source": "本轮用户明确决定：streaming 不翻译，跨语言一定解决。",
+          "at": "2026-12-16",
+          "source": "用户确认统一原生标量表达式/逻辑/物理模型，删除跨语言执行模式。",
           "owner": "docs/design/planning/spark-framework.md#算子迁移范围",
-          "streaming": "范围外，不翻译；保留源身份与排除依据，不计活动/未完成/验收分母，也不算实现完成。",
-          "cross_language": "跨语言运行器不属当前范围；名字相近的原生计算和批处理辅助职责按实际消费者保留。",
-          "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
+          "implementation_authorization": "已授权同范围源码、配套测试源码与文档修改；禁止编译和运行测试。"
         },
         "basic_implementation": {
-          "classification": "确认当前主链缺少承接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "原生职责源码已收敛，跨语言范围外",
+          "basis": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
+          "scope": "必要原生标量职责，不声明 Python runner 或运行验收。"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -28618,50 +28550,10 @@
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
         "basic_followup": {
-          "kind": "确认当前主链缺少承接",
-          "source_contract": "pickle批次Python scalar UDF runner与返回值解码，不是Arrow版别名。",
-          "existing": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "confirmed_gap": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。",
-          "evidence": [
-            {
-              "path": "modules/query/execution/src/spark_planner.cpp",
-              "line": 34,
-              "symbol_or_gate": "SparkPlanner::prepare_planner",
-              "excerpt": "}\nSparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,\n        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {\n    if (!experimental) throw std::invalid_argument(\"SparkPlanner requires ExperimentalMethods\");\n    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||\n        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))",
-              "file_sha256": "c531a676a33a4a35e8df69f45479bf6b425c929e9ed831a55ec265ef8b301332"
-            },
-            {
-              "path": "modules/query/native_planning/src/catalyst_analyzer_read.cpp",
-              "line": 167,
-              "symbol_or_gate": "native read analysis expression family is not yet supported",
-              "excerpt": "            \"native analysis comparison binding differs from the actual backend\");\n    } else unsupported(\"native read analysis expression family is not yet supported\");\n    // Validate descendants explicitly: a resolved parent must not hide a UDF,\n    // object expression, subquery, Cast, or stale reference inside its children.\n    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope);\n    require(expression->resolved(), \"native analysis expression is unresolved\");",
-              "file_sha256": "d7e5aaf349c2946f44551bba42fa9ee9d2c52d06d4e6d290f5e59b06193e9120"
-            },
-            {
-              "path": "modules/query/spark_task/src/region.cpp",
-              "line": 132,
-              "symbol_or_gate": "Unsupported physical node ",
-              "excerpt": "        const auto hash=c::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);\n        if(!project && !filter && !sort && !aggregate && !hash && !expand && !limit)throw std::invalid_argument(\"Unsupported physical node \" + node->node_name() + \" in closed native Task region; explicit input binding or implementation required\");\n        if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument(\"Native Task region has unmet physical distribution or ordering requirements at \" + node->node_name());\n        require(node->children().size()==1,\"Native unary region node must have one child\");\n        auto native=compile(node->children()[0]);\n        if(project)native=compile_native_project(connection,*project,std::move(native),allocate());",
-              "file_sha256": "782de89d1392e60e671d7c68fedd10f801970acf1062708df015699dc90e4752"
-            },
-            {
-              "path": "modules/query/native_planning/src/runtime.cpp",
-              "line": 52,
-              "symbol_or_gate": "autoload_known_extensions",
-              "excerpt": "        config.SetOptionByName(\"enable_external_access\", duckdb::Value::BOOLEAN(false));\n        config.SetOptionByName(\"autoload_known_extensions\", duckdb::Value::BOOLEAN(false));\n        config.SetOptionByName(\"autoinstall_known_extensions\", duckdb::Value::BOOLEAN(false));\n        disabled = disabled_native_optimizer_rules(physical_kernel_options(options));\n        apply_native_optimizer_options(config, physical_kernel_options(options));\n        database = std::make_unique<duckdb::DuckDB>(nullptr, &config);",
-              "file_sha256": "083f896100006ac861d7eebf05099a6632c9ff59d4ec05f5e1aec79dd291ef50"
-            }
-          ],
-          "pending": "先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonExec.scala",
-          "upstream_line": 37,
-          "upstream_body_sha256": "8773d74191a0945a54890e7a53d52be5cd7128ec09e73e045ca8b417ce661911",
-          "upstream_entry_points": [],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "kind": "跨语言范围外；原生验收独立",
+          "remaining": [],
+          "pending_verification": [],
+          "owner": "docs/reference/spark-plan.md#native-scalar-eval"
         }
       },
       {
@@ -36334,12 +36226,15 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonExec.scala",
           "source_line": 64,
           "source_blob": "6d7bde416bb8b95f771ecce65c5ffee70ba0c7e0",
-          "group": "跨语言/对象执行（承接待核）",
-          "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "group": "原生职责已收敛；跨语言范围外",
+          "implementation_files": [
+            "modules/query/execution/include/lemo/execution/native_scalar/native_scalar_eval_exec.hpp",
+            "modules/query/spark_task/src/scalar_eval.cpp"
+          ],
+          "translation": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
+          "execution": "统一 NativeScalarEvalExec → eval_native_scalar → 既有 DuckDB Task 编译",
+          "verification": "本次未编译、未运行测试",
+          "remaining": "原生函数支持域/真实入口验收沿既有标量 owner，不再补齐 Batch/Arrow runner。",
           "issue": "OPERATOR-ArrowEvalPythonExec",
           "parents": [
             "EvalPythonExec",
@@ -36415,12 +36310,15 @@
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonExec.scala",
           "source_line": 37,
           "source_blob": "28318a319b088a32ef5d9a573e08617567cb960d",
-          "group": "跨语言/对象执行（承接待核）",
-          "implementation_files": [],
-          "translation": "已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。",
-          "execution": "modules/query/execution/src/spark_planner.cpp:34；modules/query/native_planning/src/catalyst_analyzer_read.cpp:167；modules/query/spark_task/src/region.cpp:132；modules/query/native_planning/src/runtime.cpp:52",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：先按现行产品范围判定职责，范围外不再补齐。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。",
+          "group": "原生职责已收敛；跨语言范围外",
+          "implementation_files": [
+            "modules/query/execution/include/lemo/execution/native_scalar/native_scalar_eval_exec.hpp",
+            "modules/query/spark_task/src/scalar_eval.cpp"
+          ],
+          "translation": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
+          "execution": "统一 NativeScalarEvalExec → eval_native_scalar → 既有 DuckDB Task 编译",
+          "verification": "本次未编译、未运行测试",
+          "remaining": "原生函数支持域/真实入口验收沿既有标量 owner，不再补齐 Batch/Arrow runner。",
           "issue": "OPERATOR-BatchEvalPythonExec",
           "parents": [
             "EvalPythonExec",
@@ -37819,12 +37717,15 @@
             "UnaryExecNode"
           ],
           "abstract": true,
-          "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
-          "implementation_files": [],
+          "group": "原生职责已收敛；跨语言范围外",
+          "translation": "Batch/Arrow 跨语言执行模式退出产品范围；必要标量职责统一适配为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec。删除 evalType 和 UDT 分类插件，保留原生参数预求值、嵌套依赖、确定性、绑定及输出身份校验。源码已改，未编译、未运行测试；不声明任意 Python 执行或全输入域验收。",
+          "execution": "统一 NativeScalarEvalExec → eval_native_scalar → 既有 DuckDB Task 编译",
+          "verification": "本次未编译、未运行测试",
+          "remaining": "原生函数支持域/真实入口验收沿既有标量 owner，不再补齐 Batch/Arrow runner。",
+          "implementation_files": [
+            "modules/query/execution/include/lemo/execution/native_scalar/native_scalar_eval_exec.hpp",
+            "modules/query/spark_task/src/scalar_eval.cpp"
+          ],
           "issue": "OP-INVENTORY"
         },
         {

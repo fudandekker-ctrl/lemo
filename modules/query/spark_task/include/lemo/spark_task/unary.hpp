@@ -8,7 +8,7 @@
 #include <duckdb.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 namespace lemo {
-namespace execution::python { class NativeScalarEvalExec; }
+namespace execution::native_scalar { class NativeScalarEvalExec; }
 // Source slice(from,until) bounds, shared by metadata and native lowering.
 struct NativeLimitBounds { std::optional<uint64_t> count; uint64_t skip=0; };
 class NativeCollectLimitBinding;
@@ -28,7 +28,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_project(duckdb::Conne
     const execution::ProjectExec &,duckdb::unique_ptr<duckdb::LogicalOperator>,duckdb::TableIndex,
     bool input_types_resolved = false);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scalar_eval(duckdb::Connection &,
-    execution::PlanningBorrow<const execution::python::NativeScalarEvalExec>, duckdb::unique_ptr<duckdb::LogicalOperator>,
+    execution::PlanningBorrow<const execution::native_scalar::NativeScalarEvalExec>, duckdb::unique_ptr<duckdb::LogicalOperator>,
     const std::function<duckdb::TableIndex()> &);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_filter(duckdb::Connection &,
     const execution::FilterExec &,duckdb::unique_ptr<duckdb::LogicalOperator>, bool input_types_resolved = false);

@@ -18,7 +18,7 @@
 #include "lemo/catalyst/optimizer/limit_push_down.hpp"
 #include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
-#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 
 namespace lemo::catalyst {
 AliasProjectionOptions LimitPushDown::projection_options() const {
@@ -119,14 +119,12 @@ LogicalPlan::Ptr LimitPushDown::apply(const Ptr &plan) const {
         if (local) {
             auto access = CurrentAccess::get();
             const auto child = local->child();
-            if (const auto eval = access.cast<const BaseEvalPython>(child); eval &&
-                    (access.cast<const BatchEvalPython>(child) || access.cast<const ArrowEvalPython>(child))) {
+            if (const auto eval = access.cast<const NativeScalarEval>(child)) {
                 const auto updated = eval->with_new_children({maybe_push_local_limit(local->limit_expr(), eval->child())});
                 return local->with_new_children({updated});
             }
             if (const auto project = access.cast<const Project>(child)) {
-                if (const auto eval = access.cast<const BaseEvalPython>(project->child()); eval &&
-                        (access.cast<const BatchEvalPython>(project->child()) || access.cast<const ArrowEvalPython>(project->child()))) {
+                if (const auto eval = access.cast<const NativeScalarEval>(project->child())) {
                     const auto updated = eval->with_new_children({maybe_push_local_limit(local->limit_expr(), eval->child())});
                     return local->with_new_children({project->with_new_children({updated})});
                 }

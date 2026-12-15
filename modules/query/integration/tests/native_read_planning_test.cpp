@@ -511,7 +511,7 @@ void default_batch_assembly() {
             "Optimize One Row Plan","Check Cartesian Products","RewriteSubquery","NormalizeFloatingNumbers",
             "ReplaceUpdateFieldsExpression","Optimize Metadata Only Query","PartitionPruning","InjectRuntimeFilter",
             "MergeScalarSubqueries","Pushdown Filters from PartitionPruning","Cleanup filters that cannot be pushed down",
-            "Extract Python UDFs","Infer window group limit","Replace CTE with Repartition",
+            "Extract Native Scalar UDFs","Infer window group limit","Replace CTE with Repartition",
             "Native Window frame constants","Native Window keys"};
         check(batches.size()==expected.size(),"query-owned default optimizer must assemble every nonempty source batch");
         std::vector<std::string> before,after;

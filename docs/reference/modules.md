@@ -1339,19 +1339,19 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `catalyst/plans/logical/cache_table.hpp` 的两个 AnalysisOnlyCommand 公开头只消费 plans 合同；其 `plans/logical/cache_table.cpp` 与 `analysis/cache_table_analysis.cpp` 都登记在 lemo_catalyst_analysis，因为具体节点的分析转换实际读取 AnalysisContext。不通过拆分 vtable 引入隐式 plans→analysis 符号边。IgnoreCachedData 是纯 logical marker；AnalysisFunctionNames 仅增加源集合快照读取。SQLConf 缓存 typed 声明沿原 lemo_sql_configuration；默认 InMemoryScans 和 DataSourceV2 命令分支沿原 planner。此为源码归属与交接说明；本轮仅验证其中 LP 描述、AnalysisOnlyCommand 状态及准入拒绝，执行能力不由此推断，具体范围见 [LP owner](catalyst-logical-plan.md)。
 
 
-PythonUDF scalar 描述与 PythonFuncExpression 元数据角色归表达式模块，复用 NativeScalarFunction，不依赖执行库；ExtractPythonUDFFromJoinCondition 归 optimizer，PredicateHelper 的延后提取分支归 logical-plan，SparkOptimizer 仅按源排序装配。描述符不拥有 Python 进程、计算内核或 Task 协议；实现/未接边界见[提取 owner](optimizer-framework.md#python-join-condition-extraction)。
+NativeScalarUDF 描述与 NativeFunctionExpression 元数据角色归表达式模块，复用 NativeScalarFunction，不依赖执行库；ExtractNativeScalarUDFFromJoinCondition 归 optimizer，PredicateHelper 的延后提取分支归 logical-plan，SparkOptimizer 仅按源排序装配。描述符不拥有 Python 进程、计算内核或 Task 协议；实现/未接边界见[提取 owner](optimizer-framework.md#python-join-condition-extraction)。
 
 
-`execution/python/extract_python_udfs.hpp/.cpp` 中 Aggregate/Grouping 提取保固定上游 execution 层归属，归 `lemo_spark_execution`，只依赖现有 Catalyst 规则/逻辑图/表达式库；不把 Catalyst optimizer 反向连接到 execution。两条完整规则及剩余批次边界归[Aggregate 提取 owner](optimizer-framework.md#python-aggregate-extraction)。
+`execution/native_scalar/extract_native_scalar_udfs.hpp/.cpp` 中 Aggregate/Grouping 提取保固定上游 execution 层归属，归 `lemo_spark_execution`，只依赖现有 Catalyst 规则/逻辑图/表达式库；不把 Catalyst optimizer 反向连接到 execution。两条完整规则及剩余批次边界归[Aggregate 提取 owner](optimizer-framework.md#python-aggregate-extraction)。
 
 
-BaseEvalPython/BatchEvalPython/ArrowEvalPython 的永久逻辑描述归 `lemo_catalyst_plans`；通用 ExtractPythonUDFs 与 PythonUDFTypeSupport 接缝归 `lemo_spark_execution`，Session 仅注入只读类型分类服务。既有 optimizer 消费逻辑描述完成 Limit/谓词下推，不反向依赖 execution 或计算内核。所有权及未接的类型/物理边界归[scalar 提取 owner](optimizer-framework.md#python-scalar-udf-extraction)。
+NativeScalarEval 的永久逻辑描述归 `lemo_catalyst_plans`；通用 ExtractNativeScalarUDFs 归 `lemo_spark_execution`，PythonUDFTypeSupport 与 Session 类型分类注入已删除。既有 optimizer 消费逻辑描述完成 Limit/谓词下推，不反向依赖 execution 或计算内核。所有权及未接的类型/物理边界归[scalar 提取 owner](optimizer-framework.md#python-scalar-udf-extraction)。
 
 
 NativeFunctionDefinition 身份与原生标量描述继续归表达式模块；Python UDTF 表达式、逻辑/物理 Eval、AnalyzeResult 和多态 callback 已移除。通用 TABLE 选列描述位于 expressions/table_function_selected_expression.hpp；BaseEvalUDTF 仍归 plans，用于表函数输出与 PlanHelper 合法性检查。
 
 
-`execution/python/native_scalar_eval_exec.hpp/.cpp` 与 `native_function_evals.cpp` 归 Spark execution：前者拥有四类 PP 描述及 frame-local 参数/函数链布局，后者仅做 logical→physical 策略映射。SparkPlanRDDBackend 增加两个 typed 原生接缝，不依赖 Spark Task 实现或导入 Python runner。实际 native provider/Task lowering 仍属原 Spark Task/原生编译模块且未接，见[物理 owner](spark-plan.md#python-evals)。
+`execution/native_scalar/native_scalar_eval_exec.hpp/.cpp` 与 `native_function_evals.cpp` 归 Spark execution：前者拥有唯一 NativeScalarEvalExec 描述及 frame-local 参数/函数链布局，后者仅做 logical→physical 策略映射。SparkPlanRDDBackend 使用唯一 eval_native_scalar 原生接缝，不依赖 Spark Task 实现或导入 Python runner。实际 native provider/Task lowering 仍属原 Spark Task/原生编译模块，既有原生计算链保留，未运行当前改动验收，见[物理 owner](spark-plan.md#python-evals)。
 
 
 `spark_task/scalar_eval.hpp/.cpp` 拥有 scalar Eval 的原生投影视图与参数/函数链/最终输出编译，归 Spark Task；既有 native_planning/catalyst_callable 只核对真实 scalar 定义的类型/确定性/实参资格。执行模块不反向依赖 Spark Task；Scalar NativeRDD→Task 仍封存原物理 Eval，CLI 只消费既有 Task/列来源边界，不生成第二份计算或状态 authority。边界和未验收范围归[原生 scalar owner](spark-plan.md#native-scalar-eval)。
