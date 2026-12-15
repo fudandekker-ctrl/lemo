@@ -231,14 +231,14 @@ void handler_ownership(lemo::execution::PlanningHeapHost &heap,const lemo::Nativ
         return make<Optimizer::FinishAnalysis>(manager,s);
     });
     heap.collect();
-    check(observed_destructions==destroyed,"FinishAnalysis owns referenced hint handler");
+    check(observed_destructions==destroyed,"FinishAnalysis child rule retains its hint handler across collection");
     heap.invoke([&](PlanningOwnerAccess &access){
         auto rule=access.borrow(root);auto input=project({make<Literal>(d::Value::INTEGER(1))});
         rule->apply(make<ResolvedHint>(input,HintInfo{BROADCAST}));
     });
     check(observed_warnings>warnings,"real hint cleanup uses live diagnostic collaborator");
     root={};heap.collect();
-    check(observed_destructions==destroyed+1,"hint collaborator released with owning FinishAnalysis");
+    check(observed_destructions==destroyed+1,"hint collaborator is released with the final owning rule graph");
 }
 void on_demand_batch_guards(const lemo::NativePlanningConnection &connection) {
     auto manager = make<CatalogManager>(make<Plugin>(), make<Session>(), make<CatalogManagerSettings>());

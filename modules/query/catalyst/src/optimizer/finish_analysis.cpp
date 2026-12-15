@@ -63,7 +63,7 @@ Optimizer::FinishAnalysis::GCArgs Optimizer::FinishAnalysis::prepare(PlanningOwn
     std::vector<cppgc::Member<const Rule<LogicalPlan>>> stored_rules;
     stored_rules.reserve(rules.size());
     for (const auto &rule : rules) stored_rules.push_back(access.member(rule));
-    return {std::move(name), {access.member(hint_errors), std::move(stored_rules)}};
+    return {std::move(name), {std::move(stored_rules)}};
 }
 LogicalPlan::Ptr Optimizer::FinishAnalysis::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null FinishAnalysis plan");

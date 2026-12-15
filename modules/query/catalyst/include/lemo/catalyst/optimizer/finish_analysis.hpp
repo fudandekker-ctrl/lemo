@@ -31,7 +31,7 @@ namespace lemo::catalyst {
 class Optimizer::FinishAnalysis final : public Rule<LogicalPlan> {
 public:
 private:
-    struct GCArgs { std::string name; std::tuple<cppgc::Member<const HintErrorHandler>, std::vector<cppgc::Member<const Rule<LogicalPlan>>>> fields; };
+    struct GCArgs { std::string name; std::tuple<std::vector<cppgc::Member<const Rule<LogicalPlan>>>> fields; };
     friend struct NodeFactory<FinishAnalysis>;
     static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, FinishAnalysisServices);
 public:
@@ -40,7 +40,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    auto rules() const { return member_view(fields_.get<1>()); }
-    PlanningFields<cppgc::Member<const HintErrorHandler>, std::vector<cppgc::Member<const Rule<LogicalPlan>>>> fields_;
+    auto rules() const { return member_view(fields_.get<0>()); }
+    PlanningFields<std::vector<cppgc::Member<const Rule<LogicalPlan>>>> fields_;
 };
 } // namespace lemo::catalyst
