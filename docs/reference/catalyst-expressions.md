@@ -593,6 +593,18 @@ Size 保留 INTEGER 返回类型，NULL 输入统一返回 NULL；旧legacySizeO
 [collection_creators_test.cpp](../../modules/engine/duckdb/tests/collection_creators_test.cpp)验证原生 SQL 对照、数字/字符串/空集合/NULL、重复与 NULL 键错误、参数与类型门禁、嵌套类型注解、批次构造与提取/长度组合、配置复制和 stateful freshness。该独立模块不证明 PG adapter、完整 Task 或集群接线；[ConstantFolding 独立消费](catalyst-rules.md#constantfolding)已接入；[集合提取值简化](catalyst-rules.md#simplifyextractvalueops)已独立消费；[CollapseProject 独立规则](catalyst-rules.md#collapseproject)已接入，完整优化批次仍待闭合。
 
 
+
+<a id="current-collection-policies"></a>
+### ArrayInsert、ArrayExists 与 MapFromEntries：固定当前集合策略
+
+ArrayInsert固定使用当前负索引规则：-1在末尾追加，负索引超出左边界时补有类型NULL，位置0拒绝；ArrayAppend/ArrayPrepend沿同一原生绑定分别追加/前置，保留数组→位置→item的NULL短路及NULL item。旧negativeIndexInArrayInsert配置、节点字段及原生可选分支已移除。
+
+ArrayExists固定使用三值逻辑：空数组为FALSE，NULL数组为NULL；谓词没有TRUE但出现UNKNOWN时为NULL。原生reducer保留输入/已到达谓词的单次求值和短路，ArrayForAll继续通过De Morgan复用；旧二值开关及COALESCE(FALSE)路线已移除。ReplaceNullWithFalseInPredicate不重写ArrayExists的UNKNOWN函数体。
+
+MapFromEntries固定规范化浮点键，包括将-0.0统一为+0.0，重复键策略仍独立保留EXCEPTION/LAST_WIN。NULL entries先使整行结果为NULL，非NULL entry中的NULL key报错；空输入返回空MAP，NULL输入返回NULL。输出是普通Native MAP。DuckDB补丁[0026](../../patches/duckdb/0026-map-key-policy-and-construction.patch)仅保留原生构造与重复键处理，不再增加SparkLegacyFloat类型、Arrow map_key_policy元数据或类型序列化扩展；本项目不保留旧模式恢复能力。函数的绑定/恢复仍校验输入、输出、key表达式和重复键策略，所有逐行构造及键处理都在DuckDB内执行。
+
+[CurrentCollectionPolicies](../../modules/engine/duckdb/tests/collection_creators_test.cpp)新增负索引、NULL item、位置0、符号零、重复键/NULL key及空输入断言；[EngineContract](../../modules/engine/duckdb/tests/engine_contract_test.cpp)保留量词UNKNOWN/空/NULL与短路断言，[规则测试](../../modules/query/catalyst/tests/replace_null_predicate_test.cpp)保留UNKNOWN函数体。旧配置注册拒绝见[SQLConf测试](../../modules/foundation/configuration/tests/sql_conf_test.cpp)。本次仅源码及隔离静态审查，未编译、未运行上述测试；补丁变化需由正式准备入口生成匹配依赖，既有缓存未修改。
+
 <a id="map-keys-values"></a>
 ### MapKeys / MapValues
 

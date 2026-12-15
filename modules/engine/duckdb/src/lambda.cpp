@@ -145,7 +145,7 @@ d::unique_ptr<d::Expression> bind_native_list_filter(d::Connection &connection,
     return result;
 }
 d::unique_ptr<d::Expression> bind_native_list_exists(d::Connection &connection,
-    d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> predicate, bool three_valued,
+    d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> predicate,
     d::vector<d::unique_ptr<d::Expression>> captures) {
     if (!argument || !predicate || !predicate->GetReturnType().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
         throw std::invalid_argument("native list exists requires an argument and BOOLEAN predicate");
@@ -163,12 +163,6 @@ d::unique_ptr<d::Expression> bind_native_list_exists(d::Connection &connection,
         slots.push_back(capture->GetReturnType());
     }
     validate_lambda_body(*predicate, slots);
-    if (!three_valued) {
-        auto coalesce = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, d::LogicalType::BOOLEAN);
-        coalesce->GetChildrenMutable().push_back(std::move(predicate));
-        coalesce->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
-        predicate = std::move(coalesce);
-    }
     auto combined = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR);
     combined->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BOOLEAN, 1));
     combined->GetChildrenMutable().push_back(std::move(predicate));
@@ -205,7 +199,7 @@ d::unique_ptr<d::Expression> bind_native_list_for_all(d::Connection &connection,
     // De Morgan preserves Spark's UNKNOWN state and stops predicate evaluation
     // after the first FALSE. An empty input returns TRUE; NULL stays NULL.
     return negate(bind_native_list_exists(connection, std::move(argument), negate(std::move(predicate)),
-        true, std::move(captures)));
+        std::move(captures)));
 }
 d::unique_ptr<d::Expression> bind_native_list_fold(d::Connection &connection,
     d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> initial,

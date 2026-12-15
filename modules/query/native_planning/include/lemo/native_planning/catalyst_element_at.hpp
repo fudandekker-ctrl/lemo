@@ -40,7 +40,7 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_array_compact(duckdb::Connect
 // Source ArrayInsert evaluates array -> position -> item; NULL item is retained.
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_insert(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> position,
-    duckdb::unique_ptr<duckdb::Expression> item, bool legacy_negative_index,
+    duckdb::unique_ptr<duckdb::Expression> item,
     const std::vector<duckdb::LogicalType> &input_types);
 enum class NativeArraySetKind { Distinct, Union, Intersect, Except };
 // right is absent for Distinct. Binary operands retain left-first NULL short-circuit.

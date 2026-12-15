@@ -97,11 +97,10 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
 }
 }
 MapFromEntries::GCArgs MapFromEntries::prepare(PlanningOwnerAccess &access, Ptr child,
-        std::optional<bool> last_win, std::optional<bool> normalize_keys) {
-    const auto conf = sql::internal::SQLConf::get();
+        std::optional<bool> last_win) {
+    const bool duplicate_policy = last_win ? *last_win : sql::internal::SQLConf::get()->map_key_dedup_policy() == "LAST_WIN";
     return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child}),
-        Fields(std::make_tuple(last_win.value_or(conf->map_key_dedup_policy() == "LAST_WIN"),
-            normalize_keys.value_or(!conf->legacy_disable_map_key_normalization())))};
+        Fields(std::make_tuple(duplicate_policy))};
 }
 TypeCheckResult MapFromEntries::check_input_data_types() const {
     const auto type = child()->data_type();
@@ -121,9 +120,7 @@ duckdb::LogicalType MapFromEntries::data_type() const {
     if (!check.is_success()) throw std::invalid_argument(check.message);
     const auto entry = duckdb::ListType::GetChildType(set_array_type(child()->data_type()));
     const auto key = duckdb::StructType::GetChildType(entry, 0);
-    const auto policy = !normalize_keys() && (key.id() == duckdb::LogicalTypeId::FLOAT || key.id() == duckdb::LogicalTypeId::DOUBLE)
-        ? duckdb::MapKeyPolicy::SparkLegacyFloat : duckdb::MapKeyPolicy::Native;
-    return duckdb::LogicalType::MAP(key, duckdb::StructType::GetChildType(entry, 1), policy);
+    return duckdb::LogicalType::MAP(key, duckdb::StructType::GetChildType(entry, 1));
 }
 TypeAnnotationsPtr MapFromEntries::type_annotations() const {
     const auto facts = child()->type_annotations();
@@ -202,8 +199,8 @@ TypeAnnotationsPtr ArrayCompact::type_annotations() const {
     const auto facts = child()->type_annotations();
     return TypeAnnotations::collection(data_type(), false, facts ? facts->children().at(0) : TypeAnnotationsPtr{});
 }
-ArrayInsert::GCArgs ArrayInsert::prepare(PlanningOwnerAccess &access, Ptr array, Ptr position, Ptr item, std::optional<bool> legacy) {
-    return {capture_origin(), prepare_query_context(true), TernaryLike<Expression>::prepare_children(access, {array, position, item}), Fields(std::make_tuple(legacy ? *legacy : sql::internal::SQLConf::get()->legacy_negative_index_in_array_insert()))};
+ArrayInsert::GCArgs ArrayInsert::prepare(PlanningOwnerAccess &access, Ptr array, Ptr position, Ptr item) {
+    return {capture_origin(), prepare_query_context(true), TernaryLike<Expression>::prepare_children(access, {array, position, item})};
 }
 ArrayInsert::InputTypes ArrayInsert::input_types() const {
     const auto type = first()->data_type();
@@ -216,13 +213,11 @@ TypeCheckResult ArrayInsert::check_input_data_types() const {
 }
 duckdb::LogicalType ArrayInsert::data_type() const { return set_array_type(first()->data_type()); }
 TypeAnnotationsPtr ArrayInsert::type_annotations() const { return array_insert_annotations(first()); }
-bool ArrayInsert::same_parameters(const Expression &other) const {
-    return legacy_negative_index() == static_cast<const ArrayInsert &>(other).legacy_negative_index();
-}
-size_t ArrayInsert::parameter_hash() const { return size_t(legacy_negative_index()); }
+bool ArrayInsert::same_parameters(const Expression &) const { return true; }
+size_t ArrayInsert::parameter_hash() const { return 0; }
 std::shared_ptr<const QueryContext> ArrayInsert::init_query_context() const { return origin().context(); }
-ArrayAppend::GCArgs ArrayAppend::prepare(PlanningOwnerAccess &access, Ptr array, Ptr item, std::optional<bool> legacy) {
-    return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, item}), Fields(std::make_tuple(legacy ? *legacy : sql::internal::SQLConf::get()->legacy_negative_index_in_array_insert()))};
+ArrayAppend::GCArgs ArrayAppend::prepare(PlanningOwnerAccess &access, Ptr array, Ptr item) {
+    return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, item})};
 }
 ArrayAppend::InputTypes ArrayAppend::input_types() const {
     const auto type = left()->data_type();
@@ -234,10 +229,8 @@ TypeCheckResult ArrayAppend::check_input_data_types() const {
 }
 duckdb::LogicalType ArrayAppend::data_type() const { return set_array_type(left()->data_type()); }
 TypeAnnotationsPtr ArrayAppend::type_annotations() const { return array_insert_annotations(left()); }
-bool ArrayAppend::same_parameters(const Expression &other) const {
-    return legacy_negative_index() == static_cast<const ArrayAppend &>(other).legacy_negative_index();
-}
-size_t ArrayAppend::parameter_hash() const { return size_t(legacy_negative_index()); }
+bool ArrayAppend::same_parameters(const Expression &) const { return true; }
+size_t ArrayAppend::parameter_hash() const { return 0; }
 ArrayPrepend::GCArgs ArrayPrepend::prepare(PlanningOwnerAccess &access, Ptr array, Ptr item) {
     return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, item})};
 }

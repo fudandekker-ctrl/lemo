@@ -169,7 +169,7 @@ PlanningBorrow<const HigherOrderFunction> ArrayExists::bind_internal(const BindF
         !facts || facts->contains_null().value_or(true)}};
     auto bound = binder(function(), arguments);
     if (!bound) throw std::logic_error("native predicate lambda binder returned null");
-    return NodeFactory<ArrayExists>::make(access, argument(), bound, follow_three_valued_logic());
+    return NodeFactory<ArrayExists>::make(access, argument(), bound);
 }
 PlanningBorrow<const HigherOrderFunction> ArrayForAll::bind_internal(const BindFunction &binder) const {
     auto access = CurrentAccess::get();

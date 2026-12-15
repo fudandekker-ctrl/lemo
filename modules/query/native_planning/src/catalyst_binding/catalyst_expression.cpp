@@ -1159,7 +1159,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_lam
         local.parameters.push_back({element, d::make_uniq<d::BoundReferenceExpression>(element_type, 0)});
         auto predicate = compile_bound(higher->function_for_eval(), local);
         result = exists ? bind_native_list_exists(connection_, std::move(argument), std::move(predicate),
-            exists->follow_three_valued_logic(), std::move(local.native_captures)) :
+            std::move(local.native_captures)) :
             bind_native_list_for_all(connection_, std::move(argument), std::move(predicate), std::move(local.native_captures));
     } else if (auto filter = access.cast<const c::MapFilter>(expression)) {
         if (!filter->check_argument_data_types().is_success())
@@ -1804,7 +1804,6 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(compile_child(entries->child()));
         arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(entries->last_win())));
-        arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(entries->normalize_keys())));
         result = bind_native_scalar(connection_, "main", "map_from_entries_spark", std::move(arguments));
     } else if (auto entries = access.cast<const c::MapEntries>(expression)) {
         if (!entries->resolved() || !entries->check_input_data_types().is_success())
@@ -1985,7 +1984,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
         auto position = compile_child(insert->second());
         auto item = compile_child(insert->third());
         result = bind_native_array_insert(connection_, std::move(array), std::move(position), std::move(item),
-            insert->legacy_negative_index(), scope.slots);
+            scope.slots);
     } else if (access.cast<const c::ArrayAppend>(expression) || access.cast<const c::ArrayPrepend>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
             throw std::invalid_argument("array append/prepend requires prepared array/item types");
@@ -1994,7 +1993,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
         auto position = d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(append ? -1 : 1));
         auto item = compile_child(expression->children()[1]);
         result = bind_native_array_insert(connection_, std::move(array), std::move(position), std::move(item),
-            append && append->legacy_negative_index(), scope.slots);
+            scope.slots);
     } else if (access.cast<const c::ArrayDistinct>(expression) || access.cast<const c::ArrayUnion>(expression) ||
             access.cast<const c::ArrayIntersect>(expression) || access.cast<const c::ArrayExcept>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())

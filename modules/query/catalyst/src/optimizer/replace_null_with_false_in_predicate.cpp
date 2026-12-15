@@ -128,9 +128,8 @@ LogicalPlan::Ptr ReplaceNullWithFalseInPredicate::apply(const Ptr &plan) const {
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, std::move(branches),conditional->else_value()); }();
             }
             const auto higher = CurrentAccess::get().cast<const SimpleHigherOrderFunction>(expression);
-            const auto exists = CurrentAccess::get().cast<const ArrayExists>(expression);
             const bool search_lambda = CurrentAccess::get().cast<const ArrayFilter>(expression) ||
-                CurrentAccess::get().cast<const MapFilter>(expression) || (exists && !exists->follow_three_valued_logic());
+                CurrentAccess::get().cast<const MapFilter>(expression);
             if (higher && search_lambda) {
                 if (const auto lambda = CurrentAccess::get().cast<const LambdaFunction>(higher->function())) {
                     auto children = lambda->children().to_vector();

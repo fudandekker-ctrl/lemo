@@ -219,26 +219,21 @@ void remaining_source_branches() {
         return planning_cast<const Alias>(projection->project_list()[0])->child();
     };
     for (const Expr &expression:Expression::Children{make<ArrayFilter>(array,lambda),
-            make<ArrayExists>(array,lambda,false),make<MapFilter>(map,map_lambda)}) {
+            make<MapFilter>(map,map_lambda)}) {
         auto result=planning_cast<const SimpleHigherOrderFunction>(rewrite_function(expression));
         auto old=planning_cast<const SimpleHigherOrderFunction>(expression);
         auto new_lambda=planning_cast<const LambdaFunction>(result->function());
         auto old_lambda=planning_cast<const LambdaFunction>(old->function());
         check(new_lambda->function()->fast_equals(*no) && new_lambda->arguments().to_vector()==old_lambda->arguments().to_vector() &&
             new_lambda->hidden()==old_lambda->hidden() && result->argument()==old->argument(),
-            "source filter/legacy exists/map filter rewrites only lambda body and preserves binding identities");
+            "source array/map filter rewrites only lambda body and preserves binding identities");
     }
-    auto three_valued=make<ArrayExists>(array,lambda,true);
-    check(rewrite_function(three_valued)==three_valued && three_valued->nullable() &&
-        !three_valued->fast_equals(*make<ArrayExists>(array,lambda,false)),
-        "three-valued exists retains UNKNOWN body and its flag participates in identity");
-    auto conf=lemo::sql::internal::SQLConf::get();
-    check(make<ArrayExists>(array,lambda)->follow_three_valued_logic(),"ArrayExists default reads source true config");
-    auto legacy_conf = conf->clone();
-    legacy_conf->set_conf_string("spark.sql.legacy.followThreeValuedLogicInArrayExists","false");
-    lemo::sql::internal::SQLConf::with_existing_conf(legacy_conf, [&] {
-        check(!make<ArrayExists>(array,lambda)->follow_three_valued_logic(),"ArrayExists two-arg constructor captures explicit legacy config");
-    });
+    auto three_valued=make<ArrayExists>(array,lambda);
+    check(rewrite_function(three_valued)==three_valued && three_valued->nullable(),
+        "exists retains UNKNOWN body instead of rewriting NULL to FALSE");
+    check(three_valued->clone()->fast_equals(*three_valued) &&
+        three_valued->clone()->hash_code()==three_valued->hash_code(), "exists clone preserves current three-valued semantics");
+
 }
 void structural_contracts() {
     auto b=make<AttributeReference>("b",d::LogicalType::BOOLEAN);

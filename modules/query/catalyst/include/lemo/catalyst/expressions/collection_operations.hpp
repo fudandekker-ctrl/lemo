@@ -28,15 +28,14 @@ namespace lemo::catalyst {
 // Fixed Spark MapFromEntries captures map builder policies at plan construction.
 class MapFromEntries final : public InputTypesExpression<UnaryExpression> {
     using Shape = InputTypesExpression<UnaryExpression>;
-    using Fields = PlanningFields<bool, bool>;
+    using Fields = PlanningFields<bool>;
     struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
     friend struct NodeFactory<MapFromEntries>;
-    static GCArgs prepare(PlanningOwnerAccess &, Ptr child, std::optional<bool> last_win = {}, std::optional<bool> normalize_keys = {});
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr child, std::optional<bool> last_win = {});
 public:
     MapFromEntries(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Shape(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     bool last_win() const { return fields_.get<0>(); }
-    bool normalize_keys() const { return fields_.get<1>(); }
     InputTypes input_types() const override { return {NativeInputType::array()}; }
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -47,18 +46,18 @@ public:
     std::string node_name() const override { return "MapFromEntries"; }
     std::string pretty_name() const override { return "map_from_entries"; }
     std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
-    std::string code_arguments() const override { return child()->as_code() + ", " + (last_win() ? "true" : "false") + ", " + (normalize_keys() ? "true" : "false"); }
-    JsonFields json_fields() const override { return {{"child", child()->to_json()}, {"lastWin", last_win() ? "true" : "false"}, {"normalizeKeys", normalize_keys() ? "true" : "false"}}; }
+    std::string code_arguments() const override { return child()->as_code() + ", " + (last_win() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}, {"lastWin", last_win() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
 protected:
     bool same_parameters(const Expression &other) const override {
         const auto &map = static_cast<const MapFromEntries &>(other);
-        return last_win() == map.last_win() && normalize_keys() == map.normalize_keys();
+        return last_win() == map.last_win();
     }
-    size_t parameter_hash() const override { return size_t(last_win()) | (size_t(normalize_keys()) << 1); }
+    size_t parameter_hash() const override { return size_t(last_win()); }
     Ptr copy_with_children(Children children) const override {
         auto access = execution::CurrentAccess::get();
-        return NodeFactory<MapFromEntries>::make(access, children.at(0), last_win(), normalize_keys());
+        return NodeFactory<MapFromEntries>::make(access, children.at(0), last_win());
     }
 private:
     const Fields fields_;
@@ -184,14 +183,12 @@ protected:
 // Fixed Spark ArrayInsert and its append/prepend replacements.
 class ArrayInsert final : public SupportQueryContextExpression<InputTypesExpression<TernaryExpression>> {
     using Shape = SupportQueryContextExpression<InputTypesExpression<TernaryExpression>>;
-    using Fields = PlanningFields<bool>;
-    struct GCArgs { PreparedOrigin origin; PreparedQueryContext context; TernaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct GCArgs { PreparedOrigin origin; PreparedQueryContext context; TernaryLike<Expression>::PreparedChildren children; };
     friend struct NodeFactory<ArrayInsert>;
-    static GCArgs prepare(PlanningOwnerAccess &, Ptr array, Ptr position, Ptr item, std::optional<bool> legacy = {});
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr array, Ptr position, Ptr item);
 public:
     ArrayInsert(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Shape(access, std::move(args.origin), std::move(args.children), std::move(args.context)), fields_(std::move(args.fields)) {}
-    bool legacy_negative_index() const { return fields_.get<0>(); }
+        : Shape(access, std::move(args.origin), std::move(args.children), std::move(args.context)) {}
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -202,31 +199,26 @@ public:
     std::string node_name() const override { return "ArrayInsert"; }
     std::string pretty_name() const override { return "array_insert"; }
     std::string arg_string(int32_t fields) const override { return first()->simple_string(fields) + ", " + second()->simple_string(fields) + ", " + third()->simple_string(fields); }
-    std::string code_arguments() const override { return first()->as_code() + ", " + second()->as_code() + ", " + third()->as_code() + ", " + (legacy_negative_index() ? "true" : "false"); }
-    JsonFields json_fields() const override { return {{"array", first()->to_json()}, {"position", second()->to_json()}, {"item", third()->to_json()}, {"legacyNegativeIndex", legacy_negative_index() ? "true" : "false"}}; }
-    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+    std::string code_arguments() const override { return first()->as_code() + ", " + second()->as_code() + ", " + third()->as_code(); }
+    JsonFields json_fields() const override { return {{"array", first()->to_json()}, {"position", second()->to_json()}, {"item", third()->to_json()}}; }
     std::shared_ptr<const QueryContext> init_query_context() const override;
 protected:
     bool same_parameters(const Expression &other) const override;
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children children) const override {
         auto access = execution::CurrentAccess::get();
-        return NodeFactory<ArrayInsert>::make(access, children.at(0), children.at(1), children.at(2), legacy_negative_index());
+        return NodeFactory<ArrayInsert>::make(access, children.at(0), children.at(1), children.at(2));
     }
-private:
-    const Fields fields_;
 };
 // Fixed Spark ArrayInsert and its append/prepend replacements.
 class ArrayAppend final : public InputTypesExpression<BinaryExpression> {
     using Shape = InputTypesExpression<BinaryExpression>;
-    using Fields = PlanningFields<bool>;
-    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
     friend struct NodeFactory<ArrayAppend>;
-    static GCArgs prepare(PlanningOwnerAccess &, Ptr array, Ptr item, std::optional<bool> legacy = {});
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr array, Ptr item);
 public:
     ArrayAppend(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Shape(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    bool legacy_negative_index() const { return fields_.get<0>(); }
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -237,18 +229,15 @@ public:
     std::string node_name() const override { return "ArrayAppend"; }
     std::string pretty_name() const override { return "array_append"; }
     std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
-    std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code() + ", " + (legacy_negative_index() ? "true" : "false"); }
-    JsonFields json_fields() const override { return {{"array", left()->to_json()}, {"item", right()->to_json()}, {"legacyNegativeIndex", legacy_negative_index() ? "true" : "false"}}; }
-    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+    std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"array", left()->to_json()}, {"item", right()->to_json()}}; }
 protected:
     bool same_parameters(const Expression &other) const override;
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children children) const override {
         auto access = execution::CurrentAccess::get();
-        return NodeFactory<ArrayAppend>::make(access, children.at(0), children.at(1), legacy_negative_index());
+        return NodeFactory<ArrayAppend>::make(access, children.at(0), children.at(1));
     }
-private:
-    const Fields fields_;
 };
 // Fixed Spark ArrayInsert and its append/prepend replacements.
 class ArrayPrepend final : public InputTypesExpression<BinaryExpression> {

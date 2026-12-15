@@ -135,10 +135,10 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_list_filter(duckdb::Connectio
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> predicate,
     duckdb::idx_t parameter_count, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
 // Predicate slots: [element,reserved BOOLEAN accumulator,captures...]. Native
-// reduction preserves EXISTS short circuit and the selected NULL-predicate mode.
+// reduction preserves EXISTS short circuit and three-valued NULL predicates.
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_exists(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> predicate,
-    bool three_valued, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_for_all(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> predicate,
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});

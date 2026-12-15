@@ -18,7 +18,6 @@
 #pragma once
 #include "lemo/catalyst/expressions/lambda_function.hpp"
 #include "lemo/catalyst/expressions/expects_input_types.hpp"
-#include "lemo/sql/internal/sql_conf.hpp"
 
 namespace lemo::catalyst {
 class HigherOrderFunction : public InputTypesExpression<Expression> {
@@ -173,24 +172,19 @@ protected:
 
 // Source higherOrderFunctions.scala; planning/binding only. DuckDB owns evaluation.
 class ArrayExists final : public ArrayBasedSimpleHigherOrderFunction {
-    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; std::tuple<bool> fields; };
+    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
     friend struct NodeFactory<ArrayExists>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function, bool three_valued) {
-        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function}), {three_valued}};
-    }
     static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function) {
-        return prepare(access, argument, function, lemo::sql::internal::SQLConf::get()->legacy_array_exists_follows_three_valued_logic());
+        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function})};
     }
 
 public:
     ArrayExists(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : ArrayBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)), three_valued_(std::move(args.fields)) {}
+        : ArrayBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)) {}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     TypeAnnotationsPtr type_annotations() const override { return TypeAnnotationsPtr{}; }
     NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
-    bool follow_three_valued_logic() const { return three_valued_.get<0>(); }
-    bool nullable() const override { return SimpleHigherOrderFunction::nullable() || (follow_three_valued_logic() && function()->nullable()); }
-    void Trace(cppgc::Visitor *visitor) const override { ArrayBasedSimpleHigherOrderFunction::Trace(visitor); three_valued_.Trace(visitor); }
+    bool nullable() const override { return SimpleHigherOrderFunction::nullable() || function()->nullable(); }
 
     std::string node_name() const override { return "exists"; }
     std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
@@ -200,12 +194,10 @@ protected:
     PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
     Ptr copy_with_children(Children children) const override {
         auto access = CurrentAccess::get();
-        return NodeFactory<ArrayExists>::make(access, children.at(0), children.at(1), follow_three_valued_logic());
+        return NodeFactory<ArrayExists>::make(access, children.at(0), children.at(1));
     }
-    bool same_parameters(const Expression &other) const override { return follow_three_valued_logic() == static_cast<const ArrayExists &>(other).follow_three_valued_logic(); }
-    size_t parameter_hash() const override { return follow_three_valued_logic(); }
-private:
-    PlanningFields<bool> three_valued_;
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
 };
 
 // Source higherOrderFunctions.scala; planning/binding only. DuckDB owns evaluation.

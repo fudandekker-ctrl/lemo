@@ -4613,9 +4613,9 @@ NameScope.expand_star 按固定 `resolver/NameScope.scala:166–176` 从当前 o
 
 ReplaceData 的 condition 与可选 groupFilterCondition、WriteDelta/Delete 的 condition、带条件 UpdateTable、MergeIntoTable 的 mergeCondition 和三组 action 条件均走原有受限布尔递归。Update/Insert 的赋值表达式保持原样；UpdateStar/InsertStar 保留未解析状态；无条件 action 与未知 action 均不变。规划依赖在 [row_level_predicate_commands.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/row_level_predicate_commands.hpp)，只覆盖本规则必需字段、树复制/引用/结构身份及GC，不新增解析/写入阶段，不代替AssignmentUtils对齐、权限、目录及行级写协议。
 
-普通表达式分支增加 ArrayFilter、MapFilter 及 followThreeValuedLogic=false 的 ArrayExists：仅匹配 LambdaFunction，重写其 function，保留参数身份和 hidden；三值 Exists 的 UNKNOWN 结果不做此替换。两参数 ArrayExists 按固定源配置 `spark.sql.legacy.followThreeValuedLogicInArrayExists`（默认true）捕获语义。三个节点按原函数形状保存输入、函数与标志，并保留类型/NULL附件和lambda参数绑定；JVM nullSafeEval 循环不搬入C++，DuckDB求值适配仍缺，固定ARRAY过滤长度资格也未证明。
+普通表达式分支仅对 ArrayFilter、MapFilter 的 LambdaFunction 重写function，保留参数身份和hidden；ArrayExists固定使用三值逻辑，UNKNOWN函数体不做NULL→FALSE替换。旧followThreeValuedLogic配置、二值分支及专属字段已移除；原生量词沿DuckDB reducer保留UNKNOWN与短路，当前集合合同见[集合策略](catalyst-expressions.md#current-collection-policies)。
 
-新增结构断言覆盖三组五类action、无条件Update/action、赋值NULL保留、ReplaceData双条件、Delete/WriteDelta，以及三函数body/身份/三值边界和配置捕获；这些新增断言本轮未编译、未运行。既有NOT IN的确定性/错误/非空门禁保持，不因补源码分支放开执行资格。
+新增结构断言覆盖三组五类action、无条件Update/action、赋值NULL保留、ReplaceData双条件、Delete/WriteDelta，以及过滤函数body/身份与ArrayExists三值边界；这些新增断言本轮未编译、未运行。既有NOT IN的确定性/错误/非空门禁保持，不因补源码分支放开执行资格。
 
 
 ### 固定顺序单元38：表达式优化规则与必要类型接口

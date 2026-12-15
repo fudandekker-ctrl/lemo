@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include <cmath>
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/catalyst/expressions/attribute_set.hpp"
@@ -235,6 +236,43 @@ void run() {
     auto fresh_map = ordinary_map->fresh_copy_if_contains_stateful_expression();
     check(fresh_map != ordinary_map && fresh_map->fast_equals(*ordinary_map), "source map stateful freshness clones the planning description");
 }
+void current_collection_policies() {
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    auto scalar=[&](const std::string &sql) {
+        auto result=connection.Query("SELECT "+sql); if(result->HasError())result->ThrowError();
+        auto batch=result->Fetch(); check(batch&&batch->size()==1,"collection policy oracle"); return batch->GetValue(0,0);
+    };
+    auto compare=[&](const Expr &expression,const std::string &sql) {
+        check(d::Value::NotDistinctFrom(compiler.evaluate_constant(expression),scalar(sql)),"current collection value differs from independent oracle");
+        check(expression->clone()->fast_equals(*expression) && expression->clone()->hash_code()==expression->hash_code(),"collection clone/hash keeps current semantics");
+    };
+    auto input=array({number(1),number(2),number(4)});
+    compare(planning_node<c::ArrayInsert>(input,number(-1),number(9)),"[1,2,4,9]");
+    compare(planning_node<c::ArrayInsert>(input,number(-2),number(9)),"[1,2,9,4]");
+    compare(planning_node<c::ArrayInsert>(input,number(-5),number(9)),"[9,NULL,1,2,4]");
+    compare(planning_node<c::ArrayAppend>(input,number(9)),"[1,2,4,9]");
+    compare(planning_node<c::ArrayPrepend>(input,number(9)),"[9,1,2,4]");
+    compare(planning_node<c::ArrayInsert>(input,number(-1),lit(d::Value(d::LogicalType::INTEGER))),"[1,2,4,NULL]");
+    rejects([&]{compiler.evaluate_constant(planning_node<c::ArrayInsert>(input,number(0),number(9)));},"INVALID_INDEX_OF_ZERO");
+    const auto pair=[](double key,int value) { return d::Value::STRUCT({{"key",d::Value::DOUBLE(key)},{"value",d::Value::INTEGER(value)}}); };
+    auto first=pair(-0.0,1), last=pair(0.0,2);
+    auto entries=lit(d::Value::LIST(first.type(),{first,last}));
+    auto map_last=planning_node<c::MapFromEntries>(entries,true);
+    check(map_last->data_type()==d::LogicalType::MAP(d::LogicalType::DOUBLE,d::LogicalType::INTEGER),"map output uses the ordinary Native MAP type");
+    compare(map_last,"map([0.0::DOUBLE],[2])");
+    const auto normalized=compiler.evaluate_constant(map_last);
+    const auto &normalized_key=d::StructValue::GetChildren(d::MapValue::GetChildren(normalized).at(0)).at(0);
+    check(!std::signbit(normalized_key.GetValue<double>()),"signed zero map key is normalized to positive zero");
+    rejects([&]{compiler.evaluate_constant(planning_node<c::MapFromEntries>(entries,false));},"DUPLICATED_MAP_KEY");
+    compare(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{})),false),"map([]::DOUBLE[],[]::INTEGER[])");
+    compare(planning_node<c::MapFromEntries>(lit(d::Value(d::LogicalType::LIST(first.type()))),false),"NULL::MAP(DOUBLE,INTEGER)");
+    compare(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{d::Value(first.type())})),false),"NULL::MAP(DOUBLE,INTEGER)");
+    auto null_key=d::Value::STRUCT({{"key",d::Value(d::LogicalType::DOUBLE)},{"value",d::Value::INTEGER(1)}});
+    rejects([&]{compiler.evaluate_constant(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{null_key})),false));},"NULL_MAP_KEY");
+    compare(planning_node<c::MapFromEntries>(lit(d::Value::LIST(first.type(),{null_key,d::Value(first.type())})),false),"NULL::MAP(DOUBLE,INTEGER)");
+}
+
 }
 
 TEST(CatalystCollectionCreators, Run) {
@@ -250,6 +288,12 @@ TEST(CatalystCollectionCreators, MapParts) {
     host.invoke([](c::PlanningOwnerAccess &) {
         map_parts();
     });
+    host.close();
+}
+
+TEST(CatalystCollectionCreators, CurrentCollectionPolicies) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) { current_collection_policies(); });
     host.close();
 }
 

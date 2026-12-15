@@ -307,14 +307,14 @@ TEST_F(EngineContract, TransformFilterFoldAndInvokeExecuteNativeBodies) {
 }
 TEST_F(EngineContract, QuantifiersPreserveEmptyNullAndUnknown) {
     for (bool empty : {false,true}) {
-        auto exists=bind_native_list_exists(connection,empty?list({}):list(),value(d::Value(d::LogicalType::BOOLEAN)),true);
+        auto exists=bind_native_list_exists(connection,empty?list({}):list(),value(d::Value(d::LogicalType::BOOLEAN)));
         auto forall=bind_native_list_for_all(connection,empty?list({}):list(),value(d::Value(d::LogicalType::BOOLEAN)));
         if(empty) { EXPECT_FALSE(evaluate(exists).GetValue<bool>());
     EXPECT_TRUE(evaluate(forall).GetValue<bool>()); }
         else { EXPECT_TRUE(evaluate(exists).IsNull());
     EXPECT_TRUE(evaluate(forall).IsNull()); }
     }
-    EXPECT_FALSE(evaluate(bind_native_list_exists(connection,list(),value(d::Value(d::LogicalType::BOOLEAN)),false)).GetValue<bool>());
+    EXPECT_FALSE(evaluate(bind_native_list_exists(connection,list(),value(d::Value::BOOLEAN(false)))).GetValue<bool>());
     EXPECT_TRUE(evaluate(bind_native_list_for_all(connection,value(d::Value(d::LogicalType::LIST(d::LogicalType::INTEGER))),value(d::Value::BOOLEAN(true)))).IsNull());
 }
 TEST_F(EngineContract, LambdaLayoutsRejectInvalidReferencesAndPredicateTypes) {
@@ -407,9 +407,9 @@ TEST_F(EngineContract, QuantifiersShortCircuitBeforeUnreachedErrors) {
         auto failure=bind_native_cast(connection,bind_native_error(connection,value(d::Value("unreached predicate"))),d::LogicalType::BOOLEAN);
         return d::make_uniq<d::BoundCaseExpression>(std::move(condition),value(d::Value::BOOLEAN(first)),std::move(failure));
     };
-    EXPECT_TRUE(execute(bind_native_list_exists(connection,list({1,2}),predicate(true),true)).GetValue<bool>());
+    EXPECT_TRUE(execute(bind_native_list_exists(connection,list({1,2}),predicate(true))).GetValue<bool>());
     EXPECT_FALSE(execute(bind_native_list_for_all(connection,list({1,2}),predicate(false))).GetValue<bool>());
-    EXPECT_THROW(execute(bind_native_list_exists(connection,list({2,1}),predicate(true),true)),std::exception);
+    EXPECT_THROW(execute(bind_native_list_exists(connection,list({2,1}),predicate(true))),std::exception);
     EXPECT_THROW(execute(bind_native_list_for_all(connection,list({2,1}),predicate(false))),std::exception);
 }
 TEST_F(EngineContract, FoldUsesPositionalStructNamesWithoutTypeWidening) {

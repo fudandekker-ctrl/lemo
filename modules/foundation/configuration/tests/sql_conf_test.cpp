@@ -33,7 +33,10 @@ TEST(SQLConf, RetiredSemanticSettingsAreNotRegistered) {
                             "spark.sql.legacy.statisticalAggregate", "spark.sql.legacy.allowParameterlessCount",
                             "spark.sql.legacy.allowStarWithSingleTableIdentifierInCount",
                             "spark.sql.function.concatBinaryAsString", "spark.sql.legacy.keepCommandOutputSchema",
-                            "spark.sql.legacy.sizeOfNull", "spark.sql.legacy.doLooseUpcast"}) {
+                            "spark.sql.legacy.sizeOfNull", "spark.sql.legacy.doLooseUpcast",
+                            "spark.sql.legacy.negativeIndexInArrayInsert",
+                            "spark.sql.legacy.followThreeValuedLogicInArrayExists",
+                            "spark.sql.legacy.disableMapKeyNormalization"}) {
         EXPECT_FALSE(SQLConf::get_config_entry(key));
         EXPECT_THROW(conf.get_conf_string(key), std::out_of_range);
     }

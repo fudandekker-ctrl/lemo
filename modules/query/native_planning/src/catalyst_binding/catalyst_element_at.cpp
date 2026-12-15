@@ -250,7 +250,7 @@ Native bind_native_flatten(d::Connection &connection, Native input) {
     // Inspect only child-container validity. Searching for a NULL nested
     // value through list_position would first materialize native sort keys
     // for the leaf values, before the source NULL/size checks can finish.
-    auto has_null = bind_native_list_exists(connection, reference(type, 0), null_test(reference(inner, 0)), false);
+    auto has_null = bind_native_list_exists(connection, reference(type, 0), null_test(reference(inner, 0)));
     body = d::make_uniq<d::BoundCaseExpression>(std::move(has_null), constant(d::Value(output)), std::move(body));
     body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(type, 0)), constant(d::Value(output)), std::move(body));
     d::vector<Native> args; args.push_back(std::move(input));
@@ -521,7 +521,7 @@ Native bind_native_sort_array(d::Connection &connection, Native array, Native as
     return invoke(connection, std::move(guarded), std::move(outer));
 }
 Native bind_native_array_insert(d::Connection &connection, Native array, Native position, Native item,
-        bool legacy, const std::vector<d::LogicalType> &input_types) {
+        const std::vector<d::LogicalType> &input_types) {
     if (!array || !position || !item) throw std::invalid_argument("array insertion requires all three operands");
     const auto original = array->GetReturnType();
     if ((original.id() != d::LogicalTypeId::LIST && original.id() != d::LogicalTypeId::ARRAY) ||
@@ -576,14 +576,14 @@ Native bind_native_array_insert(d::Connection &connection, Native array, Native 
     auto extends_left = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND,
         negative->Copy(), compare(d::ExpressionType::COMPARE_GREATERTHAN, magnitude->Copy(), size()));
     Native index = d::make_uniq<d::BoundCaseExpression>(negative->Copy(),
-        arithmetic("+", arithmetic("+", pos(), size()), number(legacy ? 0 : 1)), arithmetic("-", pos(), number(1)));
+        arithmetic("+", arithmetic("+", pos(), size()), number(1)), arithmetic("-", pos(), number(1)));
     index = d::make_uniq<d::BoundCaseExpression>(extends_left->Copy(), number(0), std::move(index));
     // Bind both candidate result lengths explicitly.
     d::vector<Native> lengths; lengths.push_back(arithmetic("+", size(), number(1)));
     lengths.push_back(arithmetic("+", index->Copy(), number(1)));
     auto regular_length = bind_native_scalar(connection, "main", "greatest", std::move(lengths));
     Native total = d::make_uniq<d::BoundCaseExpression>(extends_left->Copy(),
-        arithmetic("+", magnitude->Copy(), number(legacy ? 1 : 0)), std::move(regular_length));
+        arithmetic("+", magnitude->Copy(), number(0)), std::move(regular_length));
     auto clipped_prefix = slice(number(1), index->Copy());
     Native prefix = d::make_uniq<d::BoundCaseExpression>(compare(d::ExpressionType::COMPARE_GREATERTHAN, index->Copy(), size()),
         resize(clipped_prefix->Copy(), index->Copy()), std::move(clipped_prefix));

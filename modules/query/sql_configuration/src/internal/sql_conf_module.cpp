@@ -76,10 +76,7 @@ SQLConfModule::SQLConfModule(std::optional<bool> testing)
       serializer_nested_schema_pruning_enabled(declaration("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled", "Prune nested fields from object serialization operator which are unnecessary in satisfying a query. This optimization allows object serializers to avoid executing unnecessary nested expressions.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       arrow_spark_r_enabled(declaration("spark.sql.execution.arrow.sparkr.enabled", "Use Arrow for SparkR columnar transfer descriptions; no native R runtime is enabled.", "3.0.0", false)->boolean_conf().create_with_default(false)),
       lazy_set_operator_output(declaration("spark.sql.lazySetOperatorOutput.enabled", "Cache set-operator output attributes lazily.", "4.0.0", false)->boolean_conf().create_with_default(true)),
-      legacy_array_exists_follows_three_valued_logic(declaration("spark.sql.legacy.followThreeValuedLogicInArrayExists", "When true, the ArrayExists will follow the three-valued boolean logic.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       map_key_dedup_policy(declaration("spark.sql.mapKeyDedupPolicy", "Duplicate map key policy for map construction.", "3.0.0", false)->string_conf().transform(root_upper).check_values({"EXCEPTION", "LAST_WIN"}).create_with_default("EXCEPTION")),
-      legacy_disable_map_key_normalization(declaration("spark.sql.legacy.disableMapKeyNormalization", "Preserve legacy floating map keys without zero normalization.", "4.0.0", true)->boolean_conf().create_with_default(false)),
-      legacy_negative_index_in_array_insert(declaration("spark.sql.legacy.negativeIndexInArrayInsert", "Use zero-based negative insertion indexes; -1 inserts before the last element.", "3.4.2", true)->boolean_conf().create_with_default(false)),
       chunk_base64_string_enabled(declaration("spark.sql.chunkBase64String.enabled", "Whether Base64 strings are chunked into lines of at most 76 characters.", "3.5.2", false)->boolean_conf().create_with_default(true)),
       plan_change_log_level(declaration("spark.sql.planChangeLog.level", "Configures the log level for logging the change from the original plan to the new plan after a rule or batch is applied. The value can be 'trace', 'debug', 'info', 'warn', or 'error'. The default log level is 'trace'.", "3.1.0", true)->string_conf().transform(root_upper).check_value([](const std::string &value) { return std::set<std::string>{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}.count(value) != 0; }, "Invalid value for 'spark.sql.planChangeLog.level'. Valid values are 'trace', 'debug', 'info', 'warn' and 'error'.").create_with_default("trace")),
       plan_change_log_rules(declaration("spark.sql.planChangeLog.rules", "Configures a list of rules for logging plan changes, in which the rules are specified by their rule names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
@@ -351,11 +348,8 @@ int32_t SQLConf::optimizer_max_iterations() const { return get_conf(*SQLConfModu
 int32_t SQLConf::optimizer_in_set_conversion_threshold() const { return get_conf(*SQLConfModule::get().optimizer_in_set_conversion_threshold); }
 bool SQLConf::avoid_collapse_udf_with_expensive_expr() const { return get_conf(*SQLConfModule::get().avoid_collapse_udf_with_expensive_expr); }
 bool SQLConf::serializer_nested_schema_pruning_enabled() const { return get_conf(*SQLConfModule::get().serializer_nested_schema_pruning_enabled); }
-bool SQLConf::legacy_array_exists_follows_three_valued_logic() const { return get_conf(*SQLConfModule::get().legacy_array_exists_follows_three_valued_logic); }
 bool SQLConf::chunk_base64_string_enabled() const { return get_conf(*SQLConfModule::get().chunk_base64_string_enabled); }
 std::string SQLConf::map_key_dedup_policy() const { return get_conf(*SQLConfModule::get().map_key_dedup_policy); }
-bool SQLConf::legacy_disable_map_key_normalization() const { return get_conf(*SQLConfModule::get().legacy_disable_map_key_normalization); }
-bool SQLConf::legacy_negative_index_in_array_insert() const { return get_conf(*SQLConfModule::get().legacy_negative_index_in_array_insert); }
 std::optional<std::string> SQLConf::optimizer_excluded_rules() const { return get_conf(*SQLConfModule::get().optimizer_excluded_rules); }
 bool SQLConf::ansi_enabled() const { return get_conf(*SQLConfModule::get().ansi_enabled); }
 bool SQLConf::case_sensitive_analysis() const { return get_conf(*SQLConfModule::get().case_sensitive_analysis); }

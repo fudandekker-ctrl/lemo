@@ -215,11 +215,8 @@ public:
     bool serializer_nested_schema_pruning_enabled() const;
     bool arrow_spark_r_enabled() const;
     bool lazy_set_operator_output() const;
-    bool legacy_array_exists_follows_three_valued_logic() const;
     bool chunk_base64_string_enabled() const;
     std::string map_key_dedup_policy() const;
-    bool legacy_disable_map_key_normalization() const;
-    bool legacy_negative_index_in_array_insert() const;
     std::optional<std::string> optimizer_excluded_rules() const;
     bool ansi_enabled() const override;
     bool case_sensitive_analysis() const override;
