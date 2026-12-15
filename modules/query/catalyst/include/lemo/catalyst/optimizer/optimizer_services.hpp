@@ -298,6 +298,10 @@ public:
         auto access = CurrentAccess::get();
         return FieldRead<S30>::read(access, fields_.get<30>());
     }
+    CommutativeOptions predicate_comparisons() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<S32>::read(access, fields_.get<32>());
+    }
     InferWindowGroupLimitOptions window_group_limit() const {
         auto access = CurrentAccess::get();
         return FieldRead<S44>::read(access, fields_.get<44>());

@@ -156,13 +156,13 @@ SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
 SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch() const {
     auto access = catalyst::CurrentAccess::get();
     return Batch{"Pushdown Filters from PartitionPruning", optimizer_fixed_point(),
-        {catalyst::NodeFactory<catalyst::PushDownPredicates>::make(access, services().predicate_comparisons)}};
+        {catalyst::NodeFactory<catalyst::PushDownPredicates>::make(access, service_context()->predicate_comparisons())}};
 }
 SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() const {
     auto access = catalyst::CurrentAccess::get();
     return {"Cleanup filters that cannot be pushed down", once, {
         catalyst::NodeFactory<dynamicpruning::CleanupDynamicPruningFilters>::make(access),
-        catalyst::NodeFactory<catalyst::BooleanSimplification>::make(access, services().predicate_comparisons),
+        catalyst::NodeFactory<catalyst::BooleanSimplification>::make(access, service_context()->predicate_comparisons()),
         catalyst::NodeFactory<catalyst::PruneFilters>::make(access, services().prune_filters)}};
 }
 SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
@@ -178,7 +178,7 @@ SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
         catalyst::NodeFactory<python::ExtractPythonUDTFs>::make(access),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, services().column_pruning),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, service_context()->limit_push_down()),
-        catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, services().predicate_comparisons),
+        catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, service_context()->predicate_comparisons()),
         catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),
         catalyst::NodeFactory<catalyst::RemoveNoopOperators>::make(access)}};
 }

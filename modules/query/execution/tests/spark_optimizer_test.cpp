@@ -4,6 +4,7 @@
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include <atomic>
 #include <iostream>
@@ -51,6 +52,7 @@ public:
     }
     using SparkOptimizer::optimize_metadata_only_query_batch;
     using SparkOptimizer::partition_pruning_batch;
+    using SparkOptimizer::pushdown_partition_pruning_filters_batch;
     using SparkOptimizer::inject_runtime_filter_batch;
     using SparkOptimizer::merge_scalar_subqueries_batch;
     using SparkOptimizer::cleanup_partition_pruning_filters_batch;
@@ -212,6 +214,58 @@ void original_pushdown_and_guards() {
         protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractPythonUDFFromJoinCondition" &&
         protected_rules.back() == "org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition", "source nine non-excludable additions preserve base and full rule identity");
 }
+// Spark 4.0.1 BooleanSimplificationSuite's DeMorgan law and
+// FilterPushdownSuite's grouped-key case supply the rewrite expectations.
+// The existing CommutativeExpression contract uses MultiCommutativeOp at >= threshold.
+void predicate_options_across_collection(int threshold, size_t selection) {
+    e::PlanningHeapHost host;
+    auto rule = host.export_root([&](e::PlanningOwnerAccess &) {
+        c::OptimizerServices::Arguments args;
+        args.predicate_comparisons.multi_commutative_op_threshold = threshold;
+        c::OptimizerSettings settings;
+        settings.services = make<c::OptimizerServices>(args);
+        auto optimizer = make<Host>(make<s::ExperimentalMethods>(), settings);
+        // Mutating caller-owned arguments cannot change the captured value.
+        args.predicate_comparisons.multi_commutative_op_threshold = 3;
+        if (selection == 0) return optimizer->pushdown_partition_pruning_filters_batch().rules.at(0);
+        if (selection == 1) return optimizer->cleanup_partition_pruning_filters_batch().rules.at(1);
+        return optimizer->extract_python_udfs_batch().rules.at(8);
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto a = make<c::AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+        auto b = make<c::AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
+        auto leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{a, b});
+        c::LogicalPlan::Ptr input;
+        if (selection == 1) {
+            input = make<c::Filter>(make<c::Not>(make<c::Or>(a, b)), leaf);
+        } else {
+            auto grouped = make<c::Aggregate>(c::Expression::Children{a, b},
+                c::Aggregate::AggregateList{a, b}, leaf);
+            input = make<c::Filter>(make<c::And>(a, b), grouped);
+        }
+        auto result = access.borrow(rule)->apply(input);
+        e::PlanningBorrow<const c::Filter> filtered;
+        if (selection == 1) {
+            filtered = cast<c::Filter>(result);
+            auto condition = filtered ? cast<c::And>(filtered->condition()) : e::PlanningBorrow<const c::And>{};
+            check(condition && cast<c::Not>(condition->left()) && cast<c::Not>(condition->right()),
+                "cleanup BooleanSimplification preserves DeMorgan's rewrite after optimizer collection");
+        } else {
+            auto grouped = cast<c::Aggregate>(result);
+            filtered = grouped ? cast<c::Filter>(grouped->child()) : e::PlanningBorrow<const c::Filter>{};
+            auto condition = filtered ? cast<c::And>(filtered->condition()) : e::PlanningBorrow<const c::And>{};
+            check(condition && filtered->child() == leaf && condition->left() == a && condition->right() == b,
+                "both predicate consumers push grouped-key conjunctions after optimizer collection");
+        }
+        const auto canonical = filtered->condition()->canonicalized();
+        check(bool(cast<c::MultiCommutativeOp>(canonical)) == (threshold == 2),
+            "generated conjunction retains the supplied threshold instead of the default");
+    });
+    rule.reset();
+    host.collect();
+    host.close();
+}
 void publication() {
     e::PlanningHeapHost host;
     auto methods = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<s::ExperimentalMethods>::make(access); });
@@ -254,6 +308,24 @@ static int run_contract() {
     return 0;
     return 0;
 }
+
+class SparkPredicateOptions : public testing::TestWithParam<std::pair<int, size_t>> {};
+TEST_P(SparkPredicateOptions, AcrossCollection) {
+    lemo::test::initialize_planner_conf();
+    using Conf = lemo::sql::internal::SQLConf;
+    const auto parameter = GetParam();
+    Conf::with_existing_conf(Conf::create_native_safe(), [&] {
+        predicate_options_across_collection(parameter.first, parameter.second);
+    });
+}
+INSTANTIATE_TEST_SUITE_P(ScopedDependencies, SparkPredicateOptions,
+    testing::Values(std::make_pair(2, size_t(0)), std::make_pair(99, size_t(0)),
+        std::make_pair(2, size_t(1)), std::make_pair(99, size_t(1)),
+        std::make_pair(2, size_t(2)), std::make_pair(99, size_t(2))),
+    ([](const testing::TestParamInfo<SparkPredicateOptions::ParamType> &info) {
+        const std::string consumers[] = {"Pushdown", "Cleanup", "PostPython"};
+        return consumers[info.param.second] + "Threshold" + std::to_string(info.param.first);
+    }));
 
 TEST(SparkOptimizer, OptimizerRulePublicationAndCanonicalBatches) {
     const int status = run_contract();
