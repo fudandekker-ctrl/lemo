@@ -1483,9 +1483,9 @@ void limit_consumer_ownership(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
-thread_local OptimizerAssemblyTrace::Record prune_operator_record;
-void record_prune_operator_assembly(const OptimizerAssemblyTrace::Record &record) noexcept {
-    prune_operator_record = record;
+thread_local OptimizerAssemblyTrace::Record operator_service_record;
+void record_operator_service_assembly(const OptimizerAssemblyTrace::Record &record) noexcept {
+    operator_service_record = record;
 }
 void prune_operator_ownership(lemo::execution::PlanningHeapHost &heap) {
     duckdb::DuckDB database(nullptr);
@@ -1526,13 +1526,13 @@ void prune_operator_ownership(lemo::execution::PlanningHeapHost &heap) {
                 OptimizerAssemblyTrace trace;
                 return probe->operator_optimization_rule_set();
             };
-            OptimizerAssemblyTrace::Scope observer(record_prune_operator_assembly);
+            OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
             const auto rules = build();
-            const auto included = prune_operator_record;
+            const auto included = operator_service_record;
             const auto conf = Conf::get();
             conf->set_conf_string("spark.sql.optimizer.excludedRules", name);
             const auto excluded = build();
-            const auto omitted = prune_operator_record;
+            const auto omitted = operator_service_record;
             conf->unset_conf("spark.sql.optimizer.excludedRules");
             check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
                 included.values_expression.calls == omitted.values_expression.calls,
@@ -1592,6 +1592,104 @@ void prune_operator_ownership(lemo::execution::PlanningHeapHost &heap) {
     }
 }
 
+void predicate_operator_options(lemo::execution::PlanningHeapHost &heap) {
+    duckdb::DuckDB database(nullptr);
+    for (const auto &short_name : std::vector<std::string>{"PushDownPredicates", "BooleanSimplification"}) {
+        for (int threshold : {2, 99}) {
+            const auto name = "org.apache.spark.sql.catalyst.optimizer." + short_name;
+            std::weak_ptr<duckdb::Connection> unrelated_connection;
+            auto root = heap.export_root([&](PlanningOwnerAccess &access) {
+                using Conf = lemo::sql::internal::SQLConf;
+                Conf::ExistingScope scope(std::make_shared<Conf>());
+                auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+                unrelated_connection = connection.get();
+                using Captures = std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+                OptimizerServices::Arguments args;
+                args.constant_evaluator = ConstantEvaluator::make(access, Captures{qualify_native(connection)},
+                    [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                        return lemo::CatalystExpressionCompiler(*std::get<0>(stored).get().get(), AttributeSeq({})).evaluate_for_folding(expression);
+                    });
+                args.eliminate_outer_join.evaluate = args.constant_evaluator;
+                args.scalar_subqueries.evaluator = args.constant_evaluator;
+                args.window_functions = lemo::make_native_window_functions_backend(access, connection);
+                args.predicate_comparisons.multi_commutative_op_threshold = threshold;
+                OptimizerSettings settings;
+                settings.services = make<OptimizerServices>(args);
+                args.predicate_comparisons.multi_commutative_op_threshold = 3;
+                auto probe = make<BatchProbe>(settings);
+                const auto build = [&] {
+                    OptimizerAssemblyTrace trace;
+                    return probe->operator_optimization_rule_set();
+                };
+                OptimizerAssemblyTrace::Scope observer(record_operator_service_assembly);
+                const auto rules = build();
+                const auto included = operator_service_record;
+                const auto conf = Conf::get();
+                conf->set_conf_string("spark.sql.optimizer.excludedRules", name);
+                const auto excluded = build();
+                const auto omitted = operator_service_record;
+                conf->unset_conf("spark.sql.optimizer.excludedRules");
+                check(included.completed && omitted.completed && included.services.calls == omitted.services.calls &&
+                    included.values_expression.calls == omitted.values_expression.calls,
+                    "enabling either predicate consumer adds no full-service expansion");
+                const auto selected = std::find_if(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == name; });
+                check(selected != rules.end() && excluded.size() + 1 == rules.size() &&
+                    std::none_of(excluded.begin(), excluded.end(), [&](const auto &rule) { return rule->rule_name() == name; }),
+                    "each predicate consumer honors actual construction-time exclusion");
+                return *selected;
+            });
+            heap.collect();
+            check(unrelated_connection.expired(), "predicate configuration and child rules do not retain unrelated native services");
+            heap.invoke([&](PlanningOwnerAccess &access) {
+                auto rule = access.borrow(root);
+                auto a = make<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+                auto b = make<AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
+                auto c = make<AttributeReference>("c", duckdb::LogicalType::BOOLEAN);
+                auto leaf = make<LocalRelation>(LogicalPlan::Attributes{a, b, c});
+                const auto check_threshold = [&](const Expression::Ptr &condition) {
+                    check(bool(cast<const MultiCommutativeOp>(condition->canonicalized())) == (threshold == 2),
+                        "generated predicate keeps captured threshold rather than caller mutation or default");
+                };
+                if (short_name == "BooleanSimplification") {
+                    auto result = cast<const Filter>(rule->apply(make<Filter>(make<Not>(make<Or>(a, b)), leaf)));
+                    auto condition = result ? cast<const And>(result->condition()) : PlanningBorrow<const And>{};
+                    check(condition && result->child() == leaf && cast<const Not>(condition->left()) && cast<const Not>(condition->right()) &&
+                        cast<const Not>(condition->left())->child() == a && cast<const Not>(condition->right())->child() == b,
+                        "actual Operator BooleanSimplification preserves DeMorgan operands after GC");
+                    check_threshold(condition);
+                } else {
+                    auto combined = cast<const Filter>(rule->apply(make<Filter>(make<And>(b, c), make<Filter>(a, leaf))));
+                    auto conjunction = combined ? cast<const And>(combined->condition()) : PlanningBorrow<const And>{};
+                    auto additions = conjunction ? cast<const And>(conjunction->right()) : PlanningBorrow<const And>{};
+                    check(combined && combined->child() == leaf && conjunction && conjunction->left() == a &&
+                        additions && additions->left() == b && additions->right() == c,
+                        "retained CombineFilters child merges only the expected predicates");
+                    check_threshold(conjunction);
+                    auto grouped = make<Aggregate>(Expression::Children{a, b}, Aggregate::AggregateList{a, b}, leaf);
+                    auto pushed_group = cast<const Aggregate>(rule->apply(make<Filter>(make<And>(a, b), grouped)));
+                    auto below_group = pushed_group ? cast<const Filter>(pushed_group->child()) : PlanningBorrow<const Filter>{};
+                    auto group_condition = below_group ? cast<const And>(below_group->condition()) : PlanningBorrow<const And>{};
+                    check(group_condition && below_group->child() == leaf && group_condition->left() == a && group_condition->right() == b,
+                        "retained non-Join child pushes grouping-key predicates after GC");
+                    check_threshold(group_condition);
+                    auto left = make<LocalRelation>(LogicalPlan::Attributes{a, b});
+                    auto right = make<LocalRelation>(LogicalPlan::Attributes{c});
+                    auto joined = make<Join>(left, right, make<Inner>(), std::nullopt, JoinHint{});
+                    auto pushed_join = cast<const Join>(rule->apply(make<Filter>(make<And>(a, b), joined)));
+                    auto below_join = pushed_join ? cast<const Filter>(pushed_join->left()) : PlanningBorrow<const Filter>{};
+                    auto join_condition = below_join ? cast<const And>(below_join->condition()) : PlanningBorrow<const And>{};
+                    check(join_condition && below_join->child() == left && pushed_join->right() == right &&
+                        join_condition->left() == a && join_condition->right() == b,
+                        "retained Join child pushes only left-side predicates after GC");
+                    check_threshold(join_condition);
+                }
+            });
+            root.reset();
+            heap.collect();
+        }
+    }
+}
+
 void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
@@ -1617,7 +1715,9 @@ static int run_contract(size_t scenario) {
         lemo::test::initialize_planner_conf();
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
-        if (scenario == 18) {
+        if (scenario == 19) {
+            predicate_operator_options(heap);
+        } else if (scenario == 18) {
             prune_operator_ownership(heap);
         } else if (scenario == 17) {
             limit_consumer_ownership(heap);
@@ -1783,6 +1883,11 @@ TEST(CatalystOptimizerFramework, LimitConsumersOwnershipAcrossCollection) {
 
 TEST(CatalystOptimizerFramework, PruneFiltersOperatorServiceOwnership) {
     const int status = run_contract(18);
+    if (!HasFailure()) EXPECT_EQ(status, 0);
+}
+
+TEST(CatalystOptimizerFramework, PredicateOperatorOptionsAcrossCollection) {
+    const int status = run_contract(19);
     if (!HasFailure()) EXPECT_EQ(status, 0);
 }
 

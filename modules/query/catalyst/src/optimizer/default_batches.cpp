@@ -183,7 +183,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("PushProjectionThroughLimit", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushProjectionThroughLimit>::make(access); }(); });
     append("ReorderJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderJoin>::make(access, services().reorder_join); }(); });
     append("EliminateOuterJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateOuterJoin>::make(access, services().eliminate_outer_join); }(); });
-    append("PushDownPredicates", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownPredicates>::make(access, services().predicate_comparisons); }(); });
+    append("PushDownPredicates", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownPredicates>::make(access, service_context()->predicate_comparisons()); }(); });
     append("PushDownLeftSemiAntiJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushDownLeftSemiAntiJoin>::make(access, services().semi_anti_push_down); }(); });
     append("PushLeftSemiLeftAntiThroughJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushLeftSemiLeftAntiThroughJoin>::make(access); }(); });
     append("OptimizeJoinCondition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeJoinCondition>::make(access, services().join_condition_equality); }(); });
@@ -212,7 +212,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, services().empty_aggregate); }(); });
     append("ReorderAssociativeOperator", [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderAssociativeOperator>::make(access, service_context()->associative_arithmetic()); });
     append("LikeSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LikeSimplification>::make(access, services().like_simplification); }(); });
-    append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, services().predicate_comparisons); }(); });
+    append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, service_context()->predicate_comparisons()); }(); });
     append("SimplifyConditionals", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyConditionals>::make(access, services().collapse_project.null_safe_equality); }(); });
     append("PushFoldableIntoBranches", [&] { auto access = CurrentAccess::get(); return NodeFactory<PushFoldableIntoBranches>::make(access); });
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
