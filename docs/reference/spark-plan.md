@@ -2564,25 +2564,11 @@ run 明确抛出 definition-only 未实现错误，不读取 catalog 或调用�
 
 <a id="python-sql-metrics-definition"></a>
 
-### PythonSQLMetrics：self-type 与六个构造期指标（抽象定义完成）
+### PythonSQLMetrics（范围外，已移除）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `PythonSQLMetrics.scala` 全文、`SparkPlan.scala:65–68,100–107` 构造 Session/复制合同、`SQLMetrics.scala:142–176` 工厂和注册，以及 `SQLMetricsSuite.scala:938–967` 初值/更新用例。原始算子清单的 53 项按继承声明提取；本 trait 使用 `self: SparkPlan =>`，在此补充对应导航，不把它当作新增具体 PP 或扩增 157 节点分母。
+Python worker 通信字节数、启动/初始化/执行时间及返回行数属于跨语言执行专属指标。Python 执行不在产品范围内；源码核对未发现生产消费者，只有专属测试叶夹具。因此已删除 PythonSQLMetrics / PythonSQLMetricsNode、六个指标的构造与复制 helper、专属测试和构建注册。通用 SQLMetric、SQLMetrics、Session 复制合同及原生标量执行继续保留，本次未编译、未运行测试。
 
-[PythonSQLMetrics](../../modules/query/execution/include/lemo/execution/python/python_sql_metrics.hpp)保留源 self-type 约束，使用封闭角色与 `PythonSQLMetricsNode<Base>` 组合：Base 必须是 SparkPlan 子类，具体节点保持原 unary/binary/leaf 家族和唯一树/GC 根。组合 helper 是 C++ 适配工具，不是新的 Spark PP。Window/Map/Group Pandas 消费者已移除；该指标角色的剩余引用按实际消费者维护，不能据元描述断言 Python 执行可用。
-
-| companion 描述分组 | key → 描述 | 工厂 / 原始初值 |
-|---|---|---|
-| pythonSizeMetricsDesc | pythonDataSent → data sent to Python workers；pythonDataReceived → data returned from Python workers | createSizeMetric / -1 |
-| pythonTimingMetricsDesc | pythonBootTime → time to start Python workers；pythonInitTime → time to initialize Python workers；pythonTotalTime → time to run Python workers | createTimingMetric / -1 |
-| pythonOtherMetricsDesc | pythonNumRowsReceived → number of output rows | createMetric / 0 |
-
-protected pythonMetrics 是**构造期 eager val**，不是在 metrics 第一次访问时才注册。具体节点的 prepare 调用 prepare_python_metrics，沿当次真实构造 Session 的 SparkContext 创建并注册这六个指标，使用原工厂默认值；缺失 Session、缺失 Context 或 provider 异常在构造阶段明确失败，不创建默认 Context 或空指标替代。原 sum/size/timing 单位、负初值表示尚无更新、countFailedValues=false 沿既有 SQLMetrics 实现。源码没有给 map 的遍历/注册 ID 顺序保证，原生 std::map 不宣称与 JVM 迭代顺序一致。
-
-public lazy metrics 的源初始化只返回已经建立的 pythonMetrics，无额外副作用；原生 getter 返回 map 视图的值副本，所有访问共享同一组 canonical SQLMetric 对象，不再注册或更换指标。protected val 以稳定 getter 表达；修改返回 map 不改变保留集合，修改其 metric cell 对两个访问入口都可见。字段经现有 SQLMetricMapLease 去除外部 shared_ptr 控制块并 qualification，只有已密封的原生 accumulator 被持久保存；没有新 graph-free 豁免、数据值层、Task payload 或查询回调。
-
-组合 helper 保留并 Trace 实际构造 Session Member；它不是 case-class 字段，不进入结构 key。prepare_python_metrics_for_copy 现读取实际当前构造 Session：公开 makeCopy 由公共入口先激活原非空 Session，clone/换孩子则保持调用者环境，详见[复制合同](#spark-plan-copy-context-decision)。不跨 clone 共享同一 metric map，注册归属与入口分别由定义断言核对。真实已组合节点必须调用并维护这个准备/复制合同，本增量仅用封闭测试叶夹具说明它，不另建生产 PP 或执行路径。
-
-已补 C++ 定义断言覆盖 self-type/单根约束、六个 key/描述/工厂/初值/注册、构造期失败、稳定 cell 身份、map 副本与 cell 更新、结构 key、原 Session 复制与 reset。断言依据为上述固定源码，遵守用户要求未编译、未运行；脚本级文档/模块边界检查和独立静态审查另报。实际 Python 运行、指标填充、Task 合并、UI 与取消/失败生命周期均未由本抽象验证；这不授权迁移纯 streaming 状态算子或相邻执行机制。
+下列算子清单的继承列保留固定 Spark 上游身份，其中 PythonSQLMetrics 不代表 Lemo 当前继承关系或实现义务。
 
 <a id="window-in-pandas-definition"></a>
 
@@ -2934,7 +2920,7 @@ blocking 向上游提供 Nil checks/false stop，使上游完整消费输入；�
 
 [SparkPlan](../../modules/query/execution/include/lemo/execution/spark_plan.hpp)提供 protected copy_context_session 读取 hook；[实现](../../modules/query/execution/src/spark_plan.cpp)只在该 Session 非空时使用既有 activate_query 词法作用域，成功/异常均恢复外部实际 Session 与 SQLConf。没有新增 Session 栈、持久闭包、GC 根、Task 资源、执行阶段或 Worker 协议。此修正不全局迁移 SparkPlan.session/conf：尚未持有真实构造 Session 的其他节点默认无上下文，不据此宣称所有 PP 根合同已齐全；V2 继承/状态采用[已确认的公共组合适配](#v2-command-composition)。
 
-已接入以下持有真实 Session 的节点：已发布 SampleExec、SortExec、ObjectHashAggregateExec、MergingSessionsExec、MergeRowsExec、WindowInPandasExec、AggregateInPandasExec，以及本轮 ColumnarToRowExec。前三类局部强制保留旧 Session 的 helper 已移除调用；所有普通构造在实际当前环境捕获 Session。PythonSQLMetricsNode 的 prepare_python_metrics_for_copy 同样从当前环境构造六个新指标，其实际消费者为 WindowInPandas/AggregateInPandas（另有测试 leaf）。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。UpdatingSessionsExec 没有对应 helper，不在该修正集合。
+当前保留的相关节点包括 SampleExec、SortExec、MergingSessionsExec、MergeRowsExec 和 ColumnarToRowExec；ObjectHashAggregateExec、WindowInPandasExec 和 AggregateInPandasExec 已按产品范围删除。保留节点的普通构造在实际当前环境捕获 Session。Python 专属指标角色及其测试 leaf 已随范围收敛删除，不再存在 prepare_python_metrics_for_copy；WindowInPandas/AggregateInPandas 也已移除。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。UpdatingSessionsExec 没有对应 helper，不在该修正集合。
 
 设节点构造 Session 为 A、调用者为 B：公开 makeCopy 在 A 的活动环境读取 child 能力/配置、保存 A；clone/换 child 在 B 求值并保存 B。若原 A 为空，公开 makeCopy 不激活默认 Session，继续从 B 构造；原节点本身不会因此被修补。对 eager Python 指标，构造期按所选 Context 注册独立 cells，缺 Session 则沿既有规则拒绝；对 lazy 指标，复制保持冷态，首次访问使用新节点捕获的实际 Session，失败重试合同不变。Sort eager radix 同样在选定构造环境重新读取，尚无 sorter 运行消费验证。
 
