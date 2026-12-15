@@ -97,7 +97,7 @@ void ResolutionValidator::validate_filter(const Filter &p) const {
 void ResolutionValidator::validate_subquery_alias(const SubqueryAlias &p) const { validate(p.child());handle_operator_output(p); }
 void ResolutionValidator::validate_view(const View &view) const {
     validate(view.child());
-    if (view.desc().view_schema_mode(sql::internal::SQLConf::get()->view_schema_binding_enabled()) == ViewSchemaMode::Binding) {
+    if (view.desc().view_schema_mode() == ViewSchemaMode::Binding) {
         const auto explicit_fields = [](const PlanSchema &schema) {
             auto fields = schema.fields;
             for (auto &field : fields) field.metadata = field.metadata.without({auto_generated_alias});

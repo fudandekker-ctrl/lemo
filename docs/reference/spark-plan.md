@@ -1107,7 +1107,7 @@ CommandResultExec 的 collect/take/tail 从已经完成的原生 collection 取�
 
 metrics 保每个 command 的惰性成功缓存，失败不发布、可重试；copy/clone 由构造重建 metrics，而非共享懒字段。源全局 active SparkContext 适配为首次初始化的实际 Session/Context，成功后只返回已有 accumulator 身份；返回的 map 副本仍共享真实 metric，cache 不进入 Product。basic_write_job_stats_tracker 沿既有 typed WriteFileStatsSource 替代 Hadoop 配置携带，委派已有 BasicWriteJobStatsTracker，保 task-commit metric 与 driver-side 其余指标拆分；不添加文件 writer/Task/提交算法。propogate_metrics 沿源 command→目标 map 逐项 set，缺 key 不补零，随后发布目标 map 全部 metrics 的 driver update；map 原生排序差异不改变成功集合含义，不新增事务性预校验或状态账本。
 
-assert_empty_root_path 保 ErrorIfExists 且 legacy opt-out=false 的前提，exists→directory→children 按源短路；非空目录沿 _LEGACY_ERROR_TEMP_1241 的 path/config 参数抛错。检查委派实际 read-only inspector，未提供远程 provider 的 local inspector 明确拒绝，不把 HDFS URI 当本地目录。本轮不扩展 URI 解析、Hadoop 依赖、目录写操作或权限/提交权威。
+assert_empty_root_path 在 ErrorIfExists 下固定执行 exists→directory→children 短路检查；非空目录沿 _LEGACY_ERROR_TEMP_1241 与 tablePath 参数抛错。旧 allowNonEmptyLocationInCTAS 开关和错误中的配置建议已删除；Append/Overwrite/Ignore 的既有跳过规则保留。检查委派实际 read-only inspector，未提供远程 provider 的 local inspector 明确拒绝，不把 HDFS URI 当本地目录。本轮不扩展 URI 解析、Hadoop 依赖、目录写操作或权限/提交权威。
 
 新增 [command_exec_test](../../modules/query/execution/tests/command_exec_test.cpp) 的断言源码覆盖重复输出名/ExprId 的位置保留及属性事实、空输出/无 query、CTE 包装、metrics 初始化失败重试/成功不重读 Session/clone 重置，以及目录 helper 的所有短路层次；保留原六指标共享/传播方向和实际 local root 断言。核读上游 FileFormatWriterSuite SPARK-22252 的输入 schema/部分列场景作为消费者依据；在固定上游测试文件中未找到这三个 companion helper 的直接单测，不能冒称端到端写入或全部 helper 已获运行认证。新断言未直接覆盖输出 getter 的计数、全部 metrics 缺 key/事件失败组合或远程 filesystem。
 

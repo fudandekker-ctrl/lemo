@@ -160,8 +160,7 @@ std::map<std::string,std::string> CatalogTable::view_sql_configs() const {
         result.emplace(entry.first.substr(prefix.size()),entry.second);
     return result;
 }
-ViewSchemaMode CatalogTable::view_schema_mode(bool schema_binding_enabled) const {
-    if (!schema_binding_enabled) return ViewSchemaMode::Unsupported;
+ViewSchemaMode CatalogTable::view_schema_mode() const {
     const auto found = properties.find("view.schemaMode");
     const auto mode = found == properties.end() ? std::string("BINDING") : found->second;
     if (mode == "BINDING") return ViewSchemaMode::Binding;

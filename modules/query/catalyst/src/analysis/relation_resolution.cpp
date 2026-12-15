@@ -123,12 +123,9 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
             throw UnsupportedAnalysisPath("persistent view only supports ordinary read relations");
         if (!view->view_text)
             throw UnsupportedAnalysisPath("persistent view has no supported SQL representation");
-        const auto conf = sql::internal::SQLConf::get();
-        auto mode = view->view_schema_mode(conf->view_schema_binding_enabled());
-        if (mode == ViewSchemaMode::Unsupported)
-            mode = conf->view_schema_compensation() ? ViewSchemaMode::Compensation : ViewSchemaMode::Binding;
+        const auto mode = view->view_schema_mode();
         const auto body = sql::internal::SQLConf::with_existing_conf(
-            View::effective_sql_conf(view->view_sql_configs(), false, view->create_version),
+            View::effective_sql_conf(view->view_sql_configs()),
             [&] { return ViewResolution::project_saved_output(*view, mode, options.build_persistent_view_body(*view)); });
         auto access = CurrentAccess::get();
         const auto loaded_view = NodeFactory<View>::make(access, *view, false, body);

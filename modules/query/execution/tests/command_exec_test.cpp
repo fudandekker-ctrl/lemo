@@ -1511,8 +1511,10 @@ void describe_function_planning(Borrow<Session> original, const lemo::NativePlan
         cursor->close();
     };
     verify_qualified("Function: spark_catalog.reporting.mixedcase");
-    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.legacy.v1IdentifierNoCatalog", "true");
-    verify_qualified("Function: reporting.mixedcase");
+    const auto case_sensitive = lemo::sql::internal::SQLConf::get()->case_sensitive_analysis();
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.caseSensitive", "true");
+    verify_qualified("Function: spark_catalog.Reporting.MixedCase");
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.caseSensitive", case_sensitive ? "true" : "false");
     rejects<e::UnsupportedQueryExecutionPath>([&] {
         strategy->apply(make<c::DescribeFunction>(persistent("external"), false));
     });
@@ -6481,7 +6483,6 @@ struct Directory{fs::path path;Directory(){auto pattern=(fs::temp_directory_path
 void path_guard(){
     Directory dir;cmd::LocalCommandRootPathInspector files;
     auto conf=c::NativeSQLConfLease::create();lemo::sql::internal::SQLConf::ExistingScope scope(conf.get());
-    check(!conf.get()->allow_non_empty_location_in_ctas(),"CTAS nonempty location flag retains fixed default false");
     struct RootProbe final : cmd::CommandRootPathInspector {
         bool present = false, directory = false, nonempty = false;
         mutable std::vector<std::string> calls;
@@ -6503,10 +6504,8 @@ void path_guard(){
     check(probe.calls == std::vector<std::string>({"exists", "directory", "children"}), "empty directory checks statuses in source order");
     probe.calls.clear(); probe.nonempty = true;
     rejects<c::AnalysisException>([&]{cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);});
-    conf.get()->set_conf_string("spark.sql.legacy.allowNonEmptyLocationInCTAS", "true"); probe.calls.clear();
-    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
-    check(probe.calls.empty(), "explicit legacy location opt-out never consults the inspector");
-    conf.get()->set_conf_string("spark.sql.legacy.allowNonEmptyLocationInCTAS", "false");
+    check(probe.calls == std::vector<std::string>({"exists", "directory", "children"}),
+        "nonempty directory is always checked and rejected for ErrorIfExists");
 
     cmd::DataWritingCommand::assert_empty_root_path((dir.path/"missing").string(),lemo::sql::SaveMode::ErrorIfExists,files);
     cmd::DataWritingCommand::assert_empty_root_path(dir.path.string(),lemo::sql::SaveMode::ErrorIfExists,files);
@@ -6516,7 +6515,6 @@ void path_guard(){
     check(failed,"CTAS rejects an actually nonempty local directory using original error identity");
     for(auto mode:{lemo::sql::SaveMode::Append,lemo::sql::SaveMode::Overwrite,lemo::sql::SaveMode::Ignore})cmd::DataWritingCommand::assert_empty_root_path(dir.path.string(),mode,files);
     cmd::DataWritingCommand::assert_empty_root_path((dir.path/"data").string(),lemo::sql::SaveMode::ErrorIfExists,files);
-    conf.get()->set_conf_string("spark.sql.legacy.allowNonEmptyLocationInCTAS","true");cmd::DataWritingCommand::assert_empty_root_path(dir.path.string(),lemo::sql::SaveMode::ErrorIfExists,files);
     rejects<std::invalid_argument>([&]{files.exists("hdfs://authority/path");});
 }
 }

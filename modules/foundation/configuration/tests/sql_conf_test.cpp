@@ -39,7 +39,13 @@ TEST(SQLConf, RetiredSemanticSettingsAreNotRegistered) {
                             "spark.sql.legacy.disableMapKeyNormalization",
                             "spark.sql.legacy.allowNullComparisonResultInArraySort",
                             "spark.sql.legacy.inSubqueryNullability",
-                            "spark.sql.legacy.bucketedTableScan.outputOrdering"}) {
+                            "spark.sql.legacy.bucketedTableScan.outputOrdering",
+                            "spark.sql.adaptive.shuffle.targetPostShuffleInputSize",
+                            "spark.sql.adaptive.coalescePartitions.minPartitionNum",
+                            "spark.sql.legacy.viewSchemaBindingMode", "spark.sql.legacy.viewSchemaCompensation",
+                            "spark.sql.legacy.v1IdentifierNoCatalog", "spark.sql.legacy.useCurrentConfigsForView",
+                            "spark.sql.assumeAnsiFalseIfNotPersisted.enabled",
+                            "spark.sql.legacy.allowNonEmptyLocationInCTAS"}) {
         EXPECT_FALSE(SQLConf::get_config_entry(key));
         EXPECT_THROW(conf.get_conf_string(key), std::out_of_range);
     }
@@ -167,10 +173,8 @@ void adaptive_query_policy() {
         "custom cost selection reads the original typed SQLConf entries");
     check(conf.advisory_partition_size_in_bytes() == 64LL*1024*1024 &&
         conf.coalesce_partitions_min_partition_size() == 1024*1024, "fixed native byte policy defaults");
-    conf.set_conf_string("spark.sql.adaptive.shuffle.targetPostShuffleInputSize", "8MB");
-    check(conf.advisory_partition_size_in_bytes() == 8LL*1024*1024, "advisory follows original fallback entry");
     conf.set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "2MB");
-    check(conf.advisory_partition_size_in_bytes() == 2LL*1024*1024, "explicit advisory overrides fallback");
+    check(conf.advisory_partition_size_in_bytes() == 2LL*1024*1024, "explicit advisory uses the current standalone entry");
     conf.set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "4MB");
     check(conf.coalesce_partitions_min_partition_size() == 4LL*1024*1024,
         "minimum above advisory remains a valid source policy");

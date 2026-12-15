@@ -277,26 +277,27 @@ void view_canonical_type_contracts() {
 }
 void effective_view_configuration_contracts() {
     using SQLConf = lemo::sql::internal::SQLConf;
-    const auto active = std::make_shared<SQLConf>();
+    const auto active = SQLConf::create_native_safe();
     SQLConf::ExistingScope configuration(active);
-    active->set_conf_string("spark.sql.legacy.useCurrentConfigsForView", "true");
-    active->set_conf_string("spark.sql.assumeAnsiFalseIfNotPersisted.enabled", "true");
     active->set_conf_string("spark.sql.caseSensitive", "true");
+    active->set_conf_string("spark.sql.ansi.enabled", "false");
     active->set_conf_string("spark.sql.catalog.view_test", "active.catalog");
     const std::map<std::string, std::string> captured{{"spark.sql.caseSensitive", "false"},
         {"spark.sql.catalog.view_test", "captured.catalog"}, {"view.test.opaque", "kept"}};
-    check(View::effective_sql_conf(captured, false, "4.0.1") == active,
-        "permanent View may reuse exact active SQLConf under source legacy flag");
-    const auto temporary = View::effective_sql_conf(captured, true, "4.0.1");
-    check(temporary != active && !temporary->case_sensitive_analysis() && temporary->get_conf_string("view.test.opaque") == std::optional<std::string>("kept") &&
-        temporary->get_conf_string("spark.sql.catalog.view_test") == std::optional<std::string>("active.catalog") && temporary->ansi_enabled(),
-        "temporary View always uses captured settings with source retained catalog flags and 4.x ANSI default");
-    active->set_conf_string("spark.sql.legacy.useCurrentConfigsForView", "false");
-    check(!View::effective_sql_conf(captured, false, "3.5.0")->ansi_enabled() && !View::effective_sql_conf(captured, false)->ansi_enabled(),
-        "source captured View without ANSI uses false for pre-4.x or absent create version");
-    auto explicit_ansi = captured; explicit_ansi["spark.sql.ansi.enabled"] = "true";
-    check(View::effective_sql_conf(explicit_ansi, false, "3.5.0")->ansi_enabled(), "explicit captured ANSI overrides version inference");
-    check(active->case_sensitive_analysis(), "View configuration helper does not mutate active SQLConf");
+    const auto effective = View::effective_sql_conf(captured);
+    check(effective != active && !effective->case_sensitive_analysis() &&
+        effective->get_conf_string("view.test.opaque") == std::optional<std::string>("kept") &&
+        effective->get_conf_string("spark.sql.catalog.view_test") == std::optional<std::string>("active.catalog"),
+        "View uses a separate captured SQLConf with current retained catalog settings");
+    check(!effective->get_all_confs().count("spark.sql.ansi.enabled") &&
+        effective->ansi_enabled() == SQLConf::create_native_safe()->ansi_enabled(),
+        "missing captured ANSI uses the current SQLConf default without version inference");
+    for (const auto &setting : {"true", "false"}) {
+        auto explicit_ansi = captured; explicit_ansi["spark.sql.ansi.enabled"] = setting;
+        check(View::effective_sql_conf(explicit_ansi)->ansi_enabled() == (std::string(setting) == "true"),
+            "explicit captured ANSI is retained in either direction");
+    }
+    check(active->case_sensitive_analysis() && !active->ansi_enabled(), "View configuration helper does not mutate active SQLConf");
 }
 void legacy_view_projection_contracts() {
     auto metadata = descriptor();
@@ -515,22 +516,20 @@ TEST(ViewContract, CorruptStoredTemporaryReferencesKeepDistinctStructuredErrors)
 }
 
 
-TEST(ViewContract, StoredSchemaModeDefaultsAndFeatureGateRemainExplicit) {
+TEST(ViewContract, StoredSchemaModeDefaultsAndValidationRemainExplicit) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](PlanningOwnerAccess &) {
         auto table = descriptor();
-        EXPECT_EQ(table.view_schema_mode(true), ViewSchemaMode::Binding);
+        EXPECT_EQ(table.view_schema_mode(), ViewSchemaMode::Binding);
         for (const auto &entry : std::vector<std::pair<std::string, ViewSchemaMode>>{
                  {"BINDING", ViewSchemaMode::Binding}, {"COMPENSATION", ViewSchemaMode::Compensation},
                  {"TYPE EVOLUTION", ViewSchemaMode::TypeEvolution}, {"EVOLUTION", ViewSchemaMode::Evolution}}) {
             table.properties["view.schemaMode"] = entry.first;
-            EXPECT_EQ(table.view_schema_mode(true), entry.second);
-            EXPECT_EQ(table.view_schema_mode(false), ViewSchemaMode::Unsupported);
+            EXPECT_EQ(table.view_schema_mode(), entry.second);
         }
         for (const auto &invalid : {"", "binding", " BINDING", "unknown"}) {
             table.properties["view.schemaMode"] = invalid;
-            EXPECT_THROW(table.view_schema_mode(true), std::logic_error);
-            EXPECT_EQ(table.view_schema_mode(false), ViewSchemaMode::Unsupported);
+            EXPECT_THROW(table.view_schema_mode(), std::logic_error);
         }
     });
 }
@@ -708,7 +707,6 @@ TEST(ViewContract, ResolutionRestoresCallerBeforeChecksAndAfterEveryFailureBound
         const auto lease = NativeSQLConfLease::create();
         const auto caller_conf = lease.get();
         caller_conf->set_conf_string("spark.sql.caseSensitive", "true");
-        caller_conf->set_conf_string("spark.sql.legacy.useCurrentConfigsForView", "false");
         caller_conf->set_conf_string("spark.sql.view.maxNestedViewDepth", "1");
         lemo::sql::internal::SQLConf::ExistingScope conf_scope(caller_conf);
         AnalysisContext::with_new_analysis_context([&] {

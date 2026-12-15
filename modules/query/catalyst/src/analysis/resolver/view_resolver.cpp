@@ -59,9 +59,9 @@ PlanningBorrow<const View> ViewResolver::resolve(PlanningBorrow<const Resolver> 
     if (!view) throw std::invalid_argument("null unresolved View");
     check_resolver_guard(view);
     const auto resolved = with_view_resolution_context(view, [&] {
-        // Source intentionally calls the two-argument companion here. Unlike
-        // fixed-point ViewResolution, it does not pass createVersion.
-        return sql::internal::SQLConf::with_existing_conf(View::effective_sql_conf(view->desc().view_sql_configs(), view->is_temp_view()), [&] {
+        // Both resolver paths use captured settings and the current defaults;
+        // historical creation versions no longer change configuration policy.
+        return sql::internal::SQLConf::with_existing_conf(View::effective_sql_conf(view->desc().view_sql_configs()), [&] {
             // Native name scopes currently use a query-owned insensitive
             // snapshot. Keep incompatible captured configuration explicit until
             // its provider has been qualified; never bind under the wrong mode.

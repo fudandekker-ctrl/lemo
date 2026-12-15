@@ -160,7 +160,7 @@ reuse共享同一个Outcome和Publication，并保实际ReusedExchange输出映�
 
 原Coordinator继续唯一prepare_revision→Worker admission→commit_revision→DAG/OutputTracker安装，selected/generation/失效仍归原owner。首read-policy批只接已有连续coalesce算法的真实候选入口，未创建第二控制器、QueryStage future、LP重规划或新wire；候选不合格/拒绝时保持合法静态计划。后继真实completed→ShuffleQueryStage stats消费已接入并通过限定验证，见[observer合同](#native-shuffle-query-stage-observer)；首read-policy运行证据不认证该后继实现。LogicalQueryStage回链及规划图寿命仍受下一节全图验收门槛约束。
 
-实际核读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SQLConf.scala:745–841/5909/5918、CoalesceShufflePartitions.scala:30–154、ShufflePartitionsUtil目标公式、ShuffleExchangeExec Origin约束，以及AdaptiveSparkPlanExec/QueryStageExec的物化/失败/取消段。production minimum可大于advisory，保源target=max(minimum,min(advisory,ceil(total/minPartitions)))，不误套testing-only夹取。deprecated minPartitionNum等首域尚未支持策略须显式拒绝或保守静态，不假装完整配置一致。未运行JVM suites。拟验证eligible on减少reducers而全袋不变，Network/规则/各SQLConf off、显式分区数/不合格域静态、重复执行及旧admission/selected/generation保护；首批实现/运行证据与未覆盖范围见本节下方。
+实际核读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SQLConf.scala:745–841/5909/5918、CoalesceShufflePartitions.scala:30–154、ShufflePartitionsUtil目标公式、ShuffleExchangeExec Origin约束，以及AdaptiveSparkPlanExec/QueryStageExec的物化/失败/取消段。production minimum可大于advisory，保源target=max(minimum,min(advisory,ceil(total/minPartitions)))，不误套testing-only夹取。旧 minPartitionNum 配置及集成层专项拒绝已移除，当前策略沿 parallelismFirst/defaultParallelism 与大小配置。未运行JVM suites。拟验证eligible on减少reducers而全袋不变，Network/规则/各SQLConf off、显式分区数/不合格域静态、重复执行及旧admission/selected/generation保护；首批实现/运行证据与未覆盖范围见本节下方。
 
 主线程另将Coordinator改为保活immutable policy owner后借只读指针，避免复制整permission域；Final之上的P/F若有非确定表达式则保守不登记资格。query coalesce的size策略采用捕获SQLConf，Network全局及rule bool为禁止上界；旧DuckDB size策略不变，不把两者混作同一配置权威。
 
@@ -168,7 +168,7 @@ reuse共享同一个Outcome和Publication，并保实际ReusedExchange输出映�
 
 产品源码未因此改变；未变15项执行按首轮范围复用，不声称首轮或最终整仓一次全绿。75a9c65c完整21文件独立固定快照审查未发现可操作问题（未自行运行测试），6ba3b622完整3文件delta独立复审未发现可操作问题，已只读核对实际report终态（未自行运行测试）。
 
-保留证据缺口：新policy路径未直接故障注入Worker admission拒绝、安装异常或FetchFailed，相关既有检查不扩成新路径的实证。两种parallelismFirst在小数据均为1 reducer，不直接证明数值效果差异；minimum>advisory、per-Exchange advisory静态、显式minPartitionNum拒绝未在本网络矩阵覆盖。字节按本项目实际存储/传输口径，不声称与Spark UnsafeRow逐值相等；后继QueryStage完成/statistics adapter已接入并通过限定验证，真正LP重规划仍未接。
+保留证据缺口：新policy路径未直接故障注入Worker admission拒绝、安装异常或FetchFailed，相关既有检查不扩成新路径的实证。两种parallelismFirst在小数据均为1 reducer，不直接证明数值效果差异；minimum>advisory、per-Exchange advisory静态未在本网络矩阵覆盖；已退出的 minPartitionNum 不再是待补能力。字节按本项目实际存储/传输口径，不声称与Spark UnsafeRow逐值相等；后继QueryStage完成/statistics adapter已接入并通过限定验证，真正LP重规划仍未接。
 
 <a id="native-shuffle-query-stage-observer"></a>
 ## 原生 ShuffleQueryStage 完成与数值消费
@@ -892,7 +892,7 @@ Result 创建严格要求 newStages 为空且全部子阶段已物化。已有 R
 
 **已翻译的完整行为边界。** [ShufflePartitionsUtil](../../modules/query/execution/src/adaptive/shuffle_partitions_util.cpp)仅迁入 `coalescePartitions` 所需的普通/已有 skew 两条路径、区间打包及 attachDataSize，新 skew 切片生成及数值来源适配见[Rebalance skew](#rebalance-skew-translation)，不计独立 MapOutputTracker 实现已迁入。保留 `target=max(minimum,min(advisory,ceil(total/minNum)))`、跨 Shuffle 共同边界、不同 reducer 数不合并、None 统计的空分区占位、零大小区间跳过、向较小相邻分区强制合并及末尾小分区合并。已有 skew 切片原样保留，仅合并其外部区间；缺统计/规格、类型或对应索引不一致保持原计划。源 Long 包装求和、Double→Long 饱和转换和按组 Math.round/toInt 明确适配为 C++ 运算，避免 unsigned 字节存储或有符号溢出改变判断。
 
-[CoalesceShufflePartitions](../../modules/query/execution/src/adaptive/coalesce_shuffle_partitions.cpp)保留 Session 的实际 SQLConf 身份及源判断顺序：开关关闭立即返回；minPartitionNum 优先，否则 parallelismFirst 才请求实际 defaultParallelism；按源 Union/Cartesian/BHJ/BNLJ 独立分组，普通兼容组必须全部叶子为 ExchangeQueryStage 且全部 Shuffle 支持。保留 ENSURE_REQUIREMENTS、REPARTITION_BY_COL、两种 REBALANCE Origin，排除 SinglePartition 和显式 REPARTITION_BY_NUM；按组数据量分配最小任务数，exploding join 用最小大小作 advisory，单 Shuffle 读取自身 advisory；testing-only 最小大小夹取只在实际 testing host 为 true 时生效。原 minPartitionNum 已补配置（internal、3.0.0、optional、必须正值），复用现有 3.2 deprecated 警告条目。defaultParallelism 是显式受管 native 事实 provider，不另设值/配置权威；生产 Session 绑定仍未安装，源分支需要时缺 provider 必须拒绝，不能偷偷取 1。
+[CoalesceShufflePartitions](../../modules/query/execution/src/adaptive/coalesce_shuffle_partitions.cpp)保留 Session 的实际 SQLConf 身份及源判断顺序：开关关闭立即返回；parallelismFirst 才请求实际 defaultParallelism，否则最小任务数为 1；按源 Union/Cartesian/BHJ/BNLJ 独立分组，普通兼容组必须全部叶子为 ExchangeQueryStage 且全部 Shuffle 支持。保留 ENSURE_REQUIREMENTS、REPARTITION_BY_COL、两种 REBALANCE Origin，排除 SinglePartition 和显式 REPARTITION_BY_NUM；按组数据量分配最小任务数，exploding join 用最小大小作 advisory，单 Shuffle 读取自身 advisory；testing-only 最小大小夹取只在实际 testing host 为 true 时生效。弃用 minPartitionNum 与 targetPostShuffleInputSize 的注册、fallback、警告及调用已删除；advisoryPartitionSizeInBytes 独立提供 64MB 默认及正值校验。defaultParallelism 是显式受管 native 事实 provider，不另设值/配置权威；AdaptiveSparkPlanExec 通过受管 closure 读取实际 runtime_default_parallelism；独立规则缺 provider 且需要该值时必须拒绝，不能偷偷取 1。
 
 [AQEShuffleReadExec](../../modules/query/execution/src/adaptive/aqe_shuffle_read_exec.cpp)及四种 PartitionSpec 增加源描述、复制/值等价、nonempty/all-PartialMapper 约束、local/coalesced/skew 标记、源 partitionDataSizes、原输出身份、Hash/Range/RoundRobin/Single/custom 输出属性判断与 local reuse 的属性重映射。PartitionSpecs 保持低层纯值；进入规划图前只深拷贝四个 exact final 类型，受管字段保存封闭 native snapshot，不保留外来控制块/任意 graph capture。outputPartitioning 与读取 RDD 沿既有 owner 缓存/Trace。UI SQLMetric 及 driver metric posting 尚未迁入，不计完整 AQEShuffleReadExec 模块完成；目前保留执行前 dataSize 的源校验，没有用指标缺失跳过必要检查。
 

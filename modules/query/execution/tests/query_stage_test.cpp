@@ -2682,10 +2682,11 @@ void aqe_shuffle_coalescing() {
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "1");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst", "true");
     rejects([&] { rule->apply(dense); });
-    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionNum", "2");
+    auto parallelism = aq::CoalesceShufflePartitions::DefaultParallelism::make(access, std::tuple<int32_t>{2},
+        [](c::PlanningOwnerAccess &, const std::tuple<int32_t> &captured) -> int32_t { return std::get<0>(captured); });
+    rule = make<aq::CoalesceShufflePartitions>(session, parallelism);
     auto two = cast<aq::AQEShuffleReadExec>(rule->apply(dense));
-    check(two && two->partition_specs().size() == 2, "explicit minimum avoids querying absent defaultParallelism adapter");
-    rejects([&] { conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionNum", "0"); });
+    check(two && two->partition_specs().size() == 2, "parallelismFirst uses the supplied actual defaultParallelism adapter");
     auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, make<c::LocalRelation>(c::LogicalPlan::Attributes{k})));
     auto required = make<c::ClusteredDistribution>(c::Expression::Children{k}, false, std::optional<int32_t>(4));
     auto optimizer = make<OptimizeStagePlan>(dense, context, std::vector<e::PlanningBorrow<const c::Rule<e::SparkPlan>>>{rule}, required);

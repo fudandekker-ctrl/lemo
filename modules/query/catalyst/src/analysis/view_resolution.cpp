@@ -16,7 +16,7 @@
 #include <unordered_map>
 namespace lemo::catalyst {
 void Analyzer::retain_resolution_configs_for_analysis(const sql::internal::SQLConf::Ptr &target,
-        const sql::internal::SQLConf::Ptr &existing, const std::string &version) {
+        const sql::internal::SQLConf::Ptr &existing) {
     if (!target || !existing) throw std::invalid_argument("null analysis SQLConf");
     static const std::set<std::string> retained{
         "spark.sql.hive.convertMetastoreParquet", "spark.sql.hive.convertMetastoreOrc",
@@ -28,27 +28,16 @@ void Analyzer::retain_resolution_configs_for_analysis(const sql::internal::SQLCo
         for (const auto &[key, value] : values)
             if (retained.count(key) || key.compare(0, 18, "spark.sql.catalog.") == 0) target->settings_->values[key] = value;
     }
-    try_set_ansi_value(target, version);
 }
-void Analyzer::try_set_ansi_value(const sql::internal::SQLConf::Ptr &target, const std::string &version) {
-    if (!target) throw std::invalid_argument("null analysis SQLConf");
-    if (sql::internal::SQLConf::get()->assume_ansi_false_if_not_persisted()) {
-        std::lock_guard<std::recursive_mutex> lock(target->settings_->mutex);
-        if (!target->settings_->values.count("spark.sql.ansi.enabled"))
-            target->settings_->values["spark.sql.ansi.enabled"] = version.compare(0, 2, "4.") == 0 ? "true" : "false";
-    }
-}
-std::shared_ptr<sql::internal::SQLConf> View::effective_sql_conf(const std::map<std::string,std::string> &configs,
-        bool temporary, const std::string &version) {
+std::shared_ptr<sql::internal::SQLConf> View::effective_sql_conf(const std::map<std::string,std::string> &configs) {
     using sql::internal::SQLConf;
     const auto active = SQLConf::get();
-    if (active->use_current_sql_configs_for_view() && !temporary) return active;
     auto captured = SQLConf::create_native_safe();
     {
         std::lock_guard<std::recursive_mutex> lock(captured->settings_->mutex);
         captured->settings_->values = configs;
     }
-    Analyzer::retain_resolution_configs_for_analysis(captured, active, version);
+    Analyzer::retain_resolution_configs_for_analysis(captured, active);
     return captured;
 }
 std::string ViewResolution::column_resolution_key(const std::string &name) {
@@ -128,7 +117,7 @@ PlanningBorrow<const View> ViewResolution::resolve(PlanningBorrow<const View> vi
         if (nested.nested_view_depth > nested.max_nested_view_depth)
             throw QueryCompilationErrors::view_depth_exceeds_max_resolution_depth_error(desc.identifier, nested.max_nested_view_depth, *view);
         return sql::internal::SQLConf::with_existing_conf(
-            View::effective_sql_conf(desc.view_sql_configs(), view->is_temp_view(), desc.create_version), [&] {
+            View::effective_sql_conf(desc.view_sql_configs()), [&] {
                 auto result = resolve_child(view->child());
                 if (!result) throw std::logic_error("view Analyzer returned null plan");
                 return result;

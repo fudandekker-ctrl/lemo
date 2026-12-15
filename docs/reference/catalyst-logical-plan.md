@@ -252,7 +252,7 @@
 | 232 | `ShowViewsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留数据库名、pattern 和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 233 | `CreateSQLFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数描述及 IgnoreCachedData 角色；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 234 | `CreateFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、类名与资源声明；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
-| 235 | `DescribeFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数名、扩展选项及描述输出；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
+| 235 | `DescribeFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数名、扩展选项及描述输出；数据库限定函数名始终包含 spark_catalog，名称大小写继续服从 caseSensitive；旧 v1IdentifierNoCatalog 开关已删除。实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 236 | `DropFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、临时选项及 IF EXISTS；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 237 | `ShowFunctionsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留 pattern、作用域选项和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 238 | `RefreshFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留原函数标识；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |

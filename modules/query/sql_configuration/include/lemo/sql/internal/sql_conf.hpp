@@ -169,16 +169,10 @@ public:
     int32_t default_num_shuffle_partitions() const;
     bool tvf_allow_multiple_table_arguments() const;
     std::string hive_case_sensitive_inference_mode() const;
-    bool view_schema_binding_enabled() const;
-    bool view_schema_compensation() const;
-    bool v1_identifier_no_catalog() const;
     int32_t max_nested_view_depth() const;
-    bool use_current_sql_configs_for_view() const;
-    bool assume_ansi_false_if_not_persisted() const;
     std::optional<int32_t> coalesce_partitions_initial_partition_num() const;
     int64_t max_single_partition_bytes() const;
     bool require_all_cluster_keys_for_co_partition() const;
-    bool allow_non_empty_location_in_ctas() const;
     bool allow_collations_in_map_keys() const;
     std::string file_commit_protocol_class() const;
     bool manage_filesource_partitions() const;
@@ -206,7 +200,6 @@ public:
     std::vector<std::string> adaptive_optimizer_excluded_rule_names() const;
     int64_t adaptive_max_shuffled_hash_join_local_map_threshold() const;
     int64_t coalesce_partitions_min_partition_size() const;
-    std::optional<int32_t> coalesce_partitions_min_partition_num() const;
     int32_t analyzer_max_iterations() const;
     int32_t optimizer_max_iterations() const;
     int32_t optimizer_in_set_conversion_threshold() const;

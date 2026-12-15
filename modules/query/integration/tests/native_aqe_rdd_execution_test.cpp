@@ -1163,8 +1163,7 @@ void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const Na
     if(scenario==4 || scenario==10) {
         for(const auto &entry:std::vector<std::pair<std::string,std::string>>{
                 {"spark.sql.adaptive.advisoryPartitionSizeInBytes",std::to_string(current->statistics.port_partitions.at({inner_binding.output_port,0}).stored_bytes*2)},
-                {"spark.sql.adaptive.coalescePartitions.minPartitionSize","1"},
-                {"spark.sql.adaptive.coalescePartitions.minPartitionNum","2"}}) {
+                {"spark.sql.adaptive.coalescePartitions.minPartitionSize","1"}}) {
             restore.entries.push_back({entry.first,conf->get_conf_string(entry.first)});conf->set_conf_string(entry.first,entry.second);
         }
     }
@@ -1515,9 +1514,9 @@ void source_serial_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRD
         ~RestoreConf() { for(const auto &entry:entries) { if(entry.second)conf->set_conf_string(entry.first,*entry.second);else conf->unset_conf(entry.first); } }
     } restore{conf,{}};
     if(scenario==3)for(const auto &key:std::vector<std::string>{"spark.sql.adaptive.advisoryPartitionSizeInBytes",
-            "spark.sql.adaptive.coalescePartitions.minPartitionSize","spark.sql.adaptive.coalescePartitions.minPartitionNum"})
+            "spark.sql.adaptive.coalescePartitions.minPartitionSize"})
         restore.entries.push_back({key,conf->get_conf_string(key)});
-    if(scenario==3) { conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize","1");conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionNum","2"); }
+    if(scenario==3) { conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize","1"); }
     size_t installed_count=0;
     const auto finish=[&](std::unique_ptr<SourceAdaptiveRevision> &proposal,bool accept) {
         const auto base=admission.validated_plan().snapshot();

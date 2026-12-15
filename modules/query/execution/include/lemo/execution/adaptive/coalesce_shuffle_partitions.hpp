@@ -25,7 +25,7 @@ namespace lemo::execution::adaptive {
 class CoalesceShufflePartitions final : public AQEShuffleReadRule {
 public:
     // Native equivalent of session.sparkContext.defaultParallelism. Required
-    // only when the source's lazy config fallback actually selects this path.
+    // only when parallelismFirst selects this path.
     using DefaultParallelism = catalyst::PlanningClosure<int32_t()>;
 private:
     using StoredParallelism = catalyst::FieldCodec<DefaultParallelism>::Stored;

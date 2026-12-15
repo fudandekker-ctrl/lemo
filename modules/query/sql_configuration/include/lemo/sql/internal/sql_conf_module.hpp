@@ -42,7 +42,6 @@ public:
     const Entry<bool> case_sensitive_analysis;
     const Entry<std::string> session_local_time_zone;
     const Entry<bool> streaming_optimize_one_row_plan_enabled;
-    const Entry<int64_t> shuffle_target_postshuffle_input_size;
     const Entry<bool> replace_except_with_filter;
     const Entry<bool> json_expression_optimization;
     const Entry<bool> csv_expression_optimization;
@@ -107,16 +106,10 @@ public:
     const Entry<int32_t> default_num_shuffle_partitions;
     const Entry<bool> tvf_allow_multiple_table_arguments_enabled;
     const Entry<std::string> hive_case_sensitive_inference_mode;
-    const Entry<bool> view_schema_binding_enabled;
-    const Entry<bool> view_schema_compensation;
-    const Entry<bool> v1_identifier_no_catalog;
     const Entry<int32_t> max_nested_view_depth;
-    const Entry<bool> use_current_sql_configs_for_view;
-    const Entry<bool> assume_ansi_false_if_not_persisted;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int32_t>> coalesce_partitions_initial_partition_num;
     const Entry<int64_t> max_single_partition_bytes;
     const Entry<bool> require_all_cluster_keys_for_co_partition;
-    const Entry<bool> allow_non_empty_location_in_ctas;
     const Entry<bool> allow_collations_in_map_keys;
     const Entry<std::string> file_commit_protocol_class;
     const Entry<bool> manage_filesource_partitions;
@@ -142,7 +135,6 @@ public:
     const Entry<double> adaptive_rebalance_partitions_small_partition_factor;
     const Entry<bool> coalesce_partitions_parallelism_first;
     const Entry<int64_t> coalesce_partitions_min_partition_size;
-    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int32_t>> coalesce_partitions_min_partition_num;
     const Entry<bool> ansi_enabled;
     const Entry<bool> enforce_reserved_keywords;
     const Entry<bool> double_quoted_identifiers;

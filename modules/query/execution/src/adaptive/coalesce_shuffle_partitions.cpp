@@ -100,8 +100,7 @@ CoalesceShufflePartitions::Ptr CoalesceShufflePartitions::apply(const Ptr &plan)
     if (!conf()->coalesce_shuffle_partitions_enabled()) return plan;
     auto access = c::CurrentAccess::get();
     int32_t minimum;
-    if (auto configured = conf()->coalesce_partitions_min_partition_num()) minimum = *configured;
-    else if (conf()->coalesce_partitions_parallelism_first()) {
+    if (conf()->coalesce_partitions_parallelism_first()) {
         const auto parallelism = c::FieldRead<StoredParallelism>::read(access, fields_.get<1>());
         if (!parallelism) throw std::logic_error("CoalesceShufflePartitions requires actual SparkContext defaultParallelism");
         minimum = parallelism();

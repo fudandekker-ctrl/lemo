@@ -249,9 +249,8 @@ public:
             const auto format = [&](const std::string &part) {
                 return conf->case_sensitive_analysis() ? part : duckdb::StringUtil::Lower(part);
             };
-            std::optional<std::string> catalog;
-            if (!conf->v1_identifier_no_catalog()) catalog = catalyst::CatalogManager::SESSION_CATALOG_NAME;
-            name = catalyst::FunctionIdentifier(format(name), format(*database), std::move(catalog)).unquoted_string();
+            const std::string catalog = catalyst::CatalogManager::SESSION_CATALOG_NAME;
+            name = catalyst::FunctionIdentifier(format(name), format(*database), catalog).unquoted_string();
         }
         std::vector<std::string> rows{"Function: " + name};
         if (const auto &class_name = metadata->get_class_name(); class_name) rows.push_back("Class: " + *class_name);

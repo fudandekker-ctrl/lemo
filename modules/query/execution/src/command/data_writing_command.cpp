@@ -58,10 +58,10 @@ void DataWritingCommand::propogate_metrics(QueryExecutionSession::Ptr session, c
 }
 void DataWritingCommand::assert_empty_root_path(const std::string &path, sql::SaveMode mode,
         const CommandRootPathInspector &files) {
-    if (mode != sql::SaveMode::ErrorIfExists || sql::internal::SQLConf::get()->allow_non_empty_location_in_ctas()) return;
+    if (mode != sql::SaveMode::ErrorIfExists) return;
     if (files.exists(path) && files.is_directory(path) && files.has_children(path))
         throw catalyst::AnalysisException("_LEGACY_ERROR_TEMP_1241", "", {
-            {"tablePath", path}, {"config", "spark.sql.legacy.allowNonEmptyLocationInCTAS"}}, {},
+            {"tablePath", path}}, {},
             "CREATE TABLE AS SELECT cannot use a non-empty location: " + path);
 }
 namespace {

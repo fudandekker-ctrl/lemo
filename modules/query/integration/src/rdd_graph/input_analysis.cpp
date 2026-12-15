@@ -45,11 +45,6 @@ InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRD
             }
         }
     }
-    // Read this unqualified historical override only when the selected reader
-    // actually consumes coalescing policy; unrelated source plans remain legal.
-    if(eligible_shuffle && read_policy.enabled && read_policy.coalesce &&
-            conf->contains("spark.sql.adaptive.coalescePartitions.minPartitionNum"))
-        throw ::lemo::sql::internal::UnsupportedSQLConfPath("native AQE explicit coalesced minimum partition count is not yet qualified");
     auto lineage = regions(root);
     std::vector<RequestedRead> requested_reads;
     require(source_read_paths.size() <= 10000,"source read occurrence capacity");
